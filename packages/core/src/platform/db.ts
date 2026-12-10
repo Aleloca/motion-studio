@@ -1,0 +1,113 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export interface PlatformDb {
+  db: DatabaseSync;
+  close(): void;
+}
+
+/** Latest schema version; bump together with a new entry in MIGRATIONS. */
+export const SCHEMA_VERSION = 1;
+
+const MIGRATIONS: Record<number, string> = {
+  1: `
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      totp_secret_enc TEXT,
+      totp_last_step INTEGER,
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      disabled INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE sessions (
+      id_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      ip TEXT,
+      user_agent TEXT,
+      totp_verified INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE login_attempts (
+      email TEXT NOT NULL,
+      at INTEGER NOT NULL
+    );
+    CREATE TABLE workspaces (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      created_by TEXT NOT NULL
+    );
+    CREATE TABLE invites (
+      token_hash TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+      role TEXT,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      accepted_at INTEGER
+    );
+    CREATE TABLE workspace_members (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK (role IN ('admin','member','viewer')),
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace_id, user_id)
+    );
+    CREATE TABLE audit_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at INTEGER NOT NULL,
+      actor_type TEXT NOT NULL CHECK (actor_type IN ('user','agent','plugin','client','system')),
+      actor_id TEXT,
+      actor_label TEXT NOT NULL,
+      workspace_id TEXT,
+      action TEXT NOT NULL,
+      target TEXT,
+      details_json TEXT,
+      ip TEXT,
+      client TEXT,
+      cost_usd REAL
+    );
+    CREATE INDEX audit_log_workspace_at ON audit_log (workspace_id, at);
+    CREATE INDEX audit_log_at ON audit_log (at);
+    CREATE TABLE server_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL
+    );
+  `,
+};
+
+function migrate(db: DatabaseSync): void {
+  db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
+  const row = db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number | null };
+  const current = row.v ?? 0;
+  for (let v = current + 1; v <= SCHEMA_VERSION; v++) {
+    const sql = MIGRATIONS[v];
+    if (!sql) throw new Error(`Missing platform migration v${v}`);
+    db.exec('BEGIN');
+    try {
+      db.exec(sql);
+      db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(v);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+}
+
+export function openPlatformDb(dataDir: string): PlatformDb {
+  mkdirSync(dataDir, { recursive: true });
+  const db = new DatabaseSync(join(dataDir, 'platform.sqlite'));
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec('PRAGMA journal_mode = WAL');
+  migrate(db);
+  return { db, close: () => db.close() };
+}
