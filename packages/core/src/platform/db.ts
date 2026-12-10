@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -121,6 +121,35 @@ const MIGRATIONS: Record<number, string> = {
       at INTEGER NOT NULL
     );
     CREATE INDEX workspace_usage_workspace_month ON workspace_usage (workspace_id, month);
+  `,
+  // Server phase 2: git credentials (token sealed under SECRET_KEY, never returned) and the codebases of each workspace
+  // (spec §2.15, §16). A codebase's files live in `<dataDir>/workspaces/<id>/codebases/<codebase id>/`.
+  6: `
+    CREATE TABLE workspace_git_credentials (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      host TEXT NOT NULL,
+      username TEXT NOT NULL,
+      token_enc TEXT NOT NULL,
+      created_by TEXT,
+      created_at INTEGER NOT NULL,
+      UNIQUE (workspace_id, host)
+    );
+    CREATE TABLE workspace_codebases (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('git','zip')),
+      url TEXT,
+      ref TEXT,
+      status TEXT NOT NULL CHECK (status IN ('ready','syncing','error')),
+      error TEXT,
+      size_bytes INTEGER,
+      synced_at INTEGER,
+      created_by TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX workspace_codebases_workspace ON workspace_codebases (workspace_id);
   `,
 };
 

@@ -1,5 +1,6 @@
 import { STATUS_CODES, type IncomingMessage } from 'node:http';
 import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import type { PlatformActor, User } from '@motion-studio/shared';
 import fastifyStatic from '@fastify/static';
@@ -13,6 +14,8 @@ import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
 import { Budgets } from './budgets.ts';
+import { registerCodebaseRoutes } from './codebase-routes.ts';
+import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
 import {
   createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, readSessionCookie, requireTotpIfNeeded, totpRefusal,
@@ -52,6 +55,11 @@ export interface PlatformDeps {
   budgets?: Budgets;
   /** The server's Whisper (program on the PATH, models in `<dataDir>/whisper/`); the seams are for tests (no real download or program). */
   whisper?: WhisperAdminDeps;
+  /**
+   * The workspaces' git credentials and codebases (`<dataDir>/workspaces/<id>/codebases/`): the store itself (shared with
+   * the workspace cores), or the options of one built here (seams for tests: git runner, host resolver, `file://` URLs).
+   */
+  codebases?: CodebaseStore | CodebaseStoreOptions;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -153,6 +161,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   const host = deps.workspaceHost;
   const whisper = new WhisperAdmin(deps.dataDir, ctx.audit, deps.whisper);
   const budgets = deps.budgets ?? host?.budgets ?? new Budgets(store, ctx.audit, now);
+  const codebases = deps.codebases instanceof CodebaseStore
+    ? deps.codebases
+    : new CodebaseStore(store, deps.secretKey, deps.dataDir, ctx.audit, { now, ...deps.codebases });
 
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
   const onError = platformErrorReply(logError);
@@ -161,6 +172,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   app.addHook('onClose', async () => store.close());
   // The cores first (they cancel their jobs and close their sockets), so the platform's server is not held open by them.
   if (host) app.addHook('preClose', async () => host.close());
+  // Syncs in progress are stopped (their staging folders removed) before the database closes.
+  app.addHook('preClose', async () => codebases.close());
   app.setErrorHandler(onError);
   app.decorateRequest('platform', null as never);
 
@@ -214,6 +227,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     });
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     registerBudgetRoutes(scope, ctx, budgets);
+    await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
     await deps.routes?.workspace?.(scope, ctx);
     // Everything else of a workspace goes to its own core, behind the guards above. The platform's specific routes win
     // (static path segments beat the wildcard). A child context, so its body pass-through leaves the platform's JSON

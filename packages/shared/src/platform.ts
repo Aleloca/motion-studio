@@ -226,3 +226,45 @@ export const whisperAdminViewSchema = z.object({
   }).nullable(),
 });
 export type WhisperAdminView = z.infer<typeof whisperAdminViewSchema>;
+
+// ---- codebases and git credentials (server phase 2, spec §2.15 and §16) ----
+
+/** `PUT /api/w/:id/git-credentials/:host`: the token is sealed on the server and never sent back. */
+export const gitCredentialRequestSchema = z.strictObject({
+  username: z.string().trim().min(1).max(200),
+  token: z.string().trim().min(1).max(4096),
+});
+export type GitCredentialRequest = z.infer<typeof gitCredentialRequestSchema>;
+
+/** A stored git credential as listed: its host, user name, who saved it and when (never the token). */
+export const gitCredentialViewSchema = z.object({
+  host: z.string(), username: z.string(), setBy: z.string().nullable(), setAt: z.number(),
+});
+export type GitCredentialView = z.infer<typeof gitCredentialViewSchema>;
+
+/** `POST /api/w/:id/codebases` with JSON: a git codebase (`https://` only; `ref` a branch or tag, default the remote's HEAD). */
+export const codebaseGitRequestSchema = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  url: z.string().trim().min(1).max(2000),
+  ref: z.string().trim().min(1).max(200).optional(),
+});
+export type CodebaseGitRequest = z.infer<typeof codebaseGitRequestSchema>;
+
+export const codebaseStatusSchema = z.enum(['ready', 'syncing', 'error']);
+export type CodebaseStatus = z.infer<typeof codebaseStatusSchema>;
+
+/** A codebase of a workspace: read-only files the workspace's agent can read, from a git clone or a zip upload. */
+export const codebaseViewSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: z.enum(['git', 'zip']),
+  url: z.string().nullable(),
+  ref: z.string().nullable(),
+  status: codebaseStatusSchema,
+  error: z.string().nullable(),
+  sizeBytes: z.number().nullable(),
+  syncedAt: z.number().nullable(),
+  createdBy: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type CodebaseView = z.infer<typeof codebaseViewSchema>;
