@@ -5,11 +5,13 @@
  * WebSocket is authenticated by the platform on upgrade; the `studio` MCP bridge reaches an instance through a
  * loopback-only `/w/<id>/api/bridge/<tool>`.
  */
+import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import Fastify, { type FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -22,9 +24,11 @@ import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { setTotpRequired } from '../src/platform/guards.ts';
+import { StorageService } from '../src/platform/storage/storage-service.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { buildServer } from '../src/server/app.ts';
+import { MemoryObjectStore } from './helpers/memory-object-store.ts';
 import { multipart } from './helpers/multipart.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -39,24 +43,28 @@ let p: PlatformDb;
 let acc: Accounts;
 let wss: Workspaces;
 let failNextBuild = false;
+let closeLogs: string[] = [];
 
-const baseDeps = () => ({
-  git: new Git(),
+const baseDeps = (git = new Git()) => ({
+  git,
   runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
   doctor: async () => [],
   sandbox: async () => ({ available: false, reason: 'test' }),
   chromeInstaller: null,
 });
 
-async function boot(build?: typeof buildServer) {
+async function boot(build?: typeof buildServer, extra: { storage?: StorageService; git?: Git } = {}) {
   builds = [];
   const counted: typeof buildServer = async (deps) => {
     builds.push(deps.trustedFront?.publicApiBase ?? '?');
     if (failNextBuild) { failNextBuild = false; throw new Error('build failed'); }
     return (build ?? buildServer)(deps);
   };
-  host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: key, baseDeps: baseDeps(), build: counted });
-  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
+  host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: key, baseDeps: baseDeps(extra.git), build: counted, ...(extra.storage ? { storage: extra.storage } : {}) });
+  app = await buildPlatformApp({
+    dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {},
+    ...(extra.storage ? { storage: extra.storage, log: (line: string) => closeLogs.push(line) } : {}),
+  });
 }
 
 beforeEach(async () => {
@@ -365,5 +373,77 @@ describe('workspace host', () => {
     const b = (await call('GET', `/api/w/${wsB.id}/settings/language`)).json();
     expect(a).toMatchObject({ locale: 'en', languageSetting: 'en' });
     expect(b).toEqual(a);
+  });
+
+  describe('storage (server phase 3)', () => {
+    const run = promisify(execFile);
+
+    it('a POST forwarded to a core marks its project (and the root unit) dirty; a GET marks nothing', async () => {
+      const marked: string[] = [];
+      const fake = {
+        hydrateWorkspace: async () => {}, markDirty: (path: string) => { marked.push(path); },
+        flush: async () => ({ pending: 0 }), close: () => {}, status: () => ({ configured: false }),
+      } as unknown as StorageService;
+      await boot(undefined, { storage: fake });
+      const { admin, wsA } = await setup();
+      const call = await as(admin.email);
+      expect((await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+      await waitFor(() => marked.length > 0);
+      expect(marked).toContain(join(dir, 'workspaces', wsA.id));
+      marked.length = 0;
+      const res = await call('PUT', `/api/w/${wsA.id}/projects/acme`, { name: 'Acme 2' });
+      expect(res.statusCode, res.body).toBeLessThan(300);
+      await waitFor(() => marked.length >= 2);
+      expect(marked).toEqual(expect.arrayContaining([join(dir, 'workspaces', wsA.id, 'projects', 'acme'), join(dir, 'workspaces', wsA.id)]));
+      marked.length = 0;
+      await call('GET', `/api/w/${wsA.id}/projects/acme`);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(marked).toEqual([]);
+    });
+
+    it('missing project folder is hydrated, manifest untouched', { timeout: 60_000 }, async () => {
+      const bucket = new MemoryObjectStore();
+      const git = new Git();
+      const storage = new StorageService({ store: bucket, dataDir: dir, git, log: () => {}, debounceMs: 3_600_000, scanIntervalMs: 3_600_000 });
+      await boot(undefined, { storage, git });
+      const { admin, wsA } = await setup();
+      let call = await as(admin.email);
+      expect((await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+      const projectDir = join(dir, 'workspaces', wsA.id, 'projects', 'acme');
+      const logBefore = (await run('git', ['log', '--format=%H %s'], { cwd: projectDir })).stdout;
+      await storage.syncWorkspace(wsA.id);
+      const key = `workspaces/${wsA.id}/projects/acme/manifest.json`;
+      const manifest = await bucket.get(key);
+      expect(manifest).not.toBeNull();
+      await app.close();
+      storage.close();
+
+      rmSync(projectDir, { recursive: true, force: true });
+      const storage2 = new StorageService({ store: bucket, dataDir: dir, git, log: () => {}, debounceMs: 3_600_000, scanIntervalMs: 3_600_000 });
+      await boot(undefined, { storage: storage2, git });
+      call = await as(admin.email);
+      const list = await call('GET', `/api/w/${wsA.id}/projects`);
+      expect((list.json() as Array<{ slug: string }>).map((x) => x.slug)).toEqual(['acme']);
+      expect((await run('git', ['log', '--format=%H %s'], { cwd: projectDir })).stdout).toBe(logBefore);
+      await storage2.syncWorkspace(wsA.id);
+      expect((await bucket.get(key))!.equals(manifest!)).toBe(true);
+      await app.close();
+      storage2.close();
+    });
+
+    it('closing the platform flushes a change made 1 ms before close, and logs what is left', { timeout: 60_000 }, async () => {
+      const bucket = new MemoryObjectStore();
+      const git = new Git();
+      const storage = new StorageService({ store: bucket, dataDir: dir, git, log: () => {}, debounceMs: 3_600_000, scanIntervalMs: 3_600_000 });
+      await boot(undefined, { storage, git });
+      const { admin, wsA } = await setup();
+      const call = await as(admin.email);
+      expect((await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+      writeFileSync(join(dir, 'workspaces', wsA.id, 'projects', 'acme', 'late.txt'), 'late');
+      await app.close();
+      const m = JSON.parse((await bucket.get(`workspaces/${wsA.id}/projects/acme/manifest.json`))!.toString('utf8')) as { files: { path: string }[] };
+      expect(m.files.map((f) => f.path)).toContain('late.txt');
+      expect(closeLogs.some((l) => /storage/.test(l) && /0 units? (still )?pending/.test(l))).toBe(true);
+    });
   });
 });

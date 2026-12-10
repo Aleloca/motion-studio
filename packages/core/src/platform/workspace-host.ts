@@ -10,11 +10,12 @@ import { AgentBridge } from '../bridge/bridge.ts';
 import { LanguageController, t } from '../i18n.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
-import { WorkspaceStore } from '../workspace-store.ts';
+import { SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
 import { AuditLog } from './audit.ts';
 import { Budgets } from './budgets.ts';
 import type { PlatformDb } from './db.ts';
 import { allows, needFor } from './route-policy.ts';
+import type { StorageService } from './storage/storage-service.ts';
 import { WorkspaceVault } from './workspace-vault.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,6 +41,11 @@ export interface WorkspaceHostOptions {
   budgets?: Budgets;
   /** Test seam (counts builds, fakes an instance); default `buildServer`. */
   build?: typeof buildServer;
+  /**
+   * The bucket mirror (server phase 3): a workspace's folders are hydrated before its core is built, and every request
+   * that may change them marks them dirty once answered. Absent: nothing mirrored.
+   */
+  storage?: Pick<StorageService, 'hydrateWorkspace' | 'markDirty'>;
 }
 
 interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge; routes: CoreRoute[] }
@@ -158,6 +164,8 @@ export class WorkspaceHost {
     const projects = join(folder, 'projects');
     // The workspace's codebase store (the platform's one CodebaseStore writes there): the only folders its core links.
     const codebases = join(folder, 'codebases');
+    // Before anything is created in the folder: a workspace (or project) the disk lacks comes back from the bucket first.
+    await this.opts.storage?.hydrateWorkspace(id);
     await mkdir(configDir, { recursive: true });
     await mkdir(codebases, { recursive: true });
     // The projects folder is the core's workspace from the first build on (the core never recreates a missing one itself).
@@ -248,6 +256,16 @@ export class WorkspaceHost {
   async forward(workspaceId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const app = await this.get(workspaceId);
     req.url = rewriteUrl(req.url ?? '/', 3, '/api', workspaceId);
+    const storage = this.opts.storage;
+    if (storage && req.method !== 'GET' && req.method !== 'HEAD') {
+      // Once answered: the project the route named (if any) and the workspace root (settings, config) may have changed.
+      res.once('finish', () => {
+        const folder = join(this.opts.dataDir, 'workspaces', workspaceId);
+        const slug = this.matched.get(req)?.params.slug;
+        if (slug !== undefined && SLUG_RE.test(slug)) storage.markDirty(join(folder, 'projects', slug));
+        storage.markDirty(folder);
+      });
+    }
     this.actorScope.run(this.actorOf(req), () => app.routing(req, res));
   }
 

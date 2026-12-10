@@ -1,0 +1,315 @@
+// @vitest-environment node
+/**
+ * Server phase 3, Task 3: the storage service. Every workspace folder is mirrored to the bucket (one unit for the
+ * workspace's root, one per project), debounced after each change and on a periodic scan; failed units retry with backoff;
+ * a missing folder is hydrated from the bucket before its core is built; `flush` uploads what is left on close.
+ */
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Git } from '../src/git.ts';
+import { hydrateUnit } from '../src/platform/storage/folder-mirror.ts';
+import type { ObjectStore } from '../src/platform/storage/object-store.ts';
+import { StorageService } from '../src/platform/storage/storage-service.ts';
+import { MemoryObjectStore } from './helpers/memory-object-store.ts';
+
+vi.setConfig({ testTimeout: 60_000 });
+const run = promisify(execFile);
+
+let dataDir: string;
+let ws: string;
+let git: Git;
+let store: MemoryObjectStore;
+let logs: string[];
+const services: StorageService[] = [];
+
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'ms-storage-'));
+  ws = randomUUID();
+  git = new Git();
+  store = new MemoryObjectStore();
+  logs = [];
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const s of services.splice(0)) s.close();
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+function service(over: Partial<ConstructorParameters<typeof StorageService>[0]> = {}) {
+  const s = new StorageService({ store, dataDir, git, log: (l) => logs.push(l), debounceMs: 30, scanIntervalMs: 3_600_000, ...over });
+  services.push(s);
+  return s;
+}
+const wsDir = () => join(dataDir, 'workspaces', ws);
+const projectDir = (slug = 'acme') => join(wsDir(), 'projects', slug);
+const manifestKey = (slug = 'acme') => `workspaces/${ws}/projects/${slug}/manifest.json`;
+const manifestFiles = async (key: string) =>
+  ((JSON.parse((await store.get(key))!.toString('utf8')) as { files: { path: string }[] }).files).map((f) => f.path);
+
+async function newProject(slug = 'acme') {
+  const dir = projectDir(slug);
+  await mkdir(dir, { recursive: true });
+  await git.init(dir);
+  await writeFile(join(dir, 'project.json'), JSON.stringify({ name: slug }));
+  await git.commitAll(dir, 'create');
+  return dir;
+}
+
+describe('storage service', () => {
+  it('a commit through Git.commitAll triggers a sync within debounceMs: the manifest appears', async () => {
+    const s = service();
+    await mkdir(wsDir(), { recursive: true });
+    await s.hydrateWorkspace(ws);
+    const dir = await newProject();
+    await vi.waitFor(() => expect(store.keys()).toContain(manifestKey()), { timeout: 5_000, interval: 10 });
+    await vi.waitFor(async () => {
+      expect(await manifestFiles(manifestKey())).toContain('project.json');
+      expect(s.status().pending).toBe(0);
+    }, { timeout: 5_000, interval: 10 });
+    await s.idle();
+    expect(s.status()).toMatchObject({ configured: true, pending: 0, failing: 0, lastError: null });
+    expect(s.status().lastSyncAt).not.toBeNull();
+    expect(dir).toBe(projectDir());
+  });
+
+  it('unitsOf: the root unit plus one unit per project folder whose name is a slug', async () => {
+    const s = service();
+    await mkdir(join(wsDir(), 'projects', 'acme'), { recursive: true });
+    await mkdir(join(wsDir(), 'projects', 'Not A Slug'), { recursive: true });
+    await mkdir(join(wsDir(), 'projects', '.studio'), { recursive: true });
+    await writeFile(join(wsDir(), 'projects', 'file-not-dir'), 'x');
+    const units = await s.unitsOf(ws);
+    expect(units.map((u) => u.prefix)).toEqual([`workspaces/${ws}/root`, `workspaces/${ws}/projects/acme`]);
+    expect(units.map((u) => u.dir)).toEqual([wsDir(), projectDir()]);
+    // The hash caches live outside every unit (`<dataDir>/storage/` is in no workspace folder): never mirrored.
+    expect(units[0]!.cacheFile).toBe(join(dataDir, 'storage', 'cache', ws, 'root.json'));
+    expect(units[1]!.cacheFile).toBe(join(dataDir, 'storage', 'cache', ws, 'projects', 'acme.json'));
+    // The root unit leaves the project folders out (they are their own units).
+    expect(units[0]!.exclude('projects/acme', true)).toBe(true);
+    expect(units[0]!.exclude('projects/.studio', true)).toBe(false);
+  });
+
+  it('markDirty maps a path to its unit; paths outside <dataDir>/workspaces/<ws>/ are ignored', async () => {
+    const s = service({ debounceMs: 3_600_000 });
+    s.markDirty(join(dataDir, 'elsewhere', 'x'));
+    s.markDirty(join(dataDir, 'workspaces'));
+    s.markDirty('/tmp/other');
+    s.markDirty(join(dataDir, 'workspaces', 'not-a-uuid', 'x'));
+    s.markDirty(join(dataDir, 'workspaces', ws, '..', '..', 'escape'));
+    expect(s.status().pending).toBe(0);
+    s.markDirty(join(projectDir(), 'creatives', 'x.json'));
+    s.markDirty(projectDir());
+    expect(s.status().pending).toBe(1);
+    s.markDirty(join(wsDir(), 'projects', '.studio', 'settings.json'));
+    s.markDirty(join(wsDir(), '.config', 'x'));
+    expect(s.status().pending).toBe(2);
+    s.markDirty(join(wsDir(), 'projects', 'Bad Slug', 'x'));
+    expect(s.status().pending).toBe(2); // the root unit, already dirty
+    expect(s.status().oldestUnsyncedAt).not.toBeNull();
+  });
+
+  it('an empty unit is nothing to sync: clean, no error, no manifest (ruling B)', async () => {
+    const s = service();
+    await mkdir(join(wsDir(), 'projects', 'acme'), { recursive: true });
+    await s.syncWorkspace(ws);
+    expect(store.keys()).toEqual([]);
+    expect(s.status()).toMatchObject({ pending: 0, failing: 0, lastError: null });
+  });
+
+  it('syncWorkspace mirrors the root and every project; the root never carries the projects', async () => {
+    const s = service();
+    await newProject('acme');
+    await newProject('beta');
+    await mkdir(join(wsDir(), '.config'), { recursive: true });
+    await writeFile(join(wsDir(), '.config', 'config.json'), '{}');
+    await mkdir(join(wsDir(), 'tmp'), { recursive: true });
+    await writeFile(join(wsDir(), 'tmp', 'scratch'), 'x');
+    await s.syncWorkspace(ws);
+    expect(await manifestFiles(`workspaces/${ws}/root/manifest.json`)).toEqual(['.config/config.json']);
+    expect(await manifestFiles(manifestKey('beta'))).toContain('project.json');
+    expect(s.status().units).toBe(3);
+  });
+
+  it('at most one snapshot per unit at a time; a change during a running snapshot is picked up by one more run', async () => {
+    let release!: () => void;
+    let blocked = 0;
+    const gate = new Promise<void>((r) => { release = r; });
+    const gated: ObjectStore = {
+      ...store,
+      get: (k) => store.get(k), getToFile: (k, f) => store.getToFile(k, f), head: (k) => store.head(k),
+      list: (p) => store.list(p), delete: (k) => store.delete(k),
+      put: async (k, b) => { if (blocked++ === 0) await gate; return store.put(k, b); },
+    };
+    const s = service({ store: gated });
+    const dir = await newProject();
+    const first = s.syncUnitNow(dir);
+    await vi.waitFor(() => expect(blocked).toBe(1), { timeout: 5_000, interval: 5 });
+    await writeFile(join(dir, 'late.txt'), 'late');
+    const second = s.syncUnitNow(dir);
+    const third = s.syncUnitNow(dir);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(blocked).toBe(1); // the second run waits for the first
+    release();
+    await Promise.all([first, second, third]);
+    expect(await manifestFiles(manifestKey())).toContain('late.txt');
+    expect(s.status().pending).toBe(0);
+  });
+
+  it('concurrent commit and sync → hydrated repo passes git fsck', async () => {
+    const s = service();
+    const dir = await newProject();
+    const commits: string[] = [];
+    let done = false;
+    const committing = (async () => {
+      for (let i = 0; i < 20; i++) {
+        await writeFile(join(dir, `f${i}.txt`), `content ${i}\n`.repeat(50));
+        commits.push((await git.commitAll(dir, `c${i}`))!);
+      }
+      done = true;
+    })();
+    const syncing = (async () => { while (!done) await s.syncUnitNow(dir); })();
+    await Promise.all([committing, syncing]);
+
+    const check = async (expected: string | null) => {
+      const target = join(dataDir, 'hydrated', randomUUID());
+      expect(await hydrateUnit(store, { prefix: `workspaces/${ws}/projects/acme`, dir: target }, join(dataDir, 'staging'))).toBe('hydrated');
+      await run('git', ['fsck', '--strict'], { cwd: target }); // throws on a non-zero exit
+      const head = (await run('git', ['rev-parse', 'HEAD'], { cwd: target })).stdout.trim();
+      if (expected) expect(head).toBe(expected);
+      else expect(commits).toContain(head);
+    };
+    await check(null); // whatever the last racing snapshot saw is a whole, consistent repository
+    await s.syncUnitNow(dir);
+    await check(commits.at(-1)!); // and the last commit synced is the HEAD a hydrate gets
+  });
+
+  it('failing store, then recovering: the commit succeeds, the unit retries with backoff and catches up on its own', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const s = service({ debounceMs: 2_000 });
+    store.failWith('unreachable');
+    const dir = projectDir();
+    await mkdir(dir, { recursive: true });
+    await git.init(dir);
+    await writeFile(join(dir, 'project.json'), '{}');
+    expect(await git.commitAll(dir, 'create')).toMatch(/^[0-9a-f]{40}$/); // the work itself goes on
+    expect(s.status().pending).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await s.idle();
+    expect(s.status().failing).toBeGreaterThanOrEqual(1);
+    expect(s.status().lastError).toMatch(/unreachable/);
+    expect(s.status().pending).toBe(1);
+    const failedAt = store.puts;
+    // Backoff: 5 s, then 10 s…
+    await vi.advanceTimersByTimeAsync(4_900);
+    await s.idle();
+    expect(store.puts).toBe(failedAt);
+    await vi.advanceTimersByTimeAsync(100);
+    await s.idle();
+    expect(s.status().failing).toBe(1);
+    await vi.advanceTimersByTimeAsync(9_000);
+    await s.idle();
+    store.failWith(null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await s.idle();
+    expect(s.status()).toMatchObject({ pending: 0, failing: 0, lastError: null, oldestUnsyncedAt: null });
+    expect(store.keys()).toContain(manifestKey());
+  });
+
+  it('the backoff doubles up to a 5-minute cap', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const s = service();
+    store.failWith('auth');
+    await newProject();
+    await vi.advanceTimersByTimeAsync(30);
+    await s.idle();
+    const attempts = () => logs.filter((l) => l.includes('projects/acme') && l.includes('failed')).length;
+    expect(attempts()).toBe(1);
+    let total = 0;
+    for (const delay of [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      await s.idle();
+      expect(attempts(), `before ${delay}`).toBe(1 + total);
+      await vi.advanceTimersByTimeAsync(1);
+      await s.idle();
+      total += 1;
+      expect(attempts(), `at ${delay}`).toBe(1 + total);
+    }
+  });
+
+  it('flush uploads a change made 1 ms before close', async () => {
+    const s = service({ debounceMs: 3_600_000 });
+    await mkdir(wsDir(), { recursive: true });
+    await s.hydrateWorkspace(ws);
+    const dir = await newProject();
+    await s.syncUnitNow(dir);
+    await writeFile(join(dir, 'last-minute.txt'), 'just in time'); // no commit, no markDirty: the flush scans the units
+    expect(await s.flush(5_000)).toEqual({ pending: 0 });
+    s.close();
+    expect(await manifestFiles(manifestKey())).toContain('last-minute.txt');
+  });
+
+  it('flush reports what is still pending when the bucket is down', async () => {
+    const s = service({ debounceMs: 3_600_000 });
+    await mkdir(wsDir(), { recursive: true });
+    await s.hydrateWorkspace(ws);
+    await newProject();
+    store.failWith('unreachable');
+    expect(await s.flush(5_000)).toEqual({ pending: 1 });
+  });
+
+  it('hydrateWorkspace rebuilds an absent workspace: the root, then every project whose folder is missing', async () => {
+    const s = service();
+    await newProject('acme');
+    await newProject('beta');
+    await mkdir(join(wsDir(), '.config'), { recursive: true });
+    await writeFile(join(wsDir(), '.config', 'config.json'), '{"a":1}');
+    await s.syncWorkspace(ws);
+    await rm(wsDir(), { recursive: true, force: true });
+    const before = store.keys().filter((k) => k.endsWith('manifest.json'));
+    const puts = store.puts;
+    await s.hydrateWorkspace(ws);
+    expect((await readdir(wsDir())).sort()).toEqual(['.config', 'projects']);
+    expect((await readdir(join(wsDir(), 'projects'))).sort()).toEqual(['acme', 'beta']);
+    expect((await run('git', ['log', '--format=%s'], { cwd: projectDir('beta') })).stdout.trim()).toBe('create');
+    expect(store.puts).toBe(puts); // hydrating writes nothing to the bucket
+    expect(store.keys().filter((k) => k.endsWith('manifest.json'))).toEqual(before);
+    // A project folder that is there is left alone; a missing one alone is hydrated.
+    await writeFile(join(projectDir('acme'), 'local.txt'), 'local');
+    await rm(projectDir('beta'), { recursive: true, force: true });
+    await s.hydrateWorkspace(ws);
+    expect((await readdir(projectDir('acme'))).sort()).toContain('local.txt');
+    expect(await readdir(projectDir('beta'))).toContain('project.json');
+  });
+
+  it('hydrateWorkspace fails (and writes nothing) when the bucket is unreachable', async () => {
+    const s = service();
+    store.failWith('unreachable');
+    await expect(s.hydrateWorkspace(ws)).rejects.toThrow(/unreachable/);
+    await expect(readdir(wsDir())).rejects.toThrow();
+  });
+
+  it('store: null → every method is a no-op and status says not configured', async () => {
+    const s = service({ store: null });
+    const dir = await newProject();
+    s.markDirty(dir);
+    await s.hydrateWorkspace(ws);
+    await s.syncWorkspace(ws);
+    await s.syncUnitNow(dir);
+    expect(await s.flush(1_000)).toEqual({ pending: 0 });
+    expect(s.status()).toEqual({
+      configured: false, endpoint: null, bucket: null, units: 0, pending: 0, failing: 0,
+      oldestUnsyncedAt: null, lastSyncAt: null, lastError: null, lastBackup: null, backupError: null,
+    });
+    s.close();
+  });
+
+  it('status names the endpoint and bucket, never the credentials', () => {
+    const s = service({ endpoint: 'https://s3.example.test', bucket: 'studio' });
+    expect(s.status()).toMatchObject({ configured: true, endpoint: 'https://s3.example.test', bucket: 'studio' });
+  });
+});

@@ -17,6 +17,7 @@ import { createRateLimit } from '../src/platform/guards.ts';
 import { parseTrustProxy, startPlatformServer, type PlatformServerOptions } from '../src/platform/main.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { buildServer, type ServerDeps } from '../src/server/app.ts';
+import { MemoryObjectStore } from './helpers/memory-object-store.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const PW = 'correct horse battery';
@@ -124,6 +125,41 @@ describe('startPlatformServer', () => {
     expect((await fetch(`${s.url}/api/auth/invite/${oldToken}`)).status).toBeGreaterThanOrEqual(400);
     const newToken = fresh[0]!.slice(fresh[0]!.lastIndexOf('/') + 1);
     expect((await fetch(`${s.url}/api/auth/invite/${newToken}`)).status).toBe(200);
+  });
+
+  it('without S3 settings: storage off with a loud start-up warning, and the server works as today', async () => {
+    const s = await start();
+    expect(logs.filter((l) => /WARNING.*storage is off/i.test(l))).toHaveLength(1);
+    const { cookie, workspaceId } = await adminWithWorkspace(s.url);
+    const res = await fetch(`${s.url}/api/w/${workspaceId}/projects`, {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json', origin: s.url }, body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(res.status, await res.text()).toBeLessThan(300);
+    await s.close();
+    expect(logs.some((l) => l.includes('flushed on close'))).toBe(false);
+  });
+
+  it('with an object store: projects are mirrored to it, a wiped workspace comes back from it, and close flushes', async () => {
+    const bucket = new MemoryObjectStore();
+    const s = await start({ objectStore: bucket });
+    expect(logs.some((l) => /storage is off/i.test(l))).toBe(false);
+    const { cookie, workspaceId } = await adminWithWorkspace(s.url);
+    const res = await fetch(`${s.url}/api/w/${workspaceId}/projects`, {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json', origin: s.url }, body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(res.status, await res.text()).toBeLessThan(300);
+    await s.close();
+    expect(bucket.keys()).toContain(`workspaces/${workspaceId}/projects/acme/manifest.json`);
+    expect(logs.some((l) => /flushed on close, 0 units still pending/.test(l))).toBe(true);
+
+    rmSync(join(dir, 'workspaces', workspaceId), { recursive: true, force: true });
+    const again = await start({ objectStore: bucket });
+    const login = await fetch(`${again.url}/api/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'boss@example.test', password: PW }),
+    });
+    const cookie2 = String(login.headers.get('set-cookie')).split(';')[0]!;
+    const list = await fetch(`${again.url}/api/w/${workspaceId}/projects`, { headers: { cookie: cookie2 } });
+    expect(((await list.json()) as Array<{ slug: string }>).map((p) => p.slug)).toEqual(['acme']);
   });
 
   it('ADMIN_INVITE_REISSUE does nothing once an admin exists', async () => {

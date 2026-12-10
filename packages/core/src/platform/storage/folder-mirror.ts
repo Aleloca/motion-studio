@@ -119,10 +119,13 @@ const sameFile = (a: Stats, b: Stats) => a.size === b.size && a.mtimeMs === b.mt
 
 async function walk(unit: MirrorUnit): Promise<Walked> {
   const out: Walked = { files: [], links: [], dirs: [] };
-  const visit = async (rel: string): Promise<boolean> => {
+  /** Whether the folder holds anything kept; null when it vanished (or became a file) between its lstat and this readdir. */
+  const visit = async (rel: string): Promise<boolean | null> => {
     let names: string[];
     try { names = await readdir(rel ? join(unit.dir, rel) : unit.dir); } catch (err) {
-      if (!rel && (err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!rel && code === 'ENOENT') return false;
+      if (rel && (code === 'ENOENT' || code === 'ENOTDIR')) return null; // removed while walking, like a vanished file
       throw err;
     }
     let kept = false;
@@ -136,7 +139,9 @@ async function walk(unit: MirrorUnit): Promise<Walked> {
         out.links.push({ path: r, target: await readlink(abs) });
       } else if (st.isDirectory()) {
         if (unit.exclude(r, true)) continue;
-        if (!(await visit(r))) out.dirs.push(r);
+        const inner = await visit(r);
+        if (inner === null) continue;
+        if (!inner) out.dirs.push(r);
       } else if (st.isFile()) {
         if (unit.exclude(r, false)) continue;
         if (st.size > MAX_OBJECT_BYTES) throw new MirrorError('too-large', `"${r}" is ${st.size} bytes: one upload holds at most 5 GiB`);

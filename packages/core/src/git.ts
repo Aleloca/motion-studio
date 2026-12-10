@@ -56,7 +56,33 @@ function subcommand(args: string[]): string {
 
 export class Git {
   private readonly lock = new KeyedMutex();
+  private readonly listeners = new Set<(dir: string) => void>();
   constructor(private readonly exec: CommandExec = execCommand) {}
+
+  /**
+   * Runs `fn` under the per-dir lock every git operation takes (server phase 3: a project's snapshot to the bucket reads
+   * `.git/objects` before the refs, so no commit may land while it walks).
+   */
+  exclusive<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+    return this.lock.run(resolve(dir), fn);
+  }
+
+  /**
+   * `listener(dir)` after every successful `init`, `commitAll`, `commitPaths` or `restorePath` (outside the lock; `dir` as
+   * the caller passed it). A throwing listener never fails the operation. Returns the unsubscribe function.
+   */
+  onChanged(listener: (dir: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private async changed<T>(dir: string, op: Promise<T>): Promise<T> {
+    const out = await op;
+    for (const l of [...this.listeners]) {
+      try { l(dir); } catch { /* a listener's failure is its own */ }
+    }
+    return out;
+  }
 
   /**
    * Refuses to run git on a project that is quarantined (the integrity check found a protected file changed; persisted in
@@ -71,10 +97,12 @@ export class Git {
     if (problem !== null) throw new GitUnsafeError(problem, problem);
   }
 
-  async init(dir: string): Promise<void> {
-    // No pinned GIT_DIR here: init creates the repository in its cwd (inherited GIT_* are still dropped).
-    await this.must(dir, ['init', '-q', '-b', 'main'], hardenedGitEnv());
-    await ensureLocalExcludes(dir);
+  init(dir: string): Promise<void> {
+    return this.changed(dir, (async () => {
+      // No pinned GIT_DIR here: init creates the repository in its cwd (inherited GIT_* are still dropped).
+      await this.must(dir, ['init', '-q', '-b', 'main'], hardenedGitEnv());
+      await ensureLocalExcludes(dir);
+    })());
   }
 
   /**
@@ -84,14 +112,14 @@ export class Git {
    * version exactly and a restore of it is right (decisions log 868).
    */
   commitAll(dir: string, message: string, opts: { headWhenClean?: boolean } = {}): Promise<string | null> {
-    return this.lock.run(resolve(dir), async () => {
+    return this.changed(dir, this.lock.run(resolve(dir), async () => {
       await this.assertSafe(dir);
       await ensureLocalExcludes(dir);
       await this.must(dir, ['add', '-A']);
       if (await this.nothingStaged(dir, [])) return opts.headWhenClean ? this.head(dir) : null;
       await this.must(dir, [...IDENTITY, 'commit', '-q', '-m', message]);
       return (await this.must(dir, ['rev-parse', 'HEAD'])).trim();
-    });
+    }));
   }
 
   /**
@@ -101,7 +129,7 @@ export class Git {
    * then match HEAD exactly, see `commitAll`).
    */
   commitPaths(dir: string, relPaths: string[], message: string, opts: { headWhenClean?: boolean } = {}): Promise<string | null> {
-    return this.lock.run(resolve(dir), async () => {
+    return this.changed(dir, this.lock.run(resolve(dir), async () => {
       if (relPaths.length === 0) return null;
       await this.assertSafe(dir);
       await ensureLocalExcludes(dir);
@@ -110,7 +138,7 @@ export class Git {
       if (await this.nothingStaged(dir, specs)) return opts.headWhenClean ? this.head(dir) : null;
       await this.must(dir, [...IDENTITY, 'commit', '-q', '--only', '-m', message, '--', ...specs]);
       return (await this.must(dir, ['rev-parse', 'HEAD'])).trim();
-    });
+    }));
   }
 
   /**
@@ -118,7 +146,7 @@ export class Git {
    * node_modules/ or .venv/ survive). Returns how many entries were deleted (an untracked folder counts as one).
    */
   restorePath(dir: string, commit: string, relPath: string): Promise<number> {
-    return this.lock.run(resolve(dir), async () => {
+    return this.changed(dir, this.lock.run(resolve(dir), async () => {
       if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new Error(t().errors.commitNotFound({ commit }));
       await this.assertSafe(dir);
       const check = await this.exec('git', [...HARDENED, 'cat-file', '-e', `${commit}^{commit}`], { cwd: dir, env: hardenedGitEnv(dir) });
@@ -129,7 +157,7 @@ export class Git {
       const pending = (await this.must(dir, ['clean', '-n', '-d', '--', spec])).split('\n').filter((l) => l.trim() !== '').length;
       if (pending > 0) await this.must(dir, ['clean', '-f', '-d', '--', spec]);
       return pending;
-    });
+    }));
   }
 
   /**

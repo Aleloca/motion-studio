@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -215,6 +216,26 @@ describe('folder mirror: snapshot and hydrate', () => {
     await expect(snapshotUnit(store, empty)).rejects.toBeInstanceOf(MirrorError);
     await expect(snapshotUnit(store, empty)).rejects.toMatchObject({ code: 'empty' });
     expect(store.puts).toBe(0);
+  });
+
+  it('a subfolder removed (or replaced by a file) while the walk reaches it is skipped, not a failed snapshot', async () => {
+    const store = new MemoryObjectStore();
+    const base0 = unit();
+    await put(base0.dir, 'keep.txt', 'kept');
+    await put(base0.dir, 'gone/a.txt', 'a');
+    await put(base0.dir, 'swapped/b.txt', 'b');
+    // `exclude` runs between the walk's lstat and its readdir of that folder: remove it right there.
+    const u: MirrorUnit = {
+      ...base0,
+      exclude: (rel, isDir) => {
+        if (isDir && rel === 'gone') rmSync(join(base0.dir, 'gone'), { recursive: true, force: true });
+        if (isDir && rel === 'swapped') { rmSync(join(base0.dir, 'swapped'), { recursive: true, force: true }); writeFileSync(join(base0.dir, 'swapped'), 'now a file'); }
+        return projectExclude(rel, isDir);
+      },
+    };
+    expect((await snapshotUnit(store, u)).changed).toBe(true);
+    const m = await manifestOf(store, u.prefix);
+    expect(m!.files.map((f) => f.path)).toEqual(['keep.txt']);
   });
 });
 

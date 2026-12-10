@@ -15,6 +15,8 @@ import { loadSecretKey } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
 import type { ObjectStore } from './storage/object-store.ts';
 import type { S3Config } from './storage/s3-config.ts';
+import { S3ObjectStore } from './storage/s3-object-store.ts';
+import { StorageService } from './storage/storage-service.ts';
 import { WorkspaceHost } from './workspace-host.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -133,6 +135,7 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
   const log = opts.log ?? ((line: string) => console.log(line));
   const store = openPlatformDb(opts.dataDir);
   let host: WorkspaceHost | null = null;
+  let storage: StorageService | null = null;
   let purgeTimer: NodeJS.Timeout | null = null;
   let unsubscribeLanguage: (() => void) | null = null;
   let app: Awaited<ReturnType<typeof buildPlatformApp>> | null = null;
@@ -162,8 +165,14 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
       claudeCommand: opts.claudeCommand ?? claudeCommandFromEnv(),
       ...(opts.mcpServerPath ? { mcpServerPath: opts.mcpServerPath } : {}),
     });
+    // The bucket the workspaces are mirrored to (spec §12): the test seam first, else the one `S3_*` describes, else none.
+    const objectStore = opts.objectStore ?? (opts.s3 ? new S3ObjectStore(opts.s3) : null);
+    storage = new StorageService({
+      store: objectStore, dataDir: opts.dataDir, git: shared.deps.git, log,
+      ...(opts.s3 ? { endpoint: opts.s3.endpoint, bucket: opts.s3.bucket } : {}),
+    });
     host = new WorkspaceHost({
-      dataDir: opts.dataDir, store, secretKey,
+      dataDir: opts.dataDir, store, secretKey, storage,
       baseDeps: {
         ...shared.deps,
         language,
@@ -175,7 +184,7 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
       ...(opts.buildCore ? { build: opts.buildCore } : {}),
     });
     app = await buildPlatformApp({
-      dataDir: opts.dataDir, secretKey, store, workspaceHost: host,
+      dataDir: opts.dataDir, secretKey, store, workspaceHost: host, storage, log,
       ...(origin ? { origin } : {}),
       ...(opts.insecureCookies ? { insecureCookies: true } : {}),
       ...(opts.webDir ? { webDir: opts.webDir } : {}),
@@ -184,6 +193,10 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
     const url = await app.listen({ port: opts.port ?? 4400, host: opts.host ?? '0.0.0.0' });
     const port = Number(new URL(url).port);
     host.setPlatformPort(port);
+    if (!objectStore) {
+      log('WARNING: storage is off (no S3_* settings): the workspaces live on this disk only, with no copy in a bucket. '
+        + 'Set S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY and S3_REGION to mirror them.');
+    }
     // While no admin exists: an admin invite for ADMIN_EMAIL, minted and printed now that the server answers.
     if (opts.adminEmail) {
       const accounts = new Accounts(store, secretKey);
@@ -212,6 +225,7 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
     if (app) await app.close().catch(() => {});
     else {
       await host?.close().catch(() => {});
+      storage?.close();
       store.close();
     }
     throw err;

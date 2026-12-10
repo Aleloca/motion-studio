@@ -369,4 +369,40 @@ describe('Git hardening (decisions log 141)', () => {
     const who = await execCommand('git', ['log', '-1', '--format=%an <%ae>'], { cwd: dir });
     expect(who.stdout.trim()).toBe('Motion Studio <motion-studio@localhost>');
   });
+
+  it('exclusive runs under the same per-dir lock as every operation; onChanged fires after init, commits and restores', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ms-git-'));
+    const git = new Git();
+    const seen: string[] = [];
+    const off = git.onChanged((d) => seen.push(d));
+    await git.init(dir);
+    await writeFile(join(dir, 'a.txt'), '1');
+    const first = await git.commitAll(dir, 'first');
+    // A commit started while `exclusive` holds the lock waits for it.
+    const order: string[] = [];
+    let release!: () => void;
+    const held = git.exclusive(dir, async () => { order.push('exclusive:start'); await new Promise<void>((r) => { release = r; }); order.push('exclusive:end'); return 7; });
+    await new Promise((r) => setTimeout(r, 20));
+    await writeFile(join(dir, 'a.txt'), '2');
+    const commit = git.commitAll(dir, 'second').then((sha) => { order.push('commit'); return sha; });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(order).toEqual(['exclusive:start']);
+    release();
+    expect(await held).toBe(7);
+    await commit;
+    expect(order).toEqual(['exclusive:start', 'exclusive:end', 'commit']);
+    await git.commitPaths(dir, ['a.txt'], 'paths', { headWhenClean: true });
+    await git.restorePath(dir, first!, 'a.txt');
+    expect(seen).toEqual([dir, dir, dir, dir, dir]);
+    // A failing operation does not fire; a throwing listener never breaks the operation.
+    await expect(git.restorePath(dir, 'zzz', 'a.txt')).rejects.toThrow();
+    expect(seen).toHaveLength(5);
+    git.onChanged(() => { throw new Error('listener'); });
+    await writeFile(join(dir, 'a.txt'), '3');
+    await expect(git.commitAll(dir, 'third')).resolves.toMatch(/^[0-9a-f]{40}$/);
+    off();
+    await writeFile(join(dir, 'a.txt'), '4');
+    await git.commitAll(dir, 'fourth');
+    expect(seen).toHaveLength(6);
+  });
 });

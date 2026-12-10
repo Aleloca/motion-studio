@@ -274,3 +274,23 @@ export const codebaseViewSchema = z.object({
   folder: z.string().optional(),
 });
 export type CodebaseView = z.infer<typeof codebaseViewSchema>;
+
+/**
+ * Server phase 3: the bucket mirror as a server admin sees it. `units` are the mirrored folders (each workspace's root and
+ * each project); `pending` those with changes not yet in the bucket, `failing` those whose last snapshot failed (retried
+ * with backoff). Times are epoch ms. The backup fields describe the database backups.
+ */
+export const storageStatusSchema = z.object({
+  configured: z.boolean(),
+  endpoint: z.string().nullable(),
+  bucket: z.string().nullable(),
+  units: z.number(),
+  pending: z.number(),
+  failing: z.number(),
+  oldestUnsyncedAt: z.number().nullable(),
+  lastSyncAt: z.number().nullable(),
+  lastError: z.string().nullable(),
+  lastBackup: z.object({ at: z.number(), size: z.number() }).nullable(),
+  backupError: z.string().nullable(),
+});
+export type StorageStatus = z.infer<typeof storageStatusSchema>;

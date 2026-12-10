@@ -299,6 +299,18 @@ describe('AgentLauncher', () => {
       for (const k of keys) delete process.env[k];
     }
   });
+  it('never passes the bucket settings (S3_*) to the agent (server phase 3)', { timeout: 90_000 }, async () => {
+    const keys = ['S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_REGION', 'S3_PATH_STYLE'];
+    for (const k of keys) process.env[k] = `value-${k}`;
+    try {
+      const bridge = new AgentBridge();
+      bridge.setOrigin('http://127.0.0.1:4317');
+      const { envKeys } = await launch({ bridge, mcpCommand: ['node', '/x/server.mjs'] });
+      for (const k of keys) expect(envKeys).not.toContain(k);
+    } finally {
+      for (const k of keys) delete process.env[k];
+    }
+  });
   it('protects .git, .claude, CLAUDE.md, CLAUDE.local.md and .mcp.json (and their real paths) for every job kind, sandbox or not', { timeout: 90_000 }, async () => {
     const real = await newProject();
     const linkParent = await newProject();

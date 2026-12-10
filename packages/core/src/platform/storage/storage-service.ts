@@ -1,0 +1,355 @@
+/**
+ * Storage service (server phase 3): keeps every workspace folder mirrored to the bucket and rebuilds what the disk lacks.
+ *
+ * Units (folder-mirror.ts): `workspaces/<ws>/root` (the workspace folder minus its projects and `tmp/`) and
+ * `workspaces/<ws>/projects/<slug>` (one per project). A unit is snapshotted a short while after a change (`markDirty`,
+ * debounced; every git operation of the cores reports one), on a periodic scan of every workspace whose core is built,
+ * and on `flush` when the server closes. A failed unit retries with exponential backoff; the work itself never waits
+ * for the bucket. `hydrateWorkspace` runs before a workspace's core is built: a missing folder comes back from the bucket.
+ */
+import { lstat, readdir } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { StorageStatus } from '@motion-studio/shared';
+import type { Git } from '../../git.ts';
+import { SLUG_RE } from '../../workspace-store.ts';
+import { hydrateUnit, MirrorError, projectExclude, rootExclude, snapshotUnit, type MirrorUnit } from './folder-mirror.ts';
+import { StorageError, type ObjectStore } from './object-store.ts';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BACKOFF_BASE_MS = 5_000;
+const BACKOFF_CAP_MS = 5 * 60_000;
+
+export interface StorageServiceOptions {
+  /** null: storage off, every method is a no-op. */
+  store: ObjectStore | null;
+  dataDir: string;
+  /** The cores' Git: its `onChanged` marks units dirty; project snapshots run under its per-dir lock. */
+  git: Git;
+  log: (line: string) => void;
+  now?: () => number;
+  /** Wait after a change before the snapshot (default 2 s). */
+  debounceMs?: number;
+  /** Period of the scan of every built workspace (default 60 s). */
+  scanIntervalMs?: number;
+  /** Snapshots running at once (default 4). */
+  maxConcurrent?: number;
+  /** Shown in `status()` (never the credentials). */
+  endpoint?: string;
+  bucket?: string;
+}
+
+interface UnitState {
+  key: string;
+  unit: MirrorUnit;
+  /** A project unit: snapshotted under `git.exclusive(dir)`. */
+  isProject: boolean;
+  /** First change not yet in the bucket (null: clean). Cleared when a snapshot starts; a later change sets it again. */
+  dirtySince: number | null;
+  /** While a snapshot runs: the oldest change it is uploading. */
+  inflightSince: number | null;
+  debounce: NodeJS.Timeout | null;
+  retry: NodeJS.Timeout | null;
+  failures: number;
+  error: string | null;
+  running: Promise<void> | null;
+  /** One more run asked for while one was running: shared by every caller that asked. */
+  again: { promise: Promise<void>; resolve: () => void } | null;
+}
+
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+export class StorageService {
+  private readonly store: ObjectStore | null;
+  private readonly dataDir: string;
+  private readonly now: () => number;
+  private readonly debounceMs: number;
+  private readonly maxConcurrent: number;
+  private readonly units = new Map<string, UnitState>();
+  /** Workspaces whose folders were hydrated (their core is built or being built): the periodic scan covers them. */
+  private readonly tracked = new Set<string>();
+  private readonly waiting: Array<() => void> = [];
+  private active = 0;
+  private lastSyncAt: number | null = null;
+  private lastError: string | null = null;
+  private scanTimer: NodeJS.Timeout | null = null;
+  private scanning = false;
+  private closed = false;
+  private readonly unsubscribe: (() => void) | null;
+
+  constructor(private readonly opts: StorageServiceOptions) {
+    this.store = opts.store;
+    this.dataDir = resolve(opts.dataDir);
+    this.now = opts.now ?? Date.now;
+    this.debounceMs = opts.debounceMs ?? 2_000;
+    this.maxConcurrent = Math.max(1, opts.maxConcurrent ?? 4);
+    if (this.store) {
+      this.unsubscribe = opts.git.onChanged((dir) => this.markDirty(dir));
+      this.scanTimer = setInterval(() => { void this.scan(); }, opts.scanIntervalMs ?? 60_000);
+      this.scanTimer.unref?.();
+    } else this.unsubscribe = null;
+  }
+
+  private workspaceDir(ws: string): string { return join(this.dataDir, 'workspaces', ws); }
+
+  /** The unit's state, created on first use. `slug` null: the workspace's root unit. */
+  private state(ws: string, slug: string | null): UnitState {
+    const key = slug === null ? `workspaces/${ws}/root` : `workspaces/${ws}/projects/${slug}`;
+    let u = this.units.get(key);
+    if (!u) {
+      const cacheDir = join(this.dataDir, 'storage', 'cache', ws);
+      const unit: MirrorUnit = slug === null
+        ? { prefix: key, dir: this.workspaceDir(ws), exclude: rootExclude, cacheFile: join(cacheDir, 'root.json') }
+        : { prefix: key, dir: join(this.workspaceDir(ws), 'projects', slug), exclude: projectExclude, cacheFile: join(cacheDir, 'projects', `${slug}.json`) };
+      u = {
+        key, unit, isProject: slug !== null, dirtySince: null, inflightSince: null, debounce: null, retry: null,
+        failures: 0, error: null, running: null, again: null,
+      };
+      this.units.set(key, u);
+    }
+    return u;
+  }
+
+  /** The unit a path belongs to, or null when it is not inside `<dataDir>/workspaces/<ws>/`. */
+  private unitOf(path: string): UnitState | null {
+    const rel = relative(join(this.dataDir, 'workspaces'), resolve(path));
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return null;
+    const parts = rel.split(sep);
+    const ws = parts[0]!;
+    if (!UUID.test(ws)) return null;
+    const slug = parts[1] === 'projects' && parts[2] !== undefined && SLUG_RE.test(parts[2]) ? parts[2] : null;
+    return this.state(ws, slug);
+  }
+
+  /** The root unit plus one unit per project folder whose name is a slug. */
+  async unitsOf(ws: string): Promise<MirrorUnit[]> {
+    return (await this.statesOf(ws)).map((u) => u.unit);
+  }
+
+  private async statesOf(ws: string): Promise<UnitState[]> {
+    if (!UUID.test(ws)) return [];
+    const out = [this.state(ws, null)];
+    const entries = await readdir(join(this.workspaceDir(ws), 'projects'), { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return [];
+      throw err;
+    });
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (e.isDirectory() && SLUG_RE.test(e.name)) out.push(this.state(ws, e.name));
+    }
+    return out;
+  }
+
+  /** Something under `path` changed: its unit is snapshotted after `debounceMs` (a burst of changes makes one snapshot). */
+  markDirty(path: string): void {
+    if (!this.store || this.closed) return;
+    const u = this.unitOf(path);
+    if (!u) return;
+    u.dirtySince ??= this.now();
+    // A failing unit keeps its backoff; its retry picks the change up.
+    if (u.debounce || u.retry) return;
+    u.debounce = setTimeout(() => { u.debounce = null; void this.run(u); }, this.debounceMs);
+    u.debounce.unref?.();
+  }
+
+  /** Snapshots every unit of the workspace now. Never throws: failures are in `status()` and retried. */
+  async syncWorkspace(ws: string): Promise<void> {
+    if (!this.store) return;
+    await Promise.all((await this.statesOf(ws)).map((u) => this.run(u)));
+  }
+
+  /** Snapshots the unit `dir` belongs to now (after any snapshot of it already running). Never throws. */
+  async syncUnitNow(dir: string): Promise<void> {
+    if (!this.store) return;
+    const u = this.unitOf(dir);
+    if (u) await this.run(u);
+  }
+
+  /**
+   * Before a workspace's core is built: the root unit when the workspace folder is absent or empty, then every project
+   * the bucket has whose folder is missing (or empty). Nothing is written to the bucket. A failure of the bucket (or of the
+   * root unit) throws: the core must not start on a folder the bucket would then be overwritten from. A damaged project
+   * manifest is logged and that project left out.
+   */
+  async hydrateWorkspace(ws: string): Promise<void> {
+    if (!this.store) return;
+    if (!UUID.test(ws)) throw new Error(`not a workspace id: ${ws}`);
+    const staging = join(this.dataDir, 'storage', 'staging');
+    const log = (line: string) => this.opts.log(line);
+    const root = this.state(ws, null);
+    if (await absentOrEmpty(root.unit.dir)) {
+      if ((await hydrateUnit(this.store, root.unit, staging, { log })) === 'hydrated') log(`storage: ${root.key} restored from the bucket`);
+    }
+    const prefix = `workspaces/${ws}/projects/`;
+    const slugs: string[] = [];
+    for await (const o of this.store.list(prefix)) {
+      const m = /^([^/]+)\/manifest\.json$/.exec(o.key.slice(prefix.length));
+      if (m && SLUG_RE.test(m[1]!)) slugs.push(m[1]!);
+    }
+    for (const slug of slugs) {
+      const u = this.state(ws, slug);
+      if (!(await absentOrEmpty(u.unit.dir))) continue;
+      try {
+        if ((await hydrateUnit(this.store, u.unit, staging, { log })) === 'hydrated') log(`storage: ${u.key} restored from the bucket`);
+      } catch (err) {
+        if (err instanceof MirrorError && err.code === 'exists') continue; // created meanwhile: the folder wins
+        if (!(err instanceof MirrorError)) throw err;
+        u.error = `${u.key}: could not be restored: ${err.message}`;
+        this.lastError = u.error;
+        log(`storage: ${u.error}`);
+      }
+    }
+    this.tracked.add(ws);
+  }
+
+  /**
+   * On close: snapshots every unit of every built workspace and every unit with a pending change, for at most
+   * `timeoutMs`. Returns how many units still hold changes that are not in the bucket.
+   */
+  async flush(timeoutMs: number): Promise<{ pending: number }> {
+    if (!this.store) return { pending: 0 };
+    const work = (async () => {
+      const all = new Set<UnitState>();
+      for (const ws of this.tracked) for (const u of await this.statesOf(ws).catch(() => [])) all.add(u);
+      for (const u of this.units.values()) if (u.dirtySince !== null || u.error !== null || u.running) all.add(u);
+      await Promise.all([...all].map((u) => this.run(u)));
+    })();
+    let timer: NodeJS.Timeout | null = null;
+    await Promise.race([work, new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); })]);
+    if (timer) clearTimeout(timer);
+    return { pending: this.pendingUnits().length };
+  }
+
+  /** Resolves once no snapshot is running or queued. */
+  async idle(): Promise<void> {
+    for (;;) {
+      const running = [...this.units.values()].map((u) => u.running).filter((p): p is Promise<void> => p !== null);
+      if (running.length === 0) return;
+      await Promise.all(running);
+    }
+  }
+
+  status(): StorageStatus {
+    const configured = this.store !== null;
+    const pending = this.pendingUnits();
+    const failing = [...this.units.values()].filter((u) => u.error !== null).length;
+    const since = pending.map((u) => Math.min(u.dirtySince ?? Infinity, u.inflightSince ?? Infinity));
+    return {
+      configured,
+      endpoint: configured ? this.opts.endpoint ?? null : null,
+      bucket: configured ? this.opts.bucket ?? null : null,
+      units: this.units.size,
+      pending: pending.length,
+      failing,
+      oldestUnsyncedAt: since.length ? Math.min(...since) : null,
+      lastSyncAt: this.lastSyncAt,
+      lastError: failing > 0 ? this.lastError : null,
+      lastBackup: null,
+      backupError: null,
+    };
+  }
+
+  /** Stops the timers and the scan; a snapshot already running finishes on its own. */
+  close(): void {
+    this.closed = true;
+    this.unsubscribe?.();
+    if (this.scanTimer) clearInterval(this.scanTimer);
+    this.scanTimer = null;
+    for (const u of this.units.values()) {
+      if (u.debounce) clearTimeout(u.debounce);
+      if (u.retry) clearTimeout(u.retry);
+      u.debounce = null;
+      u.retry = null;
+    }
+  }
+
+  private pendingUnits(): UnitState[] {
+    return [...this.units.values()].filter((u) => u.dirtySince !== null || u.inflightSince !== null);
+  }
+
+  private async scan(): Promise<void> {
+    if (this.scanning || this.closed || !this.store) return;
+    this.scanning = true;
+    try {
+      for (const ws of this.tracked) {
+        try { await this.syncWorkspace(ws); } catch (err) { this.opts.log(`storage: scan of workspaces/${ws} failed: ${messageOf(err)}`); }
+      }
+    } finally { this.scanning = false; }
+  }
+
+  /** At most one snapshot per unit: a call while one runs gets one more run after it (shared by every such call). */
+  private run(u: UnitState): Promise<void> {
+    if (!this.store) return Promise.resolve();
+    if (u.running) {
+      if (!u.again) {
+        let resolveAgain!: () => void;
+        const promise = new Promise<void>((r) => { resolveAgain = r; });
+        u.again = { promise, resolve: resolveAgain };
+      }
+      return u.again.promise;
+    }
+    if (u.debounce) { clearTimeout(u.debounce); u.debounce = null; }
+    if (u.retry) { clearTimeout(u.retry); u.retry = null; }
+    const running = this.limited(() => this.snapshot(u)).then(() => {
+      u.running = null;
+      const again = u.again;
+      u.again = null;
+      if (again) void this.run(u).then(again.resolve);
+    });
+    u.running = running;
+    return running;
+  }
+
+  private async limited(fn: () => Promise<void>): Promise<void> {
+    while (this.active >= this.maxConcurrent) await new Promise<void>((r) => this.waiting.push(r));
+    this.active += 1;
+    try { await fn(); } finally {
+      this.active -= 1;
+      this.waiting.shift()?.();
+    }
+  }
+
+  /** One snapshot of the unit; never throws (the outcome goes to the unit's state). */
+  private async snapshot(u: UnitState): Promise<void> {
+    const store = this.store!;
+    const started = this.now();
+    const prev = u.dirtySince;
+    u.dirtySince = null;
+    u.inflightSince = prev ?? started;
+    try {
+      const take = () => snapshotUnit(store, u.unit);
+      // The walk reads `.git/objects` before the refs: no commit may land meanwhile.
+      if (u.isProject) await this.opts.git.exclusive(u.unit.dir, take);
+      else await take();
+      this.lastSyncAt = this.now();
+      this.succeeded(u);
+    } catch (err) {
+      // Nothing to mirror (a new workspace, a folder not created yet): clean, and never a manifest (absence is not deletion).
+      if (err instanceof MirrorError && err.code === 'empty') { this.succeeded(u); return; }
+      u.failures += 1;
+      u.error = `${u.key}: ${err instanceof MirrorError || err instanceof StorageError ? err.message : messageOf(err)}`;
+      this.lastError = u.error;
+      u.dirtySince = Math.min(prev ?? started, u.dirtySince ?? Infinity);
+      const delay = Math.min(BACKOFF_BASE_MS * 2 ** (u.failures - 1), BACKOFF_CAP_MS);
+      this.opts.log(`storage: ${u.key} failed (attempt ${u.failures}), retry in ${Math.round(delay / 1000)} s: ${u.error.slice(u.key.length + 2)}`);
+      if (!this.closed) {
+        if (u.debounce) { clearTimeout(u.debounce); u.debounce = null; }
+        u.retry = setTimeout(() => { u.retry = null; void this.run(u); }, delay);
+        u.retry.unref?.();
+      }
+    } finally {
+      u.inflightSince = null;
+    }
+  }
+
+  private succeeded(u: UnitState): void {
+    if (u.error !== null) this.opts.log(`storage: ${u.key} is in sync again`);
+    u.failures = 0;
+    u.error = null;
+  }
+}
+
+async function absentOrEmpty(dir: string): Promise<boolean> {
+  const st = await lstat(dir).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
+  if (!st) return true;
+  if (!st.isDirectory()) return false;
+  return (await readdir(dir)).length === 0;
+}

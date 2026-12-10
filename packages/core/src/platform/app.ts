@@ -20,6 +20,7 @@ import { openPlatformDb, type PlatformDb } from './db.ts';
 import {
   createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, readSessionCookie, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
+import type { StorageService } from './storage/storage-service.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
 import { WorkspaceAccessError, Workspaces } from './workspaces.ts';
 
@@ -60,7 +61,14 @@ export interface PlatformDeps {
    * the workspace cores), or the options of one built here (seams for tests: git runner, host resolver, `file://` URLs).
    */
   codebases?: CodebaseStore | CodebaseStoreOptions;
+  /** The bucket mirror (server phase 3): flushed (at most 50 s) and stopped when the platform closes, after the cores. */
+  storage?: StorageService;
+  /** Where operational lines go (what the storage flush left pending). Default `console.log`. */
+  log?: (line: string) => void;
 }
+
+/** How long closing waits for the bucket (the dev entry point cuts a close that hangs after 60 s). */
+const FLUSH_TIMEOUT_MS = 50_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -176,6 +184,18 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // `frameworkErrors`: a URL that does not decode is answered by the router itself; it gets the same `{ code, error }` shape.
   const app = Fastify({ logger: false, ...(deps.trustProxy ? { trustProxy: deps.trustProxy } : {}), frameworkErrors: (err, req, reply) => { onError(err, req, reply); } });
   app.addHook('onClose', async () => store.close());
+  // After the cores have closed (preClose): what they last wrote goes to the bucket before the process exits.
+  const storage = deps.storage;
+  if (storage) {
+    const log = deps.log ?? ((line: string) => console.log(line));
+    app.addHook('onClose', async () => {
+      try {
+        if (!storage.status().configured) return;
+        const { pending } = await storage.flush(FLUSH_TIMEOUT_MS);
+        log(`storage: flushed on close, ${pending} ${pending === 1 ? 'unit' : 'units'} still pending`);
+      } finally { storage.close(); }
+    });
+  }
   // The cores first (they cancel their jobs and close their sockets), so the platform's server is not held open by them.
   if (host) app.addHook('preClose', async () => host.close());
   // Syncs in progress are stopped (their staging folders removed) before the database closes.

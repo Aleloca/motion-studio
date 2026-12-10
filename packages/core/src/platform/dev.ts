@@ -33,9 +33,9 @@ async function main() {
     s3,
   });
   console.log(`Motion Studio platform at ${server.url}`);
-  // A clean close exits 0; a failed one exits 1; one that hangs is cut after 10 s.
+  // A clean close exits 0; a failed one exits 1; one that hangs is cut after 60 s (the bucket flush may take up to 50 s).
   const stop = () => {
-    setTimeout(() => { console.error('Shutdown timed out after 10 s'); process.exit(1); }, 10_000).unref();
+    setTimeout(() => { console.error('Shutdown timed out after 60 s'); process.exit(1); }, 60_000).unref();
     server.close().then(() => process.exit(0), (err: unknown) => {
       console.error(err instanceof Error ? err.message : String(err));
       process.exit(1);
