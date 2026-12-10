@@ -156,6 +156,18 @@ describe('codebases screen', () => {
     expect((form.get('file') as File).name).toBe('site.zip');
   });
 
+  it('a proxy 413 without JSON says the file is too large', async () => {
+    open('#/settings/codebases');
+    server({ ...adminRoutes([]), [`POST ${CB}`]: () => new Response('<html>413</html>', { status: 413 }) });
+    render(<App />);
+    const zipSection = within(await screen.findByRole('region', { name: 'Upload a zip' }));
+    expect(zipSection.getByText('A .zip of up to 2 GB.')).toBeTruthy();
+    await userEvent.type(zipSection.getByLabelText('Name'), 'Big');
+    await userEvent.upload(zipSection.getByLabelText('Zip file'), new File(['PK'], 'big.zip', { type: 'application/zip' }));
+    await userEvent.click(zipSection.getByRole('button', { name: 'Upload' }));
+    expect((await zipSection.findByRole('alert')).textContent).toBe('The file is too large (max 2 GB).');
+  });
+
   it('shows status and error, refreshes a git codebase, removes after confirmation', async () => {
     open('#/settings/codebases');
     const seen = server({

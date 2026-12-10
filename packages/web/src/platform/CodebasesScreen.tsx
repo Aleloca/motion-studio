@@ -149,7 +149,8 @@ function AddZip({ onDone }: { onDone(): void }) {
       // No content-type: the browser adds the multipart boundary itself.
       const res = await fetch(`${apiBase()}/codebases`, { method: 'POST', credentials: 'same-origin', body: form });
       const data = await res.json().catch(() => ({})) as { code?: unknown; error?: unknown };
-      if (!res.ok) throw new PlatformError(res.status, typeof data.error === 'string' ? data.error : `HTTP ${res.status}`, typeof data.code === 'string' ? data.code : undefined);
+      // A proxy's own 413 is not JSON: say it in words.
+      if (!res.ok) throw new PlatformError(res.status, typeof data.error === 'string' ? data.error : res.status === 413 ? p.tooLarge : `HTTP ${res.status}`, typeof data.code === 'string' ? data.code : undefined);
       setName(''); setFile(null); if (input.current) input.current.value = '';
       onDone();
     } catch (err) { setError(explain(err)); }
@@ -159,6 +160,7 @@ function AddZip({ onDone }: { onDone(): void }) {
     <form className="ms-pf-form" onSubmit={(e) => void submit(e)}>
       <label>{p.nameField}<Input value={name} required onChange={(e) => setName(e.target.value)} /></label>
       <label>{p.zipField}<input ref={input} type="file" accept=".zip,application/zip" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>
+      <p className="ms-platform-note">{p.zipHint}</p>
       <Button type="submit" variant="ink" loading={busy} disabled={!file}>{p.addZipSubmit}</Button>
       {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
     </form>

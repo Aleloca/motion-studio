@@ -12,6 +12,8 @@ import { AddContextMenu, ContextPins, ContextRow, folderProblem, type ContextPin
 import { LibraryPicker, assetPath } from './LibraryPicker.tsx';
 import { ReferenceToggle, type BriefReferences } from './BriefAssets.tsx';
 import type { BriefSession } from './useBriefSession.ts';
+import { CodebasePicker } from '../../platform/CodebasePicker.tsx';
+import { isPlatformMode } from '../../platform/session.ts';
 import './briefsession.css';
 
 export interface BriefSessionPanelProps {
@@ -78,7 +80,7 @@ export function BriefSessionPanel({ slug, projectName, brief, live, snapshot, on
   };
   const onFolder = async () => {
     const bridge = desktop();
-    if (!bridge) { setFolderOpen(true); setProblem(null); return; }
+    if (!bridge || isPlatformMode()) { setFolderOpen(true); setProblem(null); return; }
     try { const picked = await bridge.pickFolder(b.folder.title); if (picked) linkFolder(picked); }
     catch (e) { setProblem(errText(e)); }
   };
@@ -193,7 +195,12 @@ export function BriefSessionPanel({ slug, projectName, brief, live, snapshot, on
         cards={cards}
         composerTop={
           <>
-            {folderOpen ? (
+            {folderOpen && isPlatformMode() ? (
+              <div className="ms-brief-folder-form" role="group" aria-label={b.folder.title}>
+                <CodebasePicker taken={pins.filter((x) => x.kind === 'folder').map((x) => x.path)} onPick={(folder) => { if (linkFolder(folder)) setFolderOpen(false); }} />
+                <Button size="sm" variant="ghost" onClick={() => { setFolderOpen(false); setProblem(null); }}>{b.cancel}</Button>
+              </div>
+            ) : folderOpen ? (
               <div className="ms-brief-folder-form" role="group" aria-label={b.folder.title}>
                 <Input className="ms-brief-folder-input" aria-label={b.folderPath} placeholder={t.web.codebase.pathPlaceholder} value={folderPath} autoFocus
                   onChange={(e) => { setFolderPath(e.target.value); setProblem(null); }}

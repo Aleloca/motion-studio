@@ -29,6 +29,9 @@ const api = {
 vi.mock('../src/api.ts', () => ({ api, ApiError }));
 const pickFolder = vi.fn(async (_title: string): Promise<string | null> => '/Users/x/app');
 let desktopOn = false;
+let platformOn = false;
+vi.mock('../src/platform/session.ts', async (orig) => ({ ...(await orig<typeof import('../src/platform/session.ts')>()), isPlatformMode: () => platformOn }));
+vi.mock('../src/platform/CodebasePicker.tsx', () => ({ CodebasePicker: ({ onPick }: { onPick(folder: string, name: string): void }) => <button type="button" onClick={() => onPick('/data/workspaces/w/codebases/c1/', 'App')}>Workspace App</button> }));
 vi.mock('../src/desktop.ts', () => ({ desktop: () => (desktopOn ? { isDesktop: true, pickFolder, revealPath: vi.fn() } : null) }));
 const { BriefSessionPanel } = await import('../src/screens/new-creative/BriefSessionPanel.tsx');
 const { useBriefSession } = await import('../src/screens/new-creative/useBriefSession.ts');
@@ -47,8 +50,8 @@ const page = (l: EventsState = initialEventsState) => <I18nProvider locale="it">
 const box = () => screen.getByRole('textbox', { name: "Messaggio all'agente" });
 const openMenu = async () => { await userEvent.click(screen.getByRole('button', { name: 'Aggiungi cartelle o asset' })); return screen.findByRole('menu', { name: 'Aggiungi contesto' }); };
 
-beforeEach(() => { vi.clearAllMocks(); desktopOn = false; });
-afterEach(() => { desktopOn = false; });
+beforeEach(() => { vi.clearAllMocks(); desktopOn = false; platformOn = false; });
+afterEach(() => { desktopOn = false; platformOn = false; });
 
 describe('BriefSessionPanel (decisions 1412–1414)', () => {
   it('the "+" opens the context menu with its three items; Escape closes it', async () => {
@@ -123,6 +126,16 @@ describe('BriefSessionPanel (decisions 1412–1414)', () => {
     const body = api.sendBriefMessage.mock.calls[1]![2];
     expect(body).toMatchObject({ text: 'Video di lancio', form, userEdited: ['goal'], baseRevision: 1, context: { codebases: [{ path: '/Users/x/app' }], assets: ['assets/casella.png'] } });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Togli /Users/x/app' })).toBeNull());
+  });
+
+  it('behind the platform the folder item offers the workspace codebases, never a free path', async () => {
+    platformOn = true;
+    render(page());
+    await userEvent.click(within(await openMenu()).getByRole('menuitem', { name: /Collega una cartella/ }));
+    expect(screen.queryByRole('textbox', { name: /percorso/i })).toBeNull();
+    await userEvent.click(await screen.findByRole('button', { name: 'Workspace App' }));
+    expect(await screen.findByRole('button', { name: 'Togli /data/workspaces/w/codebases/c1/' })).toBeTruthy();
+    expect(pickFolder).not.toHaveBeenCalled();
   });
 
   it('the context row counts the session\'s folders and assets and removes one', async () => {
