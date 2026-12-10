@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { chmod, copyFile, lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { join, sep } from 'node:path';
 import type { CodebaseView, GitCredentialView } from '@motion-studio/shared';
@@ -11,6 +11,9 @@ import { CodedError } from '../workspace-store.ts';
 import type { AuditLog } from './audit.ts';
 import { seal, unseal } from './crypto.ts';
 import type { PlatformDb } from './db.ts';
+import { extractZip, readZipDirectory, ZipRefusal } from './zip-reader.ts';
+
+export { inspectZip, unsafeZipName, ZipRefusal } from './zip-reader.ts';
 
 export interface GitRunResult { code: number; stdout: string; stderr: string; notFound?: boolean; aborted?: boolean }
 /**
@@ -45,8 +48,6 @@ const DEFAULT_LIMITS: CodebaseLimits = { maxBytes: 2 * GB, maxEntries: 50_000, t
 /** `http.curloptResolve` (pins git to the address that was checked) arrived in git 2.37. */
 const MIN_GIT = [2, 37] as const;
 const WATCH_INTERVAL_MS = 2_000;
-/** A central directory larger than this is refused (50,000 entries with long names fit well below). */
-const MAX_CENTRAL_DIRECTORY = 64 * 1024 * 1024;
 
 const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const REF = /^[A-Za-z0-9._/-]{1,200}$/;
@@ -85,21 +86,6 @@ const systemGit: GitRunner = (args, opts) => new Promise((resolve) => {
     resolve({ code: -1, stdout: '', stderr: String((e as Error).message), notFound: (e as NodeJS.ErrnoException).code === 'ENOENT' });
   }
 });
-
-/** `unzip`, with a large output buffer (a listing of 50,000 long names) and an abort signal. */
-function unzip(args: string[], signal?: AbortSignal): Promise<GitRunResult> {
-  return new Promise((resolve) => {
-    try {
-      execFile('unzip', args, { maxBuffer: 1024 * 1024, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LC_ALL: 'C.UTF-8' }, ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
-        if (err && signal?.aborted) return resolve({ code: -1, stdout: '', stderr: '', aborted: true });
-        if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') return resolve({ code: -1, stdout: '', stderr: '', notFound: true });
-        resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: stdout ?? '', stderr: stderr ?? '' });
-      });
-    } catch (e) {
-      resolve({ code: -1, stdout: '', stderr: String((e as Error).message) });
-    }
-  });
-}
 
 /**
  * What git and curl inherit from the server: an allow-list (the search path, the locale, the time zone, the temp folder and
@@ -155,120 +141,6 @@ async function removeTree(path: string): Promise<void> {
   await rm(path, { recursive: true, force: true });
 }
 
-/**
- * Whether a zip entry name (its raw bytes) is refused (RF 3): empty, a control character, a backslash, absolute (`/…` or a
- * drive `C:`), or a `..` segment.
- */
-export function unsafeZipName(raw: Buffer): boolean {
-  if (raw.length === 0) return true;
-  for (const b of raw) if (b < 0x20 || b === 0x7f || b === 0x5c) return true;
-  const name = raw.toString('latin1');
-  if (name.startsWith('/') || /^[A-Za-z]:/.test(name)) return true;
-  return name.split('/').some((seg) => seg === '..');
-}
-
-export interface ZipCheckLimits { maxBytes: number; maxEntries: number }
-
-/** A refusal of `inspectZip`: which rule, and the entry (display form) when there is one. */
-export class ZipRefusal extends Error {
-  constructor(readonly kind: 'invalid' | 'unsafe' | 'encrypted' | 'too-large' | 'too-many', readonly entry = '') { super(kind); }
-}
-
-const S_IFMT = 0o170000;
-const S_IFREG = 0o100000;
-const S_IFDIR = 0o040000;
-
-/**
- * Reads the zip's central directory in Node (never a tool's display listing): every entry's raw name, general-purpose
- * flags, external attributes, sizes (zip64 aware) and Unicode Path extra field. Refuses: an entry that is not a plain file
- * or folder (a symlink, a device; no type bits at all = a plain file), an encrypted entry, a name that `unsafeZipName`
- * refuses (the header's name and its Unicode Path, 0x7075, alike), more entries than allowed, a declared uncompressed total
- * over the cap, and anything that does not parse (multi-disk archives and an end record that is not the file's end included).
- */
-export async function inspectZip(file: string, limits: ZipCheckLimits): Promise<{ entries: number; bytes: number }> {
-  const fh = await open(file, 'r');
-  try {
-    const size = (await fh.stat()).size;
-    const read = async (pos: number, len: number): Promise<Buffer> => {
-      if (pos < 0 || len < 0 || pos + len > size) throw new ZipRefusal('invalid');
-      const b = Buffer.alloc(len);
-      const { bytesRead } = await fh.read(b, 0, len, pos);
-      if (bytesRead !== len) throw new ZipRefusal('invalid');
-      return b;
-    };
-    // End of central directory: 22 bytes + a comment of at most 65,535.
-    const tailLen = Math.min(size, 22 + 0xffff);
-    const tail = await read(size - tailLen, tailLen);
-    let eocd = -1;
-    // The LAST signature, as unzip picks it; refused unless its record (and comment) ends exactly at the end of the file. So a
-    // comment that hides another directory and end record (which unzip would extract instead) never passes.
-    for (let i = tail.length - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-    if (eocd < 0 || eocd + 22 + tail.readUInt16LE(eocd + 20) !== tail.length) throw new ZipRefusal('invalid');
-    if (tail.readUInt16LE(eocd + 4) !== 0 || tail.readUInt16LE(eocd + 6) !== 0) throw new ZipRefusal('invalid'); // multi-disk
-    let count = tail.readUInt16LE(eocd + 10);
-    let cdSize = tail.readUInt32LE(eocd + 12);
-    let cdOffset = tail.readUInt32LE(eocd + 16);
-    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
-      const locPos = size - tailLen + eocd - 20;
-      const loc = await read(locPos, 20);
-      if (loc.readUInt32LE(0) !== 0x07064b50) throw new ZipRefusal('invalid');
-      const rec = await read(Number(loc.readBigUInt64LE(8)), 56);
-      if (rec.readUInt32LE(0) !== 0x06064b50) throw new ZipRefusal('invalid');
-      count = Number(rec.readBigUInt64LE(32));
-      cdSize = Number(rec.readBigUInt64LE(40));
-      cdOffset = Number(rec.readBigUInt64LE(48));
-    }
-    if (count === 0) throw new ZipRefusal('invalid');
-    if (count > limits.maxEntries) throw new ZipRefusal('too-many');
-    if (cdSize > MAX_CENTRAL_DIRECTORY) throw new ZipRefusal('invalid');
-    const cd = await read(cdOffset, cdSize);
-    let pos = 0;
-    let total = 0;
-    for (let n = 0; n < count; n++) {
-      if (pos + 46 > cd.length || cd.readUInt32LE(pos) !== 0x02014b50) throw new ZipRefusal('invalid');
-      const flags = cd.readUInt16LE(pos + 8);
-      let usize = cd.readUInt32LE(pos + 24);
-      const nameLen = cd.readUInt16LE(pos + 28);
-      const extraLen = cd.readUInt16LE(pos + 30);
-      const commentLen = cd.readUInt16LE(pos + 32);
-      const attrs = cd.readUInt32LE(pos + 38);
-      const end = pos + 46 + nameLen + extraLen + commentLen;
-      if (end > cd.length) throw new ZipRefusal('invalid');
-      const raw = cd.subarray(pos + 46, pos + 46 + nameLen);
-      const shown = raw.toString('latin1').replace(/[\u0000-\u001f\u007f]/g, '?').slice(0, 200);
-      if (unsafeZipName(raw)) throw new ZipRefusal('unsafe', shown);
-      if (flags & 0x1) throw new ZipRefusal('encrypted', shown);
-      const type = (attrs >>> 16) & S_IFMT;
-      if (type !== 0 && type !== S_IFREG && type !== S_IFDIR) throw new ZipRefusal('unsafe', shown);
-      const extra = cd.subarray(pos + 46 + nameLen, pos + 46 + nameLen + extraLen);
-      for (let e = 0; e + 4 <= extra.length;) {
-        const id = extra.readUInt16LE(e);
-        const len = extra.readUInt16LE(e + 2);
-        const body = extra.subarray(e + 4, e + 4 + len);
-        if (body.length !== len) throw new ZipRefusal('invalid');
-        if (id === 0x0001 && usize === 0xffffffff) {
-          if (body.length < 8) throw new ZipRefusal('invalid');
-          usize = Number(body.readBigUInt64LE(0));
-        }
-        // Unicode Path: unzip may extract under this name instead of the header's (a CP437 header with its UTF-8 name), so it
-        // passes the same name rules.
-        if (id === 0x7075) {
-          if (body.length < 5) throw new ZipRefusal('invalid');
-          const unicode = body.subarray(5);
-          if (unsafeZipName(unicode)) throw new ZipRefusal('unsafe', unicode.toString('utf8').replace(/[\u0000-\u001f\u007f]/g, '?').slice(0, 200));
-        }
-        e += 4 + len;
-      }
-      total += usize;
-      if (total > limits.maxBytes) throw new ZipRefusal('too-large');
-      pos = end;
-    }
-    return { entries: count, bytes: total };
-  } finally {
-    await fh.close();
-  }
-}
-
 /** Every entry under `stage` is a plain file or folder whose real path stays inside `stage` (after extraction). */
 async function assertContained(stage: string): Promise<void> {
   const root = await realpath(stage);
@@ -312,7 +184,6 @@ export class CodebaseStore {
   private readonly reserved = new Set<string>();
   /** Codebases being removed: no sync starts or swaps in for them. */
   private readonly removing = new Set<string>();
-  private unzipChecked: Promise<boolean> | null = null;
   private gitVersion: Promise<[number, number] | null> | null = null;
   /** An empty HOME for git (no `.netrc`, no config). */
   private readonly home: string;
@@ -662,19 +533,10 @@ export class CodebaseStore {
     // `core.symlinks=false` checks links out as plain files; anything else is refused when the folder is made read-only.
   }
 
-  /** `unzip` is on the server (asked once; asked again after a miss). */
-  private async hasUnzip(): Promise<boolean> {
-    this.unzipChecked ??= unzip(['-v']).then((r) => !r.notFound && r.code === 0);
-    const ok = await this.unzipChecked;
-    if (!ok) this.unzipChecked = null;
-    return ok;
-  }
-
-  /** Checks every entry from the central directory itself (RF 3); see `inspectZip`. */
+  /** Checks every entry from the central directory itself (RF 3); see `readZipDirectory`. */
   private async checkZip(file: string): Promise<void> {
-    if (!(await this.hasUnzip())) throw new CodedError(503, t().platform.codebaseUnzipMissing, 'codebase-unzip-missing');
     try {
-      await inspectZip(file, this.limits);
+      await readZipDirectory(file, this.limits);
     } catch (e) {
       if (!(e instanceof ZipRefusal)) throw zipInvalid();
       if (e.kind === 'unsafe') throw zipUnsafe(e.entry);
@@ -685,13 +547,18 @@ export class CodebaseStore {
     }
   }
 
+  /** Extracts in Node what `readZipDirectory` checked (read again: the file is ours, but nothing is assumed). */
   private async extract(zip: string, stage: string, signal: AbortSignal): Promise<void> {
     await mkdir(stage);
-    // `-n`: never overwrite (two entries with one name cannot replace each other); no `-:` (unzip keeps `..` out itself too).
-    const r = await unzip(['-qq', '-n', zip, '-d', stage], signal);
-    if (r.aborted || signal.aborted) throw new SyncError('');
-    // Exit 1 is "warnings" (an entry skipped, say): never a partial tree marked ready.
-    if (r.code !== 0) throw new SyncError(t().platform.codebaseZipInvalid);
+    try {
+      const d = await readZipDirectory(zip, this.limits);
+      await extractZip(zip, d, stage, this.limits.maxBytes, signal);
+    } catch (e) {
+      if (signal.aborted) throw new SyncError('');
+      if (e instanceof ZipRefusal && e.kind === 'too-large') throw new SyncError(t().platform.codebaseTooLarge);
+      if (e instanceof ZipRefusal && e.kind === 'unsafe') throw new SyncError(t().platform.codebaseZipUnsafe({ entry: e.entry }));
+      throw new SyncError(t().platform.codebaseZipInvalid);
+    }
     await assertContained(stage);
   }
 }

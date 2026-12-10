@@ -10,7 +10,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { crc32 } from 'node:zlib';
+import { crc32, deflateRawSync } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { t } from '../src/i18n.ts';
@@ -58,49 +58,61 @@ function makeRepo(): { url: string; work: string; commit: (file: string, text: s
 }
 
 // ---- a minimal STORE-only zip writer (entries with any name, unix mode bits) ----
-interface ZipEntry { name: string | Buffer; data?: string; mode?: number; flags?: number; extra?: Buffer; cp437?: boolean }
-function makeZip(entries: ZipEntry[], o: { comment?: Buffer; zip64?: boolean } = {}): Buffer {
+interface ZipEntry {
+  name: string | Buffer; data?: string | Buffer; mode?: number; flags?: number; extra?: Buffer; cp437?: boolean;
+  /** Deflate the data (method 8); or any other method number, written as is. */
+  method?: number;
+  /** Lies: another uncompressed size, CRC, or name in the local header. */
+  declared?: number; crc?: number; localName?: string;
+}
+function makeZip(entries: ZipEntry[], o: { comment?: Buffer; zip64?: boolean; count?: number; prepend?: Buffer } = {}): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
   for (const e of entries) {
     const name = typeof e.name === 'string' ? Buffer.from(e.name, 'utf8') : e.name;
-    const data = Buffer.from(e.data ?? '', 'utf8');
-    const crc = crc32(data);
+    const localName = e.localName === undefined ? name : Buffer.from(e.localName, 'utf8');
+    const plain = typeof e.data === 'string' || e.data === undefined ? Buffer.from(e.data ?? '', 'utf8') : e.data;
+    const method = e.method ?? 0;
+    const data = method === 8 ? deflateRawSync(plain) : plain;
+    const crc = e.crc ?? crc32(plain);
+    const usize = e.declared ?? plain.length;
     const mode = e.mode ?? (name.toString('latin1').endsWith('/') ? 0o040755 : 0o100644);
     const extra = e.extra ?? Buffer.alloc(0);
     const flags = (e.cp437 ? 0 : 0x800) | (e.flags ?? 0);
     const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(flags, 6); local.writeUInt16LE(0, 8);
-    local.writeUInt32LE(0, 10); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(name.length, 26); local.writeUInt16LE(extra.length, 28);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(flags, 6); local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(0, 10); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(usize, 22);
+    local.writeUInt16LE(localName.length, 26); local.writeUInt16LE(extra.length, 28);
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE((3 << 8) | 20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(flags, 8);
-    central.writeUInt16LE(0, 10); central.writeUInt32LE(0, 12); central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28); central.writeUInt16LE(extra.length, 30); central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(method, 10); central.writeUInt32LE(0, 12); central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(usize, 24); central.writeUInt16LE(name.length, 28); central.writeUInt16LE(extra.length, 30); central.writeUInt16LE(0, 32);
     central.writeUInt16LE(0, 34); central.writeUInt16LE(0, 36); central.writeUInt32LE((mode << 16) >>> 0, 38); central.writeUInt32LE(offset, 42);
-    locals.push(local, name, extra, data);
+    locals.push(local, localName, extra, data);
     centrals.push(central, name, extra);
-    offset += 30 + name.length + extra.length + data.length;
+    offset += 30 + localName.length + extra.length + data.length;
   }
   const cd = Buffer.concat(centrals);
+  const count = o.count ?? entries.length;
   const comment = o.comment ?? Buffer.alloc(0);
+  const head = o.prepend ?? Buffer.alloc(0);
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(comment.length, 20);
   if (!o.zip64) {
-    end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+    end.writeUInt16LE(count, 8); end.writeUInt16LE(count, 10);
     end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
-    return Buffer.concat([...locals, cd, end, comment]);
+    return Buffer.concat([head, ...locals, cd, end, comment]);
   }
   // Zip64: the counts, size and offset live in the zip64 end record, found through its locator.
   const rec = Buffer.alloc(56);
   rec.writeUInt32LE(0x06064b50, 0); rec.writeBigUInt64LE(44n, 4); rec.writeUInt16LE(45, 12); rec.writeUInt16LE(45, 14);
-  rec.writeBigUInt64LE(BigInt(entries.length), 24); rec.writeBigUInt64LE(BigInt(entries.length), 32);
+  rec.writeBigUInt64LE(BigInt(count), 24); rec.writeBigUInt64LE(BigInt(count), 32);
   rec.writeBigUInt64LE(BigInt(cd.length), 40); rec.writeBigUInt64LE(BigInt(offset), 48);
   const loc = Buffer.alloc(20);
   loc.writeUInt32LE(0x07064b50, 0); loc.writeBigUInt64LE(BigInt(offset + cd.length), 8); loc.writeUInt32LE(1, 16);
   end.writeUInt16LE(0xffff, 8); end.writeUInt16LE(0xffff, 10); end.writeUInt32LE(0xffffffff, 12); end.writeUInt32LE(0xffffffff, 16);
-  return Buffer.concat([...locals, cd, rec, loc, end, comment]);
+  return Buffer.concat([head, ...locals, cd, rec, loc, end, comment]);
 }
 /** A Unicode Path extra field (0x7075) naming `path`, with the CRC of the header name it stands for (unzip checks it). */
 const unicodePath = (path: string, header: Buffer = Buffer.alloc(0)): Buffer => {
@@ -622,6 +634,56 @@ describe('CodebaseStore: zip', () => {
     const cd = sized.readUInt32LE(sized.length - 22 + 16);
     sized.writeUInt32LE(0xffffffff, cd + 24); // uncompressed size: see the zip64 field
     await expect(s.addZip(ws, { name: 'Big', filePath: zipBytesFile(sized) }, ADMIN)).rejects.toMatchObject({ apiCode: 'codebase-too-large' });
+  });
+
+  it('structure differentials refused (R3): hidden headers, prepended bytes, local/central mismatch, bad CRC, method', async () => {
+    const s = newStore();
+    const two: ZipEntry[] = [{ name: 'a.txt', data: 'a' }, { name: 'lnk', data: '/etc/passwd', mode: 0o100644 }];
+    const cases: Buffer[] = [
+      makeZip(two, { count: 1 }), // one entry declared, two headers inside the directory (unzip would read both)
+      makeZip(two, { prepend: Buffer.from('PREPENDED') }), // offsets no longer match the file
+      makeZip([{ name: 'a.txt', data: 'a', localName: 'b.txt' }]), // the local header names another file
+      makeZip([{ name: 'a.txt', data: 'abc', crc: 1234 }]), // CRC-32 mismatch
+      makeZip([{ name: 'a.txt', data: 'abc', method: 8, crc: 1 }]), // CRC-32 mismatch, deflated
+      makeZip([{ name: 'a.txt', data: 'abc', method: 12 }]), // bzip2: not supported
+      makeZip([{ name: 'a.txt', data: 'a' }, { name: 'a.txt', data: 'b' }]), // a name twice
+    ];
+    for (const bytes of cases) {
+      const f = zipBytesFile(bytes);
+      let refused = false;
+      try {
+        const cb = await s.addZip(ws, { name: 'X', filePath: f }, ADMIN);
+        await s.whenIdle(cb.id); // CRC and size are checked while extracting
+        expect(s.list(ws).find((c) => c.id === cb.id)).toMatchObject({ status: 'error' });
+        expect(existsSync(s.folderOf(ws, cb.id))).toBe(false);
+        refused = true;
+      } catch (e) {
+        expect(e).toMatchObject({ apiCode: 'codebase-zip-invalid' });
+        refused = true;
+      }
+      expect(refused).toBe(true);
+    }
+    expect(readdirSync(join(dir, 'workspaces', ws, 'codebases')).filter((n) => n.startsWith('.'))).toEqual([]);
+  });
+
+  it('a deflate bomb (declared small, inflates past the cap) is stopped while inflating, nothing left', async () => {
+    const s = newStore({ limits: { maxBytes: 1000, maxEntries: 10 } });
+    const bomb = zipBytesFile(makeZip([{ name: 'bomb.bin', data: Buffer.alloc(5_000_000), method: 8, declared: 900 }]));
+    const cb = await s.addZip(ws, { name: 'Bomb', filePath: bomb }, ADMIN);
+    await s.whenIdle(cb.id);
+    expect(s.list(ws)[0]).toMatchObject({ status: 'error' });
+    expect(existsSync(s.folderOf(ws, cb.id))).toBe(false);
+    expect(readdirSync(join(dir, 'workspaces', ws, 'codebases'))).toEqual([]);
+  });
+
+  it('deflated entries extract with the right content', async () => {
+    const s = newStore();
+    const text = 'export const x = 1;\n'.repeat(500);
+    const f = zipBytesFile(makeZip([{ name: 'src/', }, { name: 'src/x.ts', data: text, method: 8 }, { name: 'empty.txt', data: '', method: 8 }]));
+    const cb = await s.addZip(ws, { name: 'Deflate', filePath: f }, ADMIN);
+    await s.whenIdle(cb.id);
+    expect(s.list(ws)[0]).toMatchObject({ status: 'ready', sizeBytes: text.length });
+    expect(readFileSync(join(s.folderOf(ws, cb.id), 'src/x.ts'), 'utf8')).toBe(text);
   });
 
   it('not a zip → refused', async () => {
