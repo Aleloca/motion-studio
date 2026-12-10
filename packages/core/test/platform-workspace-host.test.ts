@@ -22,7 +22,7 @@ import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { setTotpRequired } from '../src/platform/guards.ts';
-import { DisabledVault, WorkspaceHost } from '../src/platform/workspace-host.ts';
+import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { buildServer } from '../src/server/app.ts';
 import { multipart } from './helpers/multipart.ts';
@@ -55,7 +55,7 @@ async function boot(build?: typeof buildServer) {
     if (failNextBuild) { failNextBuild = false; throw new Error('build failed'); }
     return (build ?? buildServer)(deps);
   };
-  host = new WorkspaceHost({ dataDir: dir, baseDeps: baseDeps(), build: counted });
+  host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: key, baseDeps: baseDeps(), build: counted });
   app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
 }
 
@@ -321,20 +321,17 @@ describe('workspace host', () => {
     expect(host.bridgeOrigin(wsA.id)).toBe(`http://127.0.0.1:${port}/w/${wsA.id}`);
   });
 
-  it('setting a provider key answers 503 keys-next-phase; reading shows none configured', async () => {
+  it('a workspace admin saves a provider key through the platform: the status shows it, the value is not echoed', async () => {
     await boot();
-    const { admin, wsA } = await setup();
+    const { admin, wsA, wsB } = await setup();
     const call = await as(admin.email);
-    const res = await call('PUT', `/api/w/${wsA.id}/secrets/openai`, { value: 'sk-test-0123456789' });
-    expect(res.statusCode).toBe(503);
-    expect(res.json().code).toBe('keys-next-phase');
-    expect(res.json().error).toBe(t().platform.keysNextPhase);
-    const status = (await call('GET', `/api/w/${wsA.id}/secrets`)).json() as Array<{ configured: boolean }>;
-    expect(status.length).toBeGreaterThan(0);
-    expect(status.every((s) => !s.configured)).toBe(true);
-    const vault = new DisabledVault();
-    expect(await vault.get('openai')).toBeNull();
-    await expect(vault.delete('openai')).rejects.toMatchObject({ status: 503, apiCode: 'keys-next-phase' });
+    const res = await call('PUT', `/api/w/${wsA.id}/secrets/openai`, { value: 'sk-test-0123456789', check: false });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toContain('sk-test-0123456789');
+    const status = (await call('GET', `/api/w/${wsA.id}/secrets`)).json() as Array<{ provider: string; configured: boolean; source: string | null }>;
+    expect(status.find((s) => s.provider === 'openai')).toMatchObject({ configured: true, source: 'workspace' });
+    const other = (await call('GET', `/api/w/${wsB.id}/secrets`)).json() as Array<{ configured: boolean }>;
+    expect(other.every((s) => !s.configured)).toBe(true);
   });
 
   it('every core shares one integrity store: a project quarantined in A stays quarantined after B is built', async () => {

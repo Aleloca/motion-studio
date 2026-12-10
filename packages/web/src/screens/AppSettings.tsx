@@ -389,7 +389,7 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck 
   const keep = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (confirming) keep.current?.focus(); }, [confirming]);
   const fromEnv = status?.source === 'env';
-  const inKeychain = status?.source === 'keychain';
+  const inKeychain = status?.source === 'keychain' || status?.source === 'workspace';
 
   // Test: the core probes the key with free, read-only requests (up to 15 s) and answers per capability.
   const [testing, setTesting] = useState<'test' | 'saved' | null>(null);
@@ -437,7 +437,7 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck 
         <span className={cx('ms-key-mark', !status?.configured && 'ms-off')} aria-hidden="true">{mark}</span>
         <div className="ms-key-text">
           <b><span>{name}</span> <span className="ms-set-faint">· {p.uses[id]}</span></b>
-          {fromEnv ? <span>{p.fromEnv({ env })}</span> : inKeychain ? <span className="ms-ok">{p.inKeychain}</span> : <span>{p.notConnected}</span>}
+          {fromEnv ? <span>{p.fromEnv({ env })}</span> : inKeychain ? <span className="ms-ok">{status?.source === 'workspace' ? p.inWorkspace : p.inKeychain}</span> : <span>{p.notConnected}</span>}
         </div>
         {status?.configured && !confirming ? (
           <Button size="sm" variant="ghost" aria-label={p.testLabel({ name })} loading={testing === 'test'} disabled={testing !== null} onClick={() => void test('test')}>

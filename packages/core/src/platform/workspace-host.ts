@@ -1,17 +1,20 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { PROVIDER_IDS, type PlatformActor, type ProviderId, type SecretStatus, type WorkspaceRole } from '@motion-studio/shared';
+import type { PlatformActor, WorkspaceRole } from '@motion-studio/shared';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
 import { LanguageController, t } from '../i18n.ts';
 import { IntegrityStore } from '../project-integrity.ts';
-import type { SecretsVault } from '../secrets/vault.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
-import { CodedError, WorkspaceStore } from '../workspace-store.ts';
+import { WorkspaceStore } from '../workspace-store.ts';
+import { AuditLog } from './audit.ts';
+import type { PlatformDb } from './db.ts';
 import { allows, needFor } from './route-policy.ts';
+import { WorkspaceVault } from './workspace-vault.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The one route the loopback bridge path reaches (`/w/<id>/api/bridge/<tool>` → this pattern). */
@@ -23,23 +26,14 @@ export interface CoreRoute { method: string; url: string }
 /** The route a forwarded request matched in its core: the pattern and its params (never the URL, nor its query). */
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
-/**
- * The provider keys of a workspace core in phase 1: none. Reading finds no key (and never the server's own environment);
- * setting or removing one answers 503 `keys-next-phase` (per-workspace keys arrive in phase 2).
- */
-export class DisabledVault implements SecretsVault {
-  async get(_p: ProviderId): Promise<string | null> { return null; }
-  async set(_p: ProviderId, _value: string): Promise<void> { throw keysNextPhase(); }
-  async delete(_p: ProviderId): Promise<void> { throw keysNextPhase(); }
-  async status(): Promise<SecretStatus[]> { return PROVIDER_IDS.map((provider) => ({ provider, configured: false, source: null })); }
-}
-const keysNextPhase = () => new CodedError(503, t().platform.keysNextPhase, 'keys-next-phase');
-
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
 export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases' | 'agentSecurityServerAdminOnly'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
+  /** The platform database and `SECRET_KEY`: the workspaces' provider keys live there, sealed. */
+  store: PlatformDb;
+  secretKey: Buffer;
   baseDeps: WorkspaceBaseDeps;
   /** Test seam (counts builds, fakes an instance); default `buildServer`. */
   build?: typeof buildServer;
@@ -81,6 +75,12 @@ export class WorkspaceHost {
   readonly matched = new WeakMap<IncomingMessage, MatchedRoute>();
   /** Requests that came through the loopback bridge path: they may reach the bridge route and nothing else. */
   private readonly bridgeCalls = new WeakSet<IncomingMessage>();
+  /**
+   * The actor of the request being handed to a core: the vault's `onChange` fires deep inside that core's handler, where the
+   * request is out of reach, so `forward` runs the core's routing inside this scope (async context follows the handler).
+   */
+  private readonly actorScope = new AsyncLocalStorage<PlatformActor | null>();
+  private readonly audit: AuditLog;
   private readonly instances = new Map<string, Instance>();
   private readonly sockets = new Map<string, Set<LiveSocket>>();
   private readonly build: typeof buildServer;
@@ -95,6 +95,7 @@ export class WorkspaceHost {
 
   constructor(private readonly opts: WorkspaceHostOptions) {
     this.build = opts.build ?? buildServer;
+    this.audit = new AuditLog(opts.store);
     this.integrity = new IntegrityStore(opts.dataDir).activate();
     // Not applied here: building the host (or a core) never changes the current locale.
     this.language = opts.baseDeps.language ?? new LanguageController('system', []);
@@ -131,6 +132,20 @@ export class WorkspaceHost {
     return [...(this.instances.get(workspaceId)?.routes ?? [])];
   }
 
+  /** The workspace's provider keys; every change is audited (`secrets.set` / `secrets.removed`, target = provider, never the value). */
+  private vaultFor(workspaceId: string): WorkspaceVault {
+    return new WorkspaceVault(this.opts.store, this.opts.secretKey, workspaceId, {
+      setBy: () => this.actorScope.getStore()?.userId ?? null,
+      onChange: ({ provider, action }) => {
+        const actor = this.actorScope.getStore() ?? null;
+        this.audit.append({
+          actorType: actor ? 'user' : 'system', actorId: actor?.userId ?? null, actorLabel: actor?.label ?? 'system',
+          workspaceId, action: action === 'set' ? 'secrets.set' : 'secrets.removed', target: provider,
+        });
+      },
+    });
+  }
+
   private async start(id: string, bridge: AgentBridge, routes: CoreRoute[]): Promise<FastifyInstance> {
     const folder = join(this.opts.dataDir, 'workspaces', id);
     const configDir = join(folder, '.config');
@@ -143,7 +158,7 @@ export class WorkspaceHost {
     const app = await this.build({
       ...this.opts.baseDeps,
       language: this.language, integrity: this.integrity,
-      appConfig, configDir, uiToken: null, bridge, vault: new DisabledVault(),
+      appConfig, configDir, uiToken: null, bridge, vault: this.vaultFor(id),
       // No folder of the server is linked nor read by an agent (per-workspace codebases arrive with a later phase).
       localCodebases: false,
       // The settings that loosen the agent's containment (sandbox, auto-approval, extra domains): a server admin's alone.
@@ -217,7 +232,7 @@ export class WorkspaceHost {
   async forward(workspaceId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const app = await this.get(workspaceId);
     req.url = rewriteUrl(req.url ?? '/', 3, '/api', workspaceId);
-    app.routing(req, res);
+    this.actorScope.run(this.actorOf(req), () => app.routing(req, res));
   }
 
   /**

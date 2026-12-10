@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -86,6 +86,17 @@ const MIGRATIONS: Record<number, string> = {
   // Password and TOTP failures in separate namespaces: no login "email" can count against a user's second factor.
   3: `ALTER TABLE login_attempts ADD COLUMN kind TEXT NOT NULL DEFAULT 'password' CHECK (kind IN ('password', 'totp'));
       CREATE INDEX login_attempts_kind_email_at ON login_attempts (kind, email, at);`,
+  // Server phase 2: provider keys per workspace, sealed under SECRET_KEY (never returned by any API).
+  4: `
+    CREATE TABLE workspace_secrets (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL CHECK (provider IN ('openai','elevenlabs','pexels','unsplash')),
+      value_enc TEXT NOT NULL,
+      set_by TEXT,
+      set_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace_id, provider)
+    );
+  `,
 };
 
 function migrate(db: DatabaseSync): void {

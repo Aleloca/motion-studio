@@ -46,7 +46,7 @@ const baseDeps = () => ({
 });
 
 async function boot(build?: typeof buildServer) {
-  host = new WorkspaceHost({ dataDir: dir, baseDeps: baseDeps(), ...(build ? { build } : {}) });
+  host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: key, baseDeps: baseDeps(), ...(build ? { build } : {}) });
   app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
 }
 
@@ -166,11 +166,10 @@ describe('route policy', () => {
       expect(res.statusCode, url).toBe(403);
       expect(res.json().code, url).toBe('role');
     }
-    // A workspace admin passes the policy (and meets the core's own answer: no keys in phase 1).
+    // A workspace admin passes the policy and the core saves the key in the workspace vault.
     const asAdmin = await as(admin.email);
-    const key = await asAdmin('PUT', `/api/w/${ws.id}/secrets/openai`, { value: 'sk-test-0123456789' });
-    expect(key.statusCode).toBe(503);
-    expect(key.json().code).toBe('keys-next-phase');
+    const key = await asAdmin('PUT', `/api/w/${ws.id}/secrets/openai`, { value: 'sk-test-0123456789', check: false });
+    expect(key.statusCode).toBe(200);
     // The language is one process-wide setting: a server admin's alone.
     expect((await asAdmin('PUT', `/api/w/${ws.id}/settings/language`, { language: 'en' })).json().code).toBe('role');
   });

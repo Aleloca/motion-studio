@@ -157,7 +157,7 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
       ...(opts.mcpServerPath ? { mcpServerPath: opts.mcpServerPath } : {}),
     });
     host = new WorkspaceHost({
-      dataDir: opts.dataDir,
+      dataDir: opts.dataDir, store, secretKey,
       baseDeps: {
         ...shared.deps,
         language,

@@ -3,7 +3,7 @@ import { variantIdSchema } from './variants.ts';
 
 export const PROVIDER_IDS = ['openai', 'elevenlabs', 'pexels', 'unsplash'] as const;
 export type ProviderId = typeof PROVIDER_IDS[number];
-export interface SecretStatus { provider: ProviderId; configured: boolean; source: 'env' | 'keychain' | null }
+export interface SecretStatus { provider: ProviderId; configured: boolean; source: 'env' | 'keychain' | 'workspace' | null }
 
 export const permissionsFileSchema = z.object({
   schemaVersion: z.literal(1),
