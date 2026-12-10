@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -82,6 +82,7 @@ const MIGRATIONS: Record<number, string> = {
       value_json TEXT NOT NULL
     );
   `,
+  2: `ALTER TABLE users ADD COLUMN totp_pending_enc TEXT;`,
 };
 
 function migrate(db: DatabaseSync): void {

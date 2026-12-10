@@ -32,8 +32,7 @@ describe('platform db', () => {
     openPlatformDb(dir).close();
     const p = openPlatformDb(dir);
     const rows = p.db.prepare('SELECT version FROM schema_version').all() as { version: number }[];
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.version).toBe(SCHEMA_VERSION);
+    expect(rows.map((r) => r.version)).toEqual(Array.from({ length: SCHEMA_VERSION }, (_, i) => i + 1));
     p.close();
   });
 

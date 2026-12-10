@@ -1,0 +1,271 @@
+import { randomUUID } from 'node:crypto';
+import type { SessionView, User, UserView, WorkspaceRole } from '@motion-studio/shared';
+import { t } from '../i18n.ts';
+import { WorkspaceError } from '../workspace-store.ts';
+import type { PlatformDb } from './db.ts';
+import { hashPassword, newTotpSecret, otpauthUri, randomToken, seal, sha256, unseal, verifyPassword, verifyTotp } from './crypto.ts';
+
+const DAY = 86_400_000;
+const SESSION_TTL = 30 * DAY;
+const SLIDE_AFTER = 3_600_000;
+const LOCK_WINDOW = 15 * 60_000;
+const MAX_FAILURES = 5;
+const MIN_PASSWORD = 10;
+
+export type AccountErrorCode =
+  | 'invite-invalid' | 'password-weak' | 'locked' | 'bad-credentials' | 'disabled'
+  | 'bad-totp' | 'totp-not-pending' | 'user-not-found';
+
+const STATUS: Record<AccountErrorCode, 400 | 401 | 403 | 404 | 423> = {
+  'invite-invalid': 400,
+  'password-weak': 400,
+  locked: 423,
+  'bad-credentials': 401,
+  disabled: 403,
+  'bad-totp': 401,
+  'totp-not-pending': 400,
+  'user-not-found': 404,
+};
+
+function message(code: AccountErrorCode): string {
+  const m = t().platform;
+  switch (code) {
+    case 'invite-invalid': return m.inviteInvalid;
+    case 'password-weak': return m.passwordWeak;
+    case 'locked': return m.locked;
+    case 'bad-credentials': return m.badCredentials;
+    case 'disabled': return m.disabled;
+    case 'bad-totp': return m.badTotp;
+    case 'totp-not-pending': return m.totpNotPending;
+    case 'user-not-found': return m.userNotFound;
+  }
+}
+
+export class AccountError extends WorkspaceError {
+  constructor(public readonly accountCode: AccountErrorCode) {
+    super(STATUS[accountCode], message(accountCode));
+    this.name = 'AccountError';
+  }
+}
+
+interface UserRow {
+  id: string; email: string; name: string; password_hash: string;
+  totp_secret_enc: string | null; totp_pending_enc: string | null; totp_last_step: number | null;
+  is_admin: number; disabled: number;
+}
+
+interface InviteRow {
+  token_hash: string; email: string; is_admin: number; workspace_id: string | null; role: string | null;
+  expires_at: number; accepted_at: number | null;
+}
+
+const toUser = (r: UserRow): User => ({
+  id: r.id, email: r.email, name: r.name, isAdmin: r.is_admin === 1, disabled: r.disabled === 1, totpEnabled: r.totp_secret_enc !== null,
+});
+
+export class Accounts {
+  private dummyHash: Promise<string> | null = null;
+
+  constructor(private readonly store: PlatformDb, private readonly key: Buffer, private readonly now: () => number = Date.now) {}
+
+  private get db() { return this.store.db; }
+
+  private userRow(id: string): UserRow {
+    const r = this.db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
+    if (!r) throw new AccountError('user-not-found');
+    return r;
+  }
+
+  // ---- invites ----
+
+  createInvite(input: {
+    email: string; isAdmin?: boolean; workspaceId?: string; role?: WorkspaceRole; createdBy: string | null; ttlDays?: number;
+  }): { token: string; inviteId: string } {
+    const token = randomToken();
+    const hash = sha256(token);
+    const at = this.now();
+    this.db.prepare(
+      `INSERT INTO invites (token_hash, email, is_admin, workspace_id, role, created_by, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      hash, input.email.trim().toLowerCase(), input.isAdmin ? 1 : 0, input.workspaceId ?? null,
+      input.workspaceId ? (input.role ?? 'member') : null, input.createdBy ?? 'system', at, at + (input.ttlDays ?? 7) * DAY,
+    );
+    return { token, inviteId: hash };
+  }
+
+  private liveInvite(token: string): InviteRow {
+    const inv = this.db.prepare('SELECT * FROM invites WHERE token_hash = ?').get(sha256(token)) as InviteRow | undefined;
+    if (!inv || inv.accepted_at !== null || inv.expires_at <= this.now()) throw new AccountError('invite-invalid');
+    return inv;
+  }
+
+  async acceptInvite(token: string, input: { name: string; password: string }): Promise<User> {
+    this.liveInvite(token);
+    if (input.password.length < MIN_PASSWORD) throw new AccountError('password-weak');
+    const hash = await hashPassword(input.password);
+    const at = this.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const inv = this.liveInvite(token); // re-check inside the transaction: two concurrent accepts
+      let row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(inv.email) as UserRow | undefined;
+      if (!row) {
+        const id = randomUUID();
+        this.db.prepare(
+          `INSERT INTO users (id, email, name, password_hash, is_admin, disabled, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)`,
+        ).run(id, inv.email, input.name.trim(), hash, inv.is_admin, at);
+        row = this.userRow(id);
+      }
+      if (inv.workspace_id) {
+        this.db.prepare(
+          `INSERT INTO workspace_members (workspace_id, user_id, role, added_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role`,
+        ).run(inv.workspace_id, row.id, inv.role ?? 'member', at);
+      }
+      this.db.prepare('UPDATE invites SET accepted_at = ? WHERE token_hash = ?').run(at, inv.token_hash);
+      this.db.exec('COMMIT');
+      return toUser(row);
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  bootstrapAdmin(email: string): { token: string } | null {
+    const admin = this.db.prepare('SELECT 1 AS x FROM users WHERE is_admin = 1 LIMIT 1').get();
+    if (admin) return null;
+    const { token } = this.createInvite({ email, isAdmin: true, createdBy: null });
+    return { token };
+  }
+
+  // ---- passwords and lockout ----
+
+  async checkPassword(email: string, password: string): Promise<User> {
+    const addr = email.trim().toLowerCase();
+    const since = this.now() - LOCK_WINDOW;
+    const failures = (this.db.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE email = ? AND at > ?').get(addr, since) as { n: number }).n;
+    if (failures >= MAX_FAILURES) throw new AccountError('locked');
+    const row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(addr) as UserRow | undefined;
+    // Same work for an unknown email, so the timing does not tell whether it exists.
+    const ok = await verifyPassword(password, row ? row.password_hash : await this.dummy());
+    if (!row || !ok) {
+      this.db.prepare('INSERT INTO login_attempts (email, at) VALUES (?, ?)').run(addr, this.now());
+      throw new AccountError('bad-credentials');
+    }
+    this.db.prepare('DELETE FROM login_attempts WHERE email = ?').run(addr);
+    if (row.disabled === 1) throw new AccountError('disabled');
+    return toUser(row);
+  }
+
+  private dummy(): Promise<string> {
+    this.dummyHash ??= hashPassword(randomToken());
+    return this.dummyHash;
+  }
+
+  /** `keepSessionId`: the raw id of the caller's own session, which survives the change. */
+  async setPassword(userId: string, current: string, next: string, keepSessionId?: string): Promise<void> {
+    const row = this.userRow(userId);
+    if (!(await verifyPassword(current, row.password_hash))) throw new AccountError('bad-credentials');
+    if (next.length < MIN_PASSWORD) throw new AccountError('password-weak');
+    const hash = await hashPassword(next);
+    this.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId);
+    if (keepSessionId) this.db.prepare('DELETE FROM sessions WHERE user_id = ? AND id_hash <> ?').run(userId, sha256(keepSessionId));
+    else this.endAllSessions(userId);
+  }
+
+  setDisabled(userId: string, disabled: boolean): void {
+    this.userRow(userId);
+    this.db.prepare('UPDATE users SET disabled = ? WHERE id = ?').run(disabled ? 1 : 0, userId);
+    if (disabled) this.endAllSessions(userId);
+  }
+
+  listUsers(): UserView[] {
+    return (this.db.prepare('SELECT * FROM users ORDER BY created_at, email').all() as unknown as UserRow[]).map(toUser);
+  }
+
+  // ---- sessions ----
+
+  createSession(userId: string, meta: { ip: string; userAgent: string; totpVerified: boolean }): string {
+    const raw = randomToken();
+    const at = this.now();
+    this.db.prepare(
+      `INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen_at, ip, user_agent, totp_verified)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(sha256(raw), userId, at, at + SESSION_TTL, at, meta.ip, meta.userAgent, meta.totpVerified ? 1 : 0);
+    return raw;
+  }
+
+  session(rawId: string): SessionView | null {
+    const hash = sha256(rawId);
+    const s = this.db.prepare('SELECT * FROM sessions WHERE id_hash = ?').get(hash) as
+      { user_id: string; expires_at: number; last_seen_at: number; totp_verified: number } | undefined;
+    if (!s) return null;
+    const at = this.now();
+    if (s.expires_at <= at) {
+      this.db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(hash);
+      return null;
+    }
+    const u = this.db.prepare('SELECT * FROM users WHERE id = ?').get(s.user_id) as UserRow | undefined;
+    if (!u || u.disabled === 1) return null;
+    let expiresAt = s.expires_at;
+    if (at - s.last_seen_at > SLIDE_AFTER) {
+      expiresAt = at + SESSION_TTL;
+      this.db.prepare('UPDATE sessions SET expires_at = ?, last_seen_at = ? WHERE id_hash = ?').run(expiresAt, at, hash);
+    }
+    return { userId: u.id, user: toUser(u), totpVerified: s.totp_verified === 1, expiresAt };
+  }
+
+  markTotpVerified(rawId: string): void {
+    this.db.prepare('UPDATE sessions SET totp_verified = 1 WHERE id_hash = ?').run(sha256(rawId));
+  }
+
+  endSession(rawId: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(sha256(rawId));
+  }
+
+  endAllSessions(userId: string): void {
+    this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+  }
+
+  // ---- TOTP ----
+
+  beginTotp(userId: string): { secret: string; uri: string } {
+    const row = this.userRow(userId);
+    const secret = newTotpSecret();
+    this.db.prepare('UPDATE users SET totp_pending_enc = ? WHERE id = ?').run(seal(this.key, secret), userId);
+    return { secret, uri: otpauthUri(secret, row.email, 'Motion Studio') };
+  }
+
+  confirmTotp(userId: string, code: string): void {
+    const row = this.userRow(userId);
+    if (!row.totp_pending_enc) throw new AccountError('totp-not-pending');
+    const secret = unseal(this.key, row.totp_pending_enc);
+    const step = verifyTotp(secret, code, this.now(), null);
+    if (step === null) throw new AccountError('bad-totp');
+    this.db.prepare('UPDATE users SET totp_secret_enc = ?, totp_pending_enc = NULL, totp_last_step = ? WHERE id = ?')
+      .run(row.totp_pending_enc, step, userId);
+  }
+
+  async disableTotp(userId: string, password: string, code: string): Promise<void> {
+    const row = this.userRow(userId);
+    if (!(await verifyPassword(password, row.password_hash))) throw new AccountError('bad-credentials');
+    if (!this.verifyUserTotp(userId, code)) throw new AccountError('bad-totp');
+    this.resetTotp(userId);
+  }
+
+  /** True when the code is right and newer than the last accepted one; the step is then spent. */
+  verifyUserTotp(userId: string, code: string): boolean {
+    const row = this.userRow(userId);
+    if (!row.totp_secret_enc) return false;
+    const step = verifyTotp(unseal(this.key, row.totp_secret_enc), code, this.now(), row.totp_last_step);
+    if (step === null) return false;
+    this.db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(step, userId);
+    return true;
+  }
+
+  /** Admin: turns the second factor off without a code (lost device). */
+  resetTotp(userId: string): void {
+    this.userRow(userId);
+    this.db.prepare('UPDATE users SET totp_secret_enc = NULL, totp_pending_enc = NULL, totp_last_step = NULL WHERE id = ?').run(userId);
+  }
+}

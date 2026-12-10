@@ -25,7 +25,7 @@ import { CLAUDE_MD, CONTEXT_MD, GITATTRIBUTES, GITIGNORE, PROJECT_DIRS } from '.
 import { t } from './i18n.ts';
 
 export class WorkspaceError extends Error {
-  constructor(public readonly status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 503, message: string, public readonly code?: WorkspaceProblemCode) {
+  constructor(public readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 423 | 429 | 500 | 503, message: string, public readonly code?: WorkspaceProblemCode) {
     super(message);
     this.name = 'WorkspaceError';
   }
