@@ -1,5 +1,6 @@
+import type { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { JobKind, JobSummary, JobWaitReason } from '@motion-studio/shared';
+import type { JobKind, JobSummary, JobWaitReason, PlatformActor } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 
 /**
@@ -59,7 +60,8 @@ export interface JobSpec {
   variant?: string;
 }
 
-interface Entry { summary: JobSummary; spec: JobSpec; controller: AbortController; hold: JobWaitReason | null }
+/** `actor`: who the job acts for (server phase 2), captured at `enqueue`; never part of the summary (not broadcast). */
+interface Entry { summary: JobSummary; spec: JobSpec; controller: AbortController; hold: JobWaitReason | null; actor: PlatformActor | null }
 
 const MAX_KEPT = 100;
 const ACTIVE = new Set(['queued', 'running']);
@@ -79,10 +81,17 @@ export class JobQueue {
   private settleWaiters: Array<{ id: string; resolve: (job: JobSummary) => void }> = [];
 
   private readonly lanes: Record<string, number>;
+  private readonly actorScope?: AsyncLocalStorage<PlatformActor | null>;
 
-  constructor(opts: { concurrency: number; onUpdate?: (job: JobSummary) => void; lanes?: Record<string, number> }) {
+  /**
+   * `actorScope` (server phase 2, behind the platform): the scope that names who the current code acts for. A job keeps the
+   * actor of the scope it is queued in (the request that started it; inside another job's run, that job's actor) and its
+   * `run` executes inside a scope of that actor, whatever context happened to free its slot. Absent: no actors (single-user).
+   */
+  constructor(opts: { concurrency: number; onUpdate?: (job: JobSummary) => void; lanes?: Record<string, number>; actorScope?: AsyncLocalStorage<PlatformActor | null> }) {
     this.concurrency = clampConcurrency(opts.concurrency, 1);
     this.onUpdate = opts.onUpdate;
+    this.actorScope = opts.actorScope;
     this.lanes = Object.fromEntries(Object.entries(opts.lanes ?? {}).map(([k, v]) => [k, clampConcurrency(v, 1)]));
   }
 
@@ -92,6 +101,7 @@ export class JobQueue {
       spec,
       hold: spec.hold ?? null,
       controller: new AbortController(),
+      actor: this.actorScope?.getStore() ?? null,
       summary: {
         id: spec.id ?? randomUUID(), key: spec.key, kind: spec.kind, label: spec.label, state: 'queued', createdAt: new Date().toISOString(),
         ...(spec.formats ? { formats: [...spec.formats] } : {}),
@@ -143,6 +153,12 @@ export class JobQueue {
   }
 
   list(): JobSummary[] { return this.entries.map((e) => ({ ...e.summary })); }
+
+  /** Who the job acts for (captured when it was queued): null for none, undefined for a job this queue does not know (any more). */
+  actorOf(id: string): PlatformActor | null | undefined {
+    const entry = this.entries.find((e) => e.summary.id === id);
+    return entry ? entry.actor : undefined;
+  }
 
   setConcurrency(n: number): void {
     this.concurrency = clampConcurrency(n, this.concurrency);
@@ -219,7 +235,8 @@ export class JobQueue {
     delete entry.summary.waitReason;
     entry.summary.startedAt = new Date().toISOString();
     this.update(entry);
-    Promise.resolve().then(() => entry.spec.run(entry.controller.signal, entry.summary.id)).then(
+    const run = () => entry.spec.run(entry.controller.signal, entry.summary.id);
+    Promise.resolve().then(() => (this.actorScope ? this.actorScope.run(entry.actor, run) : run())).then(
       (outcome) => this.finish(entry, outcome === 'cancelled' ? 'cancelled' : 'succeeded'),
       (err: unknown) => this.finish(entry, entry.controller.signal.aborted && !(err instanceof JobFailedError) ? 'cancelled' : 'failed', err instanceof Error ? err.message : String(err)),
     ).finally(() => this.pump());

@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import type { KeyCapability, ServerMessage } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { ApprovalBroker } from '../approvals/broker.ts';
-import { confirmPaid } from '../approvals/confirm-paid.ts';
+import { confirmPaid, passPaidGate, type CorePaidGate, type PaidCost } from '../approvals/confirm-paid.ts';
 import { jobHttp } from '../bridge/provider-tools.ts';
 import { JobConflictError, type JobQueue } from '../jobs/job-queue.ts';
 import { LibraryStore } from '../library/library-store.ts';
@@ -18,7 +18,7 @@ import { generateImage, normalizeImageSize, OPENAI_IMAGE_MODEL } from '../provid
 import { ELEVENLABS_TTS_MODEL, elevenlabsDefaultVoice, elevenlabsSpeech, OPENAI_TTS_MODEL, openaiSpeech, TTS_MAX_CHARS } from '../providers/tts.ts';
 import { canonicalVoice, voiceProviderOf } from '../providers/voices.ts';
 import type { SecretsVault } from '../secrets/vault.ts';
-import { recordPaidUsage, type PaidBill } from '../usage/paid-usage.ts';
+import { imageBill, musicBill, recordPaidUsage, sfxBill, voiceBill, type PaidBill } from '../usage/paid-usage.ts';
 import type { UsageLedger } from '../usage/usage-ledger.ts';
 import { WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
@@ -28,6 +28,8 @@ export interface GenerateRoutesContext {
   keyChecks: KeyCheckCache; http: Pick<HttpDeps, 'fetch' | 'transport' | 'lookup' | 'timeoutMs'>; broadcast: (m: ServerMessage) => void;
   /** Report 66: each generation the provider answered is recorded in the project's `usage.jsonl`. */
   ledger: UsageLedger;
+  /** Server phase 2: the platform's paid gate (budgets), asked at the POST and again before the confirmation. Absent: none. */
+  paidGate?: CorePaidGate;
 }
 
 const LABEL = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' } as const;
@@ -50,6 +52,14 @@ const body = z.discriminatedUnion('kind', [
 type Body = z.infer<typeof body>;
 
 const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'file';
+/** The confirmation rule of a request and what it is estimated to cost (the price lists of report 66), before any call. */
+function paidOf(b: Body, size: { width: number; height: number } | null, prompt: string): PaidCost & { rule: string } {
+  if (b.kind === 'image') return { rule: 'provider:openai-images', provider: 'openai', estimatedUsd: imageBill(null, { quality: b.options.quality, width: size!.width, height: size!.height }).costUsd };
+  if (b.kind === 'voice') return { rule: `provider:tts-${b.provider}`, provider: b.provider, estimatedUsd: voiceBill(b.provider, prompt.length).costUsd };
+  if (b.kind === 'sfx') return { rule: 'provider:sfx-elevenlabs', provider: 'elevenlabs', estimatedUsd: sfxBill(b.options.durationSec).costUsd };
+  return { rule: 'provider:music-elevenlabs', provider: 'elevenlabs', estimatedUsd: musicBill(b.options.durationSec).costUsd };
+}
+
 const asWorkspaceError = (e: unknown): never => {
   if (e instanceof ProviderError) throw new WorkspaceError(e.status === 400 || e.status === 429 ? e.status : 503, e.message);
   throw e;
@@ -98,10 +108,15 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const apiKey = await ctx.vault.get(b.provider);
     if (!apiKey) throw new WorkspaceError(400, t().providers.configureKey({ provider: LABEL[b.provider] }));
     const projectSlug = req.params.slug;
+    const jobId = randomUUID();
+    // Server phase 2: a call the budget already refuses answers 409 `budget-exceeded` here, before any job (the job asks
+    // again before its confirmation, so this check holds nothing: released at once).
+    const { rule, ...cost } = paidOf(b, checked.size, checked.prompt);
+    passPaidGate(ctx.paidGate, { jobId, operation: rule, ...cost }).release();
 
     try {
       const job = ctx.queue.enqueue({
-        key: `generate:${randomUUID()}:${projectSlug}`, kind: 'asset-generation', label: jobLabel(b), lane: 'generate',
+        id: jobId, key: `generate:${randomUUID()}:${projectSlug}`, kind: 'asset-generation', label: jobLabel(b), lane: 'generate',
         run: (signal, jobId) => run({ b, checked, apiKey, projectSlug, projectDir, signal, jobId }),
       });
       return reply.status(202).send({ jobId: job.id });
@@ -116,7 +131,12 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
   async function run(r: Run): Promise<void | 'cancelled'> {
     const { b, checked, apiKey, projectSlug, projectDir, signal } = r;
     const alive = () => { if (signal.aborted) throw new ProviderError(499, t().errors.jobCancelled); };
-    const paid = (rule: string, title: string, detail: string) => confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings() }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, rule, title, detail);
+    const cost = paidOf(b, checked.size, checked.prompt);
+    /** The gate and the confirmation; the pass is released once the paid call is over (`paidCall`'s finally). */
+    let release = () => {};
+    const paid = async (rule: string, title: string, detail: string) => {
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, rule, title, detail, undefined, cost);
+    };
     const http = { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}), apiKey };
     /** A 401/403 from the provider means the key lacks this capability: remembered in memory, then the error goes on. */
     // Recorded only while the key read at POST is still the vault's (M2): the job may wait in the queue and for the
@@ -134,9 +154,11 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     };
     /** A paid call: billed once answered, so recorded before saving the file or a cancel can fail the job (report 66, decision 1611). */
     const paidCall = async <T extends { bill: PaidBill }>(provider: Provider, capability: KeyCapability, call: () => Promise<T>): Promise<T> => {
-      const out = await checkedCall(provider, capability, call);
-      await recordPaidUsage(ctx.ledger, projectDir, { jobId: r.jobId, creativeSlug: null, bill: out.bill });
-      return out;
+      try {
+        const out = await checkedCall(provider, capability, call);
+        await recordPaidUsage(ctx.ledger, projectDir, { jobId: r.jobId, creativeSlug: null, bill: out.bill });
+        return out;
+      } finally { release(); }
     };
     const fileName = (ext: string) => `${b.options.name || slug(checked.prompt)}.${ext}`;
     const store = async (dir: 'generated' | 'audio', ext: string, bytes: Uint8Array, item: (f: string) => Parameters<LibraryStore['registerAssets']>[0][number]) => {
@@ -190,6 +212,9 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
       // Once the job is cancelled, whatever failed is reported as the cancellation.
       if (signal.aborted) return 'cancelled';
       throw e;
+    } finally {
+      // A cancel between the confirmation and the call: the pass is released all the same (a second release does nothing).
+      release();
     }
   }
 }

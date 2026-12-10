@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import { brandKitSchema, effectiveServices, missingCapability, PROVIDER_IDS, serviceCapability, relativeFileSchema, webUrlSchema, type BriefServices, type KeyCapability, type ProviderId, type ServerMessage, type ServiceKind, type WorkspaceSettings } from '@motion-studio/shared';
 import { MCP_TOOLS } from '../agent/launcher.ts';
 import type { ApprovalBroker } from '../approvals/broker.ts';
-import { confirmPaid as confirmPaidShared, type PaidContext } from '../approvals/confirm-paid.ts';
+import { confirmPaid as confirmPaidShared, type CorePaidGate, type PaidContext, type PaidCost } from '../approvals/confirm-paid.ts';
 import { MAX_AGENT_BYTES, readConfinedBytes, readConfinedFile } from '../brand/agent-guard.ts';
 import { inspectSiteFonts } from '../brand/site-fonts.ts';
 import { LibraryStore } from '../library/library-store.ts';
@@ -21,8 +21,9 @@ import { ELEVENLABS_TTS_MODEL, elevenlabsDefaultVoice, elevenlabsSpeech, OPENAI_
 import { canonicalVoice, voiceProviderOf } from '../providers/voices.ts';
 import type { SecretsVault } from '../secrets/vault.ts';
 import { overrideNote, refusalText, resolveService, type MissingCapabilities } from '../services/service-policy.ts';
-import { recordPaidUsage, type PaidBill } from '../usage/paid-usage.ts';
+import { imageBill, musicBill, recordPaidUsage, sfxBill, voiceBill, type PaidBill } from '../usage/paid-usage.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
+import { CodedError } from '../workspace-store.ts';
 import type { BridgeContext } from './bridge.ts';
 import type { BridgeHandler } from './bridge-routes.ts';
 import { t } from '../i18n.ts';
@@ -36,6 +37,11 @@ export interface ProviderToolsDeps {
   keyChecks?: KeyCheckCache;
   /** Report 66: where each paid call that succeeded is recorded (the project's `usage.jsonl`); default: a ledger of its own. */
   ledger?: UsageLedger;
+  /**
+   * Server phase 2: the platform's paid gate (budgets), asked before each confirmation with the job and the call's estimate;
+   * the core resolves the job's actor (the run's starter). Absent: none.
+   */
+  paidGate?: CorePaidGate;
 }
 
 /** Network access of one job: every request (API call or download) also stops when the job is cancelled. */
@@ -130,7 +136,17 @@ export function providerTools(deps: ProviderToolsDeps): Record<string, BridgeHan
   };
   const alive = (c: BridgeContext) => { if (c.signal.aborted) throw new ProviderError(499, cancelled()); };
   const { keyOf, configured, keyChecks, missingFor, withKeyCheck, removeFiles: removeIn, recordPaid } = paidHelpers(deps);
-  const confirmPaid = (c: BridgeContext, rule: string, title: string, detail: string) => confirmPaidShared(deps, c, rule, title, detail);
+  /** The gate and the confirmation; returns the release the handler owes once its paid call is over. */
+  const confirmPaid = (c: BridgeContext, rule: string, title: string, detail: string, cost: PaidCost) => confirmPaidShared(deps, c, rule, title, detail, undefined, cost);
+  /** The paid call itself, after the confirmation: recorded once answered, and the gate's pass released whatever happens. */
+  const paidCall = async <T extends { bill: PaidBill }>(c: BridgeContext, release: () => void, call: () => Promise<T>): Promise<T> => {
+    try {
+      alive(c);
+      const out = await call();
+      await recordPaid(c, out.bill);
+      return out;
+    } finally { release(); }
+  };
   /**
    * The brief's word on this call (Task 7), checked first: a refusal comes before any argument check, confirmation, file
    * read or request. Returns the provider to use (the brief's one wins over `requested`).
@@ -183,10 +199,9 @@ export function providerTools(deps: ProviderToolsDeps): Record<string, BridgeHan
       const quality = oneOf(a.quality, ['low', 'medium', 'high', 'auto'] as const, () => t().providers.optionQuality);
       const background = oneOf(a.background, ['transparent', 'opaque', 'auto'] as const, () => t().providers.optionBackground);
       const refs = await readReferences(c, a.references);
-      await confirmPaid(c, 'provider:openai-images', t().approvals.generateImage, t().approvals.imageDetail({ width: size.width, height: size.height, refs: refs.length, prompt: prompt.slice(0, 300) }));
-      alive(c);
-      const img = await withKeyCheck('openai', apiKey, 'images', () => generateImage({ ...httpFor(c), apiKey }, { prompt, width: size.width, height: size.height, quality, background, references: refs }));
-      await recordPaid(c, img.bill);
+      const release = await confirmPaid(c, 'provider:openai-images', t().approvals.generateImage, t().approvals.imageDetail({ width: size.width, height: size.height, refs: refs.length, prompt: prompt.slice(0, 300) }),
+        { provider: 'openai', estimatedUsd: imageBill(null, { quality, width: size.width, height: size.height }).costUsd });
+      const img = await paidCall(c, release, () => withKeyCheck('openai', apiKey, 'images', () => generateImage({ ...httpFor(c), apiKey }, { prompt, width: size.width, height: size.height, quality, background, references: refs })));
       alive(c);
       const file = await saveGeneratedFile(c.projectDir, 'generated', `${s(a.name, 60) || slug(prompt)}.png`, img.bytes);
       await register(c, [file], (f) => ({ file: f, origin: 'generated', description: prompt.slice(0, 2000), tags: ['gpt-image-2'], provider: 'openai', model: OPENAI_IMAGE_MODEL }));
@@ -226,11 +241,9 @@ export function providerTools(deps: ProviderToolsDeps): Record<string, BridgeHan
       // that cannot list voices is refused without an approval card (and a refused list is not a missing text_to_speech).
       const resolved = provider === 'elevenlabs' && !voiceId ? await withKeyCheck('elevenlabs', apiKey, 'voices', () => elevenlabsDefaultVoice(http)) : voiceId;
       alive(c);
-      await confirmPaid(c, `provider:tts-${provider}`, t().approvals.generateVoice({ provider: LABEL[provider] }), text.slice(0, 300));
-      alive(c);
+      const release = await confirmPaid(c, `provider:tts-${provider}`, t().approvals.generateVoice({ provider: LABEL[provider] }), text.slice(0, 300), { provider, estimatedUsd: voiceBill(provider, text.length).costUsd });
       const req = { text, voice: resolved, instructions: s(a.instructions, 1000) || undefined, format } as const;
-      const out = await withKeyCheck(provider, apiKey, 'tts', () => (provider === 'openai' ? openaiSpeech(http, req) : elevenlabsSpeech(http, req)));
-      await recordPaid(c, out.bill);
+      const out = await paidCall(c, release, () => withKeyCheck(provider, apiKey, 'tts', () => (provider === 'openai' ? openaiSpeech(http, req) : elevenlabsSpeech(http, req))));
       alive(c);
       const file = await saveGeneratedFile(c.projectDir, 'audio', `${s(a.name, 60) || slug(text)}.${format}`, out.bytes);
       const model = provider === 'openai' ? OPENAI_TTS_MODEL : ELEVENLABS_TTS_MODEL;
@@ -247,10 +260,9 @@ export function providerTools(deps: ProviderToolsDeps): Record<string, BridgeHan
       const req = { prompt: s(a.prompt, 5000), durationSec: num(a.durationSec), loop: typeof a.loop === 'boolean' ? a.loop : undefined, promptInfluence: num(a.promptInfluence) };
       const prompt = validateSoundEffect(req);
       const apiKey = await keyOf('elevenlabs');
-      await confirmPaid(c, 'provider:sfx-elevenlabs', t().approvals.generateSfx({ provider: LABEL.elevenlabs }), t().approvals.audioDetail({ provider: LABEL.elevenlabs, seconds: req.durationSec ?? null, prompt: prompt.slice(0, 300) }));
-      alive(c);
-      const out = await withKeyCheck('elevenlabs', apiKey, 'sfx', () => elevenlabsSoundEffect({ ...httpFor(c), apiKey }, { ...req, prompt }));
-      await recordPaid(c, out.bill);
+      const release = await confirmPaid(c, 'provider:sfx-elevenlabs', t().approvals.generateSfx({ provider: LABEL.elevenlabs }), t().approvals.audioDetail({ provider: LABEL.elevenlabs, seconds: req.durationSec ?? null, prompt: prompt.slice(0, 300) }),
+        { provider: 'elevenlabs', estimatedUsd: sfxBill(req.durationSec).costUsd });
+      const out = await paidCall(c, release, () => withKeyCheck('elevenlabs', apiKey, 'sfx', () => elevenlabsSoundEffect({ ...httpFor(c), apiKey }, { ...req, prompt })));
       alive(c);
       const file = await saveGeneratedFile(c.projectDir, 'audio', `${s(a.name, 60) || slug(prompt)}.mp3`, Buffer.from(out.bytes));
       await register(c, [file], (f) => ({ file: f, origin: 'generated', description: prompt, tags: [t().providers.soundTag, 'elevenlabs'], attribution: t().providers.audioAttribution({ provider: LABEL.elevenlabs }), provider: 'elevenlabs', model: out.model, ...(req.loop !== undefined ? { loop: req.loop } : {}) }));
@@ -262,10 +274,9 @@ export function providerTools(deps: ProviderToolsDeps): Record<string, BridgeHan
       const req = { prompt: s(a.prompt, 5000), durationSec: num(a.durationSec) ?? Number.NaN, instrumental: typeof a.instrumental === 'boolean' ? a.instrumental : undefined };
       const prompt = validateMusic(req);
       const apiKey = await keyOf('elevenlabs');
-      await confirmPaid(c, 'provider:music-elevenlabs', t().approvals.generateMusic({ provider: LABEL.elevenlabs }), t().approvals.audioDetail({ provider: LABEL.elevenlabs, seconds: req.durationSec, prompt: prompt.slice(0, 300) }));
-      alive(c);
-      const out = await withKeyCheck('elevenlabs', apiKey, 'music', () => elevenlabsMusic({ ...httpFor(c), apiKey }, { ...req, prompt }));
-      await recordPaid(c, out.bill);
+      const release = await confirmPaid(c, 'provider:music-elevenlabs', t().approvals.generateMusic({ provider: LABEL.elevenlabs }), t().approvals.audioDetail({ provider: LABEL.elevenlabs, seconds: req.durationSec, prompt: prompt.slice(0, 300) }),
+        { provider: 'elevenlabs', estimatedUsd: musicBill(req.durationSec).costUsd });
+      const out = await paidCall(c, release, () => withKeyCheck('elevenlabs', apiKey, 'music', () => elevenlabsMusic({ ...httpFor(c), apiKey }, { ...req, prompt })));
       alive(c);
       const file = await saveGeneratedFile(c.projectDir, 'audio', `${s(a.name, 60) || slug(prompt)}.mp3`, Buffer.from(out.bytes));
       await register(c, [file], (f) => ({ file: f, origin: 'generated', description: prompt, tags: [t().providers.musicTag, 'elevenlabs'], attribution: t().providers.audioAttribution({ provider: LABEL.elevenlabs }), provider: 'elevenlabs', model: MUSIC_MODEL }));
@@ -423,37 +434,43 @@ export function voiceBatch(deps: ProviderToolsDeps): (c: VoiceBatchContext, item
     alive();
     const chars = sendable.reduce((n, i) => n + i.text.length, 0);
     const list = sendable.slice(0, 8).map((i) => i.label).join('; ') + (sendable.length > 8 ? '; …' : '');
+    let release: () => void;
     try {
-      await confirmPaidShared(deps, c, `provider:tts-${provider}`, t().approvals.generateVoices({ provider: LABEL[provider], count: sendable.length }),
+      release = await confirmPaidShared(deps, c, `provider:tts-${provider}`, t().approvals.generateVoices({ provider: LABEL[provider], count: sendable.length }),
         t().approvals.voicesBatchDetail({ count: sendable.length, chars, list }),
-        { provider, calls: cardCalls(sendable) });
+        { provider, calls: cardCalls(sendable) }, { provider, estimatedUsd: voiceBill(provider, chars).costUsd });
     } catch (e) {
       if (e instanceof ProviderError && e.status === 403) return { status: 'declined', message: e.message };
+      // Server phase 2: a budget refusal sends nothing and says why, as a provider failure would.
+      if (e instanceof CodedError && e.apiCode === 'budget-exceeded') return { status: 'failed', message: e.message };
       throw e;
     }
     const library = new LibraryStore(c.projectDir, deps.media);
     const model = provider === 'openai' ? OPENAI_TTS_MODEL : ELEVENLABS_TTS_MODEL;
-    for (const item of sendable) {
-      alive();
-      try {
-        const req = { text: item.text, voice, format: 'mp3' } as const;
-        const out = await h.withKeyCheck(provider, apiKey, 'tts', () => (provider === 'openai' ? openaiSpeech(http, req) : elevenlabsSpeech(http, req)));
-        await h.recordPaid(c, out.bill);
+    // The gate's pass covers the whole batch: released once its last call is over (or the job is cancelled).
+    try {
+      for (const item of sendable) {
         alive();
-        const file = await saveGeneratedFile(c.projectDir, 'audio', `${slug(item.name)}.mp3`, out.bytes);
         try {
-          await library.registerAssets([{ file, origin: 'generated', description: item.text.slice(0, 2000), tags: [t().providers.voiceTag, provider], attribution: t().providers.voiceAttribution({ provider: LABEL[provider] }), provider, model }]);
+          const req = { text: item.text, voice, format: 'mp3' } as const;
+          const out = await h.withKeyCheck(provider, apiKey, 'tts', () => (provider === 'openai' ? openaiSpeech(http, req) : elevenlabsSpeech(http, req)));
+          await h.recordPaid(c, out.bill);
+          alive();
+          const file = await saveGeneratedFile(c.projectDir, 'audio', `${slug(item.name)}.mp3`, out.bytes);
+          try {
+            await library.registerAssets([{ file, origin: 'generated', description: item.text.slice(0, 2000), tags: [t().providers.voiceTag, provider], attribution: t().providers.voiceAttribution({ provider: LABEL[provider] }), provider, model }]);
+          } catch (e) {
+            await h.removeFiles(c.projectDir, [file]);
+            throw e;
+          }
+          // The sha256 of the bytes written: the localization row keeps it, and the render checks it (Ruling L).
+          files.set(item.key, { file: `assets/${file}`, sha256: createHash('sha256').update(out.bytes).digest('hex') });
         } catch (e) {
-          await h.removeFiles(c.projectDir, [file]);
-          throw e;
+          if (c.signal.aborted) throw new ProviderError(499, cancelled());
+          files.set(item.key, { error: e instanceof Error ? e.message : String(e) });
         }
-        // The sha256 of the bytes written: the localization row keeps it, and the render checks it (Ruling L).
-        files.set(item.key, { file: `assets/${file}`, sha256: createHash('sha256').update(out.bytes).digest('hex') });
-      } catch (e) {
-        if (c.signal.aborted) throw new ProviderError(499, cancelled());
-        files.set(item.key, { error: e instanceof Error ? e.message : String(e) });
       }
-    }
+    } finally { release(); }
     deps.broadcast({ type: 'library', project: c.projectSlug });
     return { status: 'done', provider, files };
   };

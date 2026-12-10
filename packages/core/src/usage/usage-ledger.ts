@@ -25,6 +25,13 @@ export class UsageLedger {
   private readonly cache = new Map<string, Cached>();
 
   /**
+   * `onAppend` (server phase 2, the platform's usage sink): told every record once it is in the file (`append` and
+   * `appendComputed` alike). Its errors are logged and swallowed: recording never fails the work it measures. Absent:
+   * nothing is told.
+   */
+  constructor(private readonly opts: { onAppend?: (projectDir: string, record: UsageRecord) => void | Promise<void> } = {}) {}
+
+  /**
    * One `appendFile` of one whole line (O_APPEND: concurrent appends, even from another ledger instance, never
    * interleave inside a line). Validated first: an invalid record never reaches the file.
    */
@@ -52,7 +59,16 @@ export class UsageLedger {
     // A line left half-written (crash mid-write) would swallow the next record: start on a fresh line.
     const prefix = (await endsWithNewline(file)) ? '' : '\n';
     await appendFile(file, `${prefix}${JSON.stringify(valid)}\n`, { encoding: 'utf8', mode: 0o644 });
+    if (this.opts.onAppend) this.tell(projectDir, valid);
     return valid;
+  }
+
+  private tell(projectDir: string, record: UsageRecord): void {
+    const failed = (err: unknown) => console.warn(`Motion Studio: the usage sink failed: ${err instanceof Error ? err.message : String(err)}`);
+    try {
+      const out = this.opts.onAppend!(projectDir, record);
+      if (out && typeof out.catch === 'function') out.catch(failed);
+    } catch (err) { failed(err); }
   }
 
   /** Records whose `at` falls in [from, to). Never throws: a missing or unreadable ledger reads as empty. */

@@ -6,6 +6,7 @@ import type {
   TranscriptionStatus, TranscriptKind, TranscriptSegment, TranscriptWord, WhisperEngine, WhisperFound,
 } from '@motion-studio/shared';
 import type { AppConfigStore } from '../app-config.ts';
+import { passPaidGate, type CorePaidGate } from '../approvals/confirm-paid.ts';
 import { currentLocale, t } from '../i18n.ts';
 import type { SecretsVault } from '../secrets/vault.ts';
 import type { UsageLedger } from '../usage/usage-ledger.ts';
@@ -43,6 +44,11 @@ export interface TranscriptionDeps {
   redirectHosts?: readonly string[];
   /** Test seam: the bound of "Ricontrolla" (default RECHECK_MAX_MS). */
   recheckMaxMs?: number;
+  /**
+   * Server phase 2: the platform's paid gate (budgets), asked before a paid transcription with its estimate
+   * (`estimateSttCost` on the whole audio). A refusal throws 409 `budget-exceeded` (never a silent skip). Absent: none.
+   */
+  paidGate?: CorePaidGate;
 }
 
 /** "Ricontrolla" answers within this bound (decision 1602): a detection that never ends gives an error, not a spinner. */
@@ -321,6 +327,7 @@ export class TranscriptionService {
     // Decision 1709: the subtitles never label a set with the interface language; the analysis keeps it as its hint.
     const hint = words ? null : currentLocale();
     const language = engineLanguage(i.language ?? null);
+    let gate: { release: () => void } | null = null;
     try {
       if (method === 'whisper') {
         const s = await this.settings();
@@ -331,6 +338,9 @@ export class TranscriptionService {
       }
       const apiKey = await this.deps.vault.get(method);
       if (!apiKey) return skipped;
+      const provider = method as SttProvider;
+      // No confirmation card for a transcription (the user chose the method): a gate's warning has nowhere to show.
+      gate = passPaidGate(this.deps.paidGate, { jobId: i.jobId, provider, operation: `transcription:${provider}`, estimatedUsd: estimateSttCost(provider, i.durationSec) });
       const http = { fetch: this.deps.fetch, apiKey };
       // Decision 1549: each OpenAI piece is billed when it is answered, so a later failure keeps the earlier cost recorded.
       const bill = (seconds: number) => recordTranscriptionUsage(this.deps.ledger, i.ref.projectDir, {
@@ -343,8 +353,11 @@ export class TranscriptionService {
       return { kind: method, segments: r.segments, ...(words && r.words ? { words: r.words } : {}), language: r.language ?? hint };
     } catch (err) {
       if (i.signal.aborted || (err as Error).name === 'AbortError') throw abortError();
+      if (err instanceof CodedError && err.apiCode === 'budget-exceeded') throw err;
       console.warn(`Motion Studio: ${t().errors.transcriptionFailed({ reason: (err as Error).message })}`);
       return skipped;
+    } finally {
+      gate?.release();
     }
   }
 }

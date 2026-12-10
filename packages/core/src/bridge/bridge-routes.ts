@@ -26,6 +26,8 @@ export interface BridgeRoutesContext {
    * A request whose path argument resolves inside one is denied at once, without a card.
    */
   protectedRoots?: string[];
+  /** Server phase 2: runs a tool call inside its job's scope (who the job acts for). Absent: the call runs as it is. */
+  inJob?: <T>(jobId: string, fn: () => Promise<T>) => Promise<T>;
 }
 
 /** The analysis phases the agent reports; `queued` and `done` are the core's own markers. */
@@ -263,7 +265,8 @@ export function registerBridgeRoutes(app: FastifyInstance, ctx: BridgeRoutesCont
     try {
       // Phase 13: a call of a live turn gets the signal of the current tool generation (a redirect aborts it, not the job).
       const call: BridgeContext = c.toolSignal ? Object.freeze({ ...c, signal: c.toolSignal() }) : c;
-      return await handler(call, (req.body ?? {}) as Record<string, unknown>);
+      const args = (req.body ?? {}) as Record<string, unknown>;
+      return await (ctx.inJob ? ctx.inJob(c.jobId, () => handler(call, args)) : handler(call, args));
     } catch (err) {
       if (err instanceof WorkspaceError || err instanceof ProviderError) return reply.status(err.status).send({ error: err.message });
       return reply.status(500).send({ error: t().errors.internalError });

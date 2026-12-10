@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RenderCompositionOptions, RenderEngine } from '../render/renderer.ts';
 import { findFfmpeg } from '../render/encode.ts';
 import { MediaNormalizer } from '../render/media-normalize.ts';
@@ -14,7 +15,7 @@ import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { isLocale, workspaceSettingsSchema, type PlatformActor, type DoctorCheck, type UpdatesState, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
+import { isLocale, workspaceSettingsSchema, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UpdatesState, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
 import { BrandService } from '../brand/brand-analysis.ts';
 import { UPLOAD_LIMITS } from '../library/upload.ts';
 import { CreativeTurnService, type CreativeRef } from '../creatives/creative-turns.ts';
@@ -67,6 +68,7 @@ import { registerLibraryRoutes } from './library-routes.ts';
 import { registerProjectRoutes } from './project-routes.ts';
 import { registerUsageRoutes } from './usage-routes.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
+import type { CorePaidGate } from '../approvals/confirm-paid.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
 import { tokenMatches } from './ui-token.ts';
 import { chatReplyInstruction, currentLocale, LanguageController, t } from '../i18n.ts';
@@ -177,6 +179,22 @@ export interface ServerDeps {
    * false): today's behaviour.
    */
   agentSecurityServerAdminOnly?: boolean;
+  /**
+   * Server phase 2: told every usage record appended to a project's `usage.jsonl` (paid calls, transcriptions, agent runs),
+   * with the actor of the job it belongs to (null: none, e.g. single-user or a job no request started). Its errors are
+   * logged, never thrown into the job. Absent: today's behaviour.
+   */
+  usageSink?: (e: { projectDir: string; record: UsageRecord; actor: PlatformActor | null }) => void;
+  /**
+   * Server phase 2: asked before every paid provider call (Generate, the agent's paid tools, a localize turn's voices, a
+   * paid transcription), before the confirmation card and whatever the confirmation setting says. `operation` is the
+   * confirmation rule (`provider:openai-images`, `provider:tts-elevenlabs`…) or `transcription:<provider>`; `estimatedUsd`
+   * the call's estimate at list price. `ok: false` refuses the call with 409 `budget-exceeded` and the gate's message;
+   * `warn` is shown in the confirmation's detail; `release` is called once the paid call has finished, failed or been
+   * cancelled (also when the confirmation is declined). Absent: today's behaviour.
+   */
+  paidGate?: (e: { provider: PaidProvider; operation: string; estimatedUsd: number | null; actor: PlatformActor | null }) =>
+    { ok: true; warn?: string; release?: () => void } | { ok: false; code: 'budget-exceeded'; message: string };
   /** Told every route this core registers (method and pattern as registered), HEAD routes included. Absent: nothing. */
   onRoute?: (route: { method: string; url: string }) => void;
   /**
@@ -337,6 +355,20 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const tell = deps.onRoute;
     app.addHook('onRoute', (r) => { for (const method of [r.method].flat()) tell({ method, url: r.url }); });
   }
+  // Server phase 2: who the running code acts for. Behind the platform, every HTTP handler runs inside the scope of its
+  // request's actor (`trustedFront.actor`), so a job queued by the handler keeps that actor (JobQueue) and the jobs run
+  // inside their own; the bridge route runs inside its job's (below). Single-user: no scope, every actor is null.
+  const front = deps.trustedFront;
+  const actorScope = front ? new AsyncLocalStorage<PlatformActor | null>() : undefined;
+  if (front && actorScope) {
+    app.addHook('onRoute', (r) => {
+      if (r.websocket) return; // the events socket starts nothing
+      const handler = r.handler;
+      r.handler = function (this: FastifyInstance, req: FastifyRequest, reply: FastifyReply) {
+        return actorScope.run(front.actor(req), () => handler.call(this, req, reply));
+      } as typeof handler;
+    });
+  }
   const hub = new EventHub();
   if (deps.onBroadcast) hub.listen(deps.onBroadcast);
   const approvals = deps.approvals ?? new ApprovalBroker({ broadcast: (m) => hub.broadcast(m) });
@@ -350,6 +382,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // `video-analysis` (decision 1481): the videos' analyses, one at a time per project (a slot group), never in a turn's slot:
     // a creative's first turn waits for them. `subtitles` (decision 1640): one subtitles job at a time, app-wide.
     concurrency: 2, lanes: { render: 1, generate: 2, export: 2, [COORDINATOR_LANE]: 2, [ANALYSIS_LANE]: 2, [SUBTITLES_LANE]: 1 },
+    ...(actorScope ? { actorScope } : {}),
     onUpdate: (job) => {
       hub.broadcast({ type: 'job', job });
       if (job.kind === 'localize' && job.state !== 'queued' && job.state !== 'running') afterOtherJob?.(job.key, job.state);
@@ -448,8 +481,19 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const mode = await currentSettings().then((s) => s.sandboxMode, () => 'auto' as const);
     return mode === 'off' ? { available: false, disabled: true, reason: t().doctor.sandboxOff } : sandbox();
   };
-  // One ledger for the launcher (writes) and the usage report (cached reads).
-  const usageLedger = new UsageLedger();
+  /** Who a job acts for: the actor captured when it was queued; for a job the queue does not know, the current scope's. */
+  const actorOfJob = (jobId: string): PlatformActor | null => {
+    const a = queue.actorOf(jobId);
+    return a !== undefined ? a : (actorScope?.getStore() ?? null);
+  };
+  const usageSink = deps.usageSink;
+  const platformGate = deps.paidGate;
+  /** The platform's gate as the core's paid paths ask it (by job): the actor is the job's. */
+  const paidGate: CorePaidGate | undefined = platformGate
+    ? (e) => platformGate({ provider: e.provider, operation: e.operation, estimatedUsd: e.estimatedUsd, actor: actorOfJob(e.jobId) })
+    : undefined;
+  // One ledger for the launcher (writes) and the usage report (cached reads); every record reaches the sink when there is one.
+  const usageLedger = new UsageLedger(usageSink ? { onAppend: (projectDir, record) => usageSink({ projectDir, record, actor: actorOfJob(record.jobId) }) } : {});
   const launcher = new AgentLauncher({
     runner: deps.runner, bridge, approvals, sandbox, usageLedger,
     settings: currentSettings,
@@ -501,6 +545,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Spec §6–§7: the transcription of the analyses (settings app-wide in config.json, decision 1503).
   const transcription = new TranscriptionService({
     config: deps.appConfig, vault, ledger: usageLedger, appDataDir: deps.configDir ?? null, fetch: deps.transcriptionHttp?.fetch ?? globalThis.fetch,
+    ...(paidGate ? { paidGate } : {}),
     ...(deps.whisperDir ? { whisperDir: deps.whisperDir } : {}), ...(deps.whisperDetect ? { detect: deps.whisperDetect } : {}),
     ...(deps.whisperModels ? { manifest: deps.whisperModels } : {}), ...(deps.whisperRedirectHosts ? { redirectHosts: deps.whisperRedirectHosts } : {}),
   });
@@ -972,7 +1017,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const fontsHttp = deps.fontsHttp ?? { fetch: globalThis.fetch };
   registerFontsRoutes(app, { ...routeCtx, apiBase, catalog: new GoogleFontsCatalog({ configDir, http: fontsHttp }), http: fontsHttp, signer: new UrlSigner(deps.signedUrlTtlMs), ...(deps.fontsInstallIo ? { installIo: deps.fontsInstallIo } : {}) });
   // Localize turns (Phase 12, Task 4): the agent translates through submit_localization; the core makes the voices.
-  const voiceDeps = { vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m: ServerMessage) => hub.broadcast(m), ...deps.localizeHttp };
+  const voiceDeps = { vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m: ServerMessage) => hub.broadcast(m), ...deps.localizeHttp, ...(paidGate ? { paidGate } : {}) };
   const activity = new ProjectActivity();
   hub.listen((m) => activity.note(m));
   const localize = new LocalizeService({
@@ -987,7 +1032,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   registerLocalizationRoutes(app, { requireWorkspace, turns, media, presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets, fontsHttp,
     ...(deps.fontsInstallIo ? { fontsIo: deps.fontsInstallIo } : {}), localize, previews });
   registerVoicesRoutes(app, { vault, http: deps.voicesHttp ?? { fetch: globalThis.fetch }, signer: new UrlSigner(deps.signedUrlTtlMs), keyChecks, apiBase });
-  registerGenerateRoutes(app, { requireWorkspace, vault, approvals, media, queue, keyChecks, http: deps.generateHttp ?? { fetch: globalThis.fetch }, broadcast: (m) => hub.broadcast(m), ledger: usageLedger });
+  registerGenerateRoutes(app, { requireWorkspace, vault, approvals, media, queue, keyChecks, http: deps.generateHttp ?? { fetch: globalThis.fetch }, broadcast: (m) => hub.broadcast(m), ledger: usageLedger, ...(paidGate ? { paidGate } : {}) });
   registerProjectRoutes(app, { requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m) });
 
   // Decision 917: the agent's actions on the app (creative turns only), through the same services as the routes above.
@@ -998,12 +1043,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   agentActions.setGroupPlan((jobId) => groups.planOf(jobId), (jobId, v) => groups.pointedIn(jobId, v));
   registerBridgeRoutes(app, {
     bridge, approvals,
+    // Server phase 2: a bridge call runs as its job's actor (the run's starter): its paid calls and the jobs it queues keep it.
+    ...(actorScope ? { inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn) } : {}),
     // The config folder holds the UI token and the bridge tokens: no permission prompt may open it.
     protectedRoots: [configDir],
     // Read on every permission prompt: a setting changed mid-job applies to the next one.
     settings: () => requireWorkspace().readSettings(),
     extraTools: {
-      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp }),
+      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}) }),
       download_file: downloadTool({ media, broadcast: (m) => hub.broadcast(m) }),
       import_codebase_file: importCodebaseTool({ media, broadcast: (m) => hub.broadcast(m) }),
       ...agentActions.tools(),
