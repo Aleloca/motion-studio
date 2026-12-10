@@ -2,8 +2,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
-import type { FastifyInstance } from 'fastify';
-import { PROVIDER_IDS, type PlatformActor, type ProviderId, type SecretStatus } from '@motion-studio/shared';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { PROVIDER_IDS, type PlatformActor, type ProviderId, type SecretStatus, type WorkspaceRole } from '@motion-studio/shared';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
 import { LanguageController, t } from '../i18n.ts';
@@ -11,8 +11,17 @@ import { IntegrityStore } from '../project-integrity.ts';
 import type { SecretsVault } from '../secrets/vault.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { CodedError, WorkspaceStore } from '../workspace-store.ts';
+import { allows, needFor } from './route-policy.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The one route the loopback bridge path reaches (`/w/<id>/api/bridge/<tool>` → this pattern). */
+const BRIDGE_ROUTE = '/api/bridge/:tool';
+
+/** A route a core registered: the method and the pattern, as Fastify's `onRoute` reports them. */
+export interface CoreRoute { method: string; url: string }
+
+/** The route a forwarded request matched in its core: the pattern and its params (never the URL, nor its query). */
+export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /**
  * The provider keys of a workspace core in phase 1: none. Reading finds no key (and never the server's own environment);
@@ -36,7 +45,7 @@ export interface WorkspaceHostOptions {
   build?: typeof buildServer;
 }
 
-interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge }
+interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge; routes: CoreRoute[] }
 interface LiveSocket { userId: string; close(code: number, reason: string): void }
 
 /**
@@ -63,6 +72,15 @@ function rewriteUrl(url: string, drop: number, prefix: string, id: string): stri
 export class WorkspaceHost {
   /** Who each forwarded request acts for, set by the platform before it forwards (never a header a client could send). */
   readonly actors = new WeakMap<IncomingMessage, PlatformActor>();
+  /**
+   * The role the route policy checks for a forwarded request, when it differs from the actor's (a server admin who is also
+   * a member of the workspace keeps the server admin's reach). Absent: the actor's role.
+   */
+  readonly policyRoles = new WeakMap<IncomingMessage, WorkspaceRole | 'server-admin'>();
+  /** The route each forwarded request matched in its core (read by the platform's request audit once it is answered). */
+  readonly matched = new WeakMap<IncomingMessage, MatchedRoute>();
+  /** Requests that came through the loopback bridge path: they may reach the bridge route and nothing else. */
+  private readonly bridgeCalls = new WeakSet<IncomingMessage>();
   private readonly instances = new Map<string, Instance>();
   private readonly sockets = new Map<string, Set<LiveSocket>>();
   private readonly build: typeof buildServer;
@@ -101,13 +119,19 @@ export class WorkspaceHost {
     if (existing) return existing.ready;
     const bridge = new AgentBridge();
     if (this.platformPort !== null) bridge.setOrigin(this.bridgeUrl(workspaceId));
-    const inst: Instance = { bridge, ready: this.start(workspaceId, bridge) };
+    const routes: CoreRoute[] = [];
+    const inst: Instance = { bridge, routes, ready: this.start(workspaceId, bridge, routes) };
     this.instances.set(workspaceId, inst);
     inst.ready.catch(() => { if (this.instances.get(workspaceId) === inst) this.instances.delete(workspaceId); });
     return inst.ready;
   }
 
-  private async start(id: string, bridge: AgentBridge): Promise<FastifyInstance> {
+  /** Every route the workspace's core registered (empty until it is built): the route policy's test enumerates them. */
+  routesOf(workspaceId: string): CoreRoute[] {
+    return [...(this.instances.get(workspaceId)?.routes ?? [])];
+  }
+
+  private async start(id: string, bridge: AgentBridge, routes: CoreRoute[]): Promise<FastifyInstance> {
     const folder = join(this.opts.dataDir, 'workspaces', id);
     const configDir = join(folder, '.config');
     const projects = join(folder, 'projects');
@@ -120,7 +144,12 @@ export class WorkspaceHost {
       ...this.opts.baseDeps,
       language: this.language, integrity: this.integrity,
       appConfig, configDir, uiToken: null, bridge, vault: new DisabledVault(),
-      trustedFront: { publicApiBase: `/api/w/${id}`, actor: (req) => this.actors.get(req.raw) ?? null },
+      trustedFront: {
+        publicApiBase: `/api/w/${id}`,
+        actor: (req) => this.actors.get(req.raw) ?? null,
+        authorize: (req, reply) => this.authorize(req, reply),
+      },
+      onRoute: (r) => { routes.push({ method: r.method, url: r.url }); },
     });
     try {
       // Each events socket is remembered with its user, so access lost (member removed, user disabled) closes it.
@@ -141,6 +170,33 @@ export class WorkspaceHost {
     return app;
   }
 
+  /**
+   * The route policy (spec §9), run by the core on every request once its own router has matched it, before any body is
+   * read or any handler runs (the WebSocket upgrade included): the decision is taken on the very route that would answer.
+   * A path no route matches is answered 404 here, so the core's not-found handler (which may serve its web build) is
+   * never reached either. Refusals are `{ code, error }` like the platform's own.
+   */
+  private authorize(req: FastifyRequest, reply: FastifyReply): FastifyReply | undefined {
+    const raw = req.raw;
+    const pattern = req.routeOptions.url;
+    const refuse = (status: number, code: string, message: string) => {
+      // A refused WebSocket upgrade leaves the raw socket open: close it once the answer is flushed.
+      if (raw.headers.upgrade) reply.raw.once('finish', () => raw.socket.destroy());
+      return reply.status(status).send({ code, error: message });
+    };
+    const notFound = () => refuse(404, 'not-found', t().errors.notFound);
+    if (this.bridgeCalls.has(raw)) return req.method === 'POST' && pattern === BRIDGE_ROUTE ? undefined : notFound();
+    const actor = this.actors.get(raw);
+    if (!actor || pattern === undefined) return notFound();
+    this.matched.set(raw, { method: req.method, pattern, params: { ...(req.params as Record<string, string> | undefined) } });
+    const need = needFor(req.method, pattern);
+    if (need === undefined) return refuse(403, 'route-unclassified', t().platform.routeUnclassified);
+    if (!allows(this.policyRoles.get(raw) ?? actor.role, need)) {
+      return refuse(403, 'role', need === 'blocked' ? t().platform.notOnServer : t().platform.roleTooLow);
+    }
+    return undefined;
+  }
+
   /** Hands an HTTP request for `/api/w/<id>/…` to the workspace's core as `/api/…`. */
   async forward(workspaceId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const app = await this.get(workspaceId);
@@ -158,6 +214,7 @@ export class WorkspaceHost {
     const app = await inst.ready.catch(() => null);
     if (!app) return false;
     req.url = rewriteUrl(req.url ?? '/', 2, '', workspaceId);
+    this.bridgeCalls.add(req);
     app.routing(req, res);
     return true;
   }

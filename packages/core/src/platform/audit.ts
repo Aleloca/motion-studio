@@ -2,6 +2,12 @@ import type { AuditActorType, AuditEntry, AuditEntryInput } from '@motion-studio
 import type { PlatformDb } from './db.ts';
 
 const DAY = 86_400_000;
+
+/** The audit's `client` of a request: the desktop app (Electron's user agent) or a browser. */
+export function clientOf(userAgent: string | undefined): 'browser' | 'desktop' {
+  return /\bElectron\//.test(userAgent ?? '') ? 'desktop' : 'browser';
+}
+
 const DEFAULT_RETENTION = 365;
 const MIN_RETENTION = 30;
 const RETENTION_KEY = 'audit_retention_days';

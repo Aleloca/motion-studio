@@ -8,7 +8,7 @@ import { t } from '../i18n.ts';
 import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
-import { AuditLog } from './audit.ts';
+import { AuditLog, clientOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { openPlatformDb } from './db.ts';
 import {
@@ -140,6 +140,31 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
 
   registerAuthRoutes(app, ctx);
 
+  /**
+   * `core.request` (spec §13): a state-changing request a workspace core served, written once it is answered (or the
+   * client went away). The route pattern and its params only: never a body, a URL or a query string (signed URLs and
+   * tokens travel there).
+   */
+  const auditWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, user: User) => {
+    let written = false;
+    const write = () => {
+      if (written || !host) return;
+      written = true;
+      const m = host.matched.get(req.raw);
+      const res = reply.raw;
+      try {
+        ctx.audit.append({
+          actorType: 'user', actorId: user.id, actorLabel: user.email, workspaceId, action: 'core.request',
+          target: m?.pattern ?? null,
+          details: { method: req.method, status: res.statusCode, params: m?.params ?? {}, ...(res.writableFinished ? {} : { aborted: true }) },
+          ip: req.ip, client: clientOf(req.headers['user-agent']),
+        });
+      } catch (err) { logError(err); }
+    };
+    reply.raw.once('finish', write);
+    reply.raw.once('close', write);
+  };
+
   // Workspace and admin paths need a complete sign-in, whether a route exists there or not (Review Focus 5). The guards are
   // hooks of encapsulated scopes, so they follow the router's match (percent-encoded paths included), not a URL string test;
   // each scope's not-found handler keeps unmatched paths inside the scope, behind its hooks.
@@ -167,9 +192,12 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
           const s = requireTotpIfNeeded(req);
           const id = req.params.id;
           const actor = workspaceActor(ctx, s.user, id);
-          // Route policy per role: Task 8 (until then every role passes).
+          // The route policy needs the core's own router (the pattern it matches is what decides): it runs inside the core,
+          // before any body or handler (WorkspaceHost.authorize). A server admin keeps that reach as a member too.
           await host.get(id); // a failed build is answered here, as a platform error
           host.actors.set(req.raw, actor);
+          host.policyRoles.set(req.raw, s.user.isAdmin ? 'server-admin' : actor.role);
+          if (req.method !== 'GET' && req.method !== 'HEAD') auditWhenAnswered(req, reply, id, s.user);
           reply.hijack();
           await host.forward(id, req.raw, reply.raw).catch((err: unknown) => {
             // The reply is the core's now: an unexpected failure is answered by hand, never by Fastify a second time.
@@ -228,6 +256,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       let actor: PlatformActor;
       try { actor = workspaceActor(ctx, session.user, id); } catch { return refuseUpgrade(socket, 404, 'not-found', t().errors.notFound); }
       host.actors.set(req, actor);
+      // The core's route policy decides on the upgrade too (`GET /api/events`: every role).
+      host.policyRoles.set(req, session.user.isAdmin ? 'server-admin' : actor.role);
       await host.upgrade(id, req, socket, head);
     };
     app.server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {

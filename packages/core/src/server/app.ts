@@ -154,9 +154,17 @@ export interface ServerDeps {
    * Set when this core runs behind the platform (one instance per workspace), which already authenticated the request:
    * the loopback Host/Origin check and the UI-token check are skipped, and the URLs the core puts in responses start
    * with `publicApiBase` (e.g. `/api/w/<id>`) instead of `/api`. `actor` names who a request acts for (read by later
-   * audit-producing services). Absent: today's single-user behaviour.
+   * audit-producing services). `authorize`, when given, runs first on every request once the router has matched it
+   * (before body parsing and any handler, the WebSocket upgrade included): it may answer the request itself (a refusal)
+   * and return the reply, which ends the request there. Absent: today's single-user behaviour.
    */
-  trustedFront?: { publicApiBase: string; actor: (req: FastifyRequest) => PlatformActor | null };
+  trustedFront?: {
+    publicApiBase: string;
+    actor: (req: FastifyRequest) => PlatformActor | null;
+    authorize?: (req: FastifyRequest, reply: FastifyReply) => FastifyReply | void | Promise<FastifyReply | void>;
+  };
+  /** Told every route this core registers (method and pattern as registered), HEAD routes included. Absent: nothing. */
+  onRoute?: (route: { method: string; url: string }) => void;
   /**
    * Language state shared with startServer (or, behind the platform, by every workspace core: the locale is process-wide);
    * when given, the language saved in `appConfig` is not applied. Defaults to the saved setting with no system languages.
@@ -308,6 +316,10 @@ export function errorReply(error: unknown, _req: FastifyRequest, reply: FastifyR
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // requestTimeout 0: /api/bridge/approve stays pending while the user decides (up to 10 min); Node's default would cut it at 5.
   const app = Fastify({ logger: false, requestTimeout: 0, connectionTimeout: 0 });
+  if (deps.onRoute) {
+    const tell = deps.onRoute;
+    app.addHook('onRoute', (r) => { for (const method of [r.method].flat()) tell({ method, url: r.url }); });
+  }
   const hub = new EventHub();
   if (deps.onBroadcast) hub.listen(deps.onBroadcast);
   const approvals = deps.approvals ?? new ApprovalBroker({ broadcast: (m) => hub.broadcast(m) });
@@ -572,7 +584,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Loopback-only by design: blocks DNS rebinding (Host) and cross-site requests/WebSockets (Origin).
   // In phase 5 Electron loads the UI from http://127.0.0.1:<port>, so this check stays valid.
   app.addHook('onRequest', async (req, reply) => {
-    if (deps.trustedFront) return;
+    if (deps.trustedFront) return deps.trustedFront.authorize?.(req, reply);
     const origin = req.headers.origin;
     if (!isLoopbackHost(req.headers.host) || (origin !== undefined && !isLoopbackOrigin(origin))) {
       // A rejected WebSocket upgrade leaves the raw socket open (nobody owns it any more): close it once the 403 is flushed.

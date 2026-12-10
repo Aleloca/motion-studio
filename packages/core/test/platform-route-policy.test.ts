@@ -1,0 +1,236 @@
+// @vitest-environment node
+/**
+ * Server phase 1, Task 8: the role policy of every core route behind the platform (spec §9) and the audit of every
+ * state-changing request a workspace core serves (spec §13). The decision is taken on the route pattern the core's own
+ * router matched, so the policy and the handler that runs always agree.
+ */
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { FastifyInstance } from 'fastify';
+import WebSocket from 'ws';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { WorkspaceRole } from '@motion-studio/shared';
+import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
+import { Git } from '../src/git.ts';
+import { t } from '../src/i18n.ts';
+import { Accounts } from '../src/platform/accounts.ts';
+import { buildPlatformApp } from '../src/platform/app.ts';
+import { AuditLog } from '../src/platform/audit.ts';
+import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
+import { allows, needFor, ROUTE_POLICY } from '../src/platform/route-policy.ts';
+import { WorkspaceHost } from '../src/platform/workspace-host.ts';
+import { Workspaces } from '../src/platform/workspaces.ts';
+import { buildServer } from '../src/server/app.ts';
+
+const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
+const PW = 'correct horse battery';
+
+let dir: string;
+let key: Buffer;
+let app: FastifyInstance;
+let host: WorkspaceHost;
+let p: PlatformDb;
+let acc: Accounts;
+let wss: Workspaces;
+
+const baseDeps = () => ({
+  git: new Git(),
+  runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
+  doctor: async () => [],
+  sandbox: async () => ({ available: false, reason: 'test' }),
+  chromeInstaller: null,
+});
+
+async function boot(build?: typeof buildServer) {
+  host = new WorkspaceHost({ dataDir: dir, baseDeps: baseDeps(), ...(build ? { build } : {}) });
+  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'ms-platform-policy-'));
+  key = randomBytes(32);
+  p = openPlatformDb(dir);
+  acc = new Accounts(p, key);
+  wss = new Workspaces(p, dir);
+});
+afterEach(async () => {
+  await app?.close();
+  p.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+let n = 0;
+async function makeUser(isAdmin = false) {
+  const email = `r${++n}@x.test`;
+  const { token } = acc.createInvite({ email, isAdmin, createdBy: null });
+  return (await acc.acceptInvite(token, { name: `User ${n}`, password: PW })).user;
+}
+
+async function cookieOf(email: string) {
+  const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: `10.2.0.${n + 1}` });
+  return String(res.headers['set-cookie']).split(';')[0]!;
+}
+
+async function as(email: string) {
+  const cookie = await cookieOf(email);
+  return (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
+    app.inject({ method, url, payload: payload as object, headers: { cookie, ...headers } });
+}
+
+/** A workspace with a server admin (not a member), and one user per workspace role. */
+async function setup() {
+  const serverAdmin = await makeUser(true);
+  const ws = wss.create('A', serverAdmin.id);
+  const users = {} as Record<WorkspaceRole, Awaited<ReturnType<typeof makeUser>>>;
+  for (const role of ['admin', 'member', 'viewer'] as const) {
+    users[role] = await makeUser();
+    wss.setMember(ws.id, users[role].id, role, { isServerAdmin: true });
+  }
+  return { serverAdmin, ws, ...users };
+}
+
+describe('route policy', () => {
+  it('every route registered by a workspace instance is classified', async () => {
+    await boot();
+    const { ws } = await setup();
+    await host.get(ws.id);
+    const routes = host.routesOf(ws.id);
+    // The real core's whole route set (well over a hundred routes), HEAD routes included.
+    expect(routes.length).toBeGreaterThan(150);
+    expect(routes).toContainEqual({ method: 'HEAD', url: '/api/projects' });
+    const unclassified = routes.filter((r) => needFor(r.method, r.url) === undefined);
+    expect(unclassified).toEqual([]);
+    // No stale entry: each one names a route the core registers (or one it registers only with optional deps).
+    const registered = new Set(routes.map((r) => `${r.method} ${r.url}`));
+    const optional = /^(GET|HEAD) \/\*$|^(GET|POST) \/api\/setup(\/|$)/;
+    expect(Object.keys(ROUTE_POLICY).filter((k) => !registered.has(k) && !optional.test(k))).toEqual([]);
+  });
+
+  it('roles nest: server-admin ⊃ workspace admin ⊃ member ⊃ viewer, and blocked allows nobody', () => {
+    expect(allows('viewer', 'viewer')).toBe(true);
+    expect(allows('viewer', 'member')).toBe(false);
+    expect(allows('member', 'member')).toBe(true);
+    expect(allows('member', 'workspace-admin')).toBe(false);
+    expect(allows('admin', 'workspace-admin')).toBe(true);
+    expect(allows('admin', 'server-admin')).toBe(false);
+    expect(allows('server-admin', 'server-admin')).toBe(true);
+    for (const role of ['viewer', 'member', 'admin', 'server-admin'] as const) expect(allows(role, 'blocked')).toBe(false);
+    // HEAD follows GET; the table is keyed on the pattern as registered, never on a concrete URL.
+    expect(needFor('HEAD', '/api/projects/:slug')).toBe('viewer');
+    expect(needFor('GET', '/api/projects/acme')).toBeUndefined();
+  });
+
+  it('a viewer can list projects but POST creating a project answers 403 role', async () => {
+    await boot();
+    const { ws, viewer } = await setup();
+    const call = await as(viewer.email);
+    const list = await call('GET', `/api/w/${ws.id}/projects`);
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toEqual([]);
+    const created = await call('POST', `/api/w/${ws.id}/projects`, { name: 'Acme' });
+    expect(created.statusCode).toBe(403);
+    expect(created.json()).toEqual({ code: 'role', error: t().platform.roleTooLow });
+    expect((await call('GET', `/api/w/${ws.id}/projects`)).json()).toEqual([]);
+  });
+
+  it('a viewer can open the events WebSocket', async () => {
+    await boot();
+    const { ws, viewer } = await setup();
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const cookie = await cookieOf(viewer.email);
+    const socket = new WebSocket(`${address.replace('http', 'ws')}/api/w/${ws.id}/events`, { headers: { cookie } });
+    const first = await new Promise<unknown>((resolve, reject) => {
+      socket.once('message', (d) => resolve(JSON.parse(String(d))));
+      socket.once('unexpected-response', (_req, res) => reject(new Error(`status ${res.statusCode}`)));
+      socket.once('error', reject);
+    });
+    expect(first).toMatchObject({ type: 'snapshot' });
+    socket.close();
+  });
+
+  it('a member cannot change provider settings (403 role)', async () => {
+    await boot();
+    const { ws, member, admin } = await setup();
+    const call = await as(member.email);
+    for (const [method, url, body] of [
+      ['PUT', '/secrets/openai', { value: 'sk-test-0123456789' }],
+      ['DELETE', '/secrets/openai', undefined],
+      ['PUT', '/settings', { maxConcurrentJobs: 1 }],
+      ['PUT', '/settings/language', { language: 'en' }],
+    ] as const) {
+      const res = await call(method, `/api/w/${ws.id}${url}`, body);
+      expect(res.statusCode, url).toBe(403);
+      expect(res.json().code, url).toBe('role');
+    }
+    // A workspace admin passes the policy (and meets the core's own answer: no keys in phase 1).
+    const asAdmin = await as(admin.email);
+    const key = await asAdmin('PUT', `/api/w/${ws.id}/secrets/openai`, { value: 'sk-test-0123456789' });
+    expect(key.statusCode).toBe(503);
+    expect(key.json().code).toBe('keys-next-phase');
+    // The language is one process-wide setting: a server admin's alone.
+    expect((await asAdmin('PUT', `/api/w/${ws.id}/settings/language`, { language: 'en' })).json().code).toBe('role');
+  });
+
+  it('PUT /api/workspace answers 403 for a server admin too', async () => {
+    await boot();
+    const { ws, serverAdmin } = await setup();
+    const call = await as(serverAdmin.email);
+    const res = await call('PUT', `/api/w/${ws.id}/workspace`, { path: tmpdir() });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ code: 'role', error: t().platform.notOnServer });
+    // So do the desktop's own routes, and the bridge (the agent reaches it through the loopback-only route).
+    for (const [method, url] of [['GET', '/updates'], ['POST', '/bridge/approve'], ['POST', '/projects/x/creatives/y/versions/1/reveal']] as const) {
+      const r = await call(method, `/api/w/${ws.id}${url}`, method === 'POST' ? {} : undefined);
+      expect(r.statusCode, url).toBe(403);
+    }
+    // Reading still works for them.
+    expect((await call('GET', `/api/w/${ws.id}/projects`)).statusCode).toBe(200);
+  });
+
+  it('an unclassified route answers 403 route-unclassified; a path no route matches answers 404', async () => {
+    let reached = 0;
+    await boot((async (deps) => {
+      const core = await buildServer(deps);
+      core.post('/api/zz-new-feature', async () => { reached++; return { ok: true }; });
+      return core;
+    }) as typeof buildServer);
+    const { ws, serverAdmin } = await setup();
+    const call = await as(serverAdmin.email);
+    const res = await call('POST', `/api/w/${ws.id}/zz-new-feature`, {});
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ code: 'route-unclassified', error: t().platform.routeUnclassified });
+    expect(reached).toBe(0);
+    const missing = await call('GET', `/api/w/${ws.id}/no-such-route`);
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json().code).toBe('not-found');
+  });
+
+  it('a POST that succeeds writes one core.request audit entry with the route pattern and status, without the body', async () => {
+    await boot();
+    const { ws, member } = await setup();
+    const call = await as(member.email);
+    const audit = new AuditLog(p);
+    const requests = () => audit.query({ action: 'core.request' }).entries;
+    expect((await call('GET', `/api/w/${ws.id}/projects`)).statusCode).toBe(200);
+    expect(requests()).toEqual([]);
+    const created = await call('POST', `/api/w/${ws.id}/projects?sig=secret-token`, { name: 'Acme Secret Name' }, { 'user-agent': 'Mozilla/5.0 Firefox/130.0' });
+    expect(created.statusCode).toBeLessThan(300);
+    const [entry, ...rest] = requests();
+    expect(rest).toEqual([]);
+    expect(entry).toMatchObject({
+      actorType: 'user', actorId: member.id, actorLabel: member.email, workspaceId: ws.id, action: 'core.request',
+      target: '/api/projects', details: { method: 'POST', status: created.statusCode, params: {} }, client: 'browser',
+    });
+    expect(entry!.ip).toBeTruthy();
+    expect(JSON.stringify(entry)).not.toContain('Acme Secret Name');
+    expect(JSON.stringify(entry)).not.toContain('secret-token');
+    // A refused request is recorded too, with the matched params; a desktop client is named so.
+    await call('DELETE', `/api/w/${ws.id}/secrets/openai`, undefined, { 'user-agent': 'MotionStudio/1.0 Electron/33.0.0' });
+    expect(requests()[0]).toMatchObject({
+      target: '/api/secrets/:provider', details: { method: 'DELETE', status: 403, params: { provider: 'openai' } }, client: 'desktop',
+    });
+  });
+});
