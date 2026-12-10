@@ -13,6 +13,8 @@ import { buildPlatformApp } from './app.ts';
 import { AuditLog, retentionDays } from './audit.ts';
 import { loadSecretKey } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
+import type { ObjectStore } from './storage/object-store.ts';
+import type { S3Config } from './storage/s3-config.ts';
 import { WorkspaceHost } from './workspace-host.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -47,6 +49,10 @@ export interface PlatformServerOptions {
   systemLocales?: string[];
   /** Where start-up lines go (the first admin invite). Default `console.log`. */
   log?: (line: string) => void;
+  /** `S3_*` (parseS3Env): the bucket the disk is mirrored to. null or absent: storage off. */
+  s3?: S3Config | null;
+  /** Test seam: an ObjectStore used instead of the one built from `s3` (takes precedence over it). */
+  objectStore?: ObjectStore;
   /** Test seam: how each workspace core is built (default `buildServer`). */
   buildCore?: typeof buildServer;
 }

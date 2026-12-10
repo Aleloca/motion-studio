@@ -7,6 +7,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck",
+    "test:s3": "scripts/minio-test.sh up && MS_TEST_S3_ENDPOINT=http://127.0.0.1:9100 vitest run packages/core/test/platform-s3-; code=$?; scripts/minio-test.sh down; exit $code",
     "check:i18n": "node scripts/check-i18n.mjs",
     "build": "pnpm --filter @motion-studio/composition-runtime build && pnpm --filter @motion-studio/web build && pnpm --filter @motion-studio/cli build",
     "dev": "pnpm --parallel --filter @motion-studio/core --filter @motion-studio/web dev",

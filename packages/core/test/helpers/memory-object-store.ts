@@ -1,0 +1,54 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { StorageError, type ObjectInfo, type ObjectStore, type StorageErrorCode } from '../../src/platform/storage/object-store.ts';
+
+/** In-memory ObjectStore for tests, with fault injection: `failWith('unreachable')` makes every call throw until `failWith(null)`. */
+export class MemoryObjectStore implements ObjectStore {
+  private readonly objects = new Map<string, { body: Buffer; lastModified: number }>();
+  private fault: StorageErrorCode | null = null;
+  /** Keys per listing page (only to mirror S3's paging; the listing is the same). */
+  pageSize = 1000;
+
+  failWith(code: StorageErrorCode | null): void { this.fault = code; }
+  keys(): string[] { return [...this.objects.keys()].sort(); }
+
+  private check(): void {
+    if (this.fault) throw new StorageError(this.fault, `injected fault: ${this.fault}`);
+  }
+
+  async put(key: string, body: Buffer | { file: string; size: number }): Promise<void> {
+    this.check();
+    const buf = Buffer.isBuffer(body) ? Buffer.from(body) : await readFile(body.file);
+    this.objects.set(key, { body: buf, lastModified: Date.now() });
+  }
+  async get(key: string): Promise<Buffer | null> {
+    this.check();
+    const o = this.objects.get(key);
+    return o ? Buffer.from(o.body) : null;
+  }
+  async getToFile(key: string, file: string): Promise<boolean> {
+    this.check();
+    const o = this.objects.get(key);
+    if (!o) return false;
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, o.body);
+    return true;
+  }
+  async head(key: string): Promise<ObjectInfo | null> {
+    this.check();
+    const o = this.objects.get(key);
+    return o ? { size: o.body.length, lastModified: o.lastModified } : null;
+  }
+  async *list(prefix: string): AsyncIterable<ObjectInfo & { key: string }> {
+    this.check();
+    for (const key of this.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const o = this.objects.get(key)!;
+      yield { key, size: o.body.length, lastModified: o.lastModified };
+    }
+  }
+  async delete(key: string): Promise<void> {
+    this.check();
+    this.objects.delete(key);
+  }
+}
