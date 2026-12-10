@@ -149,15 +149,23 @@ export class Accounts {
   /**
    * The first admin's invite (`ADMIN_EMAIL` at start): created only while the server has no admin and no live admin invite
    * for that email is pending (so each start does not mint and print another link). The email is checked every time.
+   * `reissue` (`ADMIN_INVITE_REISSUE=1`, the recovery for a lost link): the pending admin invites for that email are
+   * revoked (expired now) and a new one is minted; still only while no admin exists.
    */
-  bootstrapAdmin(email: string): { token: string } | null {
+  bootstrapAdmin(email: string, opts: { reissue?: boolean } = {}): { token: string } | null {
     const addr = emailSchema.safeParse(email);
     if (!addr.success) throw new AccountError('email-invalid');
     const admin = this.db.prepare('SELECT 1 AS x FROM users WHERE is_admin = 1 LIMIT 1').get();
     if (admin) return null;
+    const at = this.now();
+    const lower = addr.data.toLowerCase();
+    if (opts.reissue) {
+      this.db.prepare('UPDATE invites SET expires_at = ? WHERE is_admin = 1 AND email = ? AND accepted_at IS NULL AND expires_at > ?')
+        .run(at, lower, at);
+    }
     const pending = this.db.prepare(
       'SELECT 1 AS x FROM invites WHERE is_admin = 1 AND email = ? AND accepted_at IS NULL AND expires_at > ? LIMIT 1',
-    ).get(addr.data.toLowerCase(), this.now());
+    ).get(lower, at);
     if (pending) return null;
     const { token } = this.createInvite({ email, isAdmin: true, createdBy: null });
     return { token };

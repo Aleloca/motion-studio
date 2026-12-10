@@ -81,6 +81,48 @@ describe('startPlatformServer', () => {
     expect((await fetch(`${again.url}/api/auth/me`)).status).toBe(401);
   });
 
+  it('mints the invite only once listening: a start on an occupied port leaves none, the next clean start prints one', async () => {
+    const blocker = await start({ adminEmail: 'other@example.test' });
+    const port = Number(new URL(blocker.url).port);
+    logs = [];
+    await expect(start({ port })).rejects.toThrow(/EADDRINUSE/);
+    expect(logs).toEqual([]);
+    await blocker.close();
+    await start({ port: 0 });
+    expect(logs.filter((l) => l.startsWith('First admin invite: '))).toHaveLength(1);
+  });
+
+  it('ADMIN_INVITE_REISSUE: while no admin exists, revokes the pending admin invite and prints a new one', async () => {
+    const first = await start();
+    const oldLink = logs.find((l) => l.startsWith('First admin invite: '))!;
+    const oldToken = oldLink.slice(oldLink.lastIndexOf('/') + 1);
+    await first.close();
+
+    logs = [];
+    const plain = await start();
+    expect(logs.filter((l) => l.startsWith('First admin invite: '))).toEqual([]);
+    expect(logs.find((l) => l.includes('still pending'))).toMatch(/ADMIN_INVITE_REISSUE=1/);
+    await plain.close();
+
+    logs = [];
+    const s = await start({ reissueAdminInvite: true });
+    const fresh = logs.filter((l) => l.startsWith('First admin invite: '));
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).not.toBe(oldLink);
+    expect((await fetch(`${s.url}/api/auth/invite/${oldToken}`)).status).toBeGreaterThanOrEqual(400);
+    const newToken = fresh[0]!.slice(fresh[0]!.lastIndexOf('/') + 1);
+    expect((await fetch(`${s.url}/api/auth/invite/${newToken}`)).status).toBe(200);
+  });
+
+  it('ADMIN_INVITE_REISSUE does nothing once an admin exists', async () => {
+    const s = await start();
+    await adminWithWorkspace(s.url);
+    await s.close();
+    logs = [];
+    await start({ reissueAdminInvite: true });
+    expect(logs.filter((l) => l.startsWith('First admin invite: '))).toEqual([]);
+  });
+
   it('logs the invite with PLATFORM_ORIGIN when one is configured', async () => {
     await start({ origin: 'https://studio.example.test' });
     expect(logs.find((l) => l.startsWith('First admin invite: '))).toMatch(/^First admin invite: https:\/\/studio\.example\.test\/invite\//);
@@ -94,6 +136,12 @@ describe('startPlatformServer', () => {
     await expect(start({ insecureCookies: false })).rejects.toThrow(/PLATFORM_ORIGIN/);
     // With an origin, Secure cookies are fine.
     const s = await start({ insecureCookies: false, origin: 'https://studio.example.test' });
+    expect((await fetch(`${s.url}/api/auth/me`)).status).toBe(401);
+  });
+
+  it('refuses an http: PLATFORM_ORIGIN when cookies are Secure', async () => {
+    await expect(start({ insecureCookies: false, origin: 'http://studio.example.test' })).rejects.toThrow(/PLATFORM_ORIGIN.*https/);
+    const s = await start({ insecureCookies: true, origin: 'http://localhost:4400' });
     expect((await fetch(`${s.url}/api/auth/me`)).status).toBe(401);
   });
 

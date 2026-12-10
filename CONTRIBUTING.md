@@ -25,15 +25,16 @@ DATA_DIR=/tmp/ms-platform SECRET_KEY=$(openssl rand -hex 32) ADMIN_EMAIL=admin@e
   PLATFORM_INSECURE_COOKIES=1 pnpm platform:dev
 ```
 
-The first start prints `First admin invite: <origin>/invite/<token>`: open it to create the first server admin. The link is printed once; while that invite is pending (7 days) later starts do not mint another. Keep the same `SECRET_KEY` between starts (it encrypts the TOTP secrets). The web build (`pnpm --filter @motion-studio/web build`) is served from `packages/web/dist` when present, with the UI's paths (`/`, `/w/…`, `/invite/…`, `/account`, `/admin`) answered by `index.html`.
+The first start prints `First admin invite: <origin>/invite/<token>`: open it to create the first server admin. The link is printed once the server listens; while that invite is pending (7 days) later starts do not mint another. Lost it? Restart once with `ADMIN_INVITE_REISSUE=1`: while the server has no admin, the pending admin invite for `ADMIN_EMAIL` is revoked and a new link printed. Keep the same `SECRET_KEY` between starts (it encrypts the TOTP secrets). The web build (`pnpm --filter @motion-studio/web build`) is served from `packages/web/dist` when present, with the UI's paths (`/`, `/w/…`, `/invite/…`, `/account`, `/admin`) answered by `index.html`.
 
 | Variable | Meaning |
 | --- | --- |
 | `DATA_DIR` | Required. The platform database (`platform.sqlite`), the workspaces and the server's Chrome for Testing. |
 | `SECRET_KEY` | Required. 32 bytes as 64 hex characters or base64 (`openssl rand -hex 32`). The server refuses any other length. |
 | `PORT` | Default `4400` (the server listens on `0.0.0.0`). |
-| `PLATFORM_ORIGIN` | The public origin the browser uses, e.g. `https://studio.example.com`. Required unless `PLATFORM_INSECURE_COOKIES=1`: state-changing requests with another `Origin` are refused, and without it the check falls back to the `Host` header, which a reverse proxy rewrites. |
+| `PLATFORM_ORIGIN` | The public origin the browser uses, e.g. `https://studio.example.com`. Required, and `https:`, unless `PLATFORM_INSECURE_COOKIES=1`: state-changing requests with another `Origin` are refused, and without it the check falls back to the `Host` header, which a reverse proxy rewrites. |
 | `ADMIN_EMAIL` | While the server has no admin, an admin invite for this address is created and its link printed. A malformed address stops the start. |
+| `ADMIN_INVITE_REISSUE` | `1`: while no admin exists, revoke the pending admin invite for `ADMIN_EMAIL` and print a new link (recovery for a lost one). Off by default. |
 | `PLATFORM_INSECURE_COOKIES` | `1`: the session cookie without `Secure`, for plain-HTTP development only. Never in production. |
 | `PLATFORM_TRUST_PROXY` | Off by default (`X-Forwarded-For` ignored). Behind a reverse proxy: a comma-separated list of the proxies' addresses or CIDRs (`127.0.0.1`, `10.0.0.0/8`, or `loopback`), so rate limits, sessions and the audit log see the client's address. Hop counts and `true` are refused. |
 

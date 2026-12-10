@@ -4,7 +4,7 @@ import { parseTrustProxy, startPlatformServer } from './main.ts';
 /**
  * The platform server from the source tree (`pnpm platform:dev`). Run with node's `--disable-warning=ExperimentalWarning`
  * (node:sqlite). Environment: DATA_DIR, SECRET_KEY, PORT, PLATFORM_ORIGIN, ADMIN_EMAIL, PLATFORM_INSECURE_COOKIES,
- * PLATFORM_TRUST_PROXY (see CONTRIBUTING.md). The web build is served from `packages/web/dist` when it exists.
+ * PLATFORM_TRUST_PROXY, ADMIN_INVITE_REISSUE (see CONTRIBUTING.md). The web build is served from `packages/web/dist` when it exists.
  */
 const env = process.env;
 const WEB_DIR = fileURLToPath(new URL('../../../web/dist', import.meta.url));
@@ -22,11 +22,19 @@ async function main() {
     ...(env.PLATFORM_ORIGIN ? { origin: env.PLATFORM_ORIGIN } : {}),
     ...(env.ADMIN_EMAIL ? { adminEmail: env.ADMIN_EMAIL } : {}),
     insecureCookies: env.PLATFORM_INSECURE_COOKIES === '1',
+    reissueAdminInvite: env.ADMIN_INVITE_REISSUE === '1',
     ...(trustProxy ? { trustProxy } : {}),
     webDir: WEB_DIR,
   });
   console.log(`Motion Studio platform at ${server.url}`);
-  const stop = () => { void server.close().finally(() => process.exit(0)); };
+  // A clean close exits 0; a failed one exits 1; one that hangs is cut after 10 s.
+  const stop = () => {
+    setTimeout(() => { console.error('Shutdown timed out after 10 s'); process.exit(1); }, 10_000).unref();
+    server.close().then(() => process.exit(0), (err: unknown) => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
+  };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 }

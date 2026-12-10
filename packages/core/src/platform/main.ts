@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import type { LanguageSetting } from '@motion-studio/shared';
-import { isLocale } from '@motion-studio/shared';
+import { emailSchema, isLocale } from '@motion-studio/shared';
 import { claudeCommandFromEnv } from '../agent/claude-code-runner.ts';
 import { detectSystemLocales, LanguageController } from '../i18n.ts';
 import { sweepRenderTempDirs } from '../render/render-sweep.ts';
@@ -30,6 +30,8 @@ export interface PlatformServerOptions {
   origin?: string;
   /** `ADMIN_EMAIL`: while the server has no admin, an admin invite for it is created and its link logged. */
   adminEmail?: string;
+  /** `ADMIN_INVITE_REISSUE=1`: while no admin exists, revoke the pending admin invite for `adminEmail` and print a new one. */
+  reissueAdminInvite?: boolean;
   /** The web build to serve (with the SPA fallback for the UI's paths). */
   webDir?: string;
   /** `PLATFORM_INSECURE_COOKIES=1`: session cookie without `Secure` (local HTTP only). */
@@ -84,12 +86,20 @@ function writeSetting(store: PlatformDb, key: string, value: unknown): void {
   ).run(key, JSON.stringify(value));
 }
 
+const adminEmailError = (email: string) => new Error(`ADMIN_EMAIL is not a valid email address: "${email}"`);
+
 function checkOrigin(opts: PlatformServerOptions): string | undefined {
   if (opts.origin !== undefined && opts.origin !== '') {
     let u: URL | null = null;
     try { u = new URL(opts.origin); } catch { /* refused below */ }
     if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:') || u.origin === 'null') {
       throw new Error(`PLATFORM_ORIGIN must be the server's public origin, e.g. https://studio.example.com; got "${opts.origin}"`);
+    }
+    if (u.protocol === 'http:' && !opts.insecureCookies) {
+      throw new Error(
+        `PLATFORM_ORIGIN must be https: when cookies are Secure (browsers do not send a Secure cookie over http:); got "${opts.origin}". `
+        + '(For local HTTP development only: PLATFORM_INSECURE_COOKIES=1.)',
+      );
     }
     return u.origin;
   }
@@ -118,21 +128,8 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
   let unsubscribeLanguage: (() => void) | null = null;
   let app: Awaited<ReturnType<typeof buildPlatformApp>> | null = null;
   try {
-    // While no admin exists: an admin invite for ADMIN_EMAIL (its link is logged once the port is known).
-    let invite: { token: string } | null = null;
-    let invitePending = false;
-    if (opts.adminEmail) {
-      const accounts = new Accounts(store, secretKey);
-      try {
-        invite = accounts.bootstrapAdmin(opts.adminEmail);
-        invitePending = !invite && !accounts.listUsers().some((u) => u.isAdmin);
-      } catch (err) {
-        if (err instanceof AccountError && err.accountCode === 'email-invalid') {
-          throw new Error(`ADMIN_EMAIL is not a valid email address: "${opts.adminEmail}"`);
-        }
-        throw err;
-      }
-    }
+    // Checked before anything starts; the invite itself is minted only once the server listens (a failed start leaves none).
+    if (opts.adminEmail !== undefined && !emailSchema.safeParse(opts.adminEmail).success) throw adminEmailError(opts.adminEmail);
 
     // One language for the whole server (the locale is process-wide): saved in server_settings, applied now, saved again
     // whenever a server admin changes it through a workspace's language route.
@@ -176,8 +173,21 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
     const url = await app.listen({ port: opts.port ?? 4400, host: opts.host ?? '0.0.0.0' });
     const port = Number(new URL(url).port);
     host.setPlatformPort(port);
-    if (invite) log(`First admin invite: ${origin ?? url}/invite/${invite.token}`);
-    else if (invitePending) log(`An admin invite for ${opts.adminEmail} is still pending: its link was printed at an earlier start (a new one is printed once it expires).`);
+    // While no admin exists: an admin invite for ADMIN_EMAIL, minted and printed now that the server answers.
+    if (opts.adminEmail) {
+      const accounts = new Accounts(store, secretKey);
+      let invite: { token: string } | null;
+      try {
+        invite = accounts.bootstrapAdmin(opts.adminEmail, { reissue: opts.reissueAdminInvite === true });
+      } catch (err) {
+        throw err instanceof AccountError && err.accountCode === 'email-invalid' ? adminEmailError(opts.adminEmail) : err;
+      }
+      if (invite) log(`First admin invite: ${origin ?? url}/invite/${invite.token}`);
+      else if (!accounts.listUsers().some((u) => u.isAdmin)) {
+        log(`An admin invite for ${opts.adminEmail} is still pending: its link was printed at an earlier start. `
+          + 'Lost it? Restart once with ADMIN_INVITE_REISSUE=1 to revoke it and print a new one.');
+      }
+    }
     const running = app;
     const stop = () => {
       if (purgeTimer) clearInterval(purgeTimer);
