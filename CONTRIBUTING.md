@@ -52,6 +52,15 @@ In production run the entry point with node's `--disable-warning=ExperimentalWar
 
 **Deployment note.** If a reverse proxy runs on the same host, block `/w/*` at the proxy. That path is the agents' bridge back to their workspace core and is accepted only from loopback: requests the proxy forwards come from loopback too, so they would otherwise look local.
 
+After accepting the first invite, the server admin lands on `/admin` (the administration, outside any workspace; `/admin#/audit` is the server audit log) and creates the first workspace there. The settings that loosen an agent's containment (sandbox mode, Bash auto-approval in the sandbox, extra allowed domains) are a server admin's alone; a workspace admin changes the rest. The server reads `SECRET_KEY`, `DATA_DIR`, `ADMIN_*` and `PLATFORM_*` once at start and removes them from its environment, so no agent or tool it starts inherits them.
+
+**Known limits of phase 1.**
+
+- **Agents are not isolated yet.** An agent runs as the server's own user: it can read other workspaces and the platform's data (`DATA_DIR`, the database included). Only invite members you trust with the whole server until the isolation of phase 4.
+- **No live previews from a remote browser.** The composition server listens on `127.0.0.1`, so the live preview works only in a browser on the server itself until the deploy phase.
+- **No exports or downloads.** The export routes are blocked (they write to a folder of the server) until downloads and S3 arrive in phase 3.
+- **No provider keys.** Paid providers (OpenAI, ElevenLabs, Pexels, Unsplash) have no keys: per-workspace keys arrive in phase 2.
+
 ## Monorepo map
 - `packages/shared` — shared types and zod schemas (manifest, events, settings, format catalog) and the language catalogs (`src/i18n`).
 - `packages/core` — the Fastify server and all the logic: projects and creatives, agent (runner, launcher, policy, sandbox), approvals, MCP bridge, providers, export.
