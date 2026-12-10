@@ -4393,6 +4393,7 @@ Variables: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (JSON array)`,
     disabled: 'This account is disabled.',
     badTotp: 'The verification code is wrong or already used.',
     totpNotPending: 'Two-factor setup was not started.',
+    totpAlreadyEnabled: 'Two-factor authentication is already on. Turn it off first.',
     userNotFound: 'User not found.',
   },
 } as const satisfies Catalog;

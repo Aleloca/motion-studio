@@ -211,4 +211,40 @@ describe('accounts', () => {
     acc.resetTotp(u.id);
     expect(acc.listUsers()[0]!.totpEnabled).toBe(false);
   });
+
+  it('parallel wrong passwords cannot get past the lockout', async () => {
+    await makeUser();
+    const codes = await Promise.all(Array.from({ length: 10 }, () => codeOf(acc.checkPassword('a@x.test', 'bad-bad-bad-bad'))));
+    expect(codes.filter((c) => c === 'bad-credentials').length).toBeLessThanOrEqual(5);
+    expect(codes.filter((c) => c === 'locked').length).toBeGreaterThanOrEqual(5);
+    expect(await codeOf(acc.checkPassword('a@x.test', PW))).toBe('locked');
+  });
+
+  it('the lock lasts 15 minutes from the fifth failure, even when failures were spread out', async () => {
+    await makeUser();
+    const t0 = clock;
+    for (const min of [0, 3, 6, 9, 14]) {
+      clock = t0 + min * 60_000;
+      expect(await codeOf(acc.checkPassword('a@x.test', 'bad-bad-bad-bad'))).toBe('bad-credentials');
+    }
+    clock = t0 + 20 * 60_000;
+    expect(await codeOf(acc.checkPassword('a@x.test', PW))).toBe('locked');
+    clock = t0 + 29 * 60_000 + 1;
+    expect((await acc.checkPassword('a@x.test', PW)).email).toBe('a@x.test');
+  });
+
+  it('failures on an unknown email lock it too', async () => {
+    for (let i = 0; i < 5; i++) expect(await codeOf(acc.checkPassword('ghost@x.test', 'bad-bad-bad-bad'))).toBe('bad-credentials');
+    expect(await codeOf(acc.checkPassword('ghost@x.test', 'bad-bad-bad-bad'))).toBe('locked');
+  });
+
+  it('beginTotp and confirmTotp are refused while TOTP is enabled', async () => {
+    const u = await makeUser();
+    const { secret } = acc.beginTotp(u.id);
+    acc.confirmTotp(u.id, totpCode(secret, Math.floor(clock / 1000 / 30)));
+    expect(() => acc.beginTotp(u.id)).toThrow(expect.objectContaining({ accountCode: 'totp-already-enabled', status: 409 }));
+    expect(() => acc.confirmTotp(u.id, '123456')).toThrow(expect.objectContaining({ accountCode: 'totp-already-enabled' }));
+    acc.resetTotp(u.id);
+    expect(acc.beginTotp(u.id).secret).toBeTruthy();
+  });
 });

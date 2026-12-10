@@ -4341,6 +4341,7 @@ Variabili: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (array JSON)`,
     disabled: 'Questo account è disattivato.',
     badTotp: 'Il codice di verifica è errato o già usato.',
     totpNotPending: 'La configurazione della verifica in due passaggi non è stata avviata.',
+    totpAlreadyEnabled: 'La verifica in due passaggi è già attiva. Disattivala prima.',
     userNotFound: 'Utente non trovato.',
   },
 };

@@ -14,9 +14,9 @@ const MIN_PASSWORD = 10;
 
 export type AccountErrorCode =
   | 'invite-invalid' | 'password-weak' | 'locked' | 'bad-credentials' | 'disabled'
-  | 'bad-totp' | 'totp-not-pending' | 'user-not-found';
+  | 'bad-totp' | 'totp-not-pending' | 'totp-already-enabled' | 'user-not-found';
 
-const STATUS: Record<AccountErrorCode, 400 | 401 | 403 | 404 | 423> = {
+const STATUS: Record<AccountErrorCode, 400 | 401 | 403 | 404 | 409 | 423> = {
   'invite-invalid': 400,
   'password-weak': 400,
   locked: 423,
@@ -24,6 +24,7 @@ const STATUS: Record<AccountErrorCode, 400 | 401 | 403 | 404 | 423> = {
   disabled: 403,
   'bad-totp': 401,
   'totp-not-pending': 400,
+  'totp-already-enabled': 409,
   'user-not-found': 404,
 };
 
@@ -37,6 +38,7 @@ function message(code: AccountErrorCode): string {
     case 'disabled': return m.disabled;
     case 'bad-totp': return m.badTotp;
     case 'totp-not-pending': return m.totpNotPending;
+    case 'totp-already-enabled': return m.totpAlreadyEnabled;
     case 'user-not-found': return m.userNotFound;
   }
 }
@@ -142,19 +144,23 @@ export class Accounts {
 
   async checkPassword(email: string, password: string): Promise<User> {
     const addr = email.trim().toLowerCase();
-    const since = this.now() - LOCK_WINDOW;
-    const failures = (this.db.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE email = ? AND at > ?').get(addr, since) as { n: number }).n;
-    if (failures >= MAX_FAILURES) throw new AccountError('locked');
+    // Count check and reservation of the attempt in one synchronous block: parallel logins cannot all pass the check.
+    if (this.isLocked(addr)) throw new AccountError('locked');
+    this.db.prepare('INSERT INTO login_attempts (email, at) VALUES (?, ?)').run(addr, this.now());
     const row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(addr) as UserRow | undefined;
     // Same work for an unknown email, so the timing does not tell whether it exists.
     const ok = await verifyPassword(password, row ? row.password_hash : await this.dummy());
-    if (!row || !ok) {
-      this.db.prepare('INSERT INTO login_attempts (email, at) VALUES (?, ?)').run(addr, this.now());
-      throw new AccountError('bad-credentials');
-    }
+    if (!row || !ok) throw new AccountError('bad-credentials');
     this.db.prepare('DELETE FROM login_attempts WHERE email = ?').run(addr);
     if (row.disabled === 1) throw new AccountError('disabled');
     return toUser(row);
+  }
+
+  /** Locked for 15 minutes from the failure that made five within one window. */
+  private isLocked(addr: string): boolean {
+    const rows = this.db.prepare('SELECT at FROM login_attempts WHERE email = ? ORDER BY at DESC LIMIT ?').all(addr, MAX_FAILURES) as { at: number }[];
+    if (rows.length < MAX_FAILURES) return false;
+    return rows[0]!.at + LOCK_WINDOW > this.now() && rows[0]!.at - rows[MAX_FAILURES - 1]!.at < LOCK_WINDOW;
   }
 
   private dummy(): Promise<string> {
@@ -231,6 +237,7 @@ export class Accounts {
 
   beginTotp(userId: string): { secret: string; uri: string } {
     const row = this.userRow(userId);
+    if (row.totp_secret_enc) throw new AccountError('totp-already-enabled');
     const secret = newTotpSecret();
     this.db.prepare('UPDATE users SET totp_pending_enc = ? WHERE id = ?').run(seal(this.key, secret), userId);
     return { secret, uri: otpauthUri(secret, row.email, 'Motion Studio') };
@@ -238,6 +245,7 @@ export class Accounts {
 
   confirmTotp(userId: string, code: string): void {
     const row = this.userRow(userId);
+    if (row.totp_secret_enc) throw new AccountError('totp-already-enabled');
     if (!row.totp_pending_enc) throw new AccountError('totp-not-pending');
     const secret = unseal(this.key, row.totp_pending_enc);
     const step = verifyTotp(secret, code, this.now(), null);
