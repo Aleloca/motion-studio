@@ -17,11 +17,17 @@ import { makeReadOnly } from '../codebases.ts';
 import {
   hydrateMissing, hydrateUnit, MirrorError, projectExclude, remoteManifestSha, rootExclude, snapshotUnit, type MirrorUnit,
 } from './folder-mirror.ts';
+import { gcBlobs } from './blob-gc.ts';
+import type { DbBackups } from './db-backups.ts';
 import { StorageError, type ObjectStore } from './object-store.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BACKOFF_BASE_MS = 5_000;
 const BACKOFF_CAP_MS = 5 * 60_000;
+const DAY = 24 * 60 * 60 * 1000;
+/** A blob no manifest names is deleted once this old (a snapshot uploads its blobs before its manifest). */
+export const BLOB_GC_AGE_MS = 7 * DAY;
+const UNIT_MANIFEST_RE = /^workspaces\/([^/]+)\/(?:root|projects\/([^/]+))\/manifest\.json$/;
 
 export interface StorageServiceOptions {
   /** null: storage off, every method is a no-op. */
@@ -37,6 +43,8 @@ export interface StorageServiceOptions {
   scanIntervalMs?: number;
   /** Snapshots running at once (default 4). */
   maxConcurrent?: number;
+  /** Period of the blob clean-up of every unit in the bucket (default daily; the first one runs 10 minutes after start). */
+  gcIntervalMs?: number;
   /** Shown in `status()` (never the credentials). */
   endpoint?: string;
   bucket?: string;
@@ -85,6 +93,9 @@ export class StorageService {
   private lastSyncAt: number | null = null;
   private lastError: string | null = null;
   private scanTimer: NodeJS.Timeout | null = null;
+  private gcTimer: NodeJS.Timeout | null = null;
+  private gcRunning = false;
+  private backups: DbBackups | null = null;
   private scanning = false;
   private closed = false;
   private readonly unsubscribe: (() => void) | null;
@@ -99,6 +110,14 @@ export class StorageService {
       this.unsubscribe = opts.git.onChanged((dir) => this.markDirty(dir));
       this.scanTimer = setInterval(() => { void this.scan(); }, opts.scanIntervalMs ?? 60_000);
       this.scanTimer.unref?.();
+      const gcEvery = opts.gcIntervalMs ?? DAY;
+      const gc = () => { void this.gcAll(BLOB_GC_AGE_MS).catch((err: unknown) => this.opts.log(`storage: blob clean-up failed: ${messageOf(err)}`)); };
+      this.gcTimer = setTimeout(() => {
+        gc();
+        this.gcTimer = setInterval(gc, gcEvery);
+        this.gcTimer.unref?.();
+      }, Math.min(10 * 60_000, gcEvery));
+      this.gcTimer.unref?.();
     } else this.unsubscribe = null;
   }
 
@@ -355,6 +374,72 @@ export class StorageService {
     }
   }
 
+  /** The database backups (storage on): shown in `status()`, and run once more by `backupOnClose`. */
+  attachBackups(backups: DbBackups): void { this.backups = backups; }
+
+  /** On close, after `flush`: stops the hourly backups and takes a last one. Never throws (a failure is logged). */
+  async backupOnClose(): Promise<void> {
+    const b = this.backups;
+    if (!b) return;
+    b.stop();
+    try {
+      const r = await b.backupNow();
+      this.opts.log(`storage: database backed up on close (${r.key})`);
+    } catch { /* in `backupError` and the error log */ }
+  }
+
+  /**
+   * Deletes, in every unit the bucket holds, the blobs its manifest does not name that are older than `olderThanMs`.
+   * Each unit is collected in its turn (never while it is being snapshotted). Returns how many blobs were deleted;
+   * a unit that fails is logged and skipped.
+   */
+  async gcAll(olderThanMs: number): Promise<number> {
+    const store = this.store;
+    if (!store || this.closed || this.gcRunning) return 0;
+    this.gcRunning = true;
+    try {
+      const found: Array<{ ws: string; slug: string | null }> = [];
+      for await (const o of store.list('workspaces/')) {
+        const m = UNIT_MANIFEST_RE.exec(o.key);
+        if (!m || !UUID.test(m[1]!) || (m[2] !== undefined && !SLUG_RE.test(m[2]))) continue;
+        found.push({ ws: m[1]!, slug: m[2] ?? null });
+      }
+      let deleted = 0;
+      for (const { ws, slug } of found) {
+        if (this.closed) break;
+        const key = slug === null ? `workspaces/${ws}/root` : `workspaces/${ws}/projects/${slug}`;
+        const known = this.units.has(key);
+        const u = this.state(ws, slug);
+        try {
+          deleted += await this.withTurn(u, () => gcBlobs(store, u.unit.prefix, olderThanMs, this.now()));
+        } catch (err) {
+          this.opts.log(`storage: blob clean-up of ${key} failed: ${messageOf(err)}`);
+        } finally {
+          // A unit known only through the bucket does not stay in the status.
+          if (!known && !u.running && !u.again && !u.debounce && !u.retry && u.dirtySince === null && u.error === null) {
+            this.units.delete(key);
+          }
+        }
+      }
+      if (deleted > 0) this.opts.log(`storage: blob clean-up deleted ${deleted} unreferenced ${deleted === 1 ? 'blob' : 'blobs'}`);
+      return deleted;
+    } finally { this.gcRunning = false; }
+  }
+
+  /** Runs `fn` as the unit's turn: after any snapshot of it running, and with any snapshot asked meanwhile run after. */
+  private async withTurn<T>(u: UnitState, fn: () => Promise<T>): Promise<T> {
+    while (u.running) await u.running;
+    let done!: () => void;
+    u.running = new Promise<void>((r) => { done = r; });
+    try { return await fn(); } finally {
+      u.running = null;
+      done();
+      const again = u.again;
+      u.again = null;
+      if (again) void this.run(u).then(again.resolve);
+    }
+  }
+
   status(): StorageStatus {
     const configured = this.store !== null;
     const pending = this.pendingUnits();
@@ -370,8 +455,8 @@ export class StorageService {
       oldestUnsyncedAt: since.length ? Math.min(...since) : null,
       lastSyncAt: this.lastSyncAt,
       lastError: failing > 0 ? this.lastError : null,
-      lastBackup: null,
-      backupError: null,
+      lastBackup: this.backups?.lastBackup ?? null,
+      backupError: this.backups?.backupError ?? null,
     };
   }
 
@@ -381,6 +466,9 @@ export class StorageService {
     this.unsubscribe?.();
     if (this.scanTimer) clearInterval(this.scanTimer);
     this.scanTimer = null;
+    if (this.gcTimer) clearTimeout(this.gcTimer);
+    this.gcTimer = null;
+    this.backups?.stop();
     for (const u of this.units.values()) {
       if (u.debounce) clearTimeout(u.debounce);
       if (u.retry) clearTimeout(u.retry);

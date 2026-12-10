@@ -13,6 +13,7 @@ import { buildPlatformApp } from './app.ts';
 import { AuditLog, retentionDays } from './audit.ts';
 import { loadSecretKey } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
+import { DbBackups, ensureBucketMarker, restoreDbIfMissing } from './storage/db-backups.ts';
 import type { ObjectStore } from './storage/object-store.ts';
 import type { S3Config } from './storage/s3-config.ts';
 import { S3ObjectStore } from './storage/s3-object-store.ts';
@@ -133,6 +134,17 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
   const secretKey = loadSecretKey(opts.secretKey);
   const origin = checkOrigin(opts);
   const log = opts.log ?? ((line: string) => console.log(line));
+  // The bucket the workspaces and the database are mirrored to (spec §12): the test seam first, else the one `S3_*`
+  // describes, else none.
+  const objectStore = opts.objectStore ?? (opts.s3 ? new S3ObjectStore(opts.s3) : null);
+  if (objectStore) {
+    // Before the database opens: the bucket must be this server's (else nothing is written to it), and a disk without a
+    // database takes the newest backup, so the server never starts blank against a bucket that has one.
+    if ((await ensureBucketMarker(objectStore, secretKey)) === 'created') log('storage: the bucket marker (server.json) was created');
+    if ((await restoreDbIfMissing(objectStore, opts.dataDir, secretKey)) === 'restored') {
+      log('storage: the platform database was restored from the bucket\'s latest backup');
+    }
+  }
   const store = openPlatformDb(opts.dataDir);
   let host: WorkspaceHost | null = null;
   let storage: StorageService | null = null;
@@ -165,12 +177,16 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
       claudeCommand: opts.claudeCommand ?? claudeCommandFromEnv(),
       ...(opts.mcpServerPath ? { mcpServerPath: opts.mcpServerPath } : {}),
     });
-    // The bucket the workspaces are mirrored to (spec §12): the test seam first, else the one `S3_*` describes, else none.
-    const objectStore = opts.objectStore ?? (opts.s3 ? new S3ObjectStore(opts.s3) : null);
     storage = new StorageService({
       store: objectStore, dataDir: opts.dataDir, git: shared.deps.git, log,
       ...(opts.s3 ? { endpoint: opts.s3.endpoint, bucket: opts.s3.bucket } : {}),
     });
+    if (objectStore) {
+      // Hourly sealed backups of the database (and one on close, after the units' flush): status().lastBackup.
+      const backups = new DbBackups(objectStore, store, secretKey);
+      storage.attachBackups(backups);
+      backups.start();
+    }
     host = new WorkspaceHost({
       dataDir: opts.dataDir, store, secretKey, storage,
       baseDeps: {

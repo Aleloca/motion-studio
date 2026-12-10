@@ -201,6 +201,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
         if (!storage.status().configured) return;
         const { pending } = await storage.flush(FLUSH_TIMEOUT_MS);
         log(`storage: flushed on close, ${pending} ${pending === 1 ? 'unit' : 'units'} still pending`);
+        // The database last (onClose runs last-added first: the store closes after this hook).
+        await storage.backupOnClose();
       } finally { storage.close(); }
     });
   }

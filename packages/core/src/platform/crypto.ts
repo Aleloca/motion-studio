@@ -78,7 +78,28 @@ export function unseal(key: Buffer, sealed: string): string {
   return Buffer.concat([d.update(Buffer.from(parts[3]!, 'base64url')), d.final()]).toString('utf8');
 }
 
-const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const SEALED_BYTES_MAGIC = Buffer.from('MSB1');
+
+/**
+ * `seal` for bytes (the database backups): the same AES-256-GCM under SECRET_KEY, without the base64 text encoding.
+ * Layout: `MSB1` · iv (12) · tag (16) · data.
+ */
+export function sealBytes(key: Buffer, plain: Buffer): Buffer {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+  const data = Buffer.concat([c.update(plain), c.final()]);
+  return Buffer.concat([SEALED_BYTES_MAGIC, iv, c.getAuthTag(), data]);
+}
+
+/** Throws when `sealed` is not a `sealBytes` output or was sealed under another key. */
+export function unsealBytes(key: Buffer, sealed: Buffer): Buffer {
+  if (sealed.length < 32 || !sealed.subarray(0, 4).equals(SEALED_BYTES_MAGIC)) throw new Error('Invalid sealed value');
+  const d = createDecipheriv('aes-256-gcm', key, sealed.subarray(4, 16), { authTagLength: 16 });
+  d.setAuthTag(sealed.subarray(16, 32));
+  return Buffer.concat([d.update(sealed.subarray(32)), d.final()]);
+}
+
+const B32 ='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 function base32Encode(buf: Buffer): string {
   let bits = 0;
