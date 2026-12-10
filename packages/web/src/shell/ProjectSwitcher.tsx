@@ -5,6 +5,7 @@ import { Icon, NavItem, Popover, initials } from '../ui/index.ts';
 import { ProjectIconBox } from '../components/ProjectIcon.tsx';
 import { requestNewProject } from './intents.ts';
 import { go, useShell } from './ShellContext.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 
 /** Project tile: its icon (report 44: from the brand or chosen), else its monogram. */
 export function ProjectMark({ name, slug, icon, size = 'sm' }: { name: string; slug?: string; icon?: string | null; size?: 'sm' | 'md' }) {
@@ -14,6 +15,7 @@ export function ProjectMark({ name, slug, icon, size = 'sm' }: { name: string; s
 /** Project bar: the current project's name opens a popover with every project and "New project" (spec §6.1). */
 export function ProjectSwitcher({ slug }: { slug: string }) {
   const t = useT();
+  const readOnly = useReadOnly();
   const s = t.web.shell;
   const { catalog } = useShell();
   const anchor = useRef<HTMLButtonElement>(null);
@@ -45,8 +47,12 @@ export function ProjectSwitcher({ slug }: { slug: string }) {
             <span className="ms-switcher-row"><ProjectMark name={p.name} slug={p.slug} icon={p.icon} />{p.name}{p.slug === slug ? <Icon name="check" size={13} className="ms-switcher-check" /> : null}</span>
           </NavItem>
         ))}
-        <div className="ms-pop-sep" role="separator" />
-        <NavItem data-row="" icon="plus" onClick={() => { requestNewProject(); pick(href.projects()); }}>{s.newProject}</NavItem>
+        {readOnly ? null : (
+          <>
+            <div className="ms-pop-sep" role="separator" />
+            <NavItem data-row="" icon="plus" onClick={() => { requestNewProject(); pick(href.projects()); }}>{s.newProject}</NavItem>
+          </>
+        )}
       </Popover>
     </>
   );

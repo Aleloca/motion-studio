@@ -38,6 +38,14 @@ The first start prints `First admin invite: <origin>/invite/<token>`: open it to
 | `PLATFORM_INSECURE_COOKIES` | `1`: the session cookie without `Secure`, for plain-HTTP development only. Never in production. |
 | `PLATFORM_TRUST_PROXY` | Off by default (`X-Forwarded-For` ignored). Behind a reverse proxy: a comma-separated list of the proxies' addresses or CIDRs (`127.0.0.1`, `10.0.0.0/8`, or `loopback`), so rate limits, sessions and the audit log see the client's address. Hop counts and `true` are refused. |
 
+To work on the web UI against the platform, start the platform as above and run the dev server with `MS_API_TARGET` pointing at it (the proxy covers `/api` and its websockets):
+
+```bash
+MS_API_TARGET=http://127.0.0.1:4400 pnpm --filter @motion-studio/web dev
+```
+
+Open `http://localhost:5173/invite/<token>` for the first admin invite (the page decides between the platform and the single-user core by asking `/api/auth/me`). Without `MS_API_TARGET` the proxy stays on the single-user core (port 4317).
+
 The server's language is one setting for the whole server (saved in the platform database): a server admin changes it in Settings, and it survives restarts.
 
 In production run the entry point with node's `--disable-warning=ExperimentalWarning` (the platform database uses `node:sqlite`), as `pnpm platform:dev` does.

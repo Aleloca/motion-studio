@@ -8,6 +8,7 @@ import { relativeTime, useLocale, useT } from '../i18n.tsx';
 import { enter, useEnter } from '../motion/index.ts';
 import { href } from '../routes.ts';
 import { go } from '../shell/ShellContext.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 import { Button, ChannelMark, CountdownRing, Empty, Icon, Pill, Segmented, Tag, cx, toast } from '../ui/index.ts';
 import { CREATIVE_FILTERS, channelOf, frames, liveCreative, matches, retryTurn, type CreativeFilter, type LiveCreative } from './creativeState.ts';
 import './creatives.css';
@@ -36,6 +37,7 @@ const ratio = (p: FormatPreset) => { const d = gcd(p.width, p.height); return `$
  */
 export function ProjectCreatives({ slug, live }: { slug: string; live: EventsState }) {
   const t = useT();
+  const readOnly = useReadOnly();
   const integrity = useIntegrity(slug, live);
   const c = t.web.creatives;
   const [items, setItems] = useState<CreativeListItem[] | null>(null);
@@ -105,7 +107,7 @@ export function ProjectCreatives({ slug, live }: { slug: string; live: EventsSta
           <p>{c.emptyBody}</p>
           <div className="ms-cempty-actions">
             <Button variant="outline" onClick={() => go(href.project(slug, 'brand'))}>{c.setUpBrand}</Button>
-            <Button variant="ink" onClick={() => go(href.newCreative(slug))}><Icon name="plus" size={13} strokeWidth={1.8} />{c.newCreative}</Button>
+            {readOnly ? null : <Button variant="ink" onClick={() => go(href.newCreative(slug))}><Icon name="plus" size={13} strokeWidth={1.8} />{c.newCreative}</Button>}
           </div>
           {archivedButton}
         </section>
@@ -134,7 +136,7 @@ export function ProjectCreatives({ slug, live }: { slug: string; live: EventsSta
           </label>
         ) : null}
         {archivedButton}
-        <Button variant="ink" onClick={() => go(href.newCreative(slug))}><Icon name="plus" size={13} strokeWidth={1.8} />{c.newCreative}</Button>
+        {readOnly ? null : <Button variant="ink" onClick={() => go(href.newCreative(slug))}><Icon name="plus" size={13} strokeWidth={1.8} />{c.newCreative}</Button>}
       </div>
 
       {integrity.state ? <IntegrityNotice slug={slug} state={integrity.state} reload={integrity.reload} /> : null}
@@ -182,6 +184,7 @@ interface CardProps { slug: string; c: CreativeSummary; info: LiveCreative; pres
 
 function CreativeCard({ slug, c, info, presets, index, fresh, onChanged }: CardProps) {
   const t = useT();
+  const readOnly = useReadOnly();
   const s = t.web.creatives;
   const locale = useLocale();
   const ref = useRef<HTMLElement>(null);
@@ -290,9 +293,11 @@ function CreativeCard({ slug, c, info, presets, index, fresh, onChanged }: CardP
         {state === 'draft' ? (
           <div className="ms-cc-draft">
             <span className="ms-cc-note">{s.draftNote}</span>
-            <Button size="sm" variant="ink" className="ms-cc-act" aria-label={s.generateOf({ title: c.title })} loading={busy} onClick={() => void start('open', s.generateFailed)}>
-              <Icon name="sparkle" size={13} />{s.generate}
-            </Button>
+            {readOnly ? null : (
+              <Button size="sm" variant="ink" className="ms-cc-act" aria-label={s.generateOf({ title: c.title })} loading={busy} onClick={() => void start('open', s.generateFailed)}>
+                <Icon name="sparkle" size={13} />{s.generate}
+              </Button>
+            )}
           </div>
         ) : null}
       </div>

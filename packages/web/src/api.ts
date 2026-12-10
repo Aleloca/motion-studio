@@ -1,6 +1,10 @@
 import type { CustomFormatInput, LocaleTag, Localization, LocalizationIssue, LocalizationRow, BrandFont, EditOp, EditorCompositionView, StagedAsset, StagedSvgEdit, StageRequest, ChromeDownloadOffer, OutputIssue, ExportPrepareResult, ExportFps, ExportQuality, PinFramesView, PreviewSessionInfo, RenderEngineStatus, StoryboardView, AgentCapabilities, ApprovalDecision, ApprovalRequest, QuestionAnswers, LiveMessageOutcome, RedirectOutcome, ProposalActivity, LanguageSetting, Locale, AssetEntry, CreativeReferenceEntry, BrandKit, BrandOverview, BrandProposal, BrandSource, Brief, LinkedCodebase, ReferenceEntry, ConversationEntry, CreativeDetail, CreativeFile, CreativeListItem, CreativeRemovalInfo, RecentCreative, DoctorCheck, SetupStatus, UpdatesState, FormatPreset, JobSummary, Pin, ProjectDetail, ProjectFile, ProjectIcon, ProjectIntegrity, PermissionsFile, ProjectListItem, SecretStatus, KeyCheckResult, ProviderId, UsageReport, VersionEntry, WorkspaceInfo, WorkspaceSettings, StorePack, VariantId, VariantPick, BriefContext, BriefField, BriefForm, BriefFormSave, BriefFormSaved, BriefMessageInput, BriefSendResult, BriefSessionRef, BriefSessionView, SubtitleCue, SubtitleSet, SubtitlesSummary, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettingsPatch, TranscriptionStatus, VideoAnalysisView, WhisperEngine, WhisperFound } from '@motion-studio/shared';
 import { currentMessages } from './i18n.tsx';
+import { apiBase } from './platform/base.ts';
+import { isPlatformMode, signedOut } from './platform/session.ts';
 import { markPairingNeeded, renewUiToken, uiToken } from './uiToken.ts';
+
+export { apiBase };
 
 /**
  * `code`: the stable machine-readable reason some routes add (e.g. `link-chain`, `pick-file-missing`); `retryAfterSec`: the
@@ -24,6 +28,7 @@ function retryAfter(res: Response): number | undefined {
 
 /** Headers of every API call: the UI token (the server refuses calls without it). */
 function headers(extra: Record<string, string> = {}): Record<string, string> {
+  if (isPlatformMode()) return extra; // the session cookie signs the calls; there is no UI token
   const token = uiToken();
   return token ? { ...extra, 'x-motion-studio-ui': token } : extra;
 }
@@ -40,6 +45,15 @@ const tokenRefused = async (res: Response): Promise<boolean> => {
  * process's; browser: another tab's), sends it once more with it (final wave B3). Else the pairing page is asked for.
  */
 async function withToken(send: () => Promise<Response>): Promise<Response> {
+  if (isPlatformMode()) {
+    const res = await send();
+    // The session ended (expired, signed out elsewhere): the sign-in screen takes over.
+    if (res.status === 401) {
+      const copy = typeof res.clone === 'function' ? res.clone() : res;
+      if (((await copy.json().catch(() => ({}))) as { code?: string }).code === 'signed-out') signedOut();
+    }
+    return res;
+  }
   const used = uiToken();
   const res = await send();
   if (!(await tokenRefused(res))) return res;
@@ -155,7 +169,7 @@ export type GenerateRequest =
   | { kind: 'sfx'; provider: 'elevenlabs'; prompt: string; options: { durationSec?: number; loop?: boolean; name?: string } }
   | { kind: 'music'; provider: 'elevenlabs'; prompt: string; options: { durationSec: number; instrumental?: boolean; name?: string } };
 export interface CatalogState { presets: FormatPreset[]; error: string | null; path: string }
-const p = (slug: string) => `/api/projects/${encodeURIComponent(slug)}`;
+const p = (slug: string) => `${apiBase()}/projects/${encodeURIComponent(slug)}`;
 const c = (slug: string, creative: string) => `${p(slug)}/creatives/${encodeURIComponent(creative)}`;
 const subs = (slug: string, creative: string) => `${c(slug, creative)}/subtitles`;
 /** A subtitle set's file (decision 1702): its cues as `.srt` or `.vtt`, cut at the latest version's video duration. */
@@ -167,46 +181,46 @@ export interface SubtitlesJobState { job: JobSummary | null; pending: Transcript
 export interface ExportProfileBody { quality: ExportQuality; resolution?: number; fps?: ExportFps }
 
 export const api = {
-  getUpdatesState: () => request<{ state: UpdatesState }>('GET', '/api/updates'),
-  getDoctor: () => request<DoctorCheck[]>('GET', '/api/doctor'),
+  getUpdatesState: () => request<{ state: UpdatesState }>('GET', `${apiBase()}/updates`),
+  getDoctor: () => request<DoctorCheck[]>('GET', `${apiBase()}/doctor`),
   /** User report 91: the setup's one-click tasks (each only after the user confirmed). */
-  getSetup: () => request<SetupStatus>('GET', '/api/setup'),
-  setupInstallClaude: () => request<SetupStatus>('POST', '/api/setup/claude/install', { consent: true }),
-  setupSignIn: () => request<SetupStatus>('POST', '/api/setup/claude/login', { consent: true }),
-  setupInstallFfmpeg: () => request<SetupStatus>('POST', '/api/setup/ffmpeg/install', { consent: true }),
-  setupCancel: (task: 'claude-install' | 'claude-login' | 'ffmpeg-install') => request<SetupStatus>('POST', `/api/setup/${task}/cancel`),
+  getSetup: () => request<SetupStatus>('GET', `${apiBase()}/setup`),
+  setupInstallClaude: () => request<SetupStatus>('POST', `${apiBase()}/setup/claude/install`, { consent: true }),
+  setupSignIn: () => request<SetupStatus>('POST', `${apiBase()}/setup/claude/login`, { consent: true }),
+  setupInstallFfmpeg: () => request<SetupStatus>('POST', `${apiBase()}/setup/ffmpeg/install`, { consent: true }),
+  setupCancel: (task: 'claude-install' | 'claude-login' | 'ffmpeg-install') => request<SetupStatus>('POST', `${apiBase()}/setup/${task}/cancel`),
   /**
    * Token and cost usage from the projects' ledgers; defaults to the last 7 local days of the core. With `creative`
    * (and its `project`) and no range: that creative's whole history.
    */
   getUsage: (q: { from?: string; to?: string; project?: string; creative?: string } = {}) => {
     const qs = new URLSearchParams(Object.entries(q).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== '')).toString();
-    return request<UsageReport>('GET', `/api/usage${qs ? `?${qs}` : ''}`);
+    return request<UsageReport>('GET', `${apiBase()}/usage${qs ? `?${qs}` : ''}`);
   },
   /** Shown tokens of each creative's first generation in the last `days` days (New creative estimate). */
   /** What ran during a brand analysis (Bash calls, outcomes, decisions, automatic approvals), from the proposal's log. */
   getProposalActivity: (slug: string, id: string) => request<ProposalActivity>('GET', `${p(slug)}/brand/proposals/${encodeURIComponent(id)}/activity`),
-  getFirstGenerations: (days = 90) => request<{ tokens: number[] }>('GET', `/api/usage/first-generations?days=${days}`),
-  getWorkspace: () => request<WorkspaceInfo>('GET', '/api/workspace'),
-  setWorkspace: (path: string) => request<{ path: string; settings: WorkspaceSettings }>('PUT', '/api/workspace', { path }),
-  updateSettings: (patch: Partial<WorkspaceSettings>) => request<WorkspaceSettings>('PUT', '/api/settings', patch),
-  setLanguage: (language: LanguageSetting) => request<{ locale: Locale; languageSetting: LanguageSetting; systemLocale: Locale }>('PUT', '/api/settings/language', { language }),
-  getSecrets: () => request<SecretStatus[]>('GET', '/api/secrets'),
+  getFirstGenerations: (days = 90) => request<{ tokens: number[] }>('GET', `${apiBase()}/usage/first-generations?days=${days}`),
+  getWorkspace: () => request<WorkspaceInfo>('GET', `${apiBase()}/workspace`),
+  setWorkspace: (path: string) => request<{ path: string; settings: WorkspaceSettings }>('PUT', `${apiBase()}/workspace`, { path }),
+  updateSettings: (patch: Partial<WorkspaceSettings>) => request<WorkspaceSettings>('PUT', `${apiBase()}/settings`, patch),
+  setLanguage: (language: LanguageSetting) => request<{ locale: Locale; languageSetting: LanguageSetting; systemLocale: Locale }>('PUT', `${apiBase()}/settings/language`, { language }),
+  getSecrets: () => request<SecretStatus[]>('GET', `${apiBase()}/secrets`),
   /** Saves only: the UI says "Saved · checking…" and then asks for the test with checkSecret. */
-  setSecret: (provider: ProviderId, value: string) => request<SecretStatus>('PUT', `/api/secrets/${provider}`, { value, check: false }),
-  checkSecret: (provider: ProviderId) => request<KeyCheckResult>('POST', `/api/secrets/${provider}/check`),
-  getKeyChecks: () => request<Record<ProviderId, KeyCheckResult | null>>('GET', '/api/secrets/checks'),
-  deleteSecret: (provider: ProviderId) => request<SecretStatus>('DELETE', `/api/secrets/${provider}`),
-  getApprovals: () => request<ApprovalRequest[]>('GET', '/api/approvals'),
-  decideApproval: (id: string, decision: ApprovalDecision) => request<unknown>('POST', `/api/approvals/${encodeURIComponent(id)}`, { decision }),
+  setSecret: (provider: ProviderId, value: string) => request<SecretStatus>('PUT', `${apiBase()}/secrets/${provider}`, { value, check: false }),
+  checkSecret: (provider: ProviderId) => request<KeyCheckResult>('POST', `${apiBase()}/secrets/${provider}/check`),
+  getKeyChecks: () => request<Record<ProviderId, KeyCheckResult | null>>('GET', `${apiBase()}/secrets/checks`),
+  deleteSecret: (provider: ProviderId) => request<SecretStatus>('DELETE', `${apiBase()}/secrets/${provider}`),
+  getApprovals: () => request<ApprovalRequest[]>('GET', `${apiBase()}/approvals`),
+  decideApproval: (id: string, decision: ApprovalDecision) => request<unknown>('POST', `${apiBase()}/approvals/${encodeURIComponent(id)}`, { decision }),
   /** User note 8: the answer to the agent's question, one item per question (option indexes and the "Other" text). */
-  answerQuestion: (id: string, answers: QuestionAnswers) => request<unknown>('POST', `/api/approvals/${encodeURIComponent(id)}/answer`, { answers }),
+  answerQuestion: (id: string, answers: QuestionAnswers) => request<unknown>('POST', `${apiBase()}/approvals/${encodeURIComponent(id)}/answer`, { answers }),
   getPermissions: (slug: string) => request<PermissionsFile['allow']>('GET', `${p(slug)}/permissions`),
   deletePermission: (slug: string, rule: string) => request<{ ok: true }>('DELETE', `${p(slug)}/permissions`, { rule }),
-  listProjects: () => request<ProjectListItem[]>('GET', '/api/projects'),
+  listProjects: () => request<ProjectListItem[]>('GET', `${apiBase()}/projects`),
   createProject: (name: string, description?: string) =>
-    request<{ slug: string; project: ProjectFile }>('POST', '/api/projects', { name, description }),
-  getProject: (slug: string) => request<ProjectDetail>('GET', `/api/projects/${encodeURIComponent(slug)}`),
+    request<{ slug: string; project: ProjectFile }>('POST', `${apiBase()}/projects`, { name, description }),
+  getProject: (slug: string) => request<ProjectDetail>('GET', `${apiBase()}/projects/${encodeURIComponent(slug)}`),
   getIntegrity: (slug: string) => request<ProjectIntegrity>('GET', `${p(slug)}/integrity`),
   acceptIntegrity: (slug: string, token: string) => request<ProjectIntegrity>('POST', `${p(slug)}/integrity/accept`, { token }),
   /** `icon` (report 44): an image of the library, the initials, or null for the automatic icon. */
@@ -244,26 +258,26 @@ export const api = {
     if (q.q) params.set('q', q.q);
     if (q.category) params.set('category', q.category);
     if (q.limit) params.set('limit', String(q.limit));
-    return request<GoogleFontSearch>('GET', `/api/fonts/google?${params.toString()}`);
+    return request<GoogleFontSearch>('GET', `${apiBase()}/fonts/google?${params.toString()}`);
   },
   listVoices: (q: { provider: 'elevenlabs' | 'openai'; q?: string }) => {
     const params = new URLSearchParams({ provider: q.provider });
     if (q.q) params.set('q', q.q);
-    return request<VoiceList>('GET', `/api/voices?${params.toString()}`);
+    return request<VoiceList>('GET', `${apiBase()}/voices?${params.toString()}`);
   },
   addGoogleFont: (slug: string, body: { family: string; weights: number[]; italic: boolean; role: BrandFont['role'] }) =>
     request<{ font: BrandFont; files: string[]; updated: boolean }>('POST', `${p(slug)}/brand/fonts/google`, body),
   projectFileUrl: (slug: string, rel: string) => `${p(slug)}/files/${enc(rel)}`,
   generateAsset: (slug: string, body: GenerateRequest) => request<{ jobId: string }>('POST', `${p(slug)}/generate`, body),
-  cancelJob: (id: string) => request<{ cancelled: boolean }>('POST', `/api/jobs/${encodeURIComponent(id)}/cancel`),
+  cancelJob: (id: string) => request<{ cancelled: boolean }>('POST', `${apiBase()}/jobs/${encodeURIComponent(id)}/cancel`),
   /** Phase 13: what the running Claude Code can do mid-turn. Both false by default (fallback-first). */
-  getAgentCapabilities: () => request<AgentCapabilities>('GET', '/api/agent/capabilities'),
+  getAgentCapabilities: () => request<AgentCapabilities>('GET', `${apiBase()}/agent/capabilities`),
   /** Stop (no confirmation): the job's open approvals are cancelled first, a creative turn remembers its session. */
-  stopJob: (id: string) => request<{ status: string }>('POST', `/api/jobs/${encodeURIComponent(id)}/stop`),
+  stopJob: (id: string) => request<{ status: string }>('POST', `${apiBase()}/jobs/${encodeURIComponent(id)}/stop`),
   /** Stop and redirect: creative and console turns. `clientId` makes a double click one redirect. */
-  redirectJob: (id: string, body: { clientId: string; text: string; pins?: Pin[] }) => request<{ outcome: RedirectOutcome }>('POST', `/api/jobs/${encodeURIComponent(id)}/redirect`, body),
+  redirectJob: (id: string, body: { clientId: string; text: string; pins?: Pin[] }) => request<{ outcome: RedirectOutcome }>('POST', `${apiBase()}/jobs/${encodeURIComponent(id)}/redirect`, body),
   /** A message to a turn console (live input only; the console has no queue). */
-  sendConsoleMessage: (jobId: string, body: { clientId: string; text: string; pins?: Pin[] }) => request<{ outcome: LiveMessageOutcome }>('POST', `/api/console/${encodeURIComponent(jobId)}/messages`, body),
+  sendConsoleMessage: (jobId: string, body: { clientId: string; text: string; pins?: Pin[] }) => request<{ outcome: LiveMessageOutcome }>('POST', `${apiBase()}/console/${encodeURIComponent(jobId)}/messages`, body),
   // Decisions 1421–1423: the project's brief session (one open session; any id removes an unreadable one).
   getBriefSession: (slug: string) => request<BriefSessionView | null>('GET', `${p(slug)}/brief-session`),
   startBriefSession: (slug: string, body: { form: BriefForm; userEdited: BriefField[] }) => request<BriefSessionView>('POST', `${p(slug)}/brief-session`, body),
@@ -274,14 +288,14 @@ export const api = {
   setBriefContext: (slug: string, id: string, context: BriefContext) => request<BriefSessionView>('PUT', `${p(slug)}/brief-session/${encodeURIComponent(id)}/context`, context),
   removeBriefQueued: (slug: string, id: string, clientId: string) => request<BriefSessionView>('DELETE', `${p(slug)}/brief-session/${encodeURIComponent(id)}/queue/${encodeURIComponent(clientId)}`),
   discardBriefSession: (slug: string, id: string) => request<unknown>('DELETE', `${p(slug)}/brief-session/${encodeURIComponent(id)}`),
-  getFormats: () => request<CatalogState>('GET', '/api/formats'),
+  getFormats: () => request<CatalogState>('GET', `${apiBase()}/formats`),
   // Report 59: custom formats, one preset per call (the core changes the catalog under its lock).
-  addCustomFormat: (body: CustomFormatInput) => request<{ preset: FormatPreset; catalog: CatalogState }>('POST', '/api/formats/custom', body),
-  editCustomFormat: (id: string, body: CustomFormatInput) => request<{ preset: FormatPreset; catalog: CatalogState }>('PUT', `/api/formats/custom/${encodeURIComponent(id)}`, body),
+  addCustomFormat: (body: CustomFormatInput) => request<{ preset: FormatPreset; catalog: CatalogState }>('POST', `${apiBase()}/formats/custom`, body),
+  editCustomFormat: (id: string, body: CustomFormatInput) => request<{ preset: FormatPreset; catalog: CatalogState }>('PUT', `${apiBase()}/formats/custom/${encodeURIComponent(id)}`, body),
   /** `hidden`: creatives use it, so it stays for them and is offered nowhere. */
-  deleteCustomFormat: (id: string) => request<{ outcome: 'deleted' | 'hidden'; catalog: CatalogState }>('DELETE', `/api/formats/custom/${encodeURIComponent(id)}`),
-  customFormatUsage: (id: string) => request<{ creatives: number; unreadable: number; longestSec: number }>('GET', `/api/formats/custom/${encodeURIComponent(id)}/usage`),
-  recentCreatives: (limit?: number) => request<RecentCreative[]>('GET', `/api/recent-creatives${limit === undefined ? '' : `?limit=${limit}`}`),
+  deleteCustomFormat: (id: string) => request<{ outcome: 'deleted' | 'hidden'; catalog: CatalogState }>('DELETE', `${apiBase()}/formats/custom/${encodeURIComponent(id)}`),
+  customFormatUsage: (id: string) => request<{ creatives: number; unreadable: number; longestSec: number }>('GET', `${apiBase()}/formats/custom/${encodeURIComponent(id)}/usage`),
+  recentCreatives: (limit?: number) => request<RecentCreative[]>('GET', `${apiBase()}/recent-creatives${limit === undefined ? '' : `?limit=${limit}`}`),
   /** Decision 915: the archived creatives are left out (`listArchivedCreatives` lists only them). */
   listCreatives: (slug: string) => request<CreativeListItem[]>('GET', `${p(slug)}/creatives`),
   listArchivedCreatives: (slug: string) => request<CreativeListItem[]>('GET', `${p(slug)}/creatives?archived=1`),
@@ -435,11 +449,11 @@ export const api = {
   /** The feedback frames cut for the comments sent with the turn that made version n (signed URLs). */
   getPinFrames: (slug: string, creative: string, n: number) => request<PinFramesView>('GET', `${c(slug, creative)}/pin-frames/${n}`),
   /** Which Chromium renders (System check) and the Chrome for Testing download's state. */
-  getRenderEngine: () => request<RenderEngineStatus>('GET', '/api/render-engine'),
+  getRenderEngine: () => request<RenderEngineStatus>('GET', `${apiBase()}/render-engine`),
   /** The Chrome for Testing version and exact size, read before asking for consent (nothing is downloaded). */
-  getChromeDownloadInfo: () => request<ChromeDownloadOffer>('GET', '/api/render-engine/download-info'),
+  getChromeDownloadInfo: () => request<ChromeDownloadOffer>('GET', `${apiBase()}/render-engine/download-info`),
   /** Starts the download the user agreed to: `sizeBytes` is the size shown to them. */
-  downloadChrome: (sizeBytes: number) => request<RenderEngineStatus>('POST', '/api/render-engine/download', { consent: true, sizeBytes }),
+  downloadChrome: (sizeBytes: number) => request<RenderEngineStatus>('POST', `${apiBase()}/render-engine/download`, { consent: true, sizeBytes }),
   /** Decision 1468: every video of the library with its analysis (state, held question, sidecar). */
   listVideoAnalyses: (slug: string) => request<VideoAnalysisView[]>('GET', `${p(slug)}/video-analyses`),
   videoAnalysis: (slug: string, file: string) => request<VideoAnalysisView>('GET', `${p(slug)}/video-analyses/view?file=${encodeURIComponent(file)}`),
@@ -459,16 +473,16 @@ export const api = {
   analysisWait: (slug: string, creative: string) => request<{ files: string[] }>('GET', `${c(slug, creative)}/analysis-wait`),
   skipAnalysisWait: (slug: string, creative: string) => request<void>('POST', `${c(slug, creative)}/analysis-wait/skip`),
   /** Settings → Trascrizione video. */
-  getTranscription: () => request<TranscriptionStatus>('GET', '/api/transcription'),
+  getTranscription: () => request<TranscriptionStatus>('GET', `${apiBase()}/transcription`),
   /** A partial change; a program is test-run first (400 `whisper-probe-failed`). */
-  saveTranscription: (patch: TranscriptionSettingsPatch) => request<TranscriptionStatus>('PUT', '/api/transcription', patch),
+  saveTranscription: (patch: TranscriptionSettingsPatch) => request<TranscriptionStatus>('PUT', `${apiBase()}/transcription`, patch),
   /** "Cerca di nuovo": runs the detection of installed Whispers again and answers the whole status. */
-  detectWhisper: () => request<TranscriptionStatus>('POST', '/api/transcription/detect'),
-  probeWhisper: (body: { program: string; engine?: WhisperEngine; modelFile?: string }) => request<WhisperFound | { problem: string }>('POST', '/api/transcription/probe', body),
+  detectWhisper: () => request<TranscriptionStatus>('POST', `${apiBase()}/transcription/detect`),
+  probeWhisper: (body: { program: string; engine?: WhisperEngine; modelFile?: string }) => request<WhisperFound | { problem: string }>('POST', `${apiBase()}/transcription/probe`, body),
   /** Starts a model's download the user agreed to: `sizeBytes` is the size shown to them (409 `download-size-changed`). */
   downloadWhisperModel: (id: TranscriptionModelId, sizeBytes: number) =>
-    request<TranscriptionStatus['download']>('POST', `/api/transcription/models/${id}/download`, { consent: true, sizeBytes }),
-  removeWhisperModel: (id: TranscriptionModelId) => request<void>('DELETE', `/api/transcription/models/${id}`),
+    request<TranscriptionStatus['download']>('POST', `${apiBase()}/transcription/models/${id}/download`, { consent: true, sizeBytes }),
+  removeWhisperModel: (id: TranscriptionModelId) => request<void>('DELETE', `${apiBase()}/transcription/models/${id}`),
   /** A creative's subtitles (decisions 1636-1640): its sets, the running job and the question it holds on. */
   subtitles: (slug: string, creative: string) => request<{ sets: SubtitlesSummary[] } & SubtitlesJobState>('GET', subs(slug, creative)),
   /** Fai i sottotitoli: `retime` keeps the edited cues' text on new timings; `lang` the set (absent: the spoken language). */

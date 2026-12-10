@@ -1,3 +1,4 @@
+import { useReadOnly } from '../platform/role.tsx';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useT } from '../i18n.tsx';
 import { href, projectOf, type ProjectTab, type Route } from '../routes.ts';
@@ -43,6 +44,7 @@ export function CommandPalette({ open, onClose, catalog, route }: { open: boolea
 
   const name = (slug: string) => catalog.projects?.find((p) => p.slug === slug)?.name ?? slug;
   const current = projectOf(route);
+  const readOnly = useReadOnly();
   const items = useMemo((): PaletteItem[] => {
     const pages: PaletteItem[] = [
       { id: 'p:projects', group: 'pages', label: s.projects, icon: 'grid', hash: href.projects() },
@@ -53,13 +55,13 @@ export function CommandPalette({ open, onClose, catalog, route }: { open: boolea
     if (current) {
       const sub = s.palette.inProject({ project: name(current) });
       for (const [tab, icon] of PROJECT_TABS) pages.push({ id: `p:${current}:${tab}`, group: 'pages', label: t.web.project.tabs[tab], sub, icon, hash: href.project(current, tab) });
-      pages.push({ id: `p:${current}:new`, group: 'pages', label: s.newCreative, sub, icon: 'plus', hash: href.newCreative(current) });
+      if (!readOnly) pages.push({ id: `p:${current}:new`, group: 'pages', label: s.newCreative, sub, icon: 'plus', hash: href.newCreative(current) });
     }
     const projects: PaletteItem[] = (catalog.projects ?? []).map((p) => ({ id: `pr:${p.slug}`, group: 'projects', label: p.name, sub: p.slug, icon: 'folder', hash: href.project(p.slug) }));
     const creatives: PaletteItem[] = Object.entries(catalog.creatives).flatMap(([slug, list]) =>
       list.map((c) => ({ id: `c:${slug}/${c.slug}`, group: 'creatives' as const, label: c.title || c.slug, sub: s.palette.inProject({ project: name(slug) }), icon: 'video' as const, hash: href.creative(slug, c.slug) })));
     return [...pages, ...projects, ...creatives];
-  }, [catalog.projects, catalog.creatives, current, t]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [catalog.projects, catalog.creatives, current, t, readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => items.filter((i) => matches(i, query)).slice(0, PALETTE_MAX), [items, query]);
   const index = Math.min(active, Math.max(0, shown.length - 1));

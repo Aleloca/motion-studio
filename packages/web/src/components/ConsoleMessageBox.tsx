@@ -1,3 +1,4 @@
+import { useReadOnly } from '../platform/role.tsx';
 import type { AgentEvent, JobSummary } from '@motion-studio/shared';
 import { useId, useRef, useState } from 'react';
 import { api } from '../api.ts';
@@ -23,6 +24,7 @@ export interface ConsoleMessageBoxProps {
  */
 export function ConsoleMessageBox({ jobId, liveInput, job, events }: ConsoleMessageBoxProps) {
   const t = useT();
+  const readOnly = useReadOnly();
   const u = t.web.liveUi;
   const id = useId();
   const [text, setText] = useState('');
@@ -47,6 +49,8 @@ export function ConsoleMessageBox({ jobId, liveInput, job, events }: ConsoleMess
       setError(liveErrorText(e, t));
     } finally { inFlight.current = false; setSending(false); }
   };
+  // A viewer reads: nothing to send.
+  if (readOnly) return null;
   return (
     <form className="ms-composer ms-console-box" onSubmit={(e) => { e.preventDefault(); void send(); }}>
       <div className="ms-composer-box">

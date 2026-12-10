@@ -32,6 +32,8 @@ import { installMenuZoom } from './shell/menuZoom.ts';
 import { applyTheme } from './theme.ts';
 import { Spinner, Toasts } from './ui/index.ts';
 import { AnalysisQuestionHost } from './components/AnalysisQuestionHost.tsx';
+import { PlatformApp } from './platform/PlatformApp.tsx';
+import { useSession } from './platform/session.ts';
 import { usePairingNeeded } from './uiToken.ts';
 import type { EventsState } from './eventsReducer.ts';
 import { useServerEvents } from './useServerEvents.ts';
@@ -66,8 +68,19 @@ export function useHashRoute(): string {
   return hash;
 }
 
-/** Owns the UI language: the snapshot and `locale` events set it, the language selector applies a change at once. */
+/**
+ * Single-user core or platform server (`/api/auth/me` tells): the single-user UI is the workspace app as it always was;
+ * on the platform it sits behind sign-in and takes the workspace from the path.
+ */
 export function App() {
+  const { loading, platform } = useSession();
+  if (loading) return <div className="ms-boot"><Spinner size={18} /></div>;
+  if (platform) return <PlatformApp workspace={(id) => <WorkspaceApp key={id} />} />;
+  return <WorkspaceApp />;
+}
+
+/** Owns the UI language: the snapshot and `locale` events set it, the language selector applies a change at once. */
+function WorkspaceApp() {
   const live = useServerEvents();
   const [chosen, setChosen] = useState<LanguageState | null>(null);
   // A server message supersedes a choice made here (both carry the same value unless another client changed it).

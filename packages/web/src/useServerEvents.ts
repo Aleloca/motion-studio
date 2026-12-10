@@ -1,6 +1,8 @@
 import { shownTotal, type ServerMessage } from '@motion-studio/shared';
 import { useEffect, useReducer } from 'react';
 import { api } from './api.ts';
+import { apiBase } from './platform/base.ts';
+import { isPlatformMode } from './platform/session.ts';
 import { eventsReducer, initialEventsState, type EventsState } from './eventsReducer.ts';
 import { localDay, localMidnightIso, msToMidnight } from './usageLive.ts';
 import { onUiTokenChange, pairingNeeded, renewUiToken, uiToken } from './uiToken.ts';
@@ -35,8 +37,9 @@ export function useServerEvents(): EventsState {
     };
     const connect = () => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const token = uiToken();
-      const socket = new WebSocket(`${proto}://${location.host}/api/events${token ? `?t=${encodeURIComponent(token)}` : ''}`);
+      // Platform: the session cookie authenticates the socket; single-user: the UI token travels in the query.
+      const token = isPlatformMode() ? null : uiToken();
+      const socket = new WebSocket(`${proto}://${location.host}${apiBase()}/events${token ? `?t=${encodeURIComponent(token)}` : ''}`);
       ws = socket;
       socket.onmessage = (e) => {
         let msg: ServerMessage;

@@ -8,6 +8,8 @@ import { Button, Icon, NavItem, Popover, Spinner, cx, initials } from '../ui/ind
 import { ActivityCenter } from './ActivityCenter.tsx';
 import { setBarSlot, useBarSlots } from './barSlots.ts';
 import { ProjectSwitcher } from './ProjectSwitcher.tsx';
+import { logout, useSession } from '../platform/session.ts';
+import { WorkspaceSwitcher } from '../platform/WorkspaceSwitcher.tsx';
 import { go, useShell } from './ShellContext.tsx';
 import { TokensButton } from './Tokens.tsx';
 import { todayTokens } from '../usageLive.ts';
@@ -106,16 +108,18 @@ function AccountMenu() {
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const pick = (hash: string) => { setOpen(false); go(hash); };
+  const { me, platform } = useSession();
   return (
     <>
       <button ref={anchor} type="button" className="ms-avatar" aria-label={s.account} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {initials('Motion Studio')}
+        {initials(me?.user.name ?? 'Motion Studio')}
       </button>
       <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-end" width={220}>
         <NavItem data-row="" icon="gear" onClick={() => pick(href.settings('general'))}>{s.settings}</NavItem>
         <NavItem data-row="" icon="shield" onClick={() => pick(href.settings('system'))}>{s.systemCheck}</NavItem>
         <div className="ms-pop-sep" role="separator" />
         <NavItem data-row="" icon="sparkle" onClick={() => pick(href.welcome())}>{s.replaySetup}</NavItem>
+        {platform && me ? <NavItem data-row="" icon="lock" onClick={() => { setOpen(false); void logout().catch(() => undefined); }}>{t.web.platform.signOut}</NavItem> : null}
       </Popover>
     </>
   );
@@ -125,6 +129,7 @@ function AccountMenu() {
 function Status({ running = true }: { running?: boolean }) {
   return (
     <div className="ms-topbar-end">
+      <WorkspaceSwitcher />
       {running ? <RunningBadge /> : null}
       <Bell />
       <Tokens />

@@ -1,3 +1,4 @@
+import { useReadOnly } from '../platform/role.tsx';
 import { IntegrityNotice, useIntegrity } from '../components/IntegrityNotice.tsx';
 import type { AssetEntry, AssetKind, AssetOrigin, CreativeReferenceEntry, JobSummary } from '@motion-studio/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
@@ -83,6 +84,7 @@ interface BodyProps {
 }
 
 function AssetsBody({ slug, live, listing, setListing, reload, job, projectName }: BodyProps) {
+  const readOnly = useReadOnly();
   const t = useT();
   const integrity = useIntegrity(slug, live);
   const analyses = useVideoAnalyses(slug, live);
@@ -352,7 +354,7 @@ function AssetsBody({ slug, live, listing, setListing, reload, job, projectName 
             <Icon name="search" size={14} />
             <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={a.searchPlaceholder} aria-label={a.search} />
           </label>
-          <Button variant="outline" disabled={!canUpload} onClick={() => setGenerating(true)}><Icon name="sparkle" size={13} strokeWidth={1.7} />{t.web.library.generate.open}</Button>
+          {readOnly ? null : <Button variant="outline" disabled={!canUpload} onClick={() => setGenerating(true)}><Icon name="sparkle" size={13} strokeWidth={1.7} />{t.web.library.generate.open}</Button>}
           <Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} strokeWidth={1.7} />{a.upload}</Button>
         </div>
         <GenerateDialog open={generating} onClose={() => setGenerating(false)} slug={slug} live={live} />

@@ -8,6 +8,7 @@ import { enter, flash, useEnter } from '../motion/index.ts';
 import { href } from '../routes.ts';
 import { useNewProjectIntent } from '../shell/intents.ts';
 import { go, ShellContext } from '../shell/ShellContext.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 import { Button, Icon, Input, Pill, Select, cx, initials, toast } from '../ui/index.ts';
 import { liveCreative } from './creativeState.ts';
 import './projects.css';
@@ -61,6 +62,7 @@ function paletteFace(all: BrandOverview['kit']['colors']): { bg: string; fg: str
  */
 export function Projects({ live }: { live: EventsState }) {
   const t = useT();
+  const readOnly = useReadOnly();
   const p = t.web.projects;
   const shell = useContext(ShellContext);
   const [items, setItems] = useState<ProjectListItem[] | null>(null);
@@ -153,10 +155,10 @@ export function Projects({ live }: { live: EventsState }) {
           <div className="ms-jump-head"><h2 id="ms-jump-title">{p.jumpBackIn}</h2><span>{p.recentCreatives}</span></div>
           <div className="ms-jump-grid">
             {recent.map((c) => <JumpTile key={`${c.project.slug}/${c.slug}`} c={c} live={live} presets={presets} />)}
-            <a className="ms-jump-new" href={href.newCreative(recent[0]!.project.slug)}>
+            {readOnly ? null : <a className="ms-jump-new" href={href.newCreative(recent[0]!.project.slug)}>
               <Icon name="plus" size={14} />
               <span>{p.newCreativeIn({ project: recent[0]!.project.name })}</span>
-            </a>
+            </a>}
           </div>
         </section>
       ) : null}
@@ -169,7 +171,7 @@ export function Projects({ live }: { live: EventsState }) {
           {items && items.length > 1 ? (
             <Select<Sort> className="ms-projects-sort" label={p.sort} value={sort} onChange={setSort} options={[{ value: 'recent', label: p.sortRecent }, { value: 'name', label: p.sortName }]} />
           ) : null}
-          <Button variant="ink" onClick={focusNew}><Icon name="plus" size={13} strokeWidth={1.8} />{p.newProject}</Button>
+          {readOnly ? null : <Button variant="ink" onClick={focusNew}><Icon name="plus" size={13} strokeWidth={1.8} />{p.newProject}</Button>}
         </div>
 
         {error ? (
@@ -201,7 +203,7 @@ export function Projects({ live }: { live: EventsState }) {
               </div>
             ))}
           {/* Always there (also while loading): the switcher's "New project" focuses its field on arrival. */}
-          <form className="ms-pnew" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+          {readOnly ? null : <form className="ms-pnew" onSubmit={(e) => { e.preventDefault(); void create(); }}>
             <span className="ms-pnew-icon" aria-hidden="true"><Icon name="plus" size={18} /></span>
             <div className="ms-pnew-text"><b>{p.startTitle}</b><span>{p.startBody}</span></div>
             <div className="ms-pnew-row">
@@ -214,7 +216,7 @@ export function Projects({ live }: { live: EventsState }) {
               <Button type="submit" variant="ink" loading={creating}>{p.create}</Button>
             </div>
             {createError ? <p className="ms-pnew-error" id="new-project-error" role="alert">{createError}</p> : null}
-          </form>
+          </form>}
         </div>
       </section>
     </div>
