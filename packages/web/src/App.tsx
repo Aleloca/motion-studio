@@ -35,7 +35,7 @@ import { AnalysisQuestionHost } from './components/AnalysisQuestionHost.tsx';
 import { AccountScreen } from './platform/AccountScreen.tsx';
 import { ServerAdminScreen, ServerAuditScreen } from './platform/ServerAdminScreen.tsx';
 import { MembersScreen, WorkspaceAuditScreen } from './platform/WorkspaceAdminScreen.tsx';
-import { PlatformApp, Unreachable } from './platform/PlatformApp.tsx';
+import { PlatformApp, ServerNotReady, Unreachable } from './platform/PlatformApp.tsx';
 import { useSession } from './platform/session.ts';
 import { usePairingNeeded } from './uiToken.ts';
 import type { EventsState } from './eventsReducer.ts';
@@ -113,6 +113,9 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   // One route object per hash: the page hosts compare it by identity.
   const route = useMemo(() => parseRoute(hash), [hash]);
   const pairing = usePairingNeeded();
+  // Behind the platform the server is set up by its admins, not from this page: no setup wizard, no language picker for members.
+  const { platform, me } = useSession();
+  const serverAdmin = Boolean(me?.user.isAdmin);
 
   // Attention signals (title, Dock badge, notification, toast) follow the pending approvals on every screen.
   const [activity, setActivity] = useState<ActivityState>({ open: false, tab: null, seq: 0 });
@@ -174,7 +177,7 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   const blocking = checks?.some((c) => c.required && !c.ok) ?? true;
   const needsSetup = !ws || !ws.settings || blocking;
   const [setupOpen, setSetupOpen] = useState(false);
-  useEffect(() => { if (loaded && needsSetup) setSetupOpen(true); }, [loaded, needsSetup]);
+  useEffect(() => { if (!platform && loaded && needsSetup) setSetupOpen(true); }, [platform, loaded, needsSetup]);
   const finishSetup = useCallback((hash: string) => {
     setSetupOpen(false);
     if (location.hash !== hash) go(hash);
@@ -183,7 +186,11 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   // While the setup is required, every route shows it: it lives in the shell's page host (depth 0), so leaving it
   // slides with T1 and the shell state survives.
   const gate = setupOpen || (loaded && needsSetup) || Boolean(loadError);
-  const shown = useMemo<Route>(() => (gate && route.name !== 'welcome' ? SETUP_ROUTE : route), [gate, route]);
+  // Platform: the gate is the "server not ready" notice (on the welcome route), and the welcome route itself is the projects.
+  const shown = useMemo<Route>(() => {
+    if (platform) return gate ? SETUP_ROUTE : route.name === 'welcome' ? PROJECTS_ROUTE : route;
+    return gate && route.name !== 'welcome' ? SETUP_ROUTE : route;
+  }, [platform, gate, route]);
   const onWorkspace = useCallback((next: { path: string; settings: WorkspaceSettings }) => {
     applyTheme(next.settings.theme);
     setWs({ path: next.path, settings: next.settings, error: null });
@@ -192,7 +199,7 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   }, []);
   const setup: SetupProps = {
     checks, checking, checksRun: checkRun, loadError, workspace: ws, canLeave: loaded && !needsSetup,
-    language, systemLocale, onLanguage, onRecheck: refresh, onWorkspace, onFinish: finishSetup,
+    language, systemLocale, ...(platform && !serverAdmin ? {} : { onLanguage }), onRecheck: refresh, onWorkspace, onFinish: finishSetup,
   };
 
   if (pairing) return <><DragStrip /><Pairing /></>;
@@ -203,7 +210,7 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
     <WorkspacePathContext.Provider value={ws?.path ?? null}>
     <AppShell
       route={shown} live={live} settings={ws?.settings ?? null} checks={checks} activity={activity} setActivity={setActivity}
-      language={language} systemLocale={systemLocale} onLanguage={onLanguage} setup={setup}
+      language={language} systemLocale={systemLocale} onLanguage={onLanguage} setup={setup} languagePicker={!platform || serverAdmin}
       onSettings={(next) => { applyTheme(next.theme); setWs((prev) => (prev ? { ...prev, settings: next } : prev)); }}
     />
     </WorkspacePathContext.Provider>
@@ -212,6 +219,7 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
 
 /** The setup shown on the welcome route (or whenever it is required). */
 const SETUP_ROUTE: Route = { name: 'welcome' };
+const PROJECTS_ROUTE: Route = { name: 'projects' };
 type SetupProps = Omit<WelcomeProps, 'step'>;
 
 interface ShellProps extends Props {
@@ -223,13 +231,16 @@ interface ShellProps extends Props {
   activity: ActivityState;
   setActivity: Dispatch<SetStateAction<ActivityState>>;
   onSettings(next: WorkspaceSettings): void;
+  /** False behind the platform for anyone but a server admin: the language is one setting of the whole server. */
+  languagePicker: boolean;
 }
 
 /**
  * The app shell (spec §6.1, §7): the bar of the current route over a full-height stage where pages change with T1
  * (direction from the route depth) and project tabs with T2.
  */
-function AppShell({ route, live, settings, checks, activity, setActivity, language, systemLocale, onLanguage, onSettings, setup }: ShellProps) {
+function AppShell({ route, live, settings, checks, activity, setActivity, language, systemLocale, onLanguage, onSettings, setup, languagePicker }: ShellProps) {
+  const { platform } = useSession();
   const current = projectOf(route);
   const tick = current ? (live.projectTicks[current] ?? 0) + Object.entries(live.creativeTicks).filter(([k]) => k.startsWith(`${current}/`)).reduce((a, [, v]) => a + v, 0) : 0;
   const catalog = useCatalog(current, tick);
@@ -287,7 +298,8 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'subtitles': return <SubtitlesScreen key={`${r.slug}/${r.creative}`} slug={r.slug} creative={r.creative} {...(r.lang ? { lang: r.lang } : {})} />;
       case 'settings': return settings ? (
         <AppSettings section={r.section} settings={settings} checks={checks} checking={Boolean(setup.checking)} checksRun={setup.checksRun ?? 0}
-          loadError={setup.loadError ?? null} onRecheck={setup.onRecheck} language={language} systemLocale={systemLocale} onLanguage={onLanguage} onSettings={onSettings} />
+          loadError={setup.loadError ?? null} onRecheck={setup.onRecheck} language={language} systemLocale={systemLocale} onLanguage={onLanguage} onSettings={onSettings}
+          languagePicker={languagePicker} />
       ) : null;
       // Platform screens: each one asks the server, which refuses what the role may not do.
       case 'account': return <AccountScreen />;
@@ -296,7 +308,8 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'admin': return <ServerAdminScreen />;
       case 'admin-audit': return <ServerAuditScreen />;
       // The setup: a full page without the bar, at depth 0.
-      case 'welcome': return <Welcome {...setup} step={r.step} />;
+      // Behind the platform: no setup from the page; while required checks fail, a notice instead.
+      case 'welcome': return platform ? <ServerNotReady checks={checks} loadError={setup.loadError ?? null} /> : <Welcome {...setup} step={r.step} />;
     }
   };
 

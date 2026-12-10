@@ -1,26 +1,40 @@
-import { useEffect, type ReactNode } from 'react';
+import type { DoctorCheck } from '@motion-studio/shared';
+import { useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { detectedLocale, I18nProvider, useT } from '../i18n.tsx';
 import { Button, Spinner } from '../ui/index.ts';
 import { AcceptInvite } from './AcceptInvite.tsx';
 import { EnrollTotp } from './EnrollTotp.tsx';
 import { RoleProvider } from './role.tsx';
+import { ServerAdminScreen, ServerAuditScreen } from './ServerAdminScreen.tsx';
 import { SignIn } from './SignIn.tsx';
-import { inviteTokenOfPath, lastWorkspace, rememberWorkspace, replacePath, useSession, usePathname, workspaceIdOfPath } from './session.ts';
+import { inviteTokenOfPath, lastWorkspace, logout, rememberWorkspace, replacePath, useSession, usePathname, workspaceIdOfPath } from './session.ts';
 import './platform.css';
+
+/** `/admin` (and `/admin/`): the server administration, outside any workspace; `#/audit` there is the server audit log. */
+export const isAdminPath = (path: string): boolean => /^\/admin\/?$/.test(path);
+
+const useHash = (): string => useSyncExternalStore((l) => { addEventListener('hashchange', l); return () => removeEventListener('hashchange', l); }, () => location.hash);
 
 /**
  * The platform's front door: sign-in (or an invite), forced 2FA enrolment, then the workspace named by the path
- * `/w/<id>/`. `/` goes to the last workspace used, or the first. `workspace(id)` renders the workspace's own app.
+ * `/w/<id>/`. `/` goes to the last workspace used, or the first; a server admin with no workspace yet (a fresh server) goes
+ * to `/admin`, where the first workspace is created. `workspace(id)` renders the workspace's own app.
  */
 export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNode }) {
   const { me, loading } = useSession();
   const path = usePathname();
+  const hash = useHash();
   const id = workspaceIdOfPath(path);
+  const admin = isAdminPath(path);
   const complete = Boolean(me && !me.totpPending && !me.mustEnrollTotp);
-  const target = complete && !id
+  const target = complete && !id && !admin
     ? (me!.workspaces.find((w) => w.id === lastWorkspace())?.id ?? me!.workspaces[0]?.id ?? null)
     : null;
-  useEffect(() => { if (target) replacePath(`/w/${target}/`); }, [target]);
+  const toAdmin = complete && !id && !admin && target === null && me!.user.isAdmin;
+  useEffect(() => {
+    if (target) replacePath(`/w/${target}/`);
+    else if (toAdmin) replacePath('/admin');
+  }, [target, toAdmin]);
   useEffect(() => { if (complete && id && me!.workspaces.some((w) => w.id === id)) rememberWorkspace(id); }, [complete, id, me]);
 
   const frame = (node: ReactNode) => <I18nProvider locale={detectedLocale()}>{node}</I18nProvider>;
@@ -31,10 +45,23 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
   }
   if (me.totpPending) return frame(<SignIn startAtCode />);
   if (me.mustEnrollTotp) return frame(<EnrollTotp />);
-  if (!id) return frame(target ? <Boot /> : <Message kind="noWorkspaces" />);
+  // The screens refuse a user who is not a server admin themselves (nothing is fetched then).
+  if (admin) return frame(<AdminPage hasWorkspaces={me.workspaces.length > 0}>{hash === '#/audit' ? <ServerAuditScreen /> : <ServerAdminScreen />}</AdminPage>);
+  if (!id) return frame(target || toAdmin ? <Boot /> : <Message kind="noWorkspaces" />);
   const mine = me.workspaces.find((w) => w.id === id);
   if (!mine) return frame(<Message kind="noAccess" />);
   return <RoleProvider role={mine.role} key={id}>{workspace(id)}</RoleProvider>;
+}
+
+/** The standalone administration: the screen, and a way to the workspaces once there are some. */
+function AdminPage({ hasWorkspaces, children }: { hasWorkspaces: boolean; children: ReactNode }) {
+  const p = useT().web.platform;
+  return (
+    <div className="ms-platform-admin">
+      {hasWorkspaces ? <p className="ms-platform-note"><a href="/">{p.goBack}</a></p> : null}
+      {children}
+    </div>
+  );
 }
 
 const Boot = () => <div className="ms-boot"><Spinner size={18} /></div>;
@@ -67,6 +94,33 @@ function UnreachableBody({ onRetry }: { onRetry(): void }) {
       <section className="ms-card ms-platform-card ms-platform-form">
         <p role="alert">{p.unreachable}</p>
         <Button variant="ink" onClick={onRetry}>{p.retry}</Button>
+      </section>
+    </main>
+  );
+}
+
+/**
+ * Behind the platform, in place of the single-user setup: the server's required checks fail (or could not be read). Members
+ * are told to contact an admin; a server admin also sees what fails.
+ */
+export function ServerNotReady({ checks, loadError }: { checks: DoctorCheck[] | null; loadError: string | null }) {
+  const p = useT().web.platform;
+  const { me } = useSession();
+  const failing = (checks ?? []).filter((c) => c.required && !c.ok);
+  return (
+    <main className="ms-platform-page">
+      <section className="ms-card ms-platform-card ms-platform-form">
+        <p role="status">{p.notReady}</p>
+        {me?.user.isAdmin && (failing.length > 0 || loadError) ? (
+          <>
+            <p className="ms-platform-note">{p.notReadyChecks}</p>
+            <ul>
+              {failing.map((c) => <li key={c.id}>{c.label}: {c.message}</li>)}
+              {loadError ? <li>{loadError}</li> : null}
+            </ul>
+          </>
+        ) : null}
+        <Button variant="ghost" onClick={() => { void logout().catch(() => undefined); }}>{p.signOut}</Button>
       </section>
     </main>
   );

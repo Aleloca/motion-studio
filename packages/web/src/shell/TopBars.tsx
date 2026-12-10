@@ -9,7 +9,7 @@ import { ActivityCenter } from './ActivityCenter.tsx';
 import { setBarSlot, useBarSlots } from './barSlots.ts';
 import { ProjectSwitcher } from './ProjectSwitcher.tsx';
 import { useCanManage } from '../platform/common.tsx';
-import { logout, useSession } from '../platform/session.ts';
+import { logout, nav, useSession } from '../platform/session.ts';
 import { WorkspaceSwitcher } from '../platform/WorkspaceSwitcher.tsx';
 import { go, useShell } from './ShellContext.tsx';
 import { TokensButton } from './Tokens.tsx';
@@ -119,15 +119,21 @@ function AccountMenu() {
       <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-end" width={220}>
         <NavItem data-row="" icon="gear" onClick={() => pick(href.settings('general'))}>{s.settings}</NavItem>
         <NavItem data-row="" icon="shield" onClick={() => pick(href.settings('system'))}>{s.systemCheck}</NavItem>
-        <div className="ms-pop-sep" role="separator" />
-        <NavItem data-row="" icon="sparkle" onClick={() => pick(href.welcome())}>{s.replaySetup}</NavItem>
+        {/* The setup is the single-user app's: behind the platform the server's admins set the server up. */}
+        {platform ? null : (
+          <>
+            <div className="ms-pop-sep" role="separator" />
+            <NavItem data-row="" icon="sparkle" onClick={() => pick(href.welcome())}>{s.replaySetup}</NavItem>
+          </>
+        )}
         {platform && me ? (
           <>
             <div className="ms-pop-sep" role="separator" />
             <NavItem data-row="" icon="user" onClick={() => pick(href.account())}>{t.web.platform.menu.account}</NavItem>
             {canManage ? <NavItem data-row="" icon="user" onClick={() => pick(href.members())}>{t.web.platform.menu.members}</NavItem> : null}
             {canManage ? <NavItem data-row="" icon="shield" onClick={() => pick(href.audit())}>{t.web.platform.menu.audit}</NavItem> : null}
-            {me.user.isAdmin ? <NavItem data-row="" icon="gear" onClick={() => pick(href.admin())}>{t.web.platform.menu.admin}</NavItem> : null}
+            {/* The administration lives outside any workspace (`/admin`), where a fresh server's first admin also lands. */}
+            {me.user.isAdmin ? <NavItem data-row="" icon="gear" onClick={() => { setOpen(false); nav.assign('/admin'); }}>{t.web.platform.menu.admin}</NavItem> : null}
           </>
         ) : null}
         {platform && me ? <NavItem data-row="" icon="lock" onClick={() => { setOpen(false); void logout().catch(() => undefined); }}>{t.web.platform.signOut}</NavItem> : null}

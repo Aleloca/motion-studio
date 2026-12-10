@@ -98,6 +98,34 @@ describe('platform mode', () => {
     expect(FakeWebSocket.urls).toHaveLength(1);
   });
 
+  it('a 401 ui-token on /api/auth/me (the single-user core without its token) is the single-user mode', async () => {
+    stubFetch((url) => (url === '/api/auth/me' ? reply(401, { code: 'ui-token', error: 'Open Motion Studio from its link' }) : undefined));
+    const { useSession } = await import('../src/platform/session.ts');
+    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.unreachable ? 'unreachable' : s.platform ? 'platform' : 'single'}</p>; }
+    render(<Probe />);
+    expect(await screen.findByText('single')).toBeTruthy();
+  });
+
+  it('a 401 without a code is not the platform either', async () => {
+    stubFetch((url) => (url === '/api/auth/me' ? reply(401, {}) : undefined));
+    const { useSession } = await import('../src/platform/session.ts');
+    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'single'}</p>; }
+    render(<Probe />);
+    expect(await screen.findByText('single')).toBeTruthy();
+  });
+
+  it('once the platform is known, a later 404 on /api/auth/me does not flip the page to single-user', async () => {
+    let status = 200;
+    stubFetch((url) => (url === '/api/auth/me' ? (status === 200 ? reply(200, me('admin')) : reply(status, { error: 'x' })) : undefined));
+    const { useSession, sessionAlive } = await import('../src/platform/session.ts');
+    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'single'}</p>; }
+    render(<Probe />);
+    await screen.findByText('platform');
+    status = 404;
+    await sessionAlive();
+    expect(screen.getByText('platform')).toBeTruthy();
+  });
+
   it('single-user mode (404 on /api/auth/me) keeps /api and the token', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket);
     stubFetch(() => reply(404, { error: 'not found' }));

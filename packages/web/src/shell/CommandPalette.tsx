@@ -1,4 +1,5 @@
 import { useReadOnly } from '../platform/role.tsx';
+import { useSession } from '../platform/session.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useT } from '../i18n.tsx';
 import { href, projectOf, type ProjectTab, type Route } from '../routes.ts';
@@ -45,12 +46,14 @@ export function CommandPalette({ open, onClose, catalog, route }: { open: boolea
   const name = (slug: string) => catalog.projects?.find((p) => p.slug === slug)?.name ?? slug;
   const current = projectOf(route);
   const readOnly = useReadOnly();
+  const { platform } = useSession();
   const items = useMemo((): PaletteItem[] => {
     const pages: PaletteItem[] = [
       { id: 'p:projects', group: 'pages', label: s.projects, icon: 'grid', hash: href.projects() },
       { id: 'p:settings', group: 'pages', label: s.settings, icon: 'gear', hash: href.settings('general') },
       { id: 'p:system', group: 'pages', label: s.systemCheck, icon: 'shield', hash: href.settings('system') },
-      { id: 'p:welcome', group: 'pages', label: s.replaySetup, icon: 'sparkle', hash: href.welcome() },
+      // The setup is the single-user app's (behind the platform the server's admins set it up).
+      ...(platform ? [] : [{ id: 'p:welcome', group: 'pages' as const, label: s.replaySetup, icon: 'sparkle' as const, hash: href.welcome() }]),
     ];
     if (current) {
       const sub = s.palette.inProject({ project: name(current) });
@@ -61,7 +64,7 @@ export function CommandPalette({ open, onClose, catalog, route }: { open: boolea
     const creatives: PaletteItem[] = Object.entries(catalog.creatives).flatMap(([slug, list]) =>
       list.map((c) => ({ id: `c:${slug}/${c.slug}`, group: 'creatives' as const, label: c.title || c.slug, sub: s.palette.inProject({ project: name(slug) }), icon: 'video' as const, hash: href.creative(slug, c.slug) })));
     return [...pages, ...projects, ...creatives];
-  }, [catalog.projects, catalog.creatives, current, t, readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [catalog.projects, catalog.creatives, current, t, readOnly, platform]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => items.filter((i) => matches(i, query)).slice(0, PALETTE_MAX), [items, query]);
   const index = Math.min(active, Math.max(0, shown.length - 1));

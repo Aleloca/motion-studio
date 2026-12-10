@@ -3,7 +3,8 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 /**
  * Platform mode (server phase 1): the page talks to the multi-user server, signed in by the `ms_session` cookie.
- * `GET /api/auth/me` tells: 200 or 401 `signed-out` is the platform, 404 is the single-user core (today's UI, unchanged).
+ * `GET /api/auth/me` tells: 200 or 401 `signed-out` is the platform; 404, or a 401 with any other code (the single-user
+ * core answers `ui-token` to a call without its UI token), is the single-user core (today's UI, unchanged).
  */
 type Mode = 'unknown' | 'single' | 'platform';
 /** `unreachable`: the first answer was a 5xx, another status or a network error: the mode is still undecided. */
@@ -35,17 +36,25 @@ export const isPlatformMode = (): boolean => snap.mode === 'platform';
 const isDesktop = (): boolean => (window as unknown as { motionStudio?: { isDesktop?: unknown } }).motionStudio?.isDesktop === true;
 
 /**
- * Asks `/api/auth/me` and records the answer. Only a 404 means the single-user core; 200 and 401 are the platform. Anything
- * else (5xx, a network error) leaves an undecided mode `unreachable`, so a platform never falls back to single-user.
+ * Asks `/api/auth/me` and records the answer. 200 and 401 `signed-out` are the platform; 404 and a 401 with another code
+ * (the single-user core's `ui-token`) are the single-user core. Anything else (5xx, a network error) leaves an undecided
+ * mode `unreachable`, so a platform never falls back to single-user. Once the platform is known it stays: a later 404 or
+ * odd 401 (a proxy hiccup, a restart) never flips the page to the single-user UI.
  */
 async function load(): Promise<void> {
   if (isDesktop()) { set({ mode: 'single', me: null, loading: false, unreachable: false }); return; }
   const undecided = () => set(snap.mode === 'unknown' ? { loading: false, unreachable: true } : { loading: false });
+  const single = () => (snap.mode === 'platform' ? undecided() : set({ mode: 'single', me: null, loading: false, unreachable: false }));
   try {
     const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
-    if (res.status === 404) { set({ mode: 'single', me: null, loading: false, unreachable: false }); return; }
+    if (res.status === 404) { single(); return; }
     if (res.ok) { set({ mode: 'platform', me: (await res.json()) as MeResponse, loading: false, unreachable: false }); return; }
-    if (res.status === 401) { set({ mode: 'platform', me: null, loading: false, unreachable: false }); return; }
+    if (res.status === 401) {
+      const code = ((await res.json().catch(() => ({}))) as { code?: unknown }).code;
+      if (code === 'signed-out') set({ mode: 'platform', me: null, loading: false, unreachable: false });
+      else single();
+      return;
+    }
     undecided();
   } catch {
     undecided();

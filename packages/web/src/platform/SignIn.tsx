@@ -18,7 +18,15 @@ export function SignIn({ notice, startAtCode = false }: { notice?: string; start
   const fail = (e: unknown) => {
     const s = p.signIn;
     const code = e instanceof PlatformError ? e.code : undefined;
-    setError(code === 'bad-credentials' ? s.badCredentials : code === 'bad-totp' ? s.badCode : code === 'locked' ? s.locked : s.failed);
+    const limited = code === 'rate-limited' || (e instanceof PlatformError && e.status === 429 && code !== 'locked');
+    setError(
+      code === 'bad-credentials' ? s.badCredentials
+        : code === 'bad-totp' ? s.badCode
+        : code === 'locked' ? s.locked
+        : code === 'disabled' ? s.disabled
+        : limited ? s.rateLimited
+        : s.failed,
+    );
   };
   const run = async (work: () => Promise<void>) => {
     setBusy(true); setError(null);

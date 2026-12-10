@@ -64,6 +64,23 @@ describe('sign-in', () => {
   });
 });
 
+describe('sign-in refusals', () => {
+  const attempt = async (status: number, body: unknown) => {
+    server({ 'GET /api/auth/me': () => reply(401, { code: 'signed-out', error: 'x' }), 'POST /api/auth/login': () => reply(status, body) });
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText('Email'), 'ada@example.test');
+    await userEvent.type(screen.getByLabelText('Password'), 'x');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    return (await screen.findByRole('alert')).textContent;
+  };
+  it('a disabled account is told so', async () => {
+    expect(await attempt(403, { code: 'disabled', error: 'x' })).toBe('This account is disabled. Ask an admin.');
+  });
+  it('a 429 rate-limited answer has its own message', async () => {
+    expect(await attempt(429, { code: 'rate-limited', error: 'x' })).toBe('Too many sign-in attempts from here. Wait a minute and try again.');
+  });
+});
+
 describe('workspace switcher', () => {
   it('the switcher lists the workspaces from /me and navigates', async () => {
     history.replaceState(null, '', `/w/${WS1}/`);

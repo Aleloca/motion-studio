@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.tsx';
-import { resetSessionForTests } from '../src/platform/session.ts';
+import { nav, resetSessionForTests } from '../src/platform/session.ts';
 import { browserLanguages } from './setup-locale.ts';
 
 const WS1 = '11111111-2222-4333-8444-555555555555';
@@ -327,5 +327,68 @@ describe('admin', () => {
     await userEvent.type(rename, 'Acme 2');
     await userEvent.click(ws.getByRole('button', { name: 'Rename Acme' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT' && r.url === `/api/admin/workspaces/${WS1}`)?.body).toEqual({ name: 'Acme 2' }));
+  });
+});
+
+describe('administration outside any workspace', () => {
+  const fresh = (workspaces: unknown[] = []) => ({ user: { ...user, isAdmin: true }, workspaces, mustEnrollTotp: false, totpPending: false });
+  const base = (me: () => unknown, extra: Record<string, (req: Req) => Response> = {}) => server({
+    'GET /api/auth/me': () => reply(200, me()),
+    'GET /api/admin/users': () => reply(200, [{ ...user, isAdmin: true }]),
+    'GET /api/admin/workspaces': () => reply(200, []),
+    'GET /api/admin/settings': () => reply(200, { requireTotp: false, auditRetentionDays: 365 }),
+    'GET /api/admin/audit': () => reply(200, { entries: [], nextBefore: null }),
+    ...extra,
+  });
+
+  it('a fresh server admin with no workspace lands on /admin and can create the first workspace', async () => {
+    history.replaceState(null, '', '/');
+    let workspaces: unknown[] = [];
+    const seen = base(() => fresh(workspaces), {
+      'POST /api/admin/workspaces': (r) => { workspaces = [{ id: WS1, name: (r.body as { name: string }).name, role: 'server-admin', createdAt: 2, createdBy: 'u1' }]; return reply(200, workspaces[0]); },
+    });
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
+    expect(location.pathname).toBe('/admin');
+    expect(screen.queryByText('You are not in any workspace yet. Ask an admin to invite you.')).toBeNull();
+    const ws = within(screen.getByRole('region', { name: 'Workspaces' }));
+    await userEvent.type(ws.getByLabelText('New workspace name'), 'Globex');
+    await userEvent.click(ws.getByRole('button', { name: 'Create workspace' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'POST' && r.url === '/api/admin/workspaces')?.body).toEqual({ name: 'Globex' }));
+    // The session is asked again: the new workspace is in the account's list.
+    await waitFor(() => expect(seen.filter((r) => r.url === '/api/auth/me').length).toBeGreaterThan(1));
+  });
+
+  it('/admin#/audit shows the server audit log, with a way back to the administration', async () => {
+    history.replaceState(null, '', '/admin#/audit');
+    base(() => fresh());
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Audit log' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('link', { name: 'Administration' }));
+    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Server audit log' }).getAttribute('href')).toBe('#/audit');
+  });
+
+  it('/admin is refused to a user who is not a server admin; with no workspace they are told to ask for an invite', async () => {
+    history.replaceState(null, '', '/admin');
+    base(() => ({ ...fresh(), user }));
+    render(<App />);
+    expect(await screen.findByText("You don't have access to this page.", { selector: 'p' })).toBeTruthy();
+    cleanup();
+    resetSessionForTests();
+    history.replaceState(null, '', '/');
+    render(<App />);
+    expect(await screen.findByText('You are not in any workspace yet. Ask an admin to invite you.')).toBeTruthy();
+  });
+
+  it('the Administration entry of the account menu opens /admin', async () => {
+    open('#/');
+    server({ 'GET /api/auth/me': () => reply(200, meOf('admin', true)) });
+    const assign = vi.spyOn(nav, 'assign').mockImplementation(() => {});
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Administration' }));
+    expect(assign).toHaveBeenCalledWith('/admin');
+    assign.mockRestore();
   });
 });

@@ -5,7 +5,7 @@ import { go } from '../shell/ShellContext.tsx';
 import { Button, Input, Pill, Select, Spinner, Toggle } from '../ui/index.ts';
 import { AuditTable } from './AuditTable.tsx';
 import { Denied, InviteForm, Page, Section, useConfirm, useErrorText, useRoleOptions } from './common.tsx';
-import { call, nav, useSession } from './session.ts';
+import { call, nav, usePathname, useSession, workspaceIdOfPath } from './session.ts';
 
 /** Reloads a list from `url`; `null` until the first answer. */
 function useList<T>(url: string) {
@@ -16,19 +16,25 @@ function useList<T>(url: string) {
   return { list, error, reload, setError };
 }
 
-/** `#/admin` (server admins): users, workspaces and server settings. */
+/** Outside a workspace (`/admin`) the audit log is `#/audit` and the administration `#/`; inside one, `#/admin/audit` and `#/admin`. */
+function useAdminLinks(): { admin: string; audit: string } {
+  return workspaceIdOfPath(usePathname()) === null ? { admin: '#/', audit: '#/audit' } : { admin: '#/admin', audit: '#/admin/audit' };
+}
+
+/** `/admin` or `#/admin` (server admins): users, workspaces and server settings. */
 export function ServerAdminScreen() {
   return useSession().me?.user.isAdmin ? <ServerAdmin /> : <Denied />;
 }
 
 function ServerAdmin() {
   const p = useT().web.platform;
+  const links = useAdminLinks();
   return (
     <Page title={p.admin.title}>
       <UsersSection />
       <WorkspacesSection />
       <SettingsSection />
-      <p><a href="#/admin/audit">{p.admin.auditLink}</a></p>
+      <p><a href={links.audit}>{p.admin.auditLink}</a></p>
     </Page>
   );
 }
@@ -92,6 +98,7 @@ function WorkspacesSection() {
   const p = useT().web.platform;
   const errorText = useErrorText();
   const { list, error, reload, setError } = useList<WorkspaceView>('/api/admin/workspaces');
+  const { refresh } = useSession();
   const [created, setCreated] = useState('');
   const [names, setNames] = useState<Record<string, string>>({});
   const act = async (run: () => Promise<unknown>) => {
@@ -102,6 +109,8 @@ function WorkspacesSection() {
     e.preventDefault();
     await act(() => call('POST', '/api/admin/workspaces', { name: created.trim() }));
     setCreated('');
+    // The account's workspaces (switcher, `/`) include the new one.
+    refresh();
   };
   return (
     <Section title={p.admin.workspaces}>
@@ -168,7 +177,7 @@ function SettingsSection() {
   );
 }
 
-/** `#/admin/audit`: the server-wide audit log, filterable by workspace too. */
+/** `/admin#/audit` or `#/admin/audit`: the server-wide audit log, filterable by workspace too. */
 export function ServerAuditScreen() {
   return useSession().me?.user.isAdmin ? <ServerAudit /> : <Denied />;
 }
@@ -177,9 +186,10 @@ function ServerAudit() {
   const p = useT().web.platform;
   const users = useList<UserView>('/api/admin/users');
   const workspaces = useList<WorkspaceView>('/api/admin/workspaces');
+  const links = useAdminLinks();
   return (
     <Page title={p.audit.title}>
-      <p><a href="#/admin" onClick={(e) => { e.preventDefault(); go('#/admin'); }}>{p.admin.title}</a></p>
+      <p><a href={links.admin} onClick={(e) => { e.preventDefault(); go(links.admin); }}>{p.admin.title}</a></p>
       <AuditTable path="/api/admin/audit" people={(users.list ?? []).map((u) => ({ id: u.id, label: u.name }))} workspaces={(workspaces.list ?? []).map((w) => ({ id: w.id, label: w.name }))} />
     </Page>
   );

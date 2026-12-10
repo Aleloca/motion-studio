@@ -39,6 +39,8 @@ export interface AppSettingsProps {
   systemLocale: Locale;
   onLanguage(next: LanguageState): void;
   onSettings(next: WorkspaceSettings): void;
+  /** Default true. False behind the platform for anyone but a server admin (the language is the whole server's). */
+  languagePicker?: boolean;
 }
 
 /**
@@ -91,7 +93,7 @@ export function AppSettings(props: AppSettingsProps) {
   );
 }
 
-function General({ settings, checks, checking, loadError, onRecheck, language, systemLocale, onLanguage, onSettings }: AppSettingsProps) {
+function General({ settings, checks, checking, loadError, onRecheck, language, systemLocale, onLanguage, onSettings, languagePicker = true }: AppSettingsProps) {
   const t = useT();
   const s = t.web.appSettings;
   const [error, setError] = useState<string | null>(null);
@@ -116,9 +118,11 @@ function General({ settings, checks, checking, loadError, onRecheck, language, s
         <div className="ms-set-col">
           <Head title={s.general.title} sub={s.appliesAll} />
           <Card className="ms-set-card" data-enter>
-            <Row title={s.general.language} sub={s.general.languageSub}>
-              <Select label={s.general.language} value={language} options={options} onChange={(v) => void choose(v)} />
-            </Row>
+            {languagePicker ? (
+              <Row title={s.general.language} sub={s.general.languageSub}>
+                <Select label={s.general.language} value={language} options={options} onChange={(v) => void choose(v)} />
+              </Row>
+            ) : null}
             <Row title={s.general.theme} sub={s.general.themeSub}>
               <ThemePicker value={settings.theme} onChange={(v) => void theme(v)} />
             </Row>
