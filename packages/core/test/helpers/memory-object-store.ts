@@ -6,10 +6,15 @@ import { StorageError, type ObjectInfo, type ObjectStore, type StorageErrorCode 
 export class MemoryObjectStore implements ObjectStore {
   private readonly objects = new Map<string, { body: Buffer; lastModified: number }>();
   private fault: StorageErrorCode | null = null;
+  private failingPut = 0;
+  /** Number of `put` calls made (failed ones included). */
+  puts = 0;
   /** Keys per listing page (only to mirror S3's paging; the listing is the same). */
   pageSize = 1000;
 
   failWith(code: StorageErrorCode | null): void { this.fault = code; }
+  /** The n-th `put` from now (1-based) throws 'unreachable', once. */
+  failNthPut(n: number): void { this.failingPut = this.puts + n; }
   keys(): string[] { return [...this.objects.keys()].sort(); }
 
   private check(): void {
@@ -17,6 +22,8 @@ export class MemoryObjectStore implements ObjectStore {
   }
 
   async put(key: string, body: Buffer | { file: string; size: number }): Promise<void> {
+    this.puts += 1;
+    if (this.puts === this.failingPut) throw new StorageError('unreachable', 'injected fault on this put');
     this.check();
     const buf = Buffer.isBuffer(body) ? Buffer.from(body) : await readFile(body.file);
     this.objects.set(key, { body: buf, lastModified: Date.now() });

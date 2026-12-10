@@ -1,0 +1,396 @@
+/**
+ * Folder mirror (server phase 3): a folder on disk ⇄ content-addressed blobs plus a manifest in the bucket.
+ *
+ *   <prefix>/blobs/<sha256>   one object per distinct file content
+ *   <prefix>/manifest.json    the folder's shape; written last, only after every blob it names is in the bucket
+ *
+ * The disk is a cache: `snapshotUnit` uploads what changed, `hydrateUnit` rebuilds a folder from the bucket.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import { chmod, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
+import { constants, createReadStream, type Stats } from 'node:fs';
+import { dirname, join, posix, sep } from 'node:path';
+import { SLUG_RE } from '../../workspace-store.ts';
+import type { ObjectStore } from './object-store.ts';
+import { MAX_OBJECT_BYTES } from './s3-object-store.ts';
+
+export type MirrorErrorCode =
+  | 'empty' // the folder is missing or holds no file: never uploaded over a manifest
+  | 'exists' // hydrate target is a non-empty folder (or not a folder)
+  | 'too-large' // a file is over the single-PUT limit
+  | 'bad-manifest' // the manifest is unreadable or names an unsafe path
+  | 'missing-blob' // the manifest names a blob that is not in the bucket
+  | 'corrupt'; // a blob's content does not match its sha256
+
+export class MirrorError extends Error {
+  readonly code: MirrorErrorCode;
+  constructor(code: MirrorErrorCode, message: string) {
+    super(message);
+    this.name = 'MirrorError';
+    this.code = code;
+  }
+}
+
+export interface MirrorUnit {
+  /** Key prefix in the bucket, e.g. `workspaces/<ws>/projects/<slug>` (no trailing slash). */
+  prefix: string;
+  dir: string;
+  /** True for a path that is not mirrored; `rel` is POSIX and relative to `dir`. An excluded folder is not walked. */
+  exclude(rel: string, isDir: boolean): boolean;
+  /** Local hash cache (path → size, mtimeMs, ino, sha256). Disposable. */
+  cacheFile: string;
+}
+
+export const MANIFEST_SCHEMA = 'motion-studio/mirror@1';
+export interface ManifestFile { path: string; sha256: string; size: number; exec: boolean }
+export interface ManifestLink { path: string; target: string }
+export interface Manifest { schema: typeof MANIFEST_SCHEMA; createdAt: string; files: ManifestFile[]; links: ManifestLink[]; dirs: string[] }
+
+// ---------------------------------------------------------------- excludes
+
+const ANYWHERE_DIRS = new Set(['node_modules', '.venv', '.cache']);
+
+/** The standard excludes of a project unit: caches and dependencies, which can be rebuilt. `outputs/` is mirrored. */
+export function projectExclude(rel: string, isDir: boolean): boolean {
+  const name = posix.basename(rel);
+  if (isDir && ANYWHERE_DIRS.has(name)) return true;
+  if (isDir && (/^creatives\/[^/]+\/work\/tmp$/.test(rel) || rel === '.studio/cache')) return true;
+  if (name.endsWith('.tmp') || /^\..*\.part$/.test(name)) return true;
+  if (!isDir && rel.startsWith('.git/') && name.endsWith('.lock')) return true;
+  return false;
+}
+
+/** The workspace root unit: the project excludes, plus every project folder (each is its own unit) and `tmp/`. */
+export function rootExclude(rel: string, isDir: boolean): boolean {
+  if (isDir && rel === 'tmp') return true;
+  const m = /^projects\/([^/]+)$/.exec(rel);
+  if (isDir && m && SLUG_RE.test(m[1]!)) return true;
+  return projectExclude(rel, isDir);
+}
+
+// ---------------------------------------------------------------- remote state
+
+/**
+ * What this process knows of a unit in the bucket: the blob set (learned once from a listing, then kept current) and
+ * the body of the last manifest (without `createdAt`). Whoever deletes blobs (GC) must call `forgetRemoteState`.
+ */
+interface RemoteState { blobs: Set<string>; lastManifest: string | null; lastFiles: Map<string, ManifestFile> }
+const remote = new Map<string, RemoteState>();
+
+/** Drops what this process knows of `prefix` in the bucket; the next snapshot lists it again. */
+export function forgetRemoteState(prefix: string): void { remote.delete(prefix); }
+
+async function remoteState(store: ObjectStore, prefix: string): Promise<RemoteState> {
+  const known = remote.get(prefix);
+  if (known) return known;
+  const blobs = new Set<string>();
+  for await (const o of store.list(`${prefix}/blobs/`)) blobs.add(o.key.slice(prefix.length + '/blobs/'.length));
+  let lastManifest: string | null = null;
+  let lastFiles = new Map<string, ManifestFile>();
+  const body = await store.get(`${prefix}/manifest.json`);
+  if (body) {
+    try {
+      const m = JSON.parse(body.toString('utf8')) as Manifest;
+      lastManifest = contentOf(m);
+      lastFiles = new Map(m.files.filter((f) => blobs.has(f.sha256)).map((f) => [f.path, f]));
+    } catch { /* unreadable: rewrite it */ }
+  }
+  const state = { blobs, lastManifest, lastFiles };
+  remote.set(prefix, state);
+  return state;
+}
+
+/** The manifest minus `createdAt`: two snapshots of the same content compare equal. */
+const contentOf = (m: Pick<Manifest, 'schema' | 'files' | 'links' | 'dirs'>) =>
+  JSON.stringify({ schema: m.schema, files: m.files, links: m.links, dirs: m.dirs });
+
+// ---------------------------------------------------------------- snapshot
+
+interface CacheEntry { size: number; mtimeMs: number; ino: number; sha256: string }
+interface Walked { files: { path: string; abs: string; st: Stats }[]; links: ManifestLink[]; dirs: string[] }
+
+/** Files read whole into memory (hash and upload from the same bytes); larger ones are streamed. */
+const BUFFER_LIMIT = 8 * 1024 * 1024;
+/** An mtime this recent may still change within the same tick: such a file is hashed but not cached. */
+const RACY_MS = 2000;
+
+const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+const sameFile = (a: Stats, b: Stats) => a.size === b.size && a.mtimeMs === b.mtimeMs && a.ino === b.ino;
+
+async function walk(unit: MirrorUnit): Promise<Walked> {
+  const out: Walked = { files: [], links: [], dirs: [] };
+  const visit = async (rel: string): Promise<boolean> => {
+    let names: string[];
+    try { names = await readdir(rel ? join(unit.dir, rel) : unit.dir); } catch (err) {
+      if (!rel && (err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw err;
+    }
+    let kept = false;
+    for (const name of names) {
+      const r = rel ? `${rel}/${name}` : name;
+      const abs = join(unit.dir, r);
+      const st = await lstat(abs).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
+      if (!st) continue; // removed while walking
+      if (st.isSymbolicLink()) {
+        if (unit.exclude(r, false)) continue;
+        out.links.push({ path: r, target: await readlink(abs) });
+      } else if (st.isDirectory()) {
+        if (unit.exclude(r, true)) continue;
+        if (!(await visit(r))) out.dirs.push(r);
+      } else if (st.isFile()) {
+        if (unit.exclude(r, false)) continue;
+        if (st.size > MAX_OBJECT_BYTES) throw new MirrorError('too-large', `"${r}" is ${st.size} bytes: one upload holds at most 5 GiB`);
+        out.files.push({ path: r, abs, st });
+      } else continue; // sockets, fifos, devices
+      kept = true;
+    }
+    return kept;
+  };
+  await visit('');
+  out.files.sort(byPath);
+  out.links.sort(byPath);
+  out.dirs.sort();
+  return out;
+}
+
+async function loadCache(file: string): Promise<Record<string, CacheEntry>> {
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, CacheEntry>;
+  } catch { /* missing or corrupt: rebuilt */ }
+  return {};
+}
+
+async function saveCache(file: string, cache: Record<string, CacheEntry>): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(cache));
+    await rename(tmp, file);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
+}
+
+const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+async function hashStream(file: string): Promise<string> {
+  const h = createHash('sha256');
+  for await (const chunk of createReadStream(file)) h.update(chunk as Buffer);
+  return h.digest('hex');
+}
+
+/** Reads a small file whole; null when it changed while being read. */
+async function readStable(file: string): Promise<{ body: Buffer; st: Stats } | null> {
+  const fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const before = await fh.stat();
+    const body = await fh.readFile();
+    const after = await fh.stat();
+    return sameFile(before, after) && body.length === after.size ? { body, st: after } : null;
+  } finally { await fh.close(); }
+}
+
+/**
+ * Uploads the blobs the bucket lacks, then the manifest if the content differs from the last one.
+ * Throws `MirrorError('empty')` before any bucket call when `dir` is missing or holds no file.
+ */
+export async function snapshotUnit(store: ObjectStore, unit: MirrorUnit): Promise<{ uploaded: number; bytes: number; changed: boolean }> {
+  const tree = await walk(unit);
+  if (tree.files.length === 0) throw new MirrorError('empty', `Nothing to mirror in ${unit.dir}`);
+
+  const state = await remoteState(store, unit.prefix);
+  const blobKey = (sha: string) => `${unit.prefix}/blobs/${sha}`;
+  const oldCache = await loadCache(unit.cacheFile);
+  const cache: Record<string, CacheEntry> = {};
+  const files: ManifestFile[] = [];
+  let uploaded = 0;
+  let bytes = 0;
+  const upload = async (sha: string, body: Buffer | { file: string; size: number }) => {
+    if (state.blobs.has(sha)) return;
+    await store.put(blobKey(sha), body);
+    state.blobs.add(sha);
+    uploaded += 1;
+    bytes += Buffer.isBuffer(body) ? body.length : body.size;
+  };
+  const remember = (path: string, st: Stats, sha: string) => {
+    if (Date.now() - st.mtimeMs > RACY_MS) cache[path] = { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, sha256: sha };
+  };
+  /** A file that changed while it was read keeps its previous entry (if any); the next snapshot catches up. */
+  const keepPrevious = (path: string, exec: boolean) => {
+    const prev = state.lastFiles.get(path);
+    if (prev && state.blobs.has(prev.sha256)) files.push({ ...prev, exec });
+  };
+
+  try {
+    for (const f of tree.files) {
+      const exec = (f.st.mode & 0o111) !== 0;
+      const hit = oldCache[f.path];
+      if (hit && hit.size === f.st.size && hit.mtimeMs === f.st.mtimeMs && hit.ino === f.st.ino && state.blobs.has(hit.sha256)) {
+        cache[f.path] = hit;
+        files.push({ path: f.path, sha256: hit.sha256, size: hit.size, exec });
+        continue;
+      }
+      if (f.st.size <= BUFFER_LIMIT) {
+        // Hash and upload the same bytes, so a concurrent write can never put the wrong content under a sha.
+        const read = await readStable(f.abs).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT' || err.code === 'ELOOP') return 'gone' as const; throw err; });
+        if (read === 'gone') continue;
+        if (!read) { keepPrevious(f.path, exec); continue; }
+        const sha = sha256(read.body);
+        await upload(sha, read.body);
+        remember(f.path, read.st, sha);
+        files.push({ path: f.path, sha256: sha, size: read.body.length, exec });
+      } else {
+        const sha = hit && hit.size === f.st.size && hit.mtimeMs === f.st.mtimeMs && hit.ino === f.st.ino ? hit.sha256 : await hashStream(f.abs);
+        const isNew = !state.blobs.has(sha);
+        await upload(sha, { file: f.abs, size: f.st.size });
+        const after = await lstat(f.abs).catch(() => null);
+        if (!after || !sameFile(f.st, after)) {
+          // Changed while hashed or uploaded: the blob may not match its sha. Drop it; the next snapshot retries.
+          if (isNew) {
+            await store.delete(blobKey(sha));
+            state.blobs.delete(sha);
+          }
+          if (after) keepPrevious(f.path, exec);
+          continue;
+        }
+        remember(f.path, after, sha);
+        files.push({ path: f.path, sha256: sha, size: f.st.size, exec });
+      }
+    }
+  } finally {
+    // Hashing is the slow part: keep what was learned even when an upload failed.
+    const next: Record<string, CacheEntry> = {};
+    for (const f of tree.files) { const e = cache[f.path] ?? oldCache[f.path]; if (e) next[f.path] = e; }
+    if (JSON.stringify(next) !== JSON.stringify(oldCache)) await saveCache(unit.cacheFile, next).catch(() => {});
+  }
+
+  if (files.length === 0) throw new MirrorError('empty', `Nothing to mirror in ${unit.dir}`); // everything vanished meanwhile
+  const content = { schema: MANIFEST_SCHEMA, files, links: tree.links, dirs: tree.dirs } as const;
+  const body = contentOf(content);
+  if (body === state.lastManifest) return { uploaded, bytes, changed: false };
+  const manifest: Manifest = { schema: MANIFEST_SCHEMA, createdAt: new Date().toISOString(), files, links: tree.links, dirs: tree.dirs };
+  await store.put(`${unit.prefix}/manifest.json`, Buffer.from(JSON.stringify(manifest)));
+  state.lastManifest = body;
+  state.lastFiles = new Map(files.map((f) => [f.path, f]));
+  return { uploaded, bytes, changed: true };
+}
+
+// ---------------------------------------------------------------- hydrate
+
+const SHA_RE = /^[0-9a-f]{64}$/;
+
+/** A relative POSIX path with no empty, `.`, `..` or NUL segment and no backslash. */
+function safeRel(p: unknown): p is string {
+  if (typeof p !== 'string' || p === '' || p.includes('\\') || p.includes('\0') || p.startsWith('/')) return false;
+  return p.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+}
+
+function parseManifest(body: Buffer): Manifest {
+  let m: Manifest;
+  try { m = JSON.parse(body.toString('utf8')) as Manifest; } catch { throw new MirrorError('bad-manifest', 'The manifest is not valid JSON'); }
+  if (!m || m.schema !== MANIFEST_SCHEMA || !Array.isArray(m.files) || !Array.isArray(m.links) || !Array.isArray(m.dirs)) {
+    throw new MirrorError('bad-manifest', 'The manifest is not a mirror manifest');
+  }
+  const seen = new Set<string>();
+  const claim = (p: unknown) => {
+    if (!safeRel(p)) throw new MirrorError('bad-manifest', `The manifest names an unsafe path: ${JSON.stringify(p)}`);
+    if (seen.has(p)) throw new MirrorError('bad-manifest', `The manifest names "${p}" twice`);
+    seen.add(p);
+  };
+  for (const f of m.files) {
+    claim(f?.path);
+    if (typeof f.sha256 !== 'string' || !SHA_RE.test(f.sha256) || !Number.isSafeInteger(f.size) || f.size < 0) {
+      throw new MirrorError('bad-manifest', `The manifest entry for "${f.path}" is malformed`);
+    }
+  }
+  for (const l of m.links) {
+    claim(l?.path);
+    if (typeof l.target !== 'string') throw new MirrorError('bad-manifest', `The link "${l.path}" has no target`);
+  }
+  for (const d of m.dirs) claim(d);
+  return m;
+}
+
+/** Lexically, a relative link target that stays inside the unit. */
+function linkInside(path: string, target: string): boolean {
+  if (target === '' || target.includes('\0') || target.includes('\\') || posix.isAbsolute(target)) return false;
+  const resolved = posix.normalize(posix.join(posix.dirname(path), target));
+  return resolved !== '..' && !resolved.startsWith('../');
+}
+
+async function assertHydratable(dir: string): Promise<void> {
+  let st: Stats;
+  try { st = await lstat(dir); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
+  if (!st.isDirectory() || (await readdir(dir)).length > 0) throw new MirrorError('exists', `${dir} already exists and is not empty`);
+}
+
+/**
+ * Rebuilds `unit.dir` from the bucket: downloads into `<stagingRoot>/<random>` (same filesystem as `dir`), verifies
+ * every blob, then renames into place. Only when `dir` is absent or an empty folder; otherwise `MirrorError('exists')`.
+ * Links that are absolute or lead outside the unit are skipped and logged. On failure, the staging folder is removed.
+ */
+export async function hydrateUnit(
+  store: ObjectStore, unit: Pick<MirrorUnit, 'prefix' | 'dir'>, stagingRoot: string,
+  opts: { log?: (line: string) => void } = {},
+): Promise<'hydrated' | 'no-manifest'> {
+  const log = opts.log ?? ((line: string) => console.warn(line));
+  const body = await store.get(`${unit.prefix}/manifest.json`);
+  if (!body) return 'no-manifest';
+  const manifest = parseManifest(body);
+  await assertHydratable(unit.dir);
+
+  await mkdir(stagingRoot, { recursive: true });
+  const staging = join(stagingRoot, randomBytes(8).toString('hex'));
+  await mkdir(staging);
+  try {
+    for (const d of manifest.dirs) await mkdir(join(staging, d), { recursive: true });
+    for (const f of manifest.files) {
+      const file = join(staging, f.path);
+      await mkdir(dirname(file), { recursive: true });
+      if (!(await store.getToFile(`${unit.prefix}/blobs/${f.sha256}`, file))) {
+        throw new MirrorError('missing-blob', `The bucket lacks the content of "${f.path}"`);
+      }
+      const got = await hashStream(file);
+      if (got !== f.sha256) throw new MirrorError('corrupt', `The content of "${f.path}" in the bucket is damaged (sha256 mismatch)`);
+      await chmod(file, f.exec ? 0o755 : 0o644);
+    }
+    // Links last, so no file is ever written through one.
+    const made: ManifestLink[] = [];
+    for (const l of manifest.links) {
+      if (!linkInside(l.path, l.target)) { log(`mirror: skipped link "${l.path}" → "${l.target}" (leads outside the folder)`); continue; }
+      const at = join(staging, l.path);
+      await mkdir(dirname(at), { recursive: true });
+      await symlink(l.target, at);
+      made.push(l);
+    }
+    // A chain of links can escape even when each one looks inside (`self` → `.`, `x` → `self/..`): check where they really lead.
+    const root = await realpath(staging);
+    for (let removed = true; removed;) {
+      removed = false;
+      for (const l of [...made]) {
+        let real: string | null = null;
+        try { real = await realpath(join(staging, l.path)); } catch { /* dangling */ }
+        const inside = real !== null ? real === root || real.startsWith(root + sep) : !l.target.split('/').includes('..');
+        if (inside) continue;
+        log(`mirror: skipped link "${l.path}" → "${l.target}" (leads outside the folder)`);
+        await rm(join(staging, l.path), { force: true });
+        made.splice(made.indexOf(l), 1);
+        removed = true;
+      }
+    }
+
+    await assertHydratable(unit.dir);
+    await mkdir(dirname(unit.dir), { recursive: true });
+    await rmdir(unit.dir).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'ENOENT') throw err; });
+    await rename(staging, unit.dir);
+    return 'hydrated';
+  } catch (err) {
+    await rm(staging, { recursive: true, force: true });
+    throw err;
+  }
+}
