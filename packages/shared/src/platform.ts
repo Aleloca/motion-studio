@@ -126,3 +126,47 @@ export type TotpDisableRequest = z.infer<typeof totpDisableRequestSchema>;
 
 export const profileRequestSchema = z.strictObject({ name: z.string().trim().min(1).max(200) });
 export type ProfileRequest = z.infer<typeof profileRequestSchema>;
+
+// ---- admin, members and audit API (platform) ----
+
+export const adminInviteRequestSchema = z.strictObject({
+  email: emailSchema,
+  isAdmin: z.boolean().optional(),
+  workspaceId: z.string().optional(),
+  role: workspaceRoleSchema.optional(),
+});
+export type AdminInviteRequest = z.infer<typeof adminInviteRequestSchema>;
+
+export const workspaceInviteRequestSchema = z.strictObject({ email: emailSchema, role: workspaceRoleSchema });
+export type WorkspaceInviteRequest = z.infer<typeof workspaceInviteRequestSchema>;
+
+export const inviteLinkResponseSchema = z.object({ link: z.string() });
+export type InviteLinkResponse = z.infer<typeof inviteLinkResponseSchema>;
+
+export const userUpdateRequestSchema = z.strictObject({ disabled: z.boolean().optional(), isAdmin: z.boolean().optional() });
+export type UserUpdateRequest = z.infer<typeof userUpdateRequestSchema>;
+
+export const workspaceNameRequestSchema = z.strictObject({ name: z.string().trim().min(1).max(200) });
+export type WorkspaceNameRequest = z.infer<typeof workspaceNameRequestSchema>;
+
+export const memberRoleRequestSchema = z.strictObject({ role: workspaceRoleSchema });
+export type MemberRoleRequest = z.infer<typeof memberRoleRequestSchema>;
+
+/** Server settings; the audit retention has a floor of 30 days (spec §13). */
+export const serverSettingsSchema = z.strictObject({
+  requireTotp: z.boolean(),
+  auditRetentionDays: z.number().int().min(30).max(36500),
+});
+export type ServerSettings = z.infer<typeof serverSettingsSchema>;
+
+export const auditQuerySchema = z.object({
+  workspaceId: z.string().optional(),
+  actorId: z.string().optional(),
+  action: z.string().optional(),
+  target: z.string().optional(),
+  from: z.coerce.number().int().optional(),
+  to: z.coerce.number().int().optional(),
+  before: z.coerce.number().int().optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+export type AuditQuery = z.infer<typeof auditQuerySchema>;

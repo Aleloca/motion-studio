@@ -204,6 +204,11 @@ export class Accounts {
     if (disabled) this.endAllSessions(userId);
   }
 
+  setAdmin(userId: string, isAdmin: boolean): void {
+    this.userRow(userId);
+    this.db.prepare('UPDATE users SET is_admin = ? WHERE id = ?').run(isAdmin ? 1 : 0, userId);
+  }
+
   listUsers(): UserView[] {
     return (this.db.prepare('SELECT * FROM users ORDER BY created_at, email').all() as unknown as UserRow[]).map(toUser);
   }

@@ -4407,6 +4407,8 @@ Variables: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (JSON array)`,
     invalidRequest: 'The request is not valid.',
     workspacesUnavailable: 'Workspaces are not available on this server yet.',
     emailInvalid: 'Enter a valid email address.',
+    selfChange: 'You cannot remove your own administrator rights or disable your own account.',
+    roleRequired: 'You need to be an administrator of this workspace.',
     internal: 'Something went wrong on the server. Try again.',
   },
 } as const satisfies Catalog;

@@ -6,7 +6,7 @@ import type { PlatformDb } from './db.ts';
 
 export type PlatformErrorCode =
   | 'signed-out' | '2fa-required' | '2fa-pending' | 'not-admin' | 'cross-origin' | 'rate-limited'
-  | 'invalid-request' | 'not-found' | 'workspaces-unavailable';
+  | 'invalid-request' | 'not-found' | 'role' | 'self-change' | 'workspaces-unavailable';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {

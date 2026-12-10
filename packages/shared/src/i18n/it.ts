@@ -4355,6 +4355,8 @@ Variabili: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (array JSON)`,
     invalidRequest: 'La richiesta non è valida.',
     workspacesUnavailable: 'Gli spazi di lavoro non sono ancora disponibili su questo server.',
     emailInvalid: 'Inserisci un indirizzo email valido.',
+    selfChange: 'Non puoi togliere a te stesso i diritti di amministratore né disattivare il tuo account.',
+    roleRequired: 'Devi essere amministratore di questo spazio di lavoro.',
     internal: 'Si è verificato un problema sul server. Riprova.',
   },
 };

@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { t } from '../i18n.ts';
 import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { AccountError, Accounts } from './accounts.ts';
+import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
 import { AuditLog } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { openPlatformDb } from './db.ts';
@@ -123,6 +124,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       const id = (req.params as { id?: unknown } | undefined)?.id;
       if (id !== undefined && (typeof id !== 'string' || !UUID.test(id))) throw notFound();
     });
+    registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     await deps.routes?.workspace?.(scope, ctx);
     // Past the guards: the workspace forwarder is not mounted yet (Task 7).
     scope.setNotFoundHandler((_req, reply) => deps.workspaceHost
@@ -132,6 +134,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
 
   await app.register(async (scope) => {
     scope.addHook('onRequest', async (req) => { requireTotpIfNeeded(req); });
+    registerAdminRoutes(scope, ctx, deps.origin);
     await deps.routes?.admin?.(scope, ctx);
     scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));
   }, { prefix: '/api/admin' });

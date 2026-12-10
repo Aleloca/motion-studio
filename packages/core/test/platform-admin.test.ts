@@ -1,0 +1,228 @@
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildPlatformApp } from '../src/platform/app.ts';
+import { Accounts } from '../src/platform/accounts.ts';
+import { AuditLog, retentionDays } from '../src/platform/audit.ts';
+import { isTotpRequired } from '../src/platform/guards.ts';
+import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
+import { Workspaces } from '../src/platform/workspaces.ts';
+
+const PW = 'correct horse battery';
+
+let dir: string;
+let key: Buffer;
+let app: FastifyInstance;
+let p: PlatformDb;
+let acc: Accounts;
+let wss: Workspaces;
+let audit: AuditLog;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'ms-platform-admin-'));
+  key = randomBytes(32);
+  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true });
+  p = openPlatformDb(dir);
+  acc = new Accounts(p, key);
+  wss = new Workspaces(p, dir);
+  audit = new AuditLog(p);
+});
+afterEach(async () => {
+  await app.close();
+  p.close();
+});
+
+let n = 0;
+async function makeUser(isAdmin = false) {
+  const email = `u${++n}@x.test`;
+  const { token } = acc.createInvite({ email, isAdmin, createdBy: null });
+  return (await acc.acceptInvite(token, { name: `User ${n}`, password: PW })).user;
+}
+
+async function as(email: string) {
+  const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: `10.0.0.${n + 1}` });
+  const cookie = String(res.headers['set-cookie']).split(';')[0]!;
+  return (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) =>
+    app.inject({ method, url, payload: payload as object, headers: { cookie } });
+}
+
+async function setup() {
+  const admin = await makeUser(true);
+  const wsA = wss.create('A', admin.id);
+  const wsB = wss.create('B', admin.id);
+  const wa = await makeUser(); wss.setMember(wsA.id, wa.id, 'admin', { isServerAdmin: true });
+  const member = await makeUser(); wss.setMember(wsA.id, member.id, 'member', { isServerAdmin: true });
+  const viewer = await makeUser(); wss.setMember(wsA.id, viewer.id, 'viewer', { isServerAdmin: true });
+  return { admin, wsA, wsB, wa, member, viewer };
+}
+
+describe('platform admin routes', () => {
+  it('a member gets 403 on /api/admin/*', async () => {
+    const { member } = await setup();
+    const call = await as(member.email);
+    for (const url of ['/api/admin/users', '/api/admin/workspaces', '/api/admin/settings', '/api/admin/audit', '/api/admin/audit.csv']) {
+      const res = await call('GET', url);
+      expect(res.statusCode, url).toBe(403);
+      expect(res.json().code).toBe('not-admin');
+    }
+  });
+
+  it('a server admin lists users, invites with a link, updates users and resets TOTP', async () => {
+    const { admin, member, wsA } = await setup();
+    const call = await as(admin.email);
+    expect((await call('GET', '/api/admin/users')).json()).toHaveLength(4);
+
+    const inv = await call('POST', '/api/admin/invites', { email: 'new@x.test', workspaceId: wsA.id, role: 'viewer' });
+    expect(inv.statusCode).toBe(200);
+    const link = inv.json().link as string;
+    expect(link).toMatch(/^http:\/\/[^/]+\/invite\/[A-Za-z0-9_-]{43}$/);
+    expect(acc.inviteInfo(link.split('/invite/')[1]!)?.email).toBe('new@x.test');
+    expect((await call('POST', '/api/admin/invites', { email: 'nope' })).json().code).toBe('invalid-request');
+
+    expect((await call('PUT', `/api/admin/users/${member.id}`, { disabled: true })).statusCode).toBe(200);
+    expect(acc.listUsers().find((u) => u.id === member.id)?.disabled).toBe(true);
+    await call('PUT', `/api/admin/users/${member.id}`, { isAdmin: true, disabled: false });
+    expect(acc.listUsers().find((u) => u.id === member.id)).toMatchObject({ isAdmin: true, disabled: false });
+
+    const self = await call('PUT', `/api/admin/users/${admin.id}`, { isAdmin: false });
+    expect(self.statusCode).toBe(403);
+    expect(self.json().code).toBe('self-change');
+    expect((await call('PUT', `/api/admin/users/${admin.id}`, { disabled: true })).statusCode).toBe(403);
+    expect((await call('PUT', `/api/admin/users/${randomUUID()}`, { disabled: true })).json().code).toBe('user-not-found');
+
+    expect((await call('POST', `/api/admin/users/${member.id}/reset-totp`)).statusCode).toBe(200);
+    const actions = audit.query({ limit: 50 }).entries.map((e) => e.action);
+    expect(actions).toEqual(expect.arrayContaining(['admin.invite_created', 'admin.user_updated', 'admin.totp_reset']));
+  });
+
+  it('a server admin creates and renames workspaces', async () => {
+    const { admin } = await setup();
+    const call = await as(admin.email);
+    const created = await call('POST', '/api/admin/workspaces', { name: ' Studio ' });
+    expect(created.statusCode).toBe(200);
+    const ws = created.json();
+    expect(ws.name).toBe('Studio');
+    expect((await call('PUT', `/api/admin/workspaces/${ws.id}`, { name: 'Renamed' })).json().name).toBe('Renamed');
+    expect((await call('GET', '/api/admin/workspaces')).json().map((w: { name: string }) => w.name)).toContain('Renamed');
+    expect((await call('PUT', `/api/admin/workspaces/${randomUUID()}`, { name: 'x' })).statusCode).toBe(404);
+    expect(audit.query({ action: 'workspace.created' }).entries).toHaveLength(1);
+    expect(audit.query({ action: 'workspace.renamed' }).entries).toHaveLength(1);
+  });
+
+  it('settings: read, write, and retention below 30 days is refused', async () => {
+    const { admin } = await setup();
+    const call = await as(admin.email);
+    expect((await call('GET', '/api/admin/settings')).json()).toEqual({ requireTotp: false, auditRetentionDays: 365 });
+    const low = await call('PUT', '/api/admin/settings', { requireTotp: false, auditRetentionDays: 29 });
+    expect(low.statusCode).toBe(400);
+    expect(retentionDays(p)).toBe(365);
+    expect((await call('PUT', '/api/admin/settings', { requireTotp: false, auditRetentionDays: 90 })).statusCode).toBe(200);
+    expect(retentionDays(p)).toBe(90);
+    expect(isTotpRequired(p)).toBe(false);
+    expect(audit.query({ action: 'admin.settings_changed' }).entries).toHaveLength(1);
+  });
+
+  it('a workspace admin manages members of their workspace only (other workspace -> 404)', async () => {
+    const { wa, member, wsA, wsB } = await setup();
+    const call = await as(wa.email);
+    const list = await call('GET', `/api/w/${wsA.id}/members`);
+    expect(list.statusCode).toBe(200);
+    expect(list.json()).toHaveLength(3); // wa, member, viewer
+    expect((await call('PUT', `/api/w/${wsA.id}/members/${member.id}`, { role: 'viewer' })).statusCode).toBe(200);
+    expect(wss.roleOf(member, wsA.id)).toBe('viewer');
+    expect((await call('DELETE', `/api/w/${wsA.id}/members/${member.id}`)).statusCode).toBe(200);
+    expect(wss.roleOf(member, wsA.id)).toBeNull();
+
+    for (const [m, url] of [['GET', `/api/w/${wsB.id}/members`], ['PUT', `/api/w/${wsB.id}/members/${member.id}`], ['DELETE', `/api/w/${wsB.id}/members/${member.id}`], ['GET', `/api/w/${wsB.id}/audit`]] as const) {
+      const res = await call(m, url, m === 'PUT' ? { role: 'admin' } : undefined);
+      expect(res.statusCode, `${m} ${url}`).toBe(404);
+    }
+    expect(audit.query({ action: 'workspace.member_set' }).entries).toHaveLength(1);
+    expect(audit.query({ action: 'workspace.member_removed' }).entries[0]?.workspaceId).toBe(wsA.id);
+  });
+
+  it('a workspace admin invites into their workspace and gets a link', async () => {
+    const { wa, wsA } = await setup();
+    const call = await as(wa.email);
+    const res = await call('POST', `/api/w/${wsA.id}/invites`, { email: 'Guest@x.test', role: 'member' });
+    expect(res.statusCode).toBe(200);
+    const token = (res.json().link as string).split('/invite/')[1]!;
+    expect(acc.inviteInfo(token)).toEqual({ email: 'guest@x.test', workspaceId: wsA.id });
+    expect((await call('POST', `/api/w/${wsA.id}/invites`, { email: 'bad', role: 'member' })).statusCode).toBe(400);
+  });
+
+  it('a workspace admin cannot remove the last admin (409 last-admin)', async () => {
+    const { wa, wsA } = await setup();
+    const call = await as(wa.email);
+    const res = await call('DELETE', `/api/w/${wsA.id}/members/${wa.id}`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('last-admin');
+    expect((await call('PUT', `/api/w/${wsA.id}/members/${wa.id}`, { role: 'member' })).json().code).toBe('last-admin');
+  });
+
+  it('a viewer or member gets 403 on members', async () => {
+    const { viewer, member, wsA } = await setup();
+    for (const u of [viewer, member]) {
+      const call = await as(u.email);
+      for (const [m, url] of [['GET', `/api/w/${wsA.id}/members`], ['POST', `/api/w/${wsA.id}/invites`], ['GET', `/api/w/${wsA.id}/audit`]] as const) {
+        const res = await call(m, url, m === 'POST' ? { email: 'a@x.test', role: 'member' } : undefined);
+        expect(res.statusCode, `${u.email} ${m} ${url}`).toBe(403);
+        expect(res.json().code).toBe('role');
+      }
+    }
+  });
+
+  it('a server admin manages any workspace', async () => {
+    const { admin, wsB, member } = await setup();
+    const call = await as(admin.email);
+    expect((await call('PUT', `/api/w/${wsB.id}/members/${member.id}`, { role: 'admin' })).statusCode).toBe(200);
+    expect((await call('GET', `/api/w/${wsB.id}/members`)).json()).toHaveLength(1);
+    expect((await call('GET', `/api/w/${randomUUID()}/members`)).statusCode).toBe(404);
+  });
+
+  it('workspace audit shows only that workspace; server audit shows everything', async () => {
+    const { admin, wa, wsA, wsB } = await setup();
+    const mk = (workspaceId: string | null, action: string) =>
+      audit.append({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, workspaceId, action });
+    mk(wsA.id, 'x.a'); mk(wsB.id, 'x.b'); mk(null, 'x.server');
+
+    const wcall = await as(wa.email);
+    const w = (await wcall('GET', `/api/w/${wsA.id}/audit?workspaceId=${wsB.id}`)).json();
+    expect(w.entries.length).toBeGreaterThan(0);
+    expect(w.entries.every((e: { workspaceId: string }) => e.workspaceId === wsA.id)).toBe(true);
+    expect(w.entries.map((e: { action: string }) => e.action)).toContain('x.a');
+
+    const acall = await as(admin.email);
+    const all = (await acall('GET', '/api/admin/audit?limit=500')).json().entries.map((e: { action: string }) => e.action);
+    expect(all).toEqual(expect.arrayContaining(['x.a', 'x.b', 'x.server']));
+    const filtered = (await acall('GET', `/api/admin/audit?action=x.b`)).json().entries;
+    expect(filtered).toHaveLength(1);
+    expect((await acall('GET', '/api/admin/audit?limit=0')).statusCode).toBe(400);
+  });
+
+  it('audit.csv answers text/csv with a Content-Disposition filename and records audit.exported', async () => {
+    const { admin, wa, wsA } = await setup();
+    const acall = await as(admin.email);
+    const res = await acall('GET', '/api/admin/audit.csv');
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toMatch(/^text\/csv/);
+    expect(String(res.headers['content-disposition'])).toMatch(/attachment; filename="[^"]+\.csv"/);
+    expect(res.body.startsWith('at,actor,workspace,action')).toBe(true);
+    expect(audit.query({ action: 'audit.exported' }).entries).toHaveLength(1);
+
+    const wcall = await as(wa.email);
+    const wres = await wcall('GET', `/api/w/${wsA.id}/audit.csv`);
+    expect(wres.statusCode).toBe(200);
+    expect(wres.headers['content-type']).toMatch(/^text\/csv/);
+    expect(audit.query({ action: 'audit.exported', workspaceId: wsA.id }).entries).toHaveLength(1);
+  });
+
+  it('signed-out requests are refused', async () => {
+    const { wsA } = await setup();
+    expect((await app.inject({ method: 'GET', url: '/api/admin/users' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: `/api/w/${wsA.id}/members` })).statusCode).toBe(401);
+  });
+});

@@ -219,8 +219,8 @@ describe('platform auth', () => {
     expect(new AuditLog(p).query({ action: 'auth.totp_enabled' }).entries).toHaveLength(1);
     const me2 = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
     expect(me2.json()).toMatchObject({ mustEnrollTotp: false, totpPending: false });
-    const admin = await app.inject({ method: 'GET', url: '/api/admin/users', headers: { cookie } });
-    expect(admin.statusCode).toBe(404); // past the guards; no admin route yet
+    const admin = await app.inject({ method: 'GET', url: '/api/admin/nothing-here', headers: { cookie } });
+    expect(admin.statusCode).toBe(404); // past the guards; no such admin route
 
     // Sign out works too.
     const out = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
