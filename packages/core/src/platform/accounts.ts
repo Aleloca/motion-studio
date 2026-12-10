@@ -67,6 +67,9 @@ const toUser = (r: UserRow): User => ({
   id: r.id, email: r.email, name: r.name, isAdmin: r.is_admin === 1, disabled: r.disabled === 1, totpEnabled: r.totp_secret_enc !== null,
 });
 
+/** A workspace role's rank in SQL (viewer < member < admin), for keeping the higher of two roles. */
+const ROLE_RANK_SQL = (col: string) => `(CASE ${col} WHEN 'admin' THEN 3 WHEN 'member' THEN 2 ELSE 1 END)`;
+
 export class Accounts {
   private dummyHash: Promise<string> | null = null;
 
@@ -132,9 +135,13 @@ export class Accounts {
         row = this.userRow(id);
       }
       if (inv.workspace_id) {
+        // An invite never downgrades a membership the account already has (it keeps the higher role): accepting a viewer
+        // invite to one's own email must not take the last admin away from a workspace.
         this.db.prepare(
           `INSERT INTO workspace_members (workspace_id, user_id, role, added_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role`,
+           ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = CASE
+             WHEN ${ROLE_RANK_SQL('excluded.role')} > ${ROLE_RANK_SQL('workspace_members.role')} THEN excluded.role
+             ELSE workspace_members.role END`,
         ).run(inv.workspace_id, row.id, inv.role ?? 'member', at);
       }
       this.db.prepare('UPDATE invites SET accepted_at = ? WHERE token_hash = ?').run(at, inv.token_hash);

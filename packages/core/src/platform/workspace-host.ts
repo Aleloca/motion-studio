@@ -36,7 +36,7 @@ export class DisabledVault implements SecretsVault {
 const keysNextPhase = () => new CodedError(503, t().platform.keysNextPhase, 'keys-next-phase');
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases' | 'agentSecurityServerAdminOnly'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -146,9 +146,11 @@ export class WorkspaceHost {
       appConfig, configDir, uiToken: null, bridge, vault: new DisabledVault(),
       // No folder of the server is linked nor read by an agent (per-workspace codebases arrive with a later phase).
       localCodebases: false,
+      // The settings that loosen the agent's containment (sandbox, auto-approval, extra domains): a server admin's alone.
+      agentSecurityServerAdminOnly: true,
       trustedFront: {
         publicApiBase: `/api/w/${id}`,
-        actor: (req) => this.actors.get(req.raw) ?? null,
+        actor: (req) => this.actorOf(req.raw),
         authorize: (req, reply) => this.authorize(req, reply),
       },
       onRoute: (r) => { routes.push({ method: r.method, url: r.url }); },
@@ -199,6 +201,16 @@ export class WorkspaceHost {
       return refuse(403, 'role', need === 'blocked' ? t().platform.notOnServer : t().platform.roleTooLow);
     }
     return undefined;
+  }
+
+  /**
+   * Who a forwarded request acts for, with the role that counts: a server admin who is also a member of the workspace
+   * keeps the server admin's role (as the route policy does).
+   */
+  private actorOf(raw: IncomingMessage): PlatformActor | null {
+    const actor = this.actors.get(raw);
+    if (!actor) return null;
+    return this.policyRoles.get(raw) === 'server-admin' && actor.role !== 'server-admin' ? { ...actor, role: 'server-admin' } : actor;
   }
 
   /** Hands an HTTP request for `/api/w/<id>/…` to the workspace's core as `/api/…`. */

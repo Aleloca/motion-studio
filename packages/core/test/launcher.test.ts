@@ -287,6 +287,18 @@ describe('AgentLauncher', () => {
       for (const k of keys) delete process.env[k];
     }
   });
+  it('never passes the platform\'s secret key and settings (SECRET_KEY, DATA_DIR, ADMIN_*, PLATFORM_*) to the agent', { timeout: 90_000 }, async () => {
+    const keys = ['SECRET_KEY', 'DATA_DIR', 'ADMIN_EMAIL', 'ADMIN_INVITE_REISSUE', 'PLATFORM_ORIGIN', 'PLATFORM_INSECURE_COOKIES', 'PLATFORM_TRUST_PROXY'];
+    for (const k of keys) process.env[k] = `value-${k}`;
+    try {
+      const bridge = new AgentBridge();
+      bridge.setOrigin('http://127.0.0.1:4317');
+      const { envKeys } = await launch({ bridge, mcpCommand: ['node', '/x/server.mjs'] });
+      for (const k of keys) expect(envKeys).not.toContain(k);
+    } finally {
+      for (const k of keys) delete process.env[k];
+    }
+  });
   it('protects .git, .claude, CLAUDE.md, CLAUDE.local.md and .mcp.json (and their real paths) for every job kind, sandbox or not', { timeout: 90_000 }, async () => {
     const real = await newProject();
     const linkParent = await newProject();

@@ -59,6 +59,21 @@ describe('accounts', () => {
     expect(p.db.prepare('SELECT role FROM workspace_members WHERE user_id = ?').get(u.id)).toMatchObject({ role: 'viewer' });
   });
 
+  it('an invite never downgrades an existing membership: the sole workspace admin stays admin (the last-admin rule holds)', async () => {
+    const u = await makeUser();
+    const wid = randomUUID();
+    p.db.prepare('INSERT INTO workspaces (id, name, created_at, created_by) VALUES (?, ?, ?, ?)').run(wid, 'W', clock, u.id);
+    p.db.prepare('INSERT INTO workspace_members (workspace_id, user_id, role, added_at) VALUES (?, ?, ?, ?)').run(wid, u.id, 'admin', clock);
+    const { token } = acc.createInvite({ email: 'a@x.test', workspaceId: wid, role: 'viewer', createdBy: u.id });
+    await acc.acceptInvite(token, { name: 'Ann', password: PW });
+    expect(p.db.prepare('SELECT role FROM workspace_members WHERE user_id = ?').get(u.id)).toMatchObject({ role: 'admin' });
+    // A higher role from an invite still applies.
+    p.db.prepare('UPDATE workspace_members SET role = ? WHERE user_id = ?').run('viewer', u.id);
+    const up = acc.createInvite({ email: 'a@x.test', workspaceId: wid, role: 'member', createdBy: u.id });
+    await acc.acceptInvite(up.token, { name: 'Ann', password: PW });
+    expect(p.db.prepare('SELECT role FROM workspace_members WHERE user_id = ?').get(u.id)).toMatchObject({ role: 'member' });
+  });
+
   it('an invite needs a plausible email', () => {
     for (const email of ['totp:abc', 'no-at', 'a@', '@b', 'a@b@c', 'a b@c']) {
       expect(() => acc.createInvite({ email, createdBy: null }), email).toThrow(expect.objectContaining({ accountCode: 'email-invalid' }));

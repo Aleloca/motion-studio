@@ -218,7 +218,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
           await host.get(id); // a failed build is answered here, as a platform error
           host.actors.set(req.raw, actor);
           host.policyRoles.set(req.raw, s.user.isAdmin ? 'server-admin' : actor.role);
-          if (req.method !== 'GET' && req.method !== 'HEAD') auditWhenAnswered(req, reply, id, s.user);
+          // State-changing requests only: reads and CORS preflights (OPTIONS) change nothing.
+          if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, s.user);
           reply.hijack();
           await host.forward(id, req.raw, reply.raw).catch((err: unknown) => {
             // The reply is the core's now: an unexpected failure is answered by hand, never by Fastify a second time.

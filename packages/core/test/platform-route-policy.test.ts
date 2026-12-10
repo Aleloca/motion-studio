@@ -175,6 +175,37 @@ describe('route policy', () => {
     expect((await asAdmin('PUT', `/api/w/${ws.id}/settings/language`, { language: 'en' })).json().code).toBe('role');
   });
 
+  it('the agent-security settings (sandbox, auto-approve, extra domains) are a server admin\'s alone; the rest stays a workspace admin\'s', async () => {
+    await boot();
+    const { ws, admin, serverAdmin } = await setup();
+    const asAdmin = await as(admin.email);
+    for (const patch of [{ sandboxMode: 'off' }, { autoApproveSandboxed: false }, { extraAllowedDomains: ['example.com'] }, { theme: 'dark', sandboxMode: 'off' }]) {
+      const res = await asAdmin('PUT', `/api/w/${ws.id}/settings`, patch);
+      expect(res.statusCode, JSON.stringify(patch)).toBe(403);
+      expect(res.json(), JSON.stringify(patch)).toEqual({ code: 'role', error: t().platform.roleTooLow });
+    }
+    // Nothing of a refused patch was saved; other fields, and an agent-security value sent unchanged, pass.
+    const ok = await asAdmin('PUT', `/api/w/${ws.id}/settings`, { theme: 'dark', maxConcurrentJobs: 3, sandboxMode: 'auto', extraAllowedDomains: [] });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).toMatchObject({ theme: 'dark', maxConcurrentJobs: 3, sandboxMode: 'auto', autoApproveSandboxed: true, extraAllowedDomains: [] });
+    // A server admin may change them, whether a member of the workspace or not.
+    const asServerAdmin = await as(serverAdmin.email);
+    const changed = await asServerAdmin('PUT', `/api/w/${ws.id}/settings`, { sandboxMode: 'off', extraAllowedDomains: ['example.com'] });
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect(changed.json()).toMatchObject({ sandboxMode: 'off', extraAllowedDomains: ['example.com'] });
+    wss.setMember(ws.id, serverAdmin.id, 'member', { isServerAdmin: true });
+    const asMemberToo = await as(serverAdmin.email);
+    expect((await asMemberToo('PUT', `/api/w/${ws.id}/settings`, { autoApproveSandboxed: false })).statusCode).toBe(200);
+  });
+
+  it('an OPTIONS request is not written to the audit', async () => {
+    await boot();
+    const { ws, member } = await setup();
+    const cookie = await cookieOf(member.email);
+    await app.inject({ method: 'OPTIONS', url: `/api/w/${ws.id}/projects`, headers: { cookie } });
+    expect(new AuditLog(p).query({ action: 'core.request' }).entries).toEqual([]);
+  });
+
   it('PUT /api/workspace answers 403 for a server admin too', async () => {
     await boot();
     const { ws, serverAdmin } = await setup();

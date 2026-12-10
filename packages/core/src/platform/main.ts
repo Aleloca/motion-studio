@@ -6,6 +6,7 @@ import { detectSystemLocales, LanguageController } from '../i18n.ts';
 import { sweepRenderTempDirs } from '../render/render-sweep.ts';
 import type { buildServer } from '../server/app.ts';
 import { createSharedCoreDeps } from '../server/main.ts';
+import { scrubPlatformEnv } from '../secrets/vault.ts';
 import { defaultChromeInstaller } from '../server/render-engine-routes.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { buildPlatformApp } from './app.ts';
@@ -119,6 +120,8 @@ function checkOrigin(opts: PlatformServerOptions): string | undefined {
  * core; the server language is one setting, kept in `server_settings`.
  */
 export async function startPlatformServer(opts: PlatformServerOptions): Promise<{ url: string; port: number; close(): Promise<void> }> {
+  // The settings arrive in `opts`: the environment's copies (SECRET_KEY above all) go now, before any program is started.
+  scrubPlatformEnv();
   const secretKey = loadSecretKey(opts.secretKey);
   const origin = checkOrigin(opts);
   const log = opts.log ?? ((line: string) => console.log(line));

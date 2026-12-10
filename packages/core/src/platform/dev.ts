@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { scrubPlatformEnv } from '../secrets/vault.ts';
 import { parseTrustProxy, startPlatformServer } from './main.ts';
 
 /**
@@ -6,7 +7,9 @@ import { parseTrustProxy, startPlatformServer } from './main.ts';
  * (node:sqlite). Environment: DATA_DIR, SECRET_KEY, PORT, PLATFORM_ORIGIN, ADMIN_EMAIL, PLATFORM_INSECURE_COOKIES,
  * PLATFORM_TRUST_PROXY, ADMIN_INVITE_REISSUE (see CONTRIBUTING.md). The web build is served from `packages/web/dist` when it exists.
  */
-const env = process.env;
+// Read once, then removed from the process environment: no agent, MCP server or tool the server starts inherits them.
+const env = { ...process.env };
+scrubPlatformEnv();
 const WEB_DIR = fileURLToPath(new URL('../../../web/dist', import.meta.url));
 
 async function main() {

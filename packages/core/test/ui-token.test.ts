@@ -89,6 +89,15 @@ describe('UI token on the API', () => {
     expect((await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') }, headers: H() })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' }, headers: H() })).statusCode).toBe(201);
   });
+  it('answers the web\'s platform probe (GET /api/auth/me, sent without the token) 401 ui-token, never signed-out', async () => {
+    // Contract with packages/web/src/platform/session.ts: only a 401 `signed-out` means the platform; this answer keeps the
+    // browser on the single-user UI (CLI and `pnpm dev`).
+    const r = await app.inject({ url: '/api/auth/me' });
+    expect(r.statusCode).toBe(401);
+    expect(r.json().code).toBe('ui-token');
+    const withToken = await app.inject({ url: '/api/auth/me', headers: H() });
+    expect(withToken.statusCode).toBe(404);
+  });
   it('needs no token for health, the bridge and the served files', async () => {
     const health = await app.inject('/api/health');
     expect(health.statusCode).toBe(200);

@@ -169,6 +169,14 @@ export interface ServerDeps {
    * Default (absent or true): today's single-user behaviour.
    */
   localCodebases?: boolean;
+  /**
+   * Server phase 1: `true` (set by the platform's WorkspaceHost, with `trustedFront`) lets only a server admin change the
+   * settings that loosen the agent's containment (AGENT_SECURITY_SETTINGS: sandbox mode, Bash auto-approval in the
+   * sandbox, extra allowed domains). A `PUT /api/settings` that changes one of them, from an actor whose role is not
+   * `server-admin`, answers 403 `role` and saves nothing; sending the current value is not a change. Default (absent or
+   * false): today's behaviour.
+   */
+  agentSecurityServerAdminOnly?: boolean;
   /** Told every route this core registers (method and pattern as registered), HEAD routes included. Absent: nothing. */
   onRoute?: (route: { method: string; url: string }) => void;
   /**
@@ -242,6 +250,9 @@ const UI_TOKEN_EXEMPT: Record<string, ReadonlySet<string>> = {
   HEAD: new Set(['/api/health', '/api/projects/:slug/files/*', '/api/fonts/google/preview/:weight/:family', '/api/voices/preview/:provider/:id', '/api/projects/:slug/creatives/:c/files/*', '/api/projects/:slug/creatives/:c/storyboard-files/:n/:folder/:hash/:file', '/api/projects/:slug/creatives/:c/pin-frame-files/:n/:file']),
   POST: new Set(['/api/bridge/:tool']),
 };
+/** The workspace settings that loosen the agent's containment (see `agentSecurityServerAdminOnly`). */
+const AGENT_SECURITY_SETTINGS = ['sandboxMode', 'autoApproveSandboxed', 'extraAllowedDomains'] as const satisfies ReadonlyArray<keyof WorkspaceSettings>;
+
 /** `code` is what the UI branches on; `error` is display text in the current language. */
 const uiTokenError = () => ({ code: 'ui-token', error: t().pairing.openFromLink });
 
@@ -696,6 +707,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   app.put<{ Body: Partial<WorkspaceSettings> }>('/api/settings', async (req) => {
     const { schemaVersion: _ignored, ...patch } = (req.body ?? {}) as Partial<WorkspaceSettings>;
+    if (deps.agentSecurityServerAdminOnly && deps.trustedFront?.actor(req)?.role !== 'server-admin') {
+      const current = await requireWorkspace().readSettings();
+      const changes = AGENT_SECURITY_SETTINGS.some((k) => k in patch && JSON.stringify(patch[k]) !== JSON.stringify(current[k]));
+      if (changes) throw new CodedError(403, t().platform.roleTooLow, 'role');
+    }
     const settings = await requireWorkspace().updateSettings(patch);
     queue.setConcurrency(settings.maxConcurrentJobs);
     return settings;

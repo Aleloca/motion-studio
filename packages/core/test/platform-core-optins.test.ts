@@ -109,6 +109,15 @@ describe('trustedFront', () => {
   });
 });
 
+describe('agentSecurityServerAdminOnly', () => {
+  it('absent, a trusted front\'s workspace admin may change the sandbox settings as before', async () => {
+    const h = await boot(true);
+    const res = await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload: { sandboxMode: 'off', autoApproveSandboxed: false } });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({ sandboxMode: 'off', autoApproveSandboxed: false });
+  });
+});
+
 describe('publicApiBase', () => {
   it('the voice and font preview URLs carry the base, and still verify once the platform maps them back to /api', async () => {
     const h = await boot(true);

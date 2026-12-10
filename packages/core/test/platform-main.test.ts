@@ -66,6 +66,18 @@ async function adminWithWorkspace(url: string) {
 }
 
 describe('startPlatformServer', () => {
+  it('removes the platform\'s secret key and settings from process.env once read, so no program it starts inherits them', async () => {
+    const keys = ['SECRET_KEY', 'DATA_DIR', 'ADMIN_EMAIL', 'ADMIN_INVITE_REISSUE', 'PLATFORM_ORIGIN', 'PLATFORM_INSECURE_COOKIES', 'PLATFORM_TRUST_PROXY'];
+    const before = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    for (const k of keys) process.env[k] = k === 'SECRET_KEY' ? secretKey : `value-${k}`;
+    try {
+      await start();
+      for (const k of keys) expect(process.env[k], k).toBeUndefined();
+    } finally {
+      for (const k of keys) { if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k]; }
+    }
+  });
+
   it('starts on a free port with a temp data dir, logs the first admin invite once (not on the second start), /api/auth/me answers 401, and close() stops it', async () => {
     const s = await start();
     const invites = logs.filter((l) => l.startsWith('First admin invite: '));
