@@ -5,7 +5,7 @@ import { z } from 'zod';
 import {
   activeMembers, answeredVariants, askedNewVariants, bareCount, compareVariantIds, creativeJobKey, isSessionId, LIVE_LIMITS, letterOfSlug, MAX_NEW_VARIANTS, namedVariants, singleAgentOn, variantIdSchema,
   type ConversationEntry, type GroupTurnOutcome, type JobSummary, type LiveMessageOutcome, type Pin, type QueuedRequest, type RedirectOutcome,
-  type ServerMessage, type VariantGroup, type VariantId, type WorkspaceSettings,
+  type PlatformActor, type ServerMessage, type VariantGroup, type VariantId, type WorkspaceSettings,
 } from '@motion-studio/shared';
 import type { AgentLauncher } from '../agent/launcher.ts';
 import { AnswerCache, checkLiveMessage, liveMessageText, type LiveCapabilities, type UserMessageInput } from '../agent/live-session.ts';
@@ -123,8 +123,11 @@ export class GroupTurnService implements GroupRouter {
   private readonly runs = new Map<string, GroupRun>();
   /** Helpers' outcomes, by job id, resolved by the turn service's settle hook. */
   private readonly results = new Map<string, { promise: Promise<HelperResult>; resolve: (r: HelperResult) => void }>();
-  /** Ruling T for the group's queue: only the requests this process queued start by themselves. */
-  private readonly queuedHere = new Set<string>();
+  /**
+   * Ruling T for the group's queue: only the requests this process queued start by themselves. Server phase 2: each keeps
+   * who queued it, so the group turn it becomes acts for them.
+   */
+  private readonly queuedHere = new Map<string, PlatformActor | null>();
   /** Groups whose last turn failed or was stopped: their queue waits for "Run next" (Ruling U). */
   private readonly paused = new Set<string>();
   private readonly answers = new AnswerCache(1000);
@@ -780,7 +783,7 @@ export class GroupTurnService implements GroupRouter {
         return { queued: queued.map((x) => (x === same ? { ...x, pins, ...(variants.length ? { variants } : {}) } : x)) };
       }
       if (o.limit !== false && queued.length >= LIVE_LIMITS.queued) throw new CodedError(409, t().live.queueFull({ max: LIVE_LIMITS.queued }), 'limit');
-      this.queuedHere.add(`${key}\0${m.clientId}`);
+      this.queuedHere.set(`${key}\0${m.clientId}`, this.deps.queue.currentActor());
       return { queued: [...queued, item] };
     });
     if (outcome === 'queued-after-finish' && o.note !== false) {
@@ -888,7 +891,11 @@ export class GroupTurnService implements GroupRouter {
         this.changed(host);
         return await this.startQueuedLocked(host, group);
       }
-      const job = await this.startLocked(host, group, { text: taken.text, pins: taken.pins, clientId: taken.clientId, queued: true, ...(taken.variants ? { variants: taken.variants } : {}), ...(attachments.length ? { attachments } : {}) });
+      // Server phase 2: the turn acts for whoever queued the request (else whoever asks now: "Run next"), never for the
+      // context that happens to start it.
+      const here = `${this.keyOf(host)}\0${taken.clientId}`;
+      const actor = this.queuedHere.has(here) ? this.queuedHere.get(here)! : this.deps.queue.currentActor();
+      const job = await this.deps.queue.runAs(actor, () => this.startLocked(host, group, { text: taken.text, pins: taken.pins, clientId: taken.clientId, queued: true, ...(taken.variants ? { variants: taken.variants } : {}), ...(attachments.length ? { attachments } : {}) }));
       this.queuedHere.delete(`${this.keyOf(host)}\0${taken.clientId}`);
       return job;
     } catch (err) {

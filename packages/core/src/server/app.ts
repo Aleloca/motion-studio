@@ -348,6 +348,23 @@ export function errorReply(error: unknown, _req: FastifyRequest, reply: FastifyR
   return reply.status(500).send({ error: err.message });
 }
 
+/**
+ * Server phase 2: the platform's opt-ins as the core calls them. The actor of a usage record or of a paid call is the one its
+ * job captured when it was queued (`JobQueue.actorOf`); a job the queue does not know (any more) has none (null): it is never
+ * guessed from whatever scope the call happens to run in. A gate call may name its actor itself (Generate's check, made
+ * before its job exists). Both absent: nothing (today's behaviour).
+ */
+export function platformHooks(queue: Pick<JobQueue, 'actorOf'>, deps: Pick<ServerDeps, 'usageSink' | 'paidGate'>): {
+  paidGate?: CorePaidGate; onAppend?: (projectDir: string, record: UsageRecord) => void;
+} {
+  const actorOfJob = (jobId: string): PlatformActor | null => queue.actorOf(jobId) ?? null;
+  const { usageSink, paidGate: gate } = deps;
+  return {
+    ...(gate ? { paidGate: (e: Parameters<CorePaidGate>[0]) => gate({ provider: e.provider, operation: e.operation, estimatedUsd: e.estimatedUsd, actor: e.actor !== undefined ? e.actor : actorOfJob(e.jobId) }) } : {}),
+    ...(usageSink ? { onAppend: (projectDir: string, record: UsageRecord) => usageSink({ projectDir, record, actor: actorOfJob(record.jobId) }) } : {}),
+  };
+}
+
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // requestTimeout 0: /api/bridge/approve stays pending while the user decides (up to 10 min); Node's default would cut it at 5.
   const app = Fastify({ logger: false, requestTimeout: 0, connectionTimeout: 0 });
@@ -481,19 +498,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const mode = await currentSettings().then((s) => s.sandboxMode, () => 'auto' as const);
     return mode === 'off' ? { available: false, disabled: true, reason: t().doctor.sandboxOff } : sandbox();
   };
-  /** Who a job acts for: the actor captured when it was queued; for a job the queue does not know, the current scope's. */
-  const actorOfJob = (jobId: string): PlatformActor | null => {
-    const a = queue.actorOf(jobId);
-    return a !== undefined ? a : (actorScope?.getStore() ?? null);
-  };
-  const usageSink = deps.usageSink;
-  const platformGate = deps.paidGate;
-  /** The platform's gate as the core's paid paths ask it (by job): the actor is the job's. */
-  const paidGate: CorePaidGate | undefined = platformGate
-    ? (e) => platformGate({ provider: e.provider, operation: e.operation, estimatedUsd: e.estimatedUsd, actor: actorOfJob(e.jobId) })
-    : undefined;
+  const actorOfJob = (jobId: string): PlatformActor | null => queue.actorOf(jobId) ?? null;
+  const { paidGate, onAppend } = platformHooks(queue, deps);
   // One ledger for the launcher (writes) and the usage report (cached reads); every record reaches the sink when there is one.
-  const usageLedger = new UsageLedger(usageSink ? { onAppend: (projectDir, record) => usageSink({ projectDir, record, actor: actorOfJob(record.jobId) }) } : {});
+  const usageLedger = new UsageLedger(onAppend ? { onAppend } : {});
   const launcher = new AgentLauncher({
     runner: deps.runner, bridge, approvals, sandbox, usageLedger,
     settings: currentSettings,

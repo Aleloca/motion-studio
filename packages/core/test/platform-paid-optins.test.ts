@@ -20,7 +20,9 @@ import { Git } from '../src/git.ts';
 import { JobQueue } from '../src/jobs/job-queue.ts';
 import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildServer, type ServerDeps } from '../src/server/app.ts';
+import { buildServer, platformHooks, type ServerDeps } from '../src/server/app.ts';
+import type { CreativeTurnService } from '../src/creatives/creative-turns.ts';
+import { cid, liveApp, type LiveApp } from './helpers/live-app.ts';
 import { estimateSttCost } from '../src/transcription/pricing.ts';
 import { TranscriptionService } from '../src/transcription/transcriber.ts';
 import { writeSilentWav } from '../src/transcription/wav.ts';
@@ -248,5 +250,97 @@ describe('the actor of background jobs', () => {
     await queue.whenIdle();
     expect(seenInRun).toEqual([ACTOR, ACTOR]);
     expect(queue.actorOf(childId)).toEqual(ACTOR);
+  });
+});
+
+describe('the actor of queued requests (fix round 1)', () => {
+  const B_ACTOR: PlatformActor = { userId: '33333333-3333-4333-8333-333333333333', label: 'bea@example.com', role: 'member' };
+  /** A live app behind a fake front: a request with `x-test-user: b` acts for B, any other for ACTOR. */
+  const twoUsers = async () => {
+    let turns: CreativeTurnService | null = null;
+    const s = await liveApp({
+      onSubtitles: (_sub, t) => { turns = t; },
+      extra: { trustedFront: { publicApiBase: '/api', actor: (req) => (req.headers['x-test-user'] === 'b' ? B_ACTOR : ACTOR), authorize: () => undefined } },
+    });
+    const queue = (turns! as unknown as { deps: { queue: JobQueue } }).deps.queue;
+    return { s, turns: turns!, queue };
+  };
+  let live: LiveApp | null = null;
+  afterEach(async () => { await live?.app.close(); live = null; });
+
+  it('a request B queues while A\'s turn runs becomes a turn that acts for B', async () => {
+    const { s, queue } = await twoUsers();
+    live = s;
+    const first = (await s.app.inject({ method: 'POST', url: `${s.url}/turns`, payload: { text: 'Primo' } })).json();
+    const run = await s.runner.next(0);
+    const q = await s.app.inject({ method: 'POST', url: `${s.url}/messages`, headers: { 'x-test-user': 'b' }, payload: { clientId: cid(), text: 'Dopo', mode: 'queued' } });
+    expect(q.json().outcome).toBe('queued');
+    run.finish(); // A's turn ends: B's request starts by itself, from the end of A's turn
+    const second = await s.runner.next(1);
+    expect(second.req.prompt).toContain('Dopo');
+    const next = (await s.jobs()).find((j: { id: string }) => j.id !== first.id)!;
+    expect(queue.actorOf(first.id)).toEqual(ACTOR);
+    expect(queue.actorOf(next.id)).toEqual(B_ACTOR);
+    second.finish();
+    await s.waitIdle();
+  });
+
+  it('a queue resumed when a translation ends starts B\'s request as B, not as whoever ended the translation', async () => {
+    const { s, turns, queue } = await twoUsers();
+    live = s;
+    const ref = (turns as unknown as { refs: Map<string, unknown> }).refs;
+    const key = `creative:${join(s.base, 'ws')}:acme:${s.slug}`;
+    // A translation of the creative (same job key), queued and ended in A's scope.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    queue.runAs(ACTOR, () => queue.enqueue({ id: 'loc-1', key, kind: 'localize', label: 'x', run: async () => { await gate; } }));
+    const q = await s.app.inject({ method: 'POST', url: `${s.url}/messages`, headers: { 'x-test-user': 'b' }, payload: { clientId: cid(), text: 'Dopo la traduzione', mode: 'queued' } });
+    expect(q.json().outcome).toBe('queued');
+    expect(ref.has(key)).toBe(true);
+    // B's own request also tries to start the queue (nothing starts: the translation runs); let that attempt end first, so
+    // only the translation's end can start it.
+    await new Promise((r) => setTimeout(r, 50));
+    await (turns as unknown as { locks: { run: (k: string, fn: () => Promise<void>) => Promise<void> } }).locks.run(key, async () => {});
+    expect(s.runner.runs).toHaveLength(0);
+    queue.runAs(ACTOR, () => release());
+    const run = await s.runner.next(0);
+    expect(run.req.prompt).toContain('Dopo la traduzione');
+    const turn = (await s.jobs()).find((j: { kind: string }) => j.kind !== 'localize')!;
+    expect(queue.actorOf(turn.id)).toEqual(B_ACTOR);
+    run.finish();
+    await s.waitIdle();
+  });
+
+  it('job listeners run in no one\'s scope', async () => {
+    const scope = new AsyncLocalStorage<PlatformActor | null>();
+    const seen: Array<PlatformActor | null | undefined> = [];
+    const queue = new JobQueue({ concurrency: 1, actorScope: scope, onUpdate: () => { seen.push(scope.getStore()); } });
+    scope.run(ACTOR, () => queue.enqueue({ key: 'a', kind: 'asset-generation', label: 'a', run: async () => {} }));
+    await queue.whenIdle();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((a) => a === null)).toBe(true);
+    expect(scope.run(ACTOR, () => queue.currentActor())).toEqual(ACTOR);
+    expect(queue.runAs(B_ACTOR, () => queue.currentActor())).toEqual(B_ACTOR);
+  });
+
+  it('the hooks name the job\'s actor, null for a job the queue does not know (never the calling scope\'s)', async () => {
+    const scope = new AsyncLocalStorage<PlatformActor | null>();
+    const queue = new JobQueue({ concurrency: 1, actorScope: scope });
+    const job = scope.run(B_ACTOR, () => queue.enqueue({ key: 'a', kind: 'asset-generation', label: 'a', run: async () => {} }));
+    const gate = vi.fn((_e: Parameters<NonNullable<ServerDeps['paidGate']>>[0]) => ({ ok: true as const }));
+    const sink = vi.fn();
+    const hooks = platformHooks(queue, { paidGate: gate, usageSink: sink });
+    const e = { provider: 'openai' as const, operation: 'provider:openai-images', estimatedUsd: 0.2 };
+    scope.run(ACTOR, () => {
+      hooks.paidGate!({ jobId: job.id, ...e });
+      hooks.paidGate!({ jobId: 'gone', ...e });
+      hooks.paidGate!({ jobId: 'not-yet', ...e, actor: ACTOR });
+      hooks.onAppend!('/p', { jobId: 'gone' } as UsageRecord);
+      hooks.onAppend!('/p', { jobId: job.id } as UsageRecord);
+    });
+    expect(gate.mock.calls.map((c) => c[0].actor)).toEqual([B_ACTOR, null, ACTOR]);
+    expect(sink.mock.calls.map((c) => c[0].actor)).toEqual([null, B_ACTOR]);
+    expect(platformHooks(queue, {})).toEqual({});
+    await queue.whenIdle();
   });
 });

@@ -112,7 +112,8 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     // Server phase 2: a call the budget already refuses answers 409 `budget-exceeded` here, before any job (the job asks
     // again before its confirmation, so this check holds nothing: released at once).
     const { rule, ...cost } = paidOf(b, checked.size, checked.prompt);
-    passPaidGate(ctx.paidGate, { jobId, operation: rule, ...cost }).release();
+    // The job does not exist yet: the request's own actor is named (the job will capture the same one when queued).
+    passPaidGate(ctx.paidGate, { jobId, operation: rule, ...cost, actor: ctx.queue.currentActor() }).release();
 
     try {
       const job = ctx.queue.enqueue({

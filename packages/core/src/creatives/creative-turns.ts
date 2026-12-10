@@ -1,4 +1,4 @@
-import { activeMembers, briefSchema, isCreativeReference, keptAgentLabels, withAgentNames, compositionProblemText, creativeJobKey, issuesText, isSessionId, letterOfSlug, LIVE_LIMITS, MAX_RUNNING_VARIANTS, type JobWaitReason, type ConversationEntry, type LiveMessageOutcome, type QueuedRequest, type RedirectOutcome, type VariantGroup, type VariantId, type VariantMember } from '@motion-studio/shared';
+import { activeMembers, briefSchema, isCreativeReference, keptAgentLabels, withAgentNames, compositionProblemText, creativeJobKey, issuesText, isSessionId, letterOfSlug, LIVE_LIMITS, MAX_RUNNING_VARIANTS, type JobWaitReason, type ConversationEntry, type LiveMessageOutcome, type PlatformActor, type QueuedRequest, type RedirectOutcome, type VariantGroup, type VariantId, type VariantMember } from '@motion-studio/shared';
 import type { VideoAnalysisService } from '../analysis/video-analysis.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -318,9 +318,10 @@ export class CreativeTurnService {
   /**
    * Phase 13, Ruling T (final review I1): the queued requests this process queued, by creative key + clientId. Only these
    * start by themselves: one queued before a restart, or written by anyone else, waits for "Run next". Never persisted,
-   * so nothing on disk can make a request start by itself.
+   * so nothing on disk can make a request start by itself. Server phase 2: each one keeps who queued it (the request's
+   * actor), so the turn it becomes acts for them, whoever's turn ending starts it.
    */
-  private readonly queuedHere = new Set<string>();
+  private readonly queuedHere = new Map<string, PlatformActor | null>();
   /** Phase 13: each creative's queue and remembered session (creative-side-state.ts). */
   readonly side: CreativeSideStateStore;
   /** Decision 1469: the video analyses (set once they exist): a video entering a brief is analysed. */
@@ -2158,7 +2159,7 @@ export class CreativeTurnService {
       if (queued.some((x) => x.clientId === m.clientId)) return {};
       if (o.limit !== false && queued.length >= LIVE_LIMITS.queued) throw new CodedError(409, t().live.queueFull({ max: LIVE_LIMITS.queued }), 'limit');
       // Ruling T: queued by this process, so it may start by itself (in memory only).
-      this.queuedHere.add(`${key}\0${m.clientId}`);
+      this.queuedHere.set(`${key}\0${m.clientId}`, this.deps.queue.currentActor());
       return { queued: [...queued, item] };
     }));
     if (outcome === 'queued-after-finish' && o.note !== false) {
@@ -2248,8 +2249,12 @@ export class CreativeTurnService {
     const taken = head;
     if (!taken) return null;
     const key = creativeJobKey(ref.root, ref.projectSlug, ref.creativeSlug);
+    // Server phase 2: the turn acts for whoever queued the request (kept in memory); a request this process did not queue
+    // (only "Run next" starts it) acts for whoever asked now. Never for the context that happens to start it (a turn's end).
+    const here = `${key}\0${taken.clientId}`;
+    const actor = this.queuedHere.has(here) ? this.queuedHere.get(here)! : this.deps.queue.currentActor();
     try {
-      const job = await this.startLocked(ref, { text: taken.text, pins: taken.pins, ...(taken.pinsVersion !== undefined ? { pinsVersion: taken.pinsVersion } : {}) }, undefined, { clientId: taken.clientId }, undefined, taken.fanout);
+      const job = await this.deps.queue.runAs(actor, () => this.startLocked(ref, { text: taken.text, pins: taken.pins, ...(taken.pinsVersion !== undefined ? { pinsVersion: taken.pinsVersion } : {}) }, undefined, { clientId: taken.clientId }, undefined, taken.fanout));
       this.queuedHere.delete(`${key}\0${taken.clientId}`);
       return job;
     } catch (err) {

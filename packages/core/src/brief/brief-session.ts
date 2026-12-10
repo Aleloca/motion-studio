@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import {
   BRIEF_QUEUE_MAX, assetsFileSchema, briefJobKey, isCustomPreset, sameCustomName, type CustomFormatInput, isSessionId, type AgentEvent, type BriefContext, type BriefField, type BriefForm, type BriefMessageInput, type BriefQueued, type BriefSendResult,
-  type BriefFormSaved, type BriefSessionView, type ConversationEntry, type FormatPreset, type JobSummary, type LinkedCodebase, type ServerMessage,
+  type BriefFormSaved, type BriefSessionView, type ConversationEntry, type FormatPreset, type JobSummary, type LinkedCodebase, type PlatformActor, type ServerMessage,
 } from '@motion-studio/shared';
 import type { AgentLauncher } from '../agent/launcher.ts';
 import type { AgentRun } from '../agent/runner.ts';
@@ -108,6 +108,8 @@ export class BriefSessionService {
   private readonly blocked = new Map<string, string>();
   /** Serialises the decisions of one project (send, drain, discard, claim). */
   readonly lock = new KeyedMutex();
+  /** Server phase 2: who queued each message (project job key + clientId), in memory: the turn that drains them acts for the first. */
+  private readonly queuedBy = new Map<string, PlatformActor | null>();
   /** Decision 1469: the video analyses (set once they exist): a video added to the session is analysed. */
   videoAnalyses: VideoAnalysisService | null = null;
 
@@ -278,6 +280,7 @@ export class BriefSessionService {
         const others = s.queued.filter((y) => y.clientId !== m.clientId);
         if (others.length >= BRIEF_QUEUE_MAX) throw new CodedError(409, t().errors.briefQueueFull({ max: BRIEF_QUEUE_MAX }), 'brief-queue-full');
         const after = await this.deps.store.update(ref.projectDir, id, (x) => ({ queued: [...x.queued.filter((y) => y.clientId !== m.clientId), q] }));
+        this.queuedBy.set(`${key}\0${m.clientId}`, this.deps.queue.currentActor());
         this.changed(ref, after);
         return { outcome: 'queued' };
       }
@@ -306,6 +309,7 @@ export class BriefSessionService {
     const jobId = randomUUID();
     const at = new Date().toISOString();
     await this.deps.store.update(ref.projectDir, sessionId, (s) => ({ queued: s.queued.filter((q) => !messages.some((m) => m.clientId === q.clientId)) }));
+    for (const m of messages) this.queuedBy.delete(`${key}\0${m.clientId}`);
     for (const m of messages) {
       await this.deps.store.append(ref.projectDir, sessionId, {
         type: 'user', at, text: m.text, pins: [], attachments: [], jobId, clientId: m.clientId, ...(m.mode ? { mode: m.mode } : {}),
@@ -332,7 +336,10 @@ export class BriefSessionService {
       if (this.claims.has(this.key(ref)) || this.jobOf(ref)) return;
       const s = await this.deps.store.open(ref.projectDir).catch(() => null);
       if (!s || s.handedOffTo || s.queued.length === 0) return;
-      await this.startTurn(ref, s.id, s.queued.map((q) => ({ clientId: q.clientId, text: q.text, context: q.context, mode: 'queued' as const })));
+      // Server phase 2: the turn acts for whoever queued the first message (null when unknown, e.g. queued before a
+      // restart), never for the turn whose end drains them.
+      const actor = this.queuedBy.get(`${this.key(ref)}\0${s.queued[0]!.clientId}`) ?? null;
+      await this.deps.queue.runAs(actor, () => this.startTurn(ref, s.id, s.queued.map((q) => ({ clientId: q.clientId, text: q.text, context: q.context, mode: 'queued' as const }))));
     });
   }
 

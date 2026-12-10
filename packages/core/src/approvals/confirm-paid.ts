@@ -1,4 +1,4 @@
-import type { PaidBatch, PaidProvider, WorkspaceSettings } from '@motion-studio/shared';
+import type { PaidBatch, PaidProvider, PlatformActor, WorkspaceSettings } from '@motion-studio/shared';
 import { ProviderError } from '../providers/http.ts';
 import { t } from '../i18n.ts';
 import { CodedError } from '../workspace-store.ts';
@@ -12,9 +12,10 @@ export interface PaidContext { jobId: string; projectSlug: string; projectDir: s
 export type PaidGateResult = { ok: true; warn?: string; release?: () => void } | { ok: false; code: 'budget-exceeded'; message: string };
 /**
  * The gate as the core's paid paths call it: the job the call runs in (the core names its actor from it) and what is about to
- * be paid. `operation` is the confirmation rule (`provider:openai-images`) or `transcription:<provider>`.
+ * be paid. `operation` is the confirmation rule (`provider:openai-images`) or `transcription:<provider>`. `actor`: named only
+ * by a caller that knows it better than the job (a check before the job exists); absent, the job's.
  */
-export type CorePaidGate = (e: { jobId: string; provider: PaidProvider; operation: string; estimatedUsd: number | null }) => PaidGateResult;
+export type CorePaidGate = (e: { jobId: string; provider: PaidProvider; operation: string; estimatedUsd: number | null; actor?: PlatformActor | null }) => PaidGateResult;
 /** What is about to be paid: the provider and the call's estimated cost in USD (null: unknown). */
 export interface PaidCost { provider: PaidProvider; estimatedUsd: number | null }
 /** A passed gate: its warning (if any) and the release the caller owes once the paid call has finished, failed or been cancelled. */

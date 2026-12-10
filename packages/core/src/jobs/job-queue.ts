@@ -121,7 +121,7 @@ export class JobQueue {
     if (!entry || !ACTIVE.has(entry.summary.state)) return false;
     if (entry.summary.state === 'queued') {
       this.finish(entry, 'cancelled');
-      Promise.resolve().then(() => entry.spec.onCancelledBeforeStart?.()).catch(() => {}).finally(() => this.pump());
+      Promise.resolve().then(() => this.runAs(null, () => entry.spec.onCancelledBeforeStart?.())).catch(() => {}).finally(() => this.pump());
     } else {
       entry.controller.abort();
     }
@@ -153,6 +153,15 @@ export class JobQueue {
   }
 
   list(): JobSummary[] { return this.entries.map((e) => ({ ...e.summary })); }
+
+  /** Who the code running now acts for (the scope's actor; null without a scope or outside any). */
+  currentActor(): PlatformActor | null { return this.actorScope?.getStore() ?? null; }
+
+  /**
+   * Runs `fn` as `actor`: a job it queues keeps that actor. For work started on someone's behalf from a context that is not
+   * theirs (a queued request started when another user's turn ends). Without a scope: just `fn()`.
+   */
+  runAs<T>(actor: PlatformActor | null, fn: () => T): T { return this.actorScope ? this.actorScope.run(actor, fn) : fn(); }
 
   /** Who the job acts for (captured when it was queued): null for none, undefined for a job this queue does not know (any more). */
   actorOf(id: string): PlatformActor | null | undefined {
@@ -258,7 +267,9 @@ export class JobQueue {
 
   private update(entry: Entry): void {
     try {
-      this.onUpdate?.({ ...entry.summary });
+      // In no one's scope: whatever the listener starts (e.g. a queue resumed when a translation ends) never takes the actor
+      // of whoever happened to change this job (a request, another job's end).
+      if (this.onUpdate) this.runAs(null, () => this.onUpdate!({ ...entry.summary }));
     } catch {
       // Swallow listener errors to prevent stranding the queue
     }
