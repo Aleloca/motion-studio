@@ -278,8 +278,30 @@ describe('folder mirror: hostile or broken buckets', () => {
     await expect(hydrateUnit(store, { prefix, dir: target }, stagingRoot, { log: () => {} })).rejects.toMatchObject({ code: 'bad-manifest' });
     expect(await exists(target)).toBe(false);
     expect(await readdir(stagingRoot).catch(() => [])).toEqual([]);
-    expect(await readdir(ws).catch(() => [])).toEqual(expect.not.arrayContaining(['newdir', 'self', 'up', 'esc']));
-    expect(await readdir(base)).toEqual(expect.not.arrayContaining(['newdir', 'self', 'up', 'esc']));
+    expect((await readdir(ws).catch(() => [] as string[])).filter((e) => e !== 'staging')).toEqual([]);
+    expect((await readdir(base)).filter((e) => e !== 'ws')).toEqual([]);
+  });
+
+  it('never creates anything through a link, even one named with different case', async () => {
+    const store = new MemoryObjectStore();
+    await plant(store, [{ path: 'f.txt', body: 'f' }], [
+      { path: 'self', target: '.' },
+      { path: 'A', target: 'self/..' },
+      { path: 'B', target: 'A/..' },
+      { path: 'b/newdir/deeper/x', target: 'y' },
+    ]);
+    const ws = join(base, 'ws');
+    const target = join(ws, 'projects', 'evil');
+    const stagingRoot = join(ws, 'staging');
+    await hydrateUnit(store, { prefix, dir: target }, stagingRoot, { log: () => {} }).then(
+      // A case-sensitive filesystem has a real `b/`: the hydrate may succeed, inside the folder.
+      async () => { expect(await readFile(join(target, 'f.txt'), 'utf8')).toBe('f'); await rm(target, { recursive: true }); },
+      (err: unknown) => { expect(err).toMatchObject({ code: 'bad-manifest' }); },
+    );
+    expect(await exists(target)).toBe(false);
+    expect(await readdir(stagingRoot).catch(() => [])).toEqual([]);
+    expect((await readdir(ws)).filter((e) => e !== 'projects' && e !== 'staging')).toEqual([]);
+    expect((await readdir(base)).filter((e) => e !== 'ws')).toEqual([]);
   });
 
   it('refuses a file under a link path', async () => {

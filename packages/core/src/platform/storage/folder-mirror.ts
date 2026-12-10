@@ -329,6 +329,26 @@ function linkInside(path: string, target: string): boolean {
   return resolved !== '..' && !resolved.startsWith('../');
 }
 
+/**
+ * Creates `relDir` under `root` one component at a time, refusing any existing component that is a link or not a
+ * folder: nothing is ever created through a link, whatever the filesystem's case folding or normalization.
+ */
+async function ensureDirInside(root: string, relDir: string): Promise<void> {
+  if (relDir === '.' || relDir === '') return;
+  let at = root;
+  for (const part of relDir.split('/')) {
+    at = join(at, part);
+    const st = await lstat(at).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
+    if (!st) await mkdir(at);
+    else if (!st.isDirectory()) throw new MirrorError('bad-manifest', `The manifest puts an entry under "${relDir}", which is not a folder`);
+  }
+}
+
+/** Refuses a leaf that already exists (a link there would be followed by the write). */
+async function assertFreeLeaf(file: string, rel: string): Promise<void> {
+  if (await lstat(file).then(() => true, () => false)) throw new MirrorError('bad-manifest', `The manifest names "${rel}" twice`);
+}
+
 async function assertHydratable(dir: string): Promise<void> {
   let st: Stats;
   try { st = await lstat(dir); } catch (err) {
@@ -357,10 +377,11 @@ export async function hydrateUnit(
   const staging = join(stagingRoot, randomBytes(8).toString('hex'));
   await mkdir(staging);
   try {
-    for (const d of manifest.dirs) await mkdir(join(staging, d), { recursive: true });
+    for (const d of manifest.dirs) await ensureDirInside(staging, d);
     for (const f of manifest.files) {
       const file = join(staging, f.path);
-      await mkdir(dirname(file), { recursive: true });
+      await ensureDirInside(staging, posix.dirname(f.path));
+      await assertFreeLeaf(file, f.path);
       if (!(await store.getToFile(`${unit.prefix}/blobs/${f.sha256}`, file))) {
         throw new MirrorError('missing-blob', `The bucket lacks the content of "${f.path}"`);
       }
@@ -375,9 +396,9 @@ export async function hydrateUnit(
     for (const l of manifest.links) {
       if (!linkInside(l.path, l.target)) { log(`mirror: skipped link "${l.path}" → "${l.target}" (leads outside the folder)`); continue; }
       const at = join(staging, l.path);
-      await mkdir(dirname(at), { recursive: true });
+      await ensureDirInside(staging, posix.dirname(l.path));
       if (!insideRoot(await realpath(dirname(at)))) throw new MirrorError('bad-manifest', `The link "${l.path}" would be created outside the folder`);
-      await symlink(l.target, at);
+      await symlink(l.target, at); // never follows: fails if anything is already there
       made.push(l);
     }
     // A chain of links can escape even when each one looks inside (`self` → `.`, `x` → `self/..`): check where they really lead.
