@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, rename, rm, rmdir } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ImportResult } from '@motion-studio/shared';
 import { projectFileSchema } from '@motion-studio/shared';
@@ -10,6 +10,7 @@ import { HARDENED_FLAGS, hardenedGitEnv, inspectGitSafety } from '../git-safety.
 import { t } from '../i18n.ts';
 import { writeJsonFileAtomic } from '../json-file.ts';
 import { snapshotProtected, type IntegrityStore } from '../project-integrity.ts';
+import { CLAUDE_MD, CONTEXT_MD, GITATTRIBUTES, GITIGNORE } from '../project-template.ts';
 import { CodedError, SLUG_RE, slugify } from '../workspace-store.ts';
 import type { AuditLog } from './audit.ts';
 import { projectExclude } from './storage/folder-mirror.ts';
@@ -128,6 +129,38 @@ async function dropCaches(root: string): Promise<void> {
   await walk(root, '');
 }
 
+/** The agent's own configuration a project may carry: never trusted from a zip, removed. */
+const REMOVED_PROTECTED = ['.claude', '.mcp.json', 'CLAUDE.local.md', '.studio/permissions.json'];
+/** Files the core writes when it creates a project: put back to the server's own content. */
+const RESET_PROTECTED: Array<[string, string]> = [
+  ['CLAUDE.md', CLAUDE_MD], ['.studio/context.md', CONTEXT_MD], ['.gitattributes', GITATTRIBUTES], ['.gitignore', GITIGNORE],
+];
+
+/**
+ * The files that configure the agent or git outside the sandbox (project-integrity.ts) come from the server, never from
+ * the zip: Claude Code would load a project's `.claude/settings*.json` (hooks, helpers, env), `.mcp.json` and the
+ * `CLAUDE.md` imports in its own process. Removed, or reset to the core's templates; links are never followed (`rm` of
+ * the entry itself, and a `.studio` that is not a folder is replaced). Returns how many protected paths were removed.
+ */
+async function resetProtected(root: string): Promise<number> {
+  let removed = 0;
+  const studio = await lstatOrNull(join(root, '.studio'));
+  if (studio && !studio.isDirectory()) { await rm(join(root, '.studio'), { force: true }); removed++; }
+  for (const rel of REMOVED_PROTECTED) {
+    const p = join(root, ...rel.split('/'));
+    if ((await lstatOrNull(p)) === null) continue;
+    await rm(p, { recursive: true, force: true });
+    removed++;
+  }
+  await mkdir(join(root, '.studio'), { recursive: true });
+  for (const [rel, content] of RESET_PROTECTED) {
+    const p = join(root, ...rel.split('/'));
+    await rm(p, { recursive: true, force: true });
+    await writeFile(p, content, { flag: 'wx' });
+  }
+  return removed;
+}
+
 /**
  * Takes the first free slug `<base>`, `<base>-2`, … by creating its folder (atomic: a concurrent create or import gets
  * EEXIST and moves on). A slug whose project the bucket holds is free on this disk only: it is released and skipped.
@@ -170,6 +203,7 @@ export async function importProject(deps: ImportDeps, ws: string, input: ImportI
     const project = await readProject(root);
     await checkRepository(root, exec);
     await dropCaches(root);
+    const protectedRemoved = await resetProtected(root);
 
     const base = slugify(folderName ?? project.name);
     if (!SLUG_RE.test(base)) throw notAProject();
@@ -182,8 +216,10 @@ export async function importProject(deps: ImportDeps, ws: string, input: ImportI
       const next = projectFileSchema.safeParse({ ...project.raw, name, linkedCodebases: [], updatedAt: new Date().toISOString() });
       if (!next.success) throw notAProject();
       await writeJsonFileAtomic(join(root, 'project.json'), { ...project.raw, name, linkedCodebases: [], updatedAt: next.data.updatedAt });
-      await deps.git.commitAll(root, t().platform.importCommit);
     }
+    // One commit for everything the import changed (the protected files reset, the codebases cleared, the name); none
+    // when the project already matched.
+    await deps.git.commitAll(root, t().platform.importCommit);
 
     // Onto the empty folder reserved above (a rename replaces an empty folder): same disk, one step.
     await rename(root, dir);
@@ -196,7 +232,7 @@ export async function importProject(deps: ImportDeps, ws: string, input: ImportI
     deps.audit.append({
       actorType: 'user', actorId: actor.userId, actorLabel: actor.label, ip: actor.ip ?? null, workspaceId: ws,
       action: 'project.imported', target: slug,
-      details: { originalName: input.originalName, renamed, droppedCodebases: project.linked, bytes: input.bytes },
+      details: { originalName: input.originalName, renamed, droppedCodebases: project.linked, resetProtected: protectedRemoved, bytes: input.bytes },
     });
     return { slug, name, renamed, droppedCodebases: project.linked, stored };
   } finally {
