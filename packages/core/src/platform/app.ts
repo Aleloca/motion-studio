@@ -316,7 +316,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   await app.register(async (scope) => {
     markGuarded(scope);
     scope.addHook('onRequest', async (req) => { requireTotpIfNeeded(req); });
-    registerAdminRoutes(scope, ctx, deps.origin);
+    registerAdminRoutes(scope, ctx, deps.origin, deps.storage);
     registerWhisperRoutes(scope, whisper);
     await deps.routes?.admin?.(scope, ctx);
     scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));

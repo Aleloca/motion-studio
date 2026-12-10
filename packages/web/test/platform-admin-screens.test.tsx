@@ -271,12 +271,17 @@ describe('admin', () => {
     { ...user, id: 'u1' },
     { id: 'u3', email: 'cy@example.test', name: 'Cy', isAdmin: false, disabled: false, totpEnabled: true },
   ];
+  const storageOf = (over: Record<string, unknown> = {}) => ({
+    configured: true, endpoint: 'https://s3.example.test', bucket: 'ms-bucket', held: false, units: 4, synced: 4, pending: 0, failing: 0, failingUnits: [],
+    oldestUnsyncedAt: null, lastSyncAt: Date.UTC(2026, 11, 10, 9, 30), lastError: null, lastBackup: { at: Date.UTC(2026, 11, 10, 9, 0), size: 2048 }, backupError: null, ...over,
+  });
   const adminServer = (extra: Record<string, (req: Req) => Response> = {}) => server({
     'GET /api/auth/me': () => reply(200, meOf('server-admin', true)),
     'GET /api/admin/users': () => reply(200, users),
     'GET /api/admin/workspaces': () => reply(200, [{ id: WS1, name: 'Acme', createdAt: 1, createdBy: 'u1' }]),
     'GET /api/admin/settings': () => reply(200, { requireTotp: false, auditRetentionDays: 365 }),
     'GET /api/admin/whisper': () => reply(200, { program: null, models: [], install: null }),
+    'GET /api/admin/storage': () => reply(200, storageOf()),
     ...extra,
   });
 
@@ -324,6 +329,83 @@ describe('admin', () => {
     expect(seen.some((r) => r.method === 'DELETE')).toBe(false);
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(seen.some((r) => r.method === 'DELETE' && r.url === '/api/admin/whisper/models/small')).toBe(true));
+  });
+
+  it('storage card, off: a red notice that files stay on the server disk', async () => {
+    open('#/admin');
+    adminServer({ 'GET /api/admin/storage': () => reply(200, storageOf({ configured: false, endpoint: null, bucket: null, units: 0, synced: 0, lastSyncAt: null, lastBackup: null })) });
+    render(<App />);
+    const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
+    expect((await card.findByRole('alert')).textContent).toBe("S3 is not configured: files stay only on the server's disk");
+    expect(card.queryByRole('button', { name: 'Back up now' })).toBeNull();
+  });
+
+  it('storage card, ok: endpoint, bucket, counts, last sync and last backup; the button backs up and refreshes', async () => {
+    open('#/admin');
+    let backups = 0;
+    const seen = adminServer({
+      'GET /api/admin/storage': () => reply(200, storageOf(backups ? { lastBackup: { at: Date.UTC(2026, 11, 10, 11, 0), size: 4096 } } : {})),
+      'POST /api/admin/storage/backup': () => { backups += 1; return reply(200, { at: Date.UTC(2026, 11, 10, 11, 0), size: 4096 }); },
+    });
+    render(<App />);
+    const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
+    expect(await card.findByText(/Endpoint: https:\/\/s3\.example\.test/)).toBeTruthy();
+    expect(card.getByText(/Bucket: ms-bucket/)).toBeTruthy();
+    expect(card.getByText('Units in sync: 4 · pending: 0 · in error: 0')).toBeTruthy();
+    expect(card.getByText(/Last sync:/)).toBeTruthy();
+    expect(card.getByText(/Last backup: .*\(2 KB\)/)).toBeTruthy();
+    expect(card.queryByRole('alert')).toBeNull();
+    const gets = () => seen.filter((r) => r.method === 'GET' && r.url === '/api/admin/storage').length;
+    const before = gets();
+    await userEvent.click(card.getByRole('button', { name: 'Back up now' }));
+    await waitFor(() => expect(seen.some((r) => r.method === 'POST' && r.url === '/api/admin/storage/backup')).toBe(true));
+    await waitFor(() => expect(gets()).toBe(before + 1));
+    expect(await card.findByText(/Last backup: .*\(4\.1 KB\)/)).toBeTruthy();
+  });
+
+  it('storage card, failing: lists the units with a localized reason (diverged: manual intervention), the raw message as detail', async () => {
+    open('#/admin');
+    adminServer({
+      'GET /api/admin/storage': () => reply(200, storageOf({
+        failing: 2, synced: 2, lastError: 'workspaces/x/projects/acme: diverged: the copy in the bucket changed',
+        failingUnits: [
+          { unit: 'Acme / spring', code: 'diverged', message: 'diverged: the copy in the bucket changed', since: Date.UTC(2026, 11, 10, 9, 40) },
+          { unit: 'Acme / summer', code: 'unreachable', message: 'unreachable: connect ETIMEDOUT', since: Date.UTC(2026, 11, 10, 9, 10) },
+        ],
+        oldestUnsyncedAt: Date.now() - 30 * 60_000, pending: 1,
+      })),
+    });
+    render(<App />);
+    const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
+    expect(await card.findByText(/Acme \/ spring/)).toBeTruthy();
+    expect(card.getByText(/The copy of this project in the bucket differs from the one on the server: it is not overwritten\. A manual intervention is needed\./)).toBeTruthy();
+    expect(card.getByText(/The bucket cannot be reached\. It is retried automatically\./)).toBeTruthy();
+    expect(card.getByText('Detail: unreachable: connect ETIMEDOUT')).toBeTruthy();
+    expect(card.getByText(/Last error: workspaces\/x\/projects\/acme/)).toBeTruthy();
+    expect(card.getByText(/Units in sync: 2 · pending: 1 · in error: 2/)).toBeTruthy();
+    // Pending for more than 10 minutes: the amber notice.
+    expect(card.getByRole('status').textContent).toMatch(/Some changes have not reached the bucket since /);
+    expect(card.queryByRole('button', { name: /resolve/i })).toBeNull();
+  });
+
+  it('storage card, held: a red notice that nothing is saved; the backup button is off', async () => {
+    open('#/admin');
+    adminServer({ 'GET /api/admin/storage': () => reply(200, storageOf({ held: true, failing: 1, lastError: 'the bucket could not be checked: unreachable' })) });
+    render(<App />);
+    const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
+    expect((await card.findByRole('alert')).textContent).toBe('The bucket has not been verified: nothing is saved until it is reachable again.');
+    expect(card.getByText(/Last error: the bucket could not be checked/)).toBeTruthy();
+    expect((card.getByRole('button', { name: 'Back up now' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('storage card: a backup the server refuses says why, in the language of the page', async () => {
+    open('#/admin');
+    browserLanguages(['it-IT']);
+    adminServer({ 'POST /api/admin/storage/backup': () => reply(409, { code: 'storage-held', error: 'x' }) });
+    render(<App />);
+    const card = within(await screen.findByRole('region', { name: 'Archivio S3 e backup' }));
+    await userEvent.click(await card.findByRole('button', { name: 'Fai un backup ora' }));
+    expect((await card.findByRole('alert')).textContent).toBe('Il bucket non è stato verificato: nulla viene salvato finché non torna raggiungibile.');
   });
 
   it('says so when no Whisper program is found', async () => {

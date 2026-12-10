@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Git } from '../src/git.ts';
 import { forgetRemoteState, hydrateUnit } from '../src/platform/storage/folder-mirror.ts';
-import type { ObjectStore } from '../src/platform/storage/object-store.ts';
+import { StorageError, type ObjectStore } from '../src/platform/storage/object-store.ts';
 import { StorageService } from '../src/platform/storage/storage-service.ts';
 import { MemoryObjectStore } from './helpers/memory-object-store.ts';
 
@@ -226,6 +226,57 @@ describe('storage service', () => {
     expect(store.keys()).toContain(manifestKey());
   });
 
+  it('status() names the failing units (newest first) and takes lastError from what still fails, not the last one set', async () => {
+    let t = 1_000;
+    let failFor: string[] = [];
+    const flaky = new Proxy(store, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver) as unknown;
+        if (prop !== 'put' || typeof v !== 'function') return typeof v === 'function' ? v.bind(target) : v;
+        return (key: string, body: never) => {
+          if (failFor.some((f) => key.includes(f))) throw new StorageError('unreachable', `injected fault on ${key}`);
+          return (v as (k: string, b: never) => Promise<void>).call(target, key, body);
+        };
+      },
+    });
+    const s = service({ store: flaky, debounceMs: 600_000, now: () => (t += 10) });
+    await mkdir(wsDir(), { recursive: true });
+    await s.hydrateWorkspace(ws);
+    const a = await newProject('a');
+    const b = await newProject('b');
+    failFor = ['/projects/a/', '/projects/b/'];
+    expect(await s.syncUnitNow(a)).toBe(false);
+    expect(await s.syncUnitNow(b)).toBe(false);
+    let st = s.status();
+    expect(st.failing).toBe(2);
+    expect(st.failingUnits.map((f) => f.unit)).toEqual([`workspaces/${ws}/projects/b`, `workspaces/${ws}/projects/a`]);
+    expect(st.failingUnits[0]).toMatchObject({ code: 'unreachable', message: expect.stringMatching(/injected fault/) as unknown });
+    expect(st.failingUnits[0]!.since).toBeGreaterThan(st.failingUnits[1]!.since);
+    expect(st.lastError).toMatch(/projects\/b/);
+    // b recovers; a still fails: the last error is a's, not the stale one of b.
+    failFor = ['/projects/a/'];
+    expect(await s.syncUnitNow(b)).toBe(true);
+    st = s.status();
+    expect(st.failingUnits.map((f) => f.unit)).toEqual([`workspaces/${ws}/projects/a`]);
+    expect(st.lastError).toMatch(/projects\/a/);
+    expect(st.held).toBe(false);
+    expect(st).toMatchObject({ units: 3, synced: 2, pending: 1, failing: 1 }); // root and b are in sync; a fails and is pending
+  });
+
+  it('status() caps failingUnits at 20 and says when the storage is held', async () => {
+    const s = service({ debounceMs: 600_000 });
+    await mkdir(wsDir(), { recursive: true });
+    await s.hydrateWorkspace(ws);
+    store.failWith('auth');
+    for (let i = 0; i < 22; i++) await s.syncUnitNow(await newProject(`p${i}`));
+    expect(s.status().failing).toBe(22);
+    expect(s.status().failingUnits).toHaveLength(20);
+    const h = service({ debounceMs: 600_000 });
+    expect(h.status().held).toBe(false);
+    h.holdUntilVerified(async () => { throw new Error('still down'); }, new Error('down'), () => {}, 600_000);
+    expect(h.status()).toMatchObject({ held: true, lastError: expect.stringMatching(/could not be checked/) as unknown });
+  });
+
   it('the backoff doubles up to a 5-minute cap', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const s = service();
@@ -308,7 +359,7 @@ describe('storage service', () => {
     await s.syncUnitNow(dir);
     expect(await s.flush(1_000)).toEqual({ pending: 0 });
     expect(s.status()).toEqual({
-      configured: false, endpoint: null, bucket: null, units: 0, pending: 0, failing: 0,
+      configured: false, endpoint: null, bucket: null, held: false, units: 0, synced: 0, pending: 0, failing: 0, failingUnits: [],
       oldestUnsyncedAt: null, lastSyncAt: null, lastError: null, lastBackup: null, backupError: null,
     });
     s.close();

@@ -2,14 +2,28 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   adminInviteRequestSchema, auditQuerySchema, memberRoleRequestSchema, serverSettingsSchema, userUpdateRequestSchema,
   workspaceInviteRequestSchema, workspaceNameRequestSchema, type AuditEntryInput, type InviteLinkResponse, type ServerSettings,
-  type User,
+  type StorageStatus, type User,
 } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { retentionDays, setRetentionDays, type AuditFilter } from './audit.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
+import { StorageUnavailableError, type StorageService } from './storage/storage-service.ts';
 import { isTotpRequired, PlatformError, requireServerAdmin, requireTotpIfNeeded, setTotpRequired } from './guards.ts';
 
 const CSV_MAX_ROWS = 10_000;
+
+const STORAGE_OFF: StorageStatus = {
+  configured: false, endpoint: null, bucket: null, held: false, units: 0, synced: 0, pending: 0, failing: 0, failingUnits: [],
+  oldestUnsyncedAt: null, lastSyncAt: null, lastError: null, lastBackup: null, backupError: null,
+};
+
+/** `workspaces/<id>[/root | /projects/<slug>]` as `<workspace name>` or `<workspace name> / <slug>` (the id when the workspace is gone). */
+function unitLabel(unit: string, names: Map<string, string>): string {
+  const m = /^workspaces\/([^/]+)(?:\/root|\/projects\/([^/]+))?$/.exec(unit);
+  if (!m) return unit;
+  const name = names.get(m[1]!) ?? m[1]!;
+  return m[2] ? `${name} / ${m[2]}` : name;
+}
 
 const userActor = (user: Pick<User, 'id' | 'email'>, req: FastifyRequest): Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip'> =>
   ({ actorType: 'user', actorId: user.id, actorLabel: user.email, ip: req.ip });
@@ -72,7 +86,7 @@ function afterUserDisabled(ctx: PlatformContext, userId: string): void {
 }
 
 /** Routes of `/api/admin` (server administrators). `scope` already carries the prefix and the sign-in guards. */
-export function registerAdminRoutes(scope: FastifyInstance, ctx: PlatformContext, origin?: string): void {
+export function registerAdminRoutes(scope: FastifyInstance, ctx: PlatformContext, origin?: string, storage?: StorageService): void {
   const { accounts, workspaces, audit } = ctx;
 
   scope.get('/users', async (req) => { requireServerAdmin(req); return accounts.listUsers(); });
@@ -113,6 +127,28 @@ export function registerAdminRoutes(scope: FastifyInstance, ctx: PlatformContext
   });
 
   scope.get('/workspaces', async (req) => { requireServerAdmin(req); return workspaces.list(); });
+
+  // Server phase 3: the bucket mirror and the database backups. Never the credentials (the service does not hold them).
+  scope.get('/storage', async (req): Promise<StorageStatus> => {
+    requireServerAdmin(req);
+    const status = storage?.status() ?? STORAGE_OFF;
+    const names = new Map(workspaces.list().map((w) => [w.id, w.name]));
+    return { ...status, failingUnits: status.failingUnits.map((f) => ({ ...f, unit: unitLabel(f.unit, names) })) };
+  });
+
+  scope.post('/storage/backup', async (req) => {
+    const s = requireServerAdmin(req);
+    try {
+      const { at, size } = await (storage ? storage.backupNow() : Promise.reject(new StorageUnavailableError('storage-off')));
+      audit.append({ ...userActor(s.user, req), action: 'storage.backup', details: { size } });
+      return { at, size };
+    } catch (err) {
+      if (err instanceof StorageUnavailableError) {
+        throw new PlatformError(409, err.code, err.code === 'storage-off' ? t().platform.storageOff : t().platform.storageHeld);
+      }
+      throw err;
+    }
+  });
 
   scope.post('/workspaces', async (req) => {
     const s = requireServerAdmin(req);

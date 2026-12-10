@@ -1,9 +1,9 @@
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { AuditLog, retentionDays } from '../src/platform/audit.ts';
@@ -11,6 +11,10 @@ import { isTotpRequired } from '../src/platform/guards.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import type { WorkspaceHost } from '../src/platform/workspace-host.ts';
+import { Git } from '../src/git.ts';
+import { DbBackups } from '../src/platform/storage/db-backups.ts';
+import { StorageService } from '../src/platform/storage/storage-service.ts';
+import { MemoryObjectStore } from './helpers/memory-object-store.ts';
 
 const PW = 'correct horse battery';
 
@@ -375,5 +379,94 @@ describe('platform admin routes', () => {
     const { wsA } = await setup();
     expect((await app.inject({ method: 'GET', url: '/api/admin/users' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: `/api/w/${wsA.id}/members` })).statusCode).toBe(401);
+  });
+});
+
+describe('storage status and backup (server phase 3)', () => {
+  const SECRET = 'sk-test-secret-value-123';
+  const ACCESS = 'AKIA-test-access-key-456';
+  let bucket: MemoryObjectStore;
+  let storage: StorageService | null = null;
+  let withStorage: FastifyInstance | null = null;
+
+  /** An app with a storage service over the memory bucket (the S3 settings sit in the environment, as they do on a server). */
+  async function storageApp(held = false) {
+    bucket = new MemoryObjectStore();
+    vi.stubEnv('S3_SECRET_KEY', SECRET);
+    vi.stubEnv('S3_ACCESS_KEY', ACCESS);
+    storage = new StorageService({ store: bucket, dataDir: dir, git: new Git(), log: () => {}, endpoint: 'https://s3.example.test', bucket: 'ms-bucket', scanIntervalMs: 3_600_000 });
+    storage.attachBackups(new DbBackups(bucket, p, key, Date.now, { logError: () => {} }));
+    if (held) storage.holdUntilVerified(async () => { throw new Error('still down'); }, new Error('down'), () => {}, 600_000);
+    await app.close();
+    withStorage = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, storage });
+    app = withStorage;
+  }
+  afterEach(() => { storage?.close(); storage = null; vi.unstubAllEnvs(); });
+
+  it('GET /api/admin/storage: the status, never a key; a workspace admin (not a server admin) gets 403', async () => {
+    const { admin, wa } = await setup();
+    await storageApp();
+    const res = await (await as(admin.email))('GET', '/api/admin/storage');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ configured: true, endpoint: 'https://s3.example.test', bucket: 'ms-bucket', held: false, failing: 0, failingUnits: [] });
+    for (const needle of [SECRET, ACCESS, 'S3_SECRET_KEY', 'S3_ACCESS_KEY', 'secretKey', 'accessKey']) expect(res.body, needle).not.toContain(needle);
+    const denied = await (await as(wa.email))('GET', '/api/admin/storage');
+    expect(denied.statusCode).toBe(403);
+    expect((await (await as(wa.email))('POST', '/api/admin/storage/backup')).statusCode).toBe(403);
+  });
+
+  it('storage off (no service): configured false', async () => {
+    const { admin } = await setup();
+    const res = await (await as(admin.email))('GET', '/api/admin/storage');
+    expect(res.json()).toMatchObject({ configured: false, endpoint: null, bucket: null, failingUnits: [] });
+  });
+
+  it('failing units come with the workspace name and project slug', async () => {
+    const { admin, wsA } = await setup();
+    await storageApp();
+    const projectDir = join(dir, 'workspaces', wsA.id, 'projects', 'acme');
+    const git = new Git();
+    await mkdir(projectDir, { recursive: true });
+    await git.init(projectDir);
+    await writeFile(join(projectDir, 'project.json'), '{}');
+    await git.commitAll(projectDir, 'create');
+    bucket.failWith('unreachable');
+    await storage!.syncUnitNow(projectDir);
+    const body = (await (await as(admin.email))('GET', '/api/admin/storage')).json() as { failingUnits: Array<{ unit: string; code: string; message: string }>; lastError: string };
+    expect(body.failingUnits).toHaveLength(1);
+    expect(body.failingUnits[0]).toMatchObject({ unit: 'A / acme', code: 'unreachable' });
+    expect(body.lastError).toMatch(/unreachable/);
+  });
+
+  it('POST /api/admin/storage/backup: a new object under backups/db/, answered { at, size }, audited with the actor', async () => {
+    const { admin } = await setup();
+    await storageApp();
+    const res = await (await as(admin.email))('POST', '/api/admin/storage/backup');
+    expect(res.statusCode).toBe(200);
+    const { at, size } = res.json() as { at: number; size: number };
+    expect(at).toBeGreaterThan(0);
+    expect(size).toBeGreaterThan(0);
+    expect(bucket.keys().filter((k) => /^backups\/db\/\d{8}T\d{6}Z\.sqlite\.sealed$/.test(k))).toHaveLength(1);
+    const row = audit.query({ limit: 50 }).entries.find((e) => e.action === 'storage.backup');
+    expect(row).toMatchObject({ actorId: admin.id, actorLabel: admin.email });
+    expect(JSON.stringify(row)).not.toContain(SECRET);
+    const status = (await (await as(admin.email))('GET', '/api/admin/storage')).json() as { lastBackup: { at: number; size: number } };
+    expect(status.lastBackup).toEqual({ at, size });
+  });
+
+  it('POST backup: storage off -> 409 storage-off; held -> 409 storage-held (nothing written)', async () => {
+    const { admin } = await setup();
+    const off = await (await as(admin.email))('POST', '/api/admin/storage/backup');
+    expect(off.statusCode).toBe(409);
+    expect(off.json().code).toBe('storage-off');
+    await storageApp(true);
+    const held = await (await as(admin.email))('POST', '/api/admin/storage/backup');
+    expect(held.statusCode).toBe(409);
+    expect(held.json().code).toBe('storage-held');
+    expect(bucket.puts).toBe(0);
+    expect(audit.query({ limit: 50 }).entries.some((e) => e.action === 'storage.backup')).toBe(false);
+    const st = (await (await as(admin.email))('GET', '/api/admin/storage')).json() as { held: boolean; lastError: string };
+    expect(st.held).toBe(true);
+    expect(st.lastError).toMatch(/could not be checked/);
   });
 });

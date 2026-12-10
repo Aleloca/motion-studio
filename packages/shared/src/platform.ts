@@ -284,9 +284,15 @@ export const storageStatusSchema = z.object({
   configured: z.boolean(),
   endpoint: z.string().nullable(),
   bucket: z.string().nullable(),
+  /** The bucket marker could not be verified at start: nothing is written to the bucket until it can be. */
+  held: z.boolean(),
   units: z.number(),
+  /** Units with nothing pending and no error. */
+  synced: z.number(),
   pending: z.number(),
   failing: z.number(),
+  /** The units in error, newest first (at most 20). `unit`: the bucket prefix, or a readable label once the route resolved the workspace. `code`: a MirrorError / StorageError code (`diverged`, `unreachable`, ...). */
+  failingUnits: z.array(z.object({ unit: z.string(), code: z.string(), message: z.string(), since: z.number() })),
   oldestUnsyncedAt: z.number().nullable(),
   lastSyncAt: z.number().nullable(),
   lastError: z.string().nullable(),

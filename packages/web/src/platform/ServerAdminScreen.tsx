@@ -1,4 +1,4 @@
-import type { ServerSettings, UserView, WhisperAdminView, WorkspaceView } from '@motion-studio/shared';
+import type { ServerSettings, StorageStatus, UserView, WhisperAdminView, WorkspaceView } from '@motion-studio/shared';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { formatNumber, useLocale, useT } from '../i18n.tsx';
 import { go } from '../shell/ShellContext.tsx';
@@ -35,6 +35,7 @@ function ServerAdmin() {
       <UsersSection />
       <WorkspacesSection />
       <SettingsSection />
+      <StorageSection />
       <WhisperSection />
       <p><a href={links.audit}>{p.admin.auditLink}</a></p>
     </Page>
@@ -180,6 +181,75 @@ function SettingsSection() {
 }
 
 /** Whisper on the server: the program found on its PATH and the models shared by every workspace (install runs in the background). */
+/** Pending changes older than this get the amber notice. */
+const STALE_AFTER_MS = 10 * 60_000;
+
+/** The bucket mirror and the database backups: is everything reaching the bucket, and what fails. */
+function StorageSection() {
+  const p = useT().web.platform.admin.storage;
+  const locale = useLocale();
+  const errorText = useErrorText();
+  const [status, setStatus] = useState<StorageStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const load = useCallback(() => call<StorageStatus>('GET', '/api/admin/storage').then((s) => { setStatus(s); setLoadError(null); }).catch((err) => setLoadError(errorText(err))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => { void load(); }, 30_000);
+    return () => clearInterval(timer);
+  }, [load]);
+  const backup = async () => {
+    setBusy(true); setDone(false); setBackupError(null);
+    try { await call('POST', '/api/admin/storage/backup'); setDone(true); }
+    catch (err) { setBackupError(errorText(err, { 'storage-held': p.held, 'storage-off': p.off })); }
+    finally { setBusy(false); }
+    await load();
+  };
+  const time = (at: number) => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(at);
+  const codeText = (code: string) => (p.codes as Record<string, string>)[code] ?? p.unknownCode;
+  const stale = status !== null && status.oldestUnsyncedAt !== null && Date.now() - status.oldestUnsyncedAt > STALE_AFTER_MS;
+  return (
+    <Section title={p.title}>
+      {status === null ? (loadError ? null : <Spinner size={16} />) : !status.configured ? (
+        <p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.off}</p>
+      ) : (
+        <>
+          {status.held ? <p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.held}</p> : null}
+          {stale ? <p role="status" className="ms-pf-notice ms-pf-notice-amber">{p.stale({ time: time(status.oldestUnsyncedAt!) })}</p> : null}
+          <p>{p.endpoint({ value: status.endpoint ?? '' })}<br />{p.bucket({ value: status.bucket ?? '' })}</p>
+          <p>{p.counts({ synced: status.synced, pending: status.pending, failing: status.failing })}</p>
+          <p>{status.lastSyncAt === null ? p.neverSynced : p.lastSync({ time: time(status.lastSyncAt) })}</p>
+          {status.lastError ? <p className="ms-pf-detail">{p.lastError({ text: status.lastError })}</p> : null}
+          {status.failingUnits.length > 0 ? (
+            <>
+              <h3>{p.failingTitle}</h3>
+              <ul className="ms-pf-list ms-pf-storage-units">
+                {status.failingUnits.map((f) => (
+                  <li key={f.unit}>
+                    <span><strong>{f.unit}</strong>: {codeText(f.code)}</span>
+                    <span className="ms-pf-detail">{p.technical({ text: f.message })}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+          <p>{status.lastBackup ? p.lastBackup({ time: time(status.lastBackup.at), size: formatBytes(status.lastBackup.size, (n) => formatNumber(locale, n)) }) : p.noBackup}</p>
+          {status.backupError ? <p className="ms-pf-detail">{p.backupError({ text: status.backupError })}</p> : null}
+          <div className="ms-pf-actions">
+            <Button disabled={busy || status.held} onClick={() => void backup()}>{busy ? p.backingUp : p.backupNow}</Button>
+          </div>
+          {done ? <p role="status">{p.backupDone}</p> : null}
+        </>
+      )}
+      {loadError ?? backupError ? <p role="alert" className="ms-platform-error">{loadError ?? backupError}</p> : null}
+    </Section>
+  );
+}
+
 function WhisperSection() {
   const p = useT().web.platform.admin.whisper;
   const locale = useLocale();

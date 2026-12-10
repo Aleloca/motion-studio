@@ -70,9 +70,21 @@ interface UnitState {
   retry: NodeJS.Timeout | null;
   failures: number;
   error: string | null;
+  /** The failure behind `error`: its code, the bare message, when the unit started failing and when it last failed. */
+  failure: { code: string; message: string; since: number; at: number } | null;
   running: Promise<void> | null;
   /** One more run asked for while one was running: shared by every caller that asked. */
   again: { promise: Promise<void>; resolve: () => void } | null;
+}
+
+const FAILING_UNITS_CAP = 20;
+
+/** `backupNow` while storage is off or held: the admin route answers 409 with this code. */
+export class StorageUnavailableError extends Error {
+  constructor(readonly code: 'storage-off' | 'storage-held') {
+    super(code === 'storage-off' ? 'storage is off' : 'the bucket is not verified: nothing is written to it');
+    this.name = 'StorageUnavailableError';
+  }
 }
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -87,11 +99,10 @@ export class StorageService {
   /** Workspaces whose folders were hydrated (their core is built or being built): the periodic scan covers them. */
   private readonly tracked = new Set<string>();
   /** Tracked workspaces whose projects in the bucket could not be listed (bucket down): retried by the scan. */
-  private readonly undiscovered = new Map<string, string>();
+  private readonly undiscovered = new Map<string, { error: string; since: number; at: number }>();
   private readonly waiting: Array<() => void> = [];
   private active = 0;
   private lastSyncAt: number | null = null;
-  private lastError: string | null = null;
   private scanTimer: NodeJS.Timeout | null = null;
   private gcTimer: NodeJS.Timeout | null = null;
   private gcRunning = false;
@@ -140,7 +151,7 @@ export class StorageService {
       const basisDir = join(this.dataDir, 'storage', 'basis', ws);
       u = {
         key, ws, basisFile: slug === null ? join(basisDir, 'root') : join(basisDir, 'projects', slug), unit, isProject: slug !== null, dirtySince: null, inflightSince: null, debounce: null, retry: null,
-        failures: 0, error: null, running: null, again: null,
+        failures: 0, error: null, failure: null, running: null, again: null,
       };
       this.units.set(key, u);
     }
@@ -246,11 +257,18 @@ export class StorageService {
       await this.discover(ws);
     } catch (err) {
       if (blank) throw err;
-      this.undiscovered.set(ws, `workspaces/${ws}: the projects in the bucket could not be listed: ${messageOf(err)}`);
-      this.lastError = this.undiscovered.get(ws)!;
-      this.opts.log(`storage: ${this.lastError}`);
+      const error = this.undiscoverable(ws, err);
+      this.opts.log(`storage: ${error}`);
     }
     this.tracked.add(ws);
+  }
+
+  /** Records that the workspace's projects in the bucket could not be listed (the first time is kept as `since`). */
+  private undiscoverable(ws: string, err: unknown): string {
+    const error = `workspaces/${ws}: the projects in the bucket could not be listed: ${messageOf(err)}`;
+    const now = this.now();
+    this.undiscovered.set(ws, { error, since: this.undiscovered.get(ws)?.since ?? now, at: now });
+    return error;
   }
 
   /** Restores every project the bucket has whose folder is missing or empty; throws only when the listing fails. */
@@ -407,7 +425,6 @@ export class StorageService {
     if (!this.store) return;
     const hold = { error: `the bucket could not be checked: ${messageOf(firstError)}`, failures: 1, timer: null as NodeJS.Timeout | null };
     this.hold = hold;
-    this.lastError = hold.error;
     const schedule = () => {
       if (this.closed) return;
       const delay = Math.min(baseMs * 2 ** (hold.failures - 1), BACKOFF_CAP_MS);
@@ -423,7 +440,6 @@ export class StorageService {
         }, (err: unknown) => {
           if (this.hold !== hold) return;
           hold.error = `the bucket could not be checked: ${messageOf(err)}`;
-          this.lastError = hold.error;
           if (err instanceof StorageMarkerError) {
             this.opts.log(`storage: ${err.message}`);
             return;
@@ -513,21 +529,43 @@ export class StorageService {
   status(): StorageStatus {
     const configured = this.store !== null;
     const pending = this.pendingUnits();
-    const failing = [...this.units.values()].filter((u) => u.error !== null).length + this.undiscovered.size + (this.hold ? 1 : 0);
+    const failedUnits = [...this.units.values()].filter((u) => u.error !== null);
+    // Every failure as (unit, code, message, since, at); the list is the newest first, the last error the latest `at`.
+    const failures = [
+      ...failedUnits.map((u) => ({ unit: u.key, code: u.failure?.code ?? 'error', message: u.failure?.message ?? u.error ?? '', since: u.failure?.since ?? 0, at: u.failure?.at ?? 0, full: u.error ?? '' })),
+      ...[...this.undiscovered].map(([ws, d]) => ({ unit: `workspaces/${ws}`, code: 'list-failed', message: d.error.slice(`workspaces/${ws}: `.length), since: d.since, at: d.at, full: d.error })),
+    ].sort((a, b) => b.since - a.since);
+    const failing = failures.length + (this.hold ? 1 : 0);
     const since = pending.map((u) => Math.min(u.dirtySince ?? Infinity, u.inflightSince ?? Infinity));
+    const latest = failures.reduce<(typeof failures)[number] | null>((m, f) => (m === null || f.at > m.at ? f : m), null);
     return {
       configured,
       endpoint: configured ? this.opts.endpoint ?? null : null,
       bucket: configured ? this.opts.bucket ?? null : null,
+      held: this.hold !== null,
       units: this.units.size,
+      synced: [...this.units.values()].filter((u) => u.error === null && !pending.includes(u)).length,
       pending: pending.length,
       failing,
+      failingUnits: failures.slice(0, FAILING_UNITS_CAP).map(({ unit, code, message, since: s }) => ({ unit, code, message, since: s })),
       oldestUnsyncedAt: since.length ? Math.min(...since) : null,
       lastSyncAt: this.lastSyncAt,
-      lastError: this.hold ? this.hold.error : failing > 0 ? this.lastError : null,
+      // From what is failing now (a unit that recovered no longer counts), not from the last failure ever seen.
+      lastError: this.hold ? this.hold.error : latest?.full ?? null,
       lastBackup: this.backups?.lastBackup ?? null,
       backupError: this.backups?.backupError ?? null,
     };
+  }
+
+  /**
+   * A database backup now (the admin's button). Refused with StorageUnavailableError while storage is off, or held
+   * (the bucket marker is not verified: nothing is written to the bucket until it is). Failures keep `backupError`.
+   */
+  async backupNow(): Promise<{ at: number; size: number }> {
+    if (!this.store || !this.backups) throw new StorageUnavailableError('storage-off');
+    if (this.hold) throw new StorageUnavailableError('storage-held');
+    const { at, size } = await this.backups.backupNow();
+    return { at, size };
   }
 
   /** Stops the timers and the scan; a snapshot already running finishes on its own. */
@@ -558,7 +596,7 @@ export class StorageService {
     try {
       for (const ws of this.tracked) {
         try {
-          if (this.undiscovered.has(ws)) await this.discover(ws).catch((err: unknown) => { this.undiscovered.set(ws, `workspaces/${ws}: the projects in the bucket could not be listed: ${messageOf(err)}`); });
+          if (this.undiscovered.has(ws)) await this.discover(ws).catch((err: unknown) => { this.undiscoverable(ws, err); });
           await this.syncWorkspace(ws);
         } catch (err) { this.opts.log(`storage: scan of workspaces/${ws} failed: ${messageOf(err)}`); }
       }
@@ -652,7 +690,12 @@ export class StorageService {
   private fail(u: UnitState, err: unknown, since: number = this.now()): void {
     u.failures += 1;
     u.error = `${u.key}: ${err instanceof MirrorError || err instanceof StorageError ? err.message : messageOf(err)}`;
-    this.lastError = u.error;
+    const at = this.now();
+    u.failure = {
+      code: err instanceof MirrorError || err instanceof StorageError ? err.code : 'error',
+      message: err instanceof MirrorError || err instanceof StorageError ? err.message : messageOf(err),
+      since: u.failure?.since ?? at, at,
+    };
     const diverged = err instanceof MirrorError && err.code === 'diverged';
     if (!diverged) u.dirtySince = Math.min(since, u.dirtySince ?? Infinity);
     const delay = Math.min(BACKOFF_BASE_MS * 2 ** (u.failures - 1), BACKOFF_CAP_MS);
@@ -671,6 +714,7 @@ export class StorageService {
     if (u.error !== null) this.opts.log(`storage: ${u.key} is in sync again`);
     u.failures = 0;
     u.error = null;
+    u.failure = null;
   }
 }
 
