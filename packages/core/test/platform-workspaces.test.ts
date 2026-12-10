@@ -24,7 +24,7 @@ afterEach(() => p.close());
 
 async function user(email: string, isAdmin = false): Promise<User> {
   const { token } = acc.createInvite({ email, isAdmin, createdBy: null });
-  return acc.acceptInvite(token, { name: email, password: 'correct horse battery' });
+  return (await acc.acceptInvite(token, { name: email, password: 'correct horse battery' })).user;
 }
 const code = (fn: () => unknown) => { try { fn(); } catch (e) { return (e as WorkspaceAccessError).accessCode; } return undefined; };
 

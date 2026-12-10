@@ -4406,5 +4406,6 @@ Variables: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (JSON array)`,
     rateLimited: 'Too many attempts. Wait a minute and try again.',
     invalidRequest: 'The request is not valid.',
     workspacesUnavailable: 'Workspaces are not available on this server yet.',
+    internal: 'Something went wrong on the server. Try again.',
   },
 } as const satisfies Catalog;

@@ -50,6 +50,17 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
   const clearCookie = (reply: FastifyReply) => reply.header('Set-Cookie', sessionCookie('', 0, ctx.secureCookies));
   /** Password-checking account routes: a stolen session cannot brute-force the password (shared budget per user). */
   const passwordAttempt = (userId: string) => ctx.rateLimit(`password:${userId}`, 10, MINUTE);
+  /** Runs a TOTP code check (counted by the accounts' TOTP lockout); a lock is audited as `auth.locked`. */
+  const codeCheck = async <T>(user: User, req: FastifyRequest, check: () => T | Promise<T>): Promise<T> => {
+    try {
+      return await check();
+    } catch (err) {
+      if (err instanceof AccountError && err.accountCode === 'locked') {
+        audit.append({ ...userActor(user, req), action: 'auth.locked', target: user.email, details: { factor: 'totp' } });
+      }
+      throw err;
+    }
+  };
 
   // ---- sign-in ----
 
@@ -73,15 +84,24 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     return startSession(reply, req, user);
   });
 
-  app.post('/api/auth/totp', async (req) => {
+  app.post('/api/auth/totp', async (req, reply) => {
     const s = requireUser(req);
     ctx.rateLimit(`totp:${s.userId}`, 10, MINUTE);
     const { code } = parseBody(totpCodeRequestSchema, req.body);
     if (!s.user.totpEnabled) throw new AccountError('totp-not-pending');
     if (s.totpVerified) return { ok: true };
-    if (!accounts.verifyUserTotp(s.userId, code)) {
-      audit.append({ ...userActor(s.user, req), action: 'auth.login_failed', target: s.user.email, details: { reason: 'bad-totp' } });
-      throw new AccountError('bad-totp');
+    try {
+      await codeCheck(s.user, req, () => accounts.checkTotp(s.userId, code));
+    } catch (err) {
+      if (err instanceof AccountError && err.accountCode === 'bad-totp') {
+        audit.append({ ...userActor(s.user, req), action: 'auth.login_failed', target: s.user.email, details: { reason: 'bad-totp' } });
+      }
+      // Locked: the half-open session ends; signing in starts again from the password once the lock is over.
+      if (err instanceof AccountError && err.accountCode === 'locked') {
+        accounts.endSession(req.platform.sessionId!);
+        clearCookie(reply);
+      }
+      throw err;
     }
     accounts.markTotpVerified(req.platform.sessionId!);
     audit.append({ ...userActor(s.user, req), action: 'auth.login' });
@@ -125,11 +145,11 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
   app.post<{ Params: { token: string } }>('/api/auth/invite/:token', async (req, reply): Promise<LoginResponse> => {
     ctx.rateLimit(`invite:${req.ip}`, 30, MINUTE);
     const body = parseBody(inviteAcceptRequestSchema, req.body);
-    // An invite for an existing account only adds the membership: the token never stands in for that account's password.
-    const existed = accounts.inviteInfo(req.params.token)?.accountExists ?? false;
-    const user = await accounts.acceptInvite(req.params.token, body);
+    const { user, created } = await accounts.acceptInvite(req.params.token, body);
     audit.append({ ...userActor(user, req), action: 'invite.accepted', target: user.email });
-    if (existed) return { next: 'login' };
+    // An invite for an existing account (decided inside the acceptance's transaction) only adds the membership: the token
+    // never stands in for that account's password.
+    if (!created) return { next: 'login' };
     return startSession(reply, req, user);
   });
 
@@ -160,7 +180,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     const s = enrolling(req);
     ctx.rateLimit(`totp:${s.userId}`, 10, MINUTE);
     const { code } = parseBody(totpCodeRequestSchema, req.body);
-    accounts.confirmTotp(s.userId, code);
+    await codeCheck(s.user, req, () => accounts.confirmTotp(s.userId, code));
     // The session that just proved the new factor counts as verified.
     accounts.markTotpVerified(req.platform.sessionId!);
     audit.append({ ...userActor(s.user, req), action: 'auth.totp_enabled', target: s.user.email });
@@ -172,7 +192,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     passwordAttempt(s.userId);
     const body = parseBody(totpDisableRequestSchema, req.body);
     if (isTotpRequired(ctx.store)) throw new PlatformError(403, '2fa-required', t().platform.twoFactorCannotDisable);
-    await accounts.disableTotp(s.userId, body.password, body.code);
+    await codeCheck(s.user, req, () => accounts.disableTotp(s.userId, body.password, body.code));
     audit.append({ ...userActor(s.user, req), action: 'auth.totp_disabled', target: s.user.email });
     return { ok: true };
   });

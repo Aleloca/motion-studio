@@ -103,14 +103,14 @@ export class Accounts {
   }
 
   /** What an invite link shows before it is accepted; null when invalid, used or expired. */
-  inviteInfo(token: string): { email: string; workspaceId: string | null; accountExists: boolean } | null {
+  inviteInfo(token: string): { email: string; workspaceId: string | null } | null {
     let inv: InviteRow;
     try { inv = this.liveInvite(token); } catch { return null; }
-    const exists = this.db.prepare('SELECT 1 AS x FROM users WHERE email = ?').get(inv.email) !== undefined;
-    return { email: inv.email, workspaceId: inv.workspace_id, accountExists: exists };
+    return { email: inv.email, workspaceId: inv.workspace_id };
   }
 
-  async acceptInvite(token: string, input: { name: string; password: string }): Promise<User> {
+  /** `created`: false when the email already had an account (decided inside the transaction): only the membership was added. */
+  async acceptInvite(token: string, input: { name: string; password: string }): Promise<{ user: User; created: boolean }> {
     this.liveInvite(token);
     if (input.password.length < MIN_PASSWORD) throw new AccountError('password-weak');
     const hash = await hashPassword(input.password);
@@ -119,6 +119,7 @@ export class Accounts {
     try {
       const inv = this.liveInvite(token); // re-check inside the transaction: two concurrent accepts
       let row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(inv.email) as UserRow | undefined;
+      const created = !row;
       if (!row) {
         const id = randomUUID();
         this.db.prepare(
@@ -134,7 +135,7 @@ export class Accounts {
       }
       this.db.prepare('UPDATE invites SET accepted_at = ? WHERE token_hash = ?').run(at, inv.token_hash);
       this.db.exec('COMMIT');
-      return toUser(row);
+      return { user: toUser(row), created };
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
@@ -261,8 +262,7 @@ export class Accounts {
     if (row.totp_secret_enc) throw new AccountError('totp-already-enabled');
     if (!row.totp_pending_enc) throw new AccountError('totp-not-pending');
     const secret = unseal(this.key, row.totp_pending_enc);
-    const step = verifyTotp(secret, code, this.now(), null);
-    if (step === null) throw new AccountError('bad-totp');
+    const step = this.attemptTotp(userId, () => verifyTotp(secret, code, this.now(), null));
     this.db.prepare('UPDATE users SET totp_secret_enc = ?, totp_pending_enc = NULL, totp_last_step = ? WHERE id = ?')
       .run(row.totp_pending_enc, step, userId);
   }
@@ -270,18 +270,44 @@ export class Accounts {
   async disableTotp(userId: string, password: string, code: string): Promise<void> {
     const row = this.userRow(userId);
     if (!(await verifyPassword(password, row.password_hash))) throw new AccountError('bad-credentials');
-    if (!this.verifyUserTotp(userId, code)) throw new AccountError('bad-totp');
+    this.checkTotp(userId, code);
     this.resetTotp(userId);
   }
 
   /** True when the code is right and newer than the last accepted one; the step is then spent. */
   verifyUserTotp(userId: string, code: string): boolean {
+    try {
+      this.checkTotp(userId, code);
+      return true;
+    } catch (err) {
+      if (err instanceof AccountError && err.accountCode === 'bad-totp') return false;
+      throw err;
+    }
+  }
+
+  /**
+   * Checks a code of the user's active TOTP, counting failures like the password lockout: 401 `bad-totp`, and 423 `locked`
+   * from the fifth failure within 15 minutes until 15 minutes after the last one. Success spends the step.
+   */
+  checkTotp(userId: string, code: string): void {
     const row = this.userRow(userId);
-    if (!row.totp_secret_enc) return false;
-    const step = verifyTotp(unseal(this.key, row.totp_secret_enc), code, this.now(), row.totp_last_step);
-    if (step === null) return false;
+    if (!row.totp_secret_enc) throw new AccountError('bad-totp');
+    const secret = unseal(this.key, row.totp_secret_enc);
+    const step = this.attemptTotp(userId, () => verifyTotp(secret, code, this.now(), row.totp_last_step));
     this.db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(step, userId);
-    return true;
+  }
+
+  /** TOTP failures share `login_attempts` under the key `totp:<userId>` (never a valid email: no `@`). */
+  private attemptTotp(userId: string, verify: () => number | null): number {
+    const key = `totp:${userId}`;
+    if (this.isLocked(key)) throw new AccountError('locked');
+    const step = verify();
+    if (step === null) {
+      this.db.prepare('INSERT INTO login_attempts (email, at) VALUES (?, ?)').run(key, this.now());
+      throw new AccountError(this.isLocked(key) ? 'locked' : 'bad-totp');
+    }
+    this.db.prepare('DELETE FROM login_attempts WHERE email = ?').run(key);
+    return step;
   }
 
   /** Admin: turns the second factor off without a code (lost device). */

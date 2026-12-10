@@ -37,7 +37,7 @@ afterEach(async () => {
 
 async function makeUser(email = 'ann@x.test', isAdmin = false) {
   const { token } = acc.createInvite({ email, isAdmin, createdBy: null });
-  return acc.acceptInvite(token, { name: 'Ann', password: PW });
+  return (await acc.acceptInvite(token, { name: 'Ann', password: PW })).user;
 }
 
 function cookieOf(res: { headers: Record<string, unknown> }): string {
@@ -163,6 +163,32 @@ describe('platform auth', () => {
     expect(new AuditLog(p).query({ action: 'auth.login' }).entries).toHaveLength(1);
   });
 
+  it('five wrong TOTP codes lock the second factor: 423 locked, the pending session ends, auth.locked', async () => {
+    const user = await makeUser();
+    const secret = await enableTotp(user.id);
+    const cookie = cookieOf(await login());
+    const wrong = () => (totpCode(secret, Math.floor(clock / STEP)) === '000000' ? '111111' : '000000');
+    for (let i = 0; i < 4; i++) {
+      const r = await app.inject({ method: 'POST', url: '/api/auth/totp', headers: { cookie }, payload: { code: wrong() } });
+      expect(r.json().code).toBe('bad-totp');
+    }
+    const fifth = await app.inject({ method: 'POST', url: '/api/auth/totp', headers: { cookie }, payload: { code: wrong() } });
+    expect(fifth.statusCode).toBe(423);
+    expect(fifth.json().code).toBe('locked');
+    expect(String(fifth.headers['set-cookie'])).toContain('Max-Age=0');
+    expect((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } })).statusCode).toBe(401);
+    expect(new AuditLog(p).query({ action: 'auth.locked' }).entries[0]).toMatchObject({ actorId: user.id, details: { factor: 'totp' } });
+
+    // A new sign-in with the password cannot pass the second factor while locked, even with the right code.
+    const again = cookieOf(await login());
+    const right = await app.inject({ method: 'POST', url: '/api/auth/totp', headers: { cookie: again }, payload: { code: totpCode(secret, Math.floor(clock / STEP)) } });
+    expect(right.statusCode).toBe(423);
+    clock += 15 * 60_000 + 1;
+    const later = cookieOf(await login());
+    const ok = await app.inject({ method: 'POST', url: '/api/auth/totp', headers: { cookie: later }, payload: { code: totpCode(secret, Math.floor(clock / STEP)) } });
+    expect(ok.statusCode).toBe(200);
+  });
+
   it('require_totp on: a user without TOTP can enrol and sign out but /api/w/... and /api/admin/... answer 403 2fa-required', async () => {
     await makeUser('boss@x.test', true);
     setRequireTotp(true);
@@ -285,6 +311,76 @@ describe('platform auth', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ next: 'login' });
     expect(res.headers['set-cookie']).toBeUndefined();
+  });
+});
+
+describe('guarded scopes and errors', () => {
+  async function withRoutes(logError?: (err: unknown) => void) {
+    const hits: string[] = [];
+    const other = await buildPlatformApp({
+      dataDir: dir, secretKey: key, insecureCookies: true, now: () => clock, ...(logError ? { logError } : {}),
+      routes: {
+        workspace: (scope) => {
+          scope.get('/:id/x', async () => { hits.push('w'); return { ok: true }; });
+          scope.get('/:id/boom', async () => { throw new Error('SQLITE_CONSTRAINT secret detail'); });
+        },
+        admin: (scope) => { scope.get('/x', async () => { hits.push('admin'); return { ok: true }; }); },
+      },
+    });
+    return { other, hits };
+  }
+
+  it('percent-encoded prefixes still meet the guards, never the handler', async () => {
+    const { other, hits } = await withRoutes();
+    try {
+      const id = randomUUID();
+      for (const url of ['/api/%61dmin/x', `/api/%77/${id}/x`, '/api/admin/x', `/api/w/${id}/x`]) {
+        const r = await other.inject({ method: 'GET', url });
+        expect(r.statusCode, url).toBe(401);
+        expect(r.json().code, url).toBe('signed-out');
+      }
+      await makeUser('boss@x.test', true);
+      setRequireTotp(true);
+      const cookie = cookieOf(await other.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'boss@x.test', password: PW } }));
+      for (const url of ['/api/%61dmin/x', `/api/%77/${id}/x`, `/api/w/${id}/%78`]) {
+        const r = await other.inject({ method: 'GET', url, headers: { cookie } });
+        expect(r.statusCode, url).toBe(403);
+        expect(r.json().code, url).toBe('2fa-required');
+      }
+      expect((await other.inject({ method: 'GET', url: '/api/%77/not-a-uuid/x', headers: { cookie } })).statusCode).toBe(404);
+      const bad = await other.inject({ method: 'GET', url: '/api/w/%E0%A4%A/x', headers: { cookie } });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json().code).toBe('invalid-request');
+      expect(hits).toEqual([]);
+      setRequireTotp(false);
+      expect((await other.inject({ method: 'GET', url: '/api/%61dmin/x', headers: { cookie } })).statusCode).toBe(200);
+      expect((await other.inject({ method: 'GET', url: `/api/%77/${id}/x`, headers: { cookie } })).statusCode).toBe(200);
+      expect(hits).toEqual(['admin', 'w']);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('a body that is not JSON → 400 invalid-request', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/auth/login', headers: { 'content-type': 'application/json' }, payload: '{"email":' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ code: 'invalid-request', error: expect.any(String) });
+  });
+
+  it('an unexpected error → 500 internal, logged, without its message', async () => {
+    const logged: unknown[] = [];
+    const { other } = await withRoutes((err) => logged.push(err));
+    try {
+      await makeUser();
+      const cookie = cookieOf(await other.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'ann@x.test', password: PW } }));
+      const res = await other.inject({ method: 'GET', url: `/api/w/${randomUUID()}/boom`, headers: { cookie } });
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toEqual({ code: 'internal', error: expect.any(String) });
+      expect(res.body).not.toContain('SQLITE');
+      expect(logged).toHaveLength(1);
+    } finally {
+      await other.close();
+    }
   });
 });
 

@@ -3,8 +3,7 @@ import { stat } from 'node:fs/promises';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { t } from '../i18n.ts';
-import { errorReply } from '../server/app.ts';
-import { WorkspaceError } from '../workspace-store.ts';
+import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { AuditLog } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
@@ -19,6 +18,9 @@ export interface WorkspaceHost {
   forward(workspaceId: string, req: IncomingMessage, res: ServerResponse): Promise<void>;
 }
 
+/** Registers routes inside a guarded scope (its prefix already applied). */
+export type ScopeRoutes = (scope: FastifyInstance, ctx: PlatformContext) => void | Promise<void>;
+
 export interface PlatformDeps {
   dataDir: string;
   secretKey: Buffer;
@@ -29,29 +31,47 @@ export interface PlatformDeps {
   now?: () => number;
   webDir?: string;
   workspaceHost?: WorkspaceHost;
+  /** Routes mounted behind the guards of `/api/w` and `/api/admin` (later tasks; tests). */
+  routes?: { workspace?: ScopeRoutes; admin?: ScopeRoutes };
+  /** Where unexpected errors are reported (default `console.error`); clients only get `{ code: 'internal' }`. */
+  logError?: (err: unknown) => void;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const pathOf = (url: string) => url.split('?', 1)[0]!;
-const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
+
+/** The request path as the router saw it (percent-decoded); 400 `invalid-request` when it does not decode. */
+function decodedPath(req: FastifyRequest): string {
+  try {
+    return decodeURIComponent(pathOf(req.url));
+  } catch {
+    throw new PlatformError(400, 'invalid-request', t().platform.invalidRequest);
+  }
+}
 
 /**
- * The platform's error responses: `{ code, error }` with the machine code of account, workspace-access and platform errors
- * (the UI branches on it); everything else as the core's `errorReply`.
+ * The platform's error responses, always `{ code, error }`: the machine code of account, workspace-access, platform and
+ * coded errors (the UI branches on it); Fastify's own 4xx as `invalid-request`; anything else logged and sent as `internal`,
+ * without its message (no SQL or crypto detail reaches a client).
  */
-export function platformErrorReply(error: unknown, req: FastifyRequest, reply: FastifyReply): FastifyReply {
-  const send = (status: number, code: string, message: string) => reply.status(status).send({ code, error: message });
-  if (error instanceof AccountError) return send(error.status, error.accountCode, error.message);
-  if (error instanceof WorkspaceAccessError) return send(error.status, error.accessCode, error.message);
-  if (error instanceof PlatformError) {
-    if (error.retryAfterSec !== undefined) reply.header('Retry-After', String(error.retryAfterSec));
-    return send(error.status, error.platformCode, error.message);
-  }
-  if (error instanceof WorkspaceError && error.code !== undefined) {
-    return send(error.status, error.code, error.message);
-  }
-  return errorReply(error, req, reply);
+export function platformErrorReply(logError: (err: unknown) => void) {
+  return (error: unknown, _req: FastifyRequest, reply: FastifyReply): FastifyReply => {
+    const send = (status: number, code: string, message: string) => reply.status(status).send({ code, error: message });
+    if (error instanceof AccountError) return send(error.status, error.accountCode, error.message);
+    if (error instanceof WorkspaceAccessError) return send(error.status, error.accessCode, error.message);
+    if (error instanceof PlatformError || error instanceof CodedError) {
+      if (error.retryAfterSec !== undefined) reply.header('Retry-After', String(error.retryAfterSec));
+      return send(error.status, error instanceof PlatformError ? error.platformCode : error.apiCode, error.message);
+    }
+    if (error instanceof WorkspaceError && error.status < 500) return send(error.status, error.code ?? 'invalid-request', error.message);
+    const status = (error as { statusCode?: unknown } | null)?.statusCode;
+    if (!(error instanceof WorkspaceError) && typeof status === 'number' && status >= 400 && status < 500) {
+      return send(status, 'invalid-request', t().platform.invalidRequest);
+    }
+    logError(error);
+    return send(500, 'internal', t().platform.internal);
+  };
 }
 
 export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInstance> {
@@ -67,42 +87,50 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     secureCookies: !deps.insecureCookies,
   };
 
-  const app = Fastify({ logger: false });
+  const onError = platformErrorReply(deps.logError ?? ((err) => console.error(err)));
+  // `frameworkErrors`: a URL that does not decode is answered by the router itself; it gets the same `{ code, error }` shape.
+  const app = Fastify({ logger: false, frameworkErrors: (err, req, reply) => { onError(err, req, reply); } });
   app.addHook('onClose', async () => store.close());
-  app.setErrorHandler(platformErrorReply);
+  app.setErrorHandler(onError);
   app.decorateRequest('platform', null as never);
 
-  app.addHook('onRequest', async (req) => {
-    // Any workspace id that is not a UUID: 404 before anything else.
-    const path = pathOf(req.url);
-    if (path.startsWith('/api/w/')) {
-      const id = path.slice('/api/w/'.length).split('/', 1)[0]!;
-      if (!UUID.test(id)) throw new PlatformError(404, 'not-found', t().errors.notFound);
-    }
-  });
   app.addHook('onRequest', originCheck(deps.origin));
   app.addHook('onRequest', async (req) => {
     const raw = readSessionCookie(req.headers.cookie);
     const session = raw ? ctx.accounts.session(raw) : null;
     req.platform = { session, sessionId: session ? raw : null, totpRequired: session ? isTotpRequired(store) : false };
   });
-  // Workspace and admin paths need a complete sign-in, whether a route exists there or not (Review Focus 5).
-  app.addHook('onRequest', async (req) => {
-    const path = pathOf(req.url);
-    if (under(path, '/api/w') || under(path, '/api/admin')) requireTotpIfNeeded(req);
-  });
 
   registerAuthRoutes(app, ctx);
 
-  const serveWeb = Boolean(deps.webDir && (await stat(deps.webDir).catch(() => null))?.isDirectory());
-  if (serveWeb) await app.register(fastifyStatic, { root: deps.webDir! });
-  app.setNotFoundHandler((req, reply) => {
-    const path = pathOf(req.url);
+  // Workspace and admin paths need a complete sign-in, whether a route exists there or not (Review Focus 5). The guards are
+  // hooks of encapsulated scopes, so they follow the router's match (percent-encoded paths included), not a URL string test;
+  // each scope's not-found handler keeps unmatched paths inside the scope, behind its hooks.
+  await app.register(async (scope) => {
+    scope.addHook('onRequest', async (req) => {
+      // Any workspace id that is not a UUID: 404 before the guards.
+      const id = decodedPath(req).slice('/api/w/'.length).split('/', 1)[0]!;
+      if (!UUID.test(id)) throw new PlatformError(404, 'not-found', t().errors.notFound);
+      requireTotpIfNeeded(req);
+    });
+    await deps.routes?.workspace?.(scope, ctx);
     // Past the guards: the workspace forwarder is not mounted yet (Task 7).
-    if (under(path, '/api/w') && !deps.workspaceHost) {
-      return reply.status(503).send({ code: 'workspaces-unavailable', error: t().platform.workspacesUnavailable });
-    }
-    if (!serveWeb || path.startsWith('/api/')) return reply.status(404).send({ code: 'not-found', error: t().errors.notFound });
+    scope.setNotFoundHandler((_req, reply) => deps.workspaceHost
+      ? reply.status(404).send({ code: 'not-found', error: t().errors.notFound })
+      : reply.status(503).send({ code: 'workspaces-unavailable', error: t().platform.workspacesUnavailable }));
+  }, { prefix: '/api/w' });
+
+  await app.register(async (scope) => {
+    scope.addHook('onRequest', async (req) => { requireTotpIfNeeded(req); });
+    await deps.routes?.admin?.(scope, ctx);
+    scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));
+  }, { prefix: '/api/admin' });
+
+  const serveWeb = Boolean(deps.webDir && (await stat(deps.webDir).catch(() => null))?.isDirectory());
+  // `wildcard: false`: one route per built file, so no catch-all GET route shadows the guarded scopes' not-found handlers.
+  if (serveWeb) await app.register(fastifyStatic, { root: deps.webDir!, wildcard: false });
+  app.setNotFoundHandler((req, reply) => {
+    if (!serveWeb || pathOf(req.url).startsWith('/api/')) return reply.status(404).send({ code: 'not-found', error: t().errors.notFound });
     return reply.sendFile('index.html');
   });
 

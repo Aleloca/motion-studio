@@ -25,7 +25,7 @@ afterEach(() => p.close());
 
 async function makeUser(email = 'a@x.test', isAdmin = false) {
   const { token } = acc.createInvite({ email, isAdmin, createdBy: null });
-  return acc.acceptInvite(token, { name: 'Ann', password: PW });
+  return (await acc.acceptInvite(token, { name: 'Ann', password: PW })).user;
 }
 
 async function codeOf(msg: Promise<unknown> | (() => unknown)): Promise<string | undefined> {
@@ -39,7 +39,8 @@ describe('accounts', () => {
     const wid = randomUUID();
     p.db.prepare('INSERT INTO workspaces (id, name, created_at, created_by) VALUES (?, ?, ?, ?)').run(wid, 'W', clock, admin.id);
     const { token } = acc.createInvite({ email: 'b@x.test', workspaceId: wid, role: 'member', createdBy: admin.id });
-    const u = await acc.acceptInvite(token, { name: 'Bob', password: PW });
+    const { user: u, created } = await acc.acceptInvite(token, { name: 'Bob', password: PW });
+    expect(created).toBe(true);
     expect(u).toMatchObject({ email: 'b@x.test', name: 'Bob', isAdmin: false, disabled: false, totpEnabled: false });
     const m = p.db.prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?').get(wid, u.id) as { role: string };
     expect(m.role).toBe('member');
@@ -52,7 +53,8 @@ describe('accounts', () => {
     p.db.prepare('INSERT INTO workspaces (id, name, created_at, created_by) VALUES (?, ?, ?, ?)').run(wid, 'W', clock, u.id);
     const { token } = acc.createInvite({ email: 'a@x.test', workspaceId: wid, role: 'viewer', createdBy: u.id });
     const again = await acc.acceptInvite(token, { name: 'Other', password: 'whatever-long-pw' });
-    expect(again.id).toBe(u.id);
+    expect(again.user.id).toBe(u.id);
+    expect(again.created).toBe(false);
     expect(acc.listUsers()).toHaveLength(1);
     expect(p.db.prepare('SELECT role FROM workspace_members WHERE user_id = ?').get(u.id)).toMatchObject({ role: 'viewer' });
   });
@@ -72,13 +74,13 @@ describe('accounts', () => {
   it('a weak password is refused and the invite stays usable', async () => {
     const { token } = acc.createInvite({ email: 'a@x.test', createdBy: null });
     expect(await codeOf(acc.acceptInvite(token, { name: 'A', password: 'short' }))).toBe('password-weak');
-    expect((await acc.acceptInvite(token, { name: 'A', password: PW })).email).toBe('a@x.test');
+    expect((await acc.acceptInvite(token, { name: 'A', password: PW })).user.email).toBe('a@x.test');
   });
 
   it('bootstrapAdmin only while no admin exists', async () => {
     const b = acc.bootstrapAdmin('root@x.test');
     expect(b).not.toBeNull();
-    const u = await acc.acceptInvite(b!.token, { name: 'Root', password: PW });
+    const { user: u } = await acc.acceptInvite(b!.token, { name: 'Root', password: PW });
     expect(u.isAdmin).toBe(true);
     expect(acc.bootstrapAdmin('other@x.test')).toBeNull();
   });
@@ -180,6 +182,22 @@ describe('accounts', () => {
     const next = totpCode(secret, step + 1);
     expect(acc.verifyUserTotp(u.id, next)).toBe(true);
     expect(acc.verifyUserTotp(u.id, next)).toBe(false);
+  });
+
+  it('TOTP failures lock the second factor: the fifth within 15 minutes answers locked, for 15 minutes', async () => {
+    const u = await makeUser();
+    const { secret } = acc.beginTotp(u.id);
+    const step = () => Math.floor(clock / 1000 / 30);
+    acc.confirmTotp(u.id, totpCode(secret, step()));
+    clock += 30_000;
+    const wrong = () => (totpCode(secret, step()) === '000000' ? '111111' : '000000');
+    for (let i = 0; i < 4; i++) expect(await codeOf(() => acc.checkTotp(u.id, wrong()))).toBe('bad-totp');
+    expect(await codeOf(() => acc.checkTotp(u.id, wrong()))).toBe('locked');
+    // The right code is refused too while locked, from any path that checks a code.
+    expect(await codeOf(() => acc.checkTotp(u.id, totpCode(secret, step())))).toBe('locked');
+    expect(await codeOf(acc.disableTotp(u.id, PW, totpCode(secret, step())))).toBe('locked');
+    clock += 15 * 60_000 + 1;
+    expect(acc.verifyUserTotp(u.id, totpCode(secret, step()))).toBe(true);
   });
 
   it('markTotpVerified flags the session', async () => {
