@@ -310,6 +310,15 @@ function parseManifest(body: Buffer): Manifest {
     if (typeof l.target !== 'string') throw new MirrorError('bad-manifest', `The link "${l.path}" has no target`);
   }
   for (const d of m.dirs) claim(d);
+  // Nothing may sit under a link: creating it would resolve through the link, possibly outside the folder.
+  const links = new Set(m.links.map((l) => l.path));
+  for (const p of seen) {
+    const parts = p.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const ancestor = parts.slice(0, i).join('/');
+      if (links.has(ancestor)) throw new MirrorError('bad-manifest', `The manifest puts "${p}" under the link "${ancestor}"`);
+    }
+  }
   return m;
 }
 
@@ -360,22 +369,24 @@ export async function hydrateUnit(
       await chmod(file, f.exec ? 0o755 : 0o644);
     }
     // Links last, so no file is ever written through one.
+    const root = await realpath(staging);
+    const insideRoot = (real: string) => real === root || real.startsWith(root + sep);
     const made: ManifestLink[] = [];
     for (const l of manifest.links) {
       if (!linkInside(l.path, l.target)) { log(`mirror: skipped link "${l.path}" → "${l.target}" (leads outside the folder)`); continue; }
       const at = join(staging, l.path);
       await mkdir(dirname(at), { recursive: true });
+      if (!insideRoot(await realpath(dirname(at)))) throw new MirrorError('bad-manifest', `The link "${l.path}" would be created outside the folder`);
       await symlink(l.target, at);
       made.push(l);
     }
     // A chain of links can escape even when each one looks inside (`self` → `.`, `x` → `self/..`): check where they really lead.
-    const root = await realpath(staging);
     for (let removed = true; removed;) {
       removed = false;
       for (const l of [...made]) {
         let real: string | null = null;
         try { real = await realpath(join(staging, l.path)); } catch { /* dangling */ }
-        const inside = real !== null ? real === root || real.startsWith(root + sep) : !l.target.split('/').includes('..');
+        const inside = real !== null ? insideRoot(real) : !l.target.split('/').includes('..');
         if (inside) continue;
         log(`mirror: skipped link "${l.path}" → "${l.target}" (leads outside the folder)`);
         await rm(join(staging, l.path), { force: true });

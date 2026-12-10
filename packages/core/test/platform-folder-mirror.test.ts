@@ -263,6 +263,33 @@ describe('folder mirror: hostile or broken buckets', () => {
     expect(lines.join('\n')).toMatch(/escape/);
   });
 
+  it('refuses entries under a link in the manifest (a chain of links cannot reach outside staging)', async () => {
+    const store = new MemoryObjectStore();
+    await plant(store, [{ path: 'f.txt', body: 'f' }], [
+      { path: 'self', target: '.' },
+      { path: 'esc', target: 'self/..' },
+      { path: 'esc/self', target: '.' },
+      { path: 'esc/up', target: 'self/..' },
+      { path: 'esc/up/newdir/planted', target: 'anything' },
+    ]);
+    const ws = join(base, 'ws');
+    const target = join(ws, 'projects', 'evil');
+    const stagingRoot = join(ws, 'staging');
+    await expect(hydrateUnit(store, { prefix, dir: target }, stagingRoot, { log: () => {} })).rejects.toMatchObject({ code: 'bad-manifest' });
+    expect(await exists(target)).toBe(false);
+    expect(await readdir(stagingRoot).catch(() => [])).toEqual([]);
+    expect(await readdir(ws).catch(() => [])).toEqual(expect.not.arrayContaining(['newdir', 'self', 'up', 'esc']));
+    expect(await readdir(base)).toEqual(expect.not.arrayContaining(['newdir', 'self', 'up', 'esc']));
+  });
+
+  it('refuses a file under a link path', async () => {
+    const store = new MemoryObjectStore();
+    await plant(store, [{ path: 'l/x.txt', body: 'x' }], [{ path: 'l', target: 'sub' }]);
+    const target = join(base, 'restored');
+    await expect(hydrateUnit(store, { prefix, dir: target }, join(base, 'staging'))).rejects.toMatchObject({ code: 'bad-manifest' });
+    expect(await exists(target)).toBe(false);
+  });
+
   it('never writes a file through a link', async () => {
     const store = new MemoryObjectStore();
     await mkdir(join(base, 'outside'));
