@@ -25,3 +25,6 @@ site/_site/
 
 # Raw answers and spend log of site/scripts/audio-gen (local only)
 site/_audio-raw/
+
+# Local settings with secrets (S3_* for `pnpm s3:smoke`): never committed
+/.env

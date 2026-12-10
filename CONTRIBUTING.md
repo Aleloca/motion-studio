@@ -66,6 +66,53 @@ After accepting the first invite, the server admin lands on `/admin` (the admini
 - **git ≥ 2.37 for git codebases.** The server pins git to the address it checked (`http.curloptResolve`, git 2.37 and later) and refuses to clone with an older git. Ubuntu 22.04 ships git 2.34: install a newer git, or use zip uploads.
 - **No proxy for git.** git gets an allow-listed environment without any proxy variable (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, in any case), so a server that reaches the internet only through an egress proxy can't clone git codebases. Zip uploads still work.
 
+**S3 storage and backups (phase 3).**
+
+Every workspace folder and every project folder (its `.git` and its `outputs/` included) is mirrored to one S3 bucket, and the platform database is backed up there, sealed with `SECRET_KEY`. Each project is its own unit; the rest of a workspace folder is its "root" unit. Caches and dependencies are not mirrored (`node_modules/`, `.venv/`, `.cache/`, `creatives/*/work/tmp/`, `.studio/cache/`, `*.tmp`, `.*.part`, git lock files), nor are the Whisper models, Chrome for Testing and `<dataDir>/integrity/` (downloaded again, or re-recorded on the first clean run).
+
+| Variable | Meaning |
+| --- | --- |
+| `S3_ENDPOINT` | The provider's endpoint, `http(s)://`, e.g. `https://fsn1.your-objectstorage.com` (Hetzner). |
+| `S3_BUCKET` | The bucket. Private: no public objects, no presigned links. Files reach the browser through the server. |
+| `S3_ACCESS_KEY`, `S3_SECRET_KEY` | The bucket's credentials. They live only on the server. |
+| `S3_REGION` | The provider's region, e.g. `fsn1` (MinIO and RustFS: `us-east-1`). |
+| `S3_PATH_STYLE` | Optional, default `1` (`<endpoint>/<bucket>/<key>`). `0` or `false`: virtual-hosted (`<bucket>.<host>/<key>`). |
+
+The five required variables are all or nothing. All set: storage on. None set: storage off, with a `WARNING: storage is off` line at every start and a red notice on the Admin card ("S3 non configurato: i file restano solo sul disco del server"): the workspaces then live on the server's disk only, with no copy anywhere. Some set: the start fails and names the missing ones (never the values). Like `PLATFORM_*`, every `S3_*` variable is read once and removed from the server's environment: no agent, MCP server or tool the server starts sees them.
+
+**Development.** `scripts/minio-test.sh up` starts a local S3-compatible server in Docker on port 9100 with the bucket `ms-test` and fixed test-only credentials (access key `ms-test-access`, secret key `ms-test-secret-key`, region `us-east-1`); `scripts/minio-test.sh down` removes it, data included. The image is `rustfs/rustfs:latest` (MinIO no longer publishes pullable images); any S3 server works, e.g. `MS_MINIO_IMAGE=my/minio MS_MINIO_ARGS="server /data"`. The S3 tests run against it when `MS_TEST_S3_ENDPOINT` is set (`pnpm test:s3` starts it, runs them and stops it):
+
+```bash
+scripts/minio-test.sh up
+MS_TEST_S3_ENDPOINT=http://127.0.0.1:9100 pnpm vitest run packages/core/test/platform-s3-contract.test.ts packages/core/test/platform-storage-e2e.test.ts
+DATA_DIR=/tmp/ms-platform SECRET_KEY=$(openssl rand -hex 32) ADMIN_EMAIL=admin@example.test PLATFORM_INSECURE_COOKIES=1 \
+  S3_ENDPOINT=http://127.0.0.1:9100 S3_BUCKET=ms-test S3_ACCESS_KEY=ms-test-access S3_SECRET_KEY=ms-test-secret-key S3_REGION=us-east-1 \
+  pnpm platform:dev
+scripts/minio-test.sh down
+```
+
+**Checking a real bucket.** Put the `S3_*` values in the repository's `.env` (it is git-ignored) and run `pnpm s3:smoke`: with the server's own S3 client it puts, reads back, lists and deletes a few objects under `smoke/<random>/`, removes what it wrote, and prints `PASS` or `FAIL` with the endpoint's host (never a key). Without a `.env` it reads the same variables from the environment.
+
+**What the bucket holds.** `server.json` (the marker that ties the bucket to this server's `SECRET_KEY`), `backups/db/` (the database backups, sealed with `SECRET_KEY`, and `latest.json`), `workspaces/<id>/root/` and `workspaces/<id>/projects/<slug>/` (one `manifest.json` per unit plus its content-addressed `blobs/`). A unit is uploaded a couple of seconds after a change (every version commit, every change made through the workspace), on a scan every minute, and at shutdown; its manifest is written only once every file it names is in the bucket. A missing or empty local folder is never uploaded over a manifest, and nothing deletes a manifest. Blobs no manifest names are deleted once a week old (daily clean-up). The database is backed up at every start, every hour and at shutdown; the newest 48 backups are kept, plus the newest of each of the last 30 days. A server admin can take one at any time from the Admin card "Archivio S3 e backup" ("Fai un backup ora").
+
+**Restoring onto an empty disk** (a new machine, a lost disk). Start the server with an empty `DATA_DIR`, the **same bucket and the same `SECRET_KEY`**: the database is restored from the newest backup before anything else starts, and each workspace is downloaded from the bucket the first time it is opened. A different `SECRET_KEY`, or a bucket that belongs to another server, stops the start with a clear message, and nothing is written to the bucket. Keep a copy of `SECRET_KEY` outside the server: without it the backups cannot be opened.
+
+**`<dataDir>/storage/basis/` is state, not cache.** For every unit it records the manifest the server last wrote or downloaded; that is how the server knows a bucket's copy is its own before overwriting it. Never delete it on its own: a unit whose content then differs from the bucket is marked "diverged" and no longer synced. Delete it only together with `workspaces/` (the whole disk, as in a restore). `<dataDir>/storage/cache/` (file hashes) is disposable.
+
+**When the bucket is down** (or refuses the credentials). Work goes on on the disk; the affected units retry with backoff (5 s doubling to 5 minutes) and sync on their own once the bucket is back. The Admin card shows the error, the units in error, and, after 10 minutes, how long the data has been out of sync. At start: with the database on the disk, the server starts, writes nothing to the bucket until it can check the marker again (retried with the same backoff), then syncs and takes a backup; with no database on the disk, the start fails (the server never starts blank against a bucket that may have backups).
+
+**Shutdown.** On SIGINT or SIGTERM the server uploads the pending units (up to 50 s), then takes a last database backup. `pnpm platform:dev` gives it 60 s before forcing the exit. The Docker deployment (phase 8) must give the container at least 60 s to stop (`stop_grace_period: 60s` or more), or the last changes and the last backup may not reach the bucket.
+
+**Importing a project from the local app.** In a workspace, members and admins have "Importa un progetto": upload a zip of the project folder (its `project.json` and its `.git` included; at most 2 GiB and 200,000 entries). The zip is refused if it is unsafe (paths out of the folder, links, an unsafe git configuration) or not a project, and a refusal leaves nothing behind. Git hooks, caches and the local paths of linked codebases are dropped; the agent's protected files are reset to the server's (`.claude/`, `.mcp.json`, `CLAUDE.local.md` and `.studio/permissions.json` removed; `CLAUDE.md`, `.studio/context.md`, `.gitattributes` and `.gitignore` rewritten) in one commit. A slug already taken (on the disk or in the bucket) gives a copy (`acme-2`, "Acme (2)"). Provider keys are never imported: the local app kept them in the keychain or its config folder.
+
+**Known limits of phase 3.**
+
+- **No way to resolve a "diverged" project yet.** When the bucket's copy of a project differs from the one the server last knew (e.g. `storage/basis/` deleted alone), the project is never overwritten and the Admin card lists it as diverged; there is no button or command to choose a side. By hand, with the server stopped: move the project folder out of `DATA_DIR` and start again; the bucket's copy is downloaded when the workspace opens, and the moved folder (the disk's copy) can be zipped and imported as a copy if it holds work worth keeping.
+- **Up to an hour of database changes can be lost.** The database is backed up hourly (and at start and shutdown): a disk lost between two backups loses the database changes since the last one (accounts, memberships, audit rows). The project files are synced within seconds and are not affected.
+- **No eviction.** Nothing removes idle projects from the disk: the disk holds every opened workspace in full; the bucket only makes it rebuildable.
+- **Files over 5 GiB** are not uploaded (one PUT per object, no multipart): their unit goes in error, naming the file.
+- **Hetzner smoke pending: no credentials yet.** The storage is tested against `MemoryObjectStore` and a local S3-compatible server (RustFS); `pnpm s3:smoke` has not yet been run against the Hetzner bucket.
+
 ## Monorepo map
 - `packages/shared` — shared types and zod schemas (manifest, events, settings, format catalog) and the language catalogs (`src/i18n`).
 - `packages/core` — the Fastify server and all the logic: projects and creatives, agent (runner, launcher, policy, sandbox), approvals, MCP bridge, providers, export.
