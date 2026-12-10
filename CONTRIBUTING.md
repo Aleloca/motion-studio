@@ -61,6 +61,11 @@ After accepting the first invite, the server admin lands on `/admin` (the admini
 - **No exports or downloads.** The export routes are blocked (they write to a folder of the server) until downloads and S3 arrive in phase 3.
 - **No provider keys.** Paid providers (OpenAI, ElevenLabs, Pexels, Unsplash) have no keys: per-workspace keys arrive in phase 2.
 
+**Requirements and known limits of phase 2 (codebases).**
+
+- **git ≥ 2.37 for git codebases.** The server pins git to the address it checked (`http.curloptResolve`, git 2.37 and later) and refuses to clone with an older git. Ubuntu 22.04 ships git 2.34: install a newer git, or use zip uploads.
+- **No proxy for git.** git gets an allow-listed environment without any proxy variable (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, in any case), so a server that reaches the internet only through an egress proxy can't clone git codebases. Zip uploads still work.
+
 ## Monorepo map
 - `packages/shared` — shared types and zod schemas (manifest, events, settings, format catalog) and the language catalogs (`src/i18n`).
 - `packages/core` — the Fastify server and all the logic: projects and creatives, agent (runner, launcher, policy, sandbox), approvals, MCP bridge, providers, export.
