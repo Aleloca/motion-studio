@@ -102,6 +102,14 @@ export class Accounts {
     return inv;
   }
 
+  /** What an invite link shows before it is accepted; null when invalid, used or expired. */
+  inviteInfo(token: string): { email: string; workspaceId: string | null; accountExists: boolean } | null {
+    let inv: InviteRow;
+    try { inv = this.liveInvite(token); } catch { return null; }
+    const exists = this.db.prepare('SELECT 1 AS x FROM users WHERE email = ?').get(inv.email) !== undefined;
+    return { email: inv.email, workspaceId: inv.workspace_id, accountExists: exists };
+  }
+
   async acceptInvite(token: string, input: { name: string; password: string }): Promise<User> {
     this.liveInvite(token);
     if (input.password.length < MIN_PASSWORD) throw new AccountError('password-weak');
@@ -177,6 +185,11 @@ export class Accounts {
     this.db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, userId);
     if (keepSessionId) this.db.prepare('DELETE FROM sessions WHERE user_id = ? AND id_hash <> ?').run(userId, sha256(keepSessionId));
     else this.endAllSessions(userId);
+  }
+
+  setName(userId: string, name: string): void {
+    this.userRow(userId);
+    this.db.prepare('UPDATE users SET name = ? WHERE id = ?').run(name.trim(), userId);
   }
 
   setDisabled(userId: string, disabled: boolean): void {

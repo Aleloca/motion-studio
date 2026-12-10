@@ -73,3 +73,53 @@ export const auditEntrySchema = z.object({
   costUsd: z.number().nullable(),
 });
 export type AuditEntry = z.infer<typeof auditEntrySchema>;
+
+// ---- auth and account API (platform) ----
+
+export const loginRequestSchema = z.strictObject({
+  email: z.string().trim().min(1).max(320),
+  password: z.string().min(1).max(1024),
+});
+export type LoginRequest = z.infer<typeof loginRequestSchema>;
+
+/** `totp`: the session waits for a code; `login`: an invite for an existing account, which signs in with its own password. */
+export const loginResponseSchema = z.object({ next: z.enum(['done', 'totp', 'login']) });
+export type LoginResponse = z.infer<typeof loginResponseSchema>;
+
+export const totpCodeRequestSchema = z.strictObject({ code: z.string().regex(/^\d{6}$/) });
+export type TotpCodeRequest = z.infer<typeof totpCodeRequestSchema>;
+
+export const meResponseSchema = z.object({
+  user: userSchema,
+  workspaces: z.array(workspaceViewSchema.extend({ role: z.union([workspaceRoleSchema, z.literal('server-admin')]) })),
+  mustEnrollTotp: z.boolean(),
+  totpPending: z.boolean(),
+});
+export type MeResponse = z.infer<typeof meResponseSchema>;
+
+export const inviteInfoResponseSchema = z.object({ email: z.string(), workspaceName: z.string().nullable() });
+export type InviteInfoResponse = z.infer<typeof inviteInfoResponseSchema>;
+
+export const inviteAcceptRequestSchema = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  password: z.string().min(1).max(1024),
+});
+export type InviteAcceptRequest = z.infer<typeof inviteAcceptRequestSchema>;
+
+export const passwordChangeRequestSchema = z.strictObject({
+  current: z.string().min(1).max(1024),
+  next: z.string().min(1).max(1024),
+});
+export type PasswordChangeRequest = z.infer<typeof passwordChangeRequestSchema>;
+
+export const totpBeginResponseSchema = z.object({ secret: z.string(), uri: z.string() });
+export type TotpBeginResponse = z.infer<typeof totpBeginResponseSchema>;
+
+export const totpDisableRequestSchema = z.strictObject({
+  password: z.string().min(1).max(1024),
+  code: z.string().regex(/^\d{6}$/),
+});
+export type TotpDisableRequest = z.infer<typeof totpDisableRequestSchema>;
+
+export const profileRequestSchema = z.strictObject({ name: z.string().trim().min(1).max(200) });
+export type ProfileRequest = z.infer<typeof profileRequestSchema>;

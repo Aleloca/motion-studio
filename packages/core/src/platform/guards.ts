@@ -1,0 +1,141 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { SessionView } from '@motion-studio/shared';
+import { t } from '../i18n.ts';
+import { WorkspaceError } from '../workspace-store.ts';
+import type { PlatformDb } from './db.ts';
+
+export type PlatformErrorCode =
+  | 'signed-out' | '2fa-required' | '2fa-pending' | 'not-admin' | 'cross-origin' | 'rate-limited'
+  | 'invalid-request' | 'not-found' | 'workspaces-unavailable';
+
+/** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
+export class PlatformError extends WorkspaceError {
+  constructor(
+    status: 400 | 401 | 403 | 404 | 429 | 503, public readonly platformCode: PlatformErrorCode, message: string,
+    public readonly retryAfterSec?: number,
+  ) {
+    super(status, message);
+    this.name = 'PlatformError';
+  }
+}
+
+/** What the platform knows about the request's sender, set from the `ms_session` cookie before any route runs. */
+export interface PlatformRequestState {
+  session: SessionView | null;
+  /** The raw session id from the cookie, when it names a live session (logout, password change, TOTP step). */
+  sessionId: string | null;
+  /** `server_settings.require_totp`, read only for requests with a session. */
+  totpRequired: boolean;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    platform: PlatformRequestState;
+  }
+}
+
+// ---- session cookie (parsed and written inline: no cookie plugin) ----
+
+export const SESSION_COOKIE = 'ms_session';
+const SESSION_ID = /^[A-Za-z0-9_-]{43}$/;
+
+/** The session id in a Cookie header, or null (absent or not shaped like one). */
+export function readSessionCookie(header: string | undefined): string | null {
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0 || part.slice(0, eq).trim() !== SESSION_COOKIE) continue;
+    const value = part.slice(eq + 1).trim();
+    return SESSION_ID.test(value) ? value : null;
+  }
+  return null;
+}
+
+export function sessionCookie(value: string, maxAgeSec: number, secure: boolean): string {
+  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}${secure ? '; Secure' : ''}`;
+}
+
+// ---- server settings ----
+
+const REQUIRE_TOTP_KEY = 'require_totp';
+
+export function isTotpRequired(store: PlatformDb): boolean {
+  const r = store.db.prepare('SELECT value_json FROM server_settings WHERE key = ?').get(REQUIRE_TOTP_KEY) as { value_json: string } | undefined;
+  return r ? JSON.parse(r.value_json) === true : false;
+}
+
+export function setTotpRequired(store: PlatformDb, on: boolean): void {
+  store.db.prepare(
+    `INSERT INTO server_settings (key, value_json) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+  ).run(REQUIRE_TOTP_KEY, JSON.stringify(on));
+}
+
+// ---- guards ----
+
+export function requireUser(req: FastifyRequest): SessionView {
+  const s = req.platform?.session;
+  if (!s) throw new PlatformError(401, 'signed-out', t().platform.signedOut);
+  return s;
+}
+
+/**
+ * 403 `2fa-pending` when the user has TOTP and this session has not given a code yet; 403 `2fa-required` when the server
+ * requires a second factor and the user has none.
+ */
+export function requireTotpIfNeeded(req: FastifyRequest): SessionView {
+  const s = requireUser(req);
+  if (s.user.totpEnabled && !s.totpVerified) throw new PlatformError(403, '2fa-pending', t().platform.twoFactorPending);
+  if (!s.user.totpEnabled && req.platform.totpRequired) throw new PlatformError(403, '2fa-required', t().platform.twoFactorRequired);
+  return s;
+}
+
+export function requireServerAdmin(req: FastifyRequest): SessionView {
+  const s = requireTotpIfNeeded(req);
+  if (!s.user.isAdmin) throw new PlatformError(403, 'not-admin', t().platform.notAdmin);
+  return s;
+}
+
+const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * Refuses a state-changing request whose `Origin` differs from the server's: `origin` when configured (`PLATFORM_ORIGIN`),
+ * otherwise the request's own `Host`. Requests without an `Origin` header pass (not sent by a browser cross-site).
+ */
+export function originCheck(origin?: string) {
+  const expected = origin ? new URL(origin).origin : null;
+  return async (req: FastifyRequest, _reply: FastifyReply): Promise<void> => {
+    if (!STATE_CHANGING.has(req.method)) return;
+    const given = req.headers.origin;
+    if (given === undefined) return;
+    let ok = false;
+    try {
+      const u = new URL(given);
+      // Host compared through URL with the Origin's scheme, so a default port written out ("host:80") still matches.
+      ok = expected ? u.origin === expected : req.headers.host !== undefined && new URL(`${u.protocol}//${req.headers.host}`).host === u.host;
+    } catch {
+      ok = false; // "null" or garbage
+    }
+    if (!ok) throw new PlatformError(403, 'cross-origin', t().platform.crossOrigin);
+  };
+}
+
+/**
+ * An in-memory fixed-window limiter: `rateLimit(key, max, windowMs)` counts one attempt for `key` and throws 429
+ * `rate-limited` (with `Retry-After`) past `max` in the window.
+ */
+export type RateLimit = (key: string, max: number, windowMs: number) => void;
+
+export function createRateLimit(now: () => number = Date.now): RateLimit {
+  const windows = new Map<string, { count: number; resetAt: number }>();
+  return (key, max, windowMs) => {
+    const at = now();
+    if (windows.size > 10_000) for (const [k, w] of windows) if (w.resetAt <= at) windows.delete(k);
+    let w = windows.get(key);
+    if (!w || w.resetAt <= at) {
+      w = { count: 0, resetAt: at + windowMs };
+      windows.set(key, w);
+    }
+    w.count++;
+    if (w.count > max) throw new PlatformError(429, 'rate-limited', t().platform.rateLimited, Math.max(1, Math.ceil((w.resetAt - at) / 1000)));
+  };
+}
