@@ -121,8 +121,11 @@ async function sizeOf(root: string): Promise<number> {
   return total;
 }
 
-/** Files 0444, folders 0555 (children first, so the walk can still enter each folder). Refuses any symlink left. */
-async function makeReadOnly(root: string): Promise<void> {
+/**
+ * Files 0444, folders 0555 (children first, so the walk can still enter each folder). Refuses any symlink left. Also
+ * re-applied by the bucket mirror to a codebase restored from the bucket (server phase 3: a manifest keeps only the exec bit).
+ */
+export async function makeReadOnly(root: string): Promise<void> {
   for (const e of await readdir(root, { withFileTypes: true })) {
     const full = join(root, e.name);
     if (e.isSymbolicLink()) throw new SyncError(t().platform.codebaseZipUnsafe({ entry: e.name }));

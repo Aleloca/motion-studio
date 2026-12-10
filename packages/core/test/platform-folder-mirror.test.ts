@@ -409,6 +409,35 @@ describe('folder mirror: basis guard', () => {
     expect((await snapshotUnit(store, u)).changed).toBe(true);
   });
 
+  it('crash safety: the sha about to be written is announced before the PUT, and an announced sha is accepted as basis', async () => {
+    const store = new MemoryObjectStore();
+    const u = unit();
+    await put(u.dir, 'a.txt', 'one');
+    const announced: string[] = [];
+    const first = await snapshotUnit(store, u, {
+      basis: null,
+      beforeManifest: async (s) => { expect(await store.get(`${u.prefix}/manifest.json`)).toBeNull(); announced.push(s); },
+    });
+    expect(announced).toEqual([first.manifestSha]);
+    await put(u.dir, 'a.txt', 'two');
+    // The basis on disk is stale (a crash after the PUT), but the pending sha matches the bucket: not diverged.
+    const next = await snapshotUnit(store, u, { basis: 'f'.repeat(64), alsoAccept: first.manifestSha });
+    expect(next.changed).toBe(true);
+  });
+
+  it('hydrate announces the manifest sha before the folder appears', async () => {
+    const store = new MemoryObjectStore();
+    const u = unit();
+    await put(u.dir, 'a.txt', 'one');
+    const { manifestSha } = await snapshotUnit(store, u);
+    const target = join(base, 'h2');
+    let seen: string | null = null;
+    await hydrateUnit(store, { prefix: u.prefix, dir: target }, join(base, 'staging'), {
+      beforeCommit: async (s) => { expect(await exists(target)).toBe(false); seen = s; },
+    });
+    expect(seen).toBe(manifestSha);
+  });
+
   it('hydrate reports the sha of the manifest it restored', async () => {
     const store = new MemoryObjectStore();
     const u = unit();

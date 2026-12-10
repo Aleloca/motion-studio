@@ -223,8 +223,14 @@ export interface SnapshotResult {
  * Throws `MirrorError('empty')` before any bucket call when `dir` is missing or holds no file.
  * `basis` (the sha256 of the manifest this disk last wrote or hydrated; null: unknown): when given, a different manifest
  * already in the bucket is never overwritten (`MirrorError('diverged')`, after the blobs). Same content is not a write.
+ * `alsoAccept`: a second sha the guard accepts (the pending basis: a manifest this disk was about to write when it stopped).
+ * `beforeManifest(sha)` runs before the manifest PUT with the sha of the bytes about to be written (crash safety: the
+ * caller records it as pending first); a throw there aborts the write.
  */
-export async function snapshotUnit(store: ObjectStore, unit: MirrorUnit, opts: { basis?: string | null } = {}): Promise<SnapshotResult> {
+export async function snapshotUnit(
+  store: ObjectStore, unit: MirrorUnit,
+  opts: { basis?: string | null; alsoAccept?: string | null; beforeManifest?: (sha256: string) => Promise<void> } = {},
+): Promise<SnapshotResult> {
   const tree = await walk(unit);
   if (tree.files.length === 0) throw new MirrorError('empty', `Nothing to mirror in ${unit.dir}`);
 
@@ -298,11 +304,13 @@ export async function snapshotUnit(store: ObjectStore, unit: MirrorUnit, opts: {
   const content = { schema: MANIFEST_SCHEMA, files, links: tree.links, dirs: tree.dirs } as const;
   const body = contentOf(content);
   if (body === state.lastManifest) return { uploaded, bytes, changed: false, manifestSha: state.manifestSha };
-  if (opts.basis !== undefined && state.manifestSha !== null && state.manifestSha !== opts.basis) {
+  if (opts.basis !== undefined && state.manifestSha !== null && state.manifestSha !== opts.basis
+    && (opts.alsoAccept == null || state.manifestSha !== opts.alsoAccept)) {
     throw new MirrorError('diverged', 'diverged: the copy in the bucket changed since this disk last synced it; it is not overwritten');
   }
   const manifest: Manifest = { schema: MANIFEST_SCHEMA, createdAt: new Date().toISOString(), files, links: tree.links, dirs: tree.dirs };
   const bytesOut = Buffer.from(JSON.stringify(manifest));
+  await opts.beforeManifest?.(sha256(bytesOut));
   await store.put(`${unit.prefix}/manifest.json`, bytesOut);
   state.lastManifest = body;
   state.lastFiles = new Map(files.map((f) => [f.path, f]));
@@ -398,7 +406,13 @@ async function assertHydratable(dir: string): Promise<void> {
  */
 export async function hydrateUnit(
   store: ObjectStore, unit: Pick<MirrorUnit, 'prefix' | 'dir'>, stagingRoot: string,
-  opts: { log?: (line: string) => void; onManifest?: (sha256: string) => void } = {},
+  opts: {
+    log?: (line: string) => void;
+    /** Before the folder is renamed into place (crash safety: the caller records the sha as pending first). */
+    beforeCommit?: (sha256: string) => Promise<void>;
+    /** Once the folder is in place. */
+    onManifest?: (sha256: string) => void;
+  } = {},
 ): Promise<'hydrated' | 'no-manifest'> {
   const log = opts.log ?? ((line: string) => console.warn(line));
   const body = await store.get(`${unit.prefix}/manifest.json`);
@@ -452,6 +466,7 @@ export async function hydrateUnit(
 
     await assertHydratable(unit.dir);
     await mkdir(dirname(unit.dir), { recursive: true });
+    await opts.beforeCommit?.(manifestSha);
     await rmdir(unit.dir).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'ENOENT') throw err; });
     await rename(staging, unit.dir);
     opts.onManifest?.(manifestSha);

@@ -6,13 +6,13 @@
  */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Git } from '../src/git.ts';
-import { hydrateUnit } from '../src/platform/storage/folder-mirror.ts';
+import { forgetRemoteState, hydrateUnit } from '../src/platform/storage/folder-mirror.ts';
 import type { ObjectStore } from '../src/platform/storage/object-store.ts';
 import { StorageService } from '../src/platform/storage/storage-service.ts';
 import { MemoryObjectStore } from './helpers/memory-object-store.ts';
@@ -37,6 +37,8 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   for (const s of services.splice(0)) { s.close(); await s.idle(); }
+  // Read-only codebase folders (sealed after a restore): writable again, so the temp folder can go.
+  await run('chmod', ['-R', 'u+w', dataDir]).catch(() => {});
   await rm(dataDir, { recursive: true, force: true });
 });
 
@@ -432,6 +434,71 @@ describe('storage service', () => {
       await s.flush(5_000);
       expect(s.status().failing).toBe(0);
       expect(await readdir(dir)).toContain('project.json');
+    });
+  });
+
+  describe('fix round 2: crash-safe basis, read-only codebases', () => {
+    it('a crash between the manifest PUT and the basis write does not leave the project diverged', async () => {
+      let crash = false;
+      const crashing: ObjectStore = {
+        get: (k) => store.get(k), getToFile: (k, f) => store.getToFile(k, f), head: (k) => store.head(k),
+        list: (p) => store.list(p), delete: (k) => store.delete(k),
+        // The PUT lands in the bucket, then the process dies before it records anything (seen as a failed call).
+        put: async (k, b) => { await store.put(k, b); if (crash && k.endsWith('/manifest.json')) throw new Error('killed'); },
+      };
+      const s1 = service({ store: crashing });
+      const dir = await newProject();
+      await s1.syncUnitNow(dir);
+      await writeFile(join(dir, 'b.txt'), 'b');
+      crash = true;
+      await s1.syncUnitNow(dir);
+      s1.close();
+      await s1.idle();
+      forgetRemoteState(`workspaces/${ws}/projects/acme`); // a new process
+
+      // Work went on after the restart: the content now differs from both the old basis and the bucket's copy.
+      await writeFile(join(dir, 'c.txt'), 'c');
+      const s2 = service();
+      await s2.syncUnitNow(dir);
+      expect(s2.status()).toMatchObject({ failing: 0 });
+      expect(await manifestFiles(manifestKey())).toEqual(expect.arrayContaining(['b.txt', 'c.txt']));
+    });
+
+    async function workspaceWithCodebase() {
+      const s0 = service();
+      await mkdir(join(wsDir(), '.config'), { recursive: true });
+      await writeFile(join(wsDir(), '.config', 'c.json'), '{}');
+      await mkdir(join(wsDir(), 'codebases', 'cb1', 'src'), { recursive: true });
+      await writeFile(join(wsDir(), 'codebases', 'cb1', 'src', 'a.ts'), 'a');
+      await writeFile(join(wsDir(), 'codebases', 'cb1', 'README'), 'r');
+      await s0.syncWorkspace(ws);
+      s0.close();
+      await rm(wsDir(), { recursive: true, force: true });
+      await rm(join(dataDir, 'storage'), { recursive: true, force: true });
+    }
+    const modeOf = async (p: string) => (await stat(p)).mode & 0o777;
+    async function expectSealed(cb: string) {
+      expect(await modeOf(cb)).toBe(0o555);
+      expect(await modeOf(join(cb, 'src'))).toBe(0o555);
+      expect(await modeOf(join(cb, 'src', 'a.ts'))).toBe(0o444);
+      expect(await modeOf(join(cb, 'README'))).toBe(0o444);
+    }
+
+    it('a restored root seals its codebases read-only again (files 0444, folders 0555)', async () => {
+      await workspaceWithCodebase();
+      const s = service();
+      await s.hydrateWorkspace(ws);
+      await expectSealed(join(wsDir(), 'codebases', 'cb1'));
+    });
+
+    it('a merged root seals its codebases read-only again', async () => {
+      await workspaceWithCodebase();
+      await mkdir(join(wsDir(), 'projects', '.studio'), { recursive: true });
+      await writeFile(join(wsDir(), 'projects', '.studio', 'settings.json'), '{}'); // the folder is there: merge
+      const s = service();
+      await s.hydrateWorkspace(ws);
+      expect(await readFile(join(wsDir(), '.config', 'c.json'), 'utf8')).toBe('{}');
+      await expectSealed(join(wsDir(), 'codebases', 'cb1'));
     });
   });
 });

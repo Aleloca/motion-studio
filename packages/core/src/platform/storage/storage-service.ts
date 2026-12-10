@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { StorageStatus } from '@motion-studio/shared';
 import type { Git } from '../../git.ts';
 import { SLUG_RE } from '../../workspace-store.ts';
+import { makeReadOnly } from '../codebases.ts';
 import {
   hydrateMissing, hydrateUnit, MirrorError, projectExclude, remoteManifestSha, rootExclude, snapshotUnit, type MirrorUnit,
 } from './folder-mirror.ts';
@@ -44,7 +45,11 @@ export interface StorageServiceOptions {
 interface UnitState {
   key: string;
   ws: string;
-  /** `<dataDir>/storage/basis/<ws>/<root | projects/<slug>>`: sha256 of the manifest this disk last wrote or hydrated. */
+  /**
+   * `<dataDir>/storage/basis/<ws>/<root | projects/<slug>>`: sha256 of the manifest this disk last wrote or hydrated, and
+   * beside it `<…>.pending`, the sha about to be written (a crash between the PUT and the basis write leaves it). STATE,
+   * not cache: deleting `<dataDir>/storage/basis/` makes every unit whose content differs from the bucket 'diverged'.
+   */
   basisFile: string;
   unit: MirrorUnit;
   /** A project unit: snapshotted under `git.exclusive(dir)`. */
@@ -228,9 +233,30 @@ export class StorageService {
   /** Rebuilds the unit's (absent or empty) folder from the bucket and records the basis. */
   private async restore(u: UnitState): Promise<void> {
     let sha: string | null = null;
-    const r = await hydrateUnit(this.store!, u.unit, this.staging(), { log: this.opts.log, onManifest: (x) => { sha = x; } });
+    const r = await hydrateUnit(this.store!, u.unit, this.staging(), {
+      log: this.opts.log,
+      beforeCommit: (x) => this.writeShaFile(`${u.basisFile}.pending`, x),
+      onManifest: (x) => { sha = x; },
+    });
+    if (r !== 'hydrated') return;
+    if (!u.isProject) await this.sealCodebases(u.ws);
     if (sha) await this.writeBasis(u, sha);
-    if (r === 'hydrated') this.opts.log(`storage: ${u.key} restored from the bucket`);
+    this.opts.log(`storage: ${u.key} restored from the bucket`);
+  }
+
+  /**
+   * The codebase store's folders are read-only (files 0444, folders 0555); a manifest keeps only the exec bit, so a
+   * restored or merged root seals them again.
+   */
+  private async sealCodebases(ws: string): Promise<void> {
+    const root = join(this.workspaceDir(ws), 'codebases');
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.')) continue;
+      try { await makeReadOnly(join(root, e.name)); } catch (err) {
+        this.opts.log(`storage: could not make the restored codebase "${e.name}" read-only: ${messageOf(err)}`);
+      }
+    }
   }
 
   /**
@@ -241,9 +267,11 @@ export class StorageService {
     const store = this.store!;
     const remote = await remoteManifestSha(store, u.key);
     if (remote === null || remote === (await this.readBasis(u))) return;
+    if (remote === (await this.readPending(u))) { await this.writeBasis(u, remote); return; }
     if (await absentOrEmpty(u.unit.dir)) { await this.restore(u); return; }
     const merged = await hydrateMissing(store, u.unit, this.staging(), { log: this.opts.log });
     if (merged) {
+      await this.sealCodebases(u.ws);
       await this.writeBasis(u, merged);
       this.opts.log(`storage: ${u.key} merged with the copy in the bucket`);
     }
@@ -251,23 +279,33 @@ export class StorageService {
 
   private staging(): string { return join(this.dataDir, 'storage', 'staging'); }
 
-  private async readBasis(u: UnitState): Promise<string | null> {
-    const text = await readFile(u.basisFile, 'utf8').catch(() => null);
+  private async readSha(file: string): Promise<string | null> {
+    const text = await readFile(file, 'utf8').catch(() => null);
     return text !== null && /^[0-9a-f]{64}$/.test(text.trim()) ? text.trim() : null;
   }
 
-  private async writeBasis(u: UnitState, sha: string): Promise<void> {
-    if ((await this.readBasis(u)) === sha) return;
-    await mkdir(dirname(u.basisFile), { recursive: true });
-    const tmp = `${u.basisFile}.${randomBytes(6).toString('hex')}.tmp`;
+  private readBasis(u: UnitState): Promise<string | null> { return this.readSha(u.basisFile); }
+  private readPending(u: UnitState): Promise<string | null> { return this.readSha(`${u.basisFile}.pending`); }
+
+  /** Written atomically (temporary file, then rename). */
+  private async writeShaFile(file: string, sha: string): Promise<void> {
+    await mkdir(dirname(file), { recursive: true });
+    const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
     try {
       await writeFile(tmp, sha);
-      await rename(tmp, u.basisFile);
+      await rename(tmp, file);
     } catch (err) {
       await rm(tmp, { force: true });
       throw err;
     }
   }
+
+  /** Records the basis, then drops the pending sha (promoted, or superseded). */
+  private async writeBasis(u: UnitState, sha: string): Promise<void> {
+    if ((await this.readBasis(u)) !== sha) await this.writeShaFile(u.basisFile, sha);
+    await rm(`${u.basisFile}.pending`, { force: true });
+  }
+
 
   /**
    * On close: snapshots every unit of every built workspace and every unit with a pending change, for at most
@@ -389,7 +427,10 @@ export class StorageService {
     try {
       const attempt = async () => {
         const basis = await this.readBasis(u);
-        const take = () => snapshotUnit(store, u.unit, { basis });
+        const alsoAccept = await this.readPending(u);
+        const take = () => snapshotUnit(store, u.unit, {
+          basis, alsoAccept, beforeManifest: (sha) => this.writeShaFile(`${u.basisFile}.pending`, sha),
+        });
         // The walk reads `.git/objects` before the refs: no commit may land meanwhile.
         return u.isProject ? this.opts.git.exclusive(u.unit.dir, take) : take();
       };
