@@ -4582,5 +4582,12 @@ Variables: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (JSON array)`,
     notOnServer: 'This is not available on the server.',
     routeUnclassified: 'This request is not allowed on the server.',
     internal: 'Something went wrong on the server. Try again.',
+    budgetScopeTotal: 'paid services',
+    budgetExceeded: (p: { scope: string; spent: string; cap: string }) =>
+      `This workspace's monthly budget for ${p.scope} is used up (${p.spent} of ${p.cap} USD). A workspace administrator can raise it; otherwise wait for the new month.`,
+    budgetWouldExceed: (p: { scope: string; spent: string; cap: string; estimate: string }) =>
+      `This call (about ${p.estimate} USD) would go past this workspace's monthly budget for ${p.scope} (${p.spent} of ${p.cap} USD used). A workspace administrator can raise it; otherwise wait for the new month.`,
+    budgetWarn: (p: { scope: string; percent: number; cap: string }) =>
+      `This workspace has used ${p.percent}% of its monthly budget for ${p.scope} (${p.cap} USD).`,
   },
 } as const satisfies Catalog;

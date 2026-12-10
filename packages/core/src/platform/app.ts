@@ -10,6 +10,8 @@ import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
 import { AuditLog, clientOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
+import { registerBudgetRoutes } from './budget-routes.ts';
+import { Budgets } from './budgets.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
 import {
   createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, readSessionCookie, requireTotpIfNeeded, totpRefusal,
@@ -42,6 +44,11 @@ export interface PlatformDeps {
    * `req.ip` (rate limits, audit, sessions) is the client's behind them. Default off: `X-Forwarded-For` is ignored.
    */
   trustProxy?: string | false;
+  /**
+   * The workspaces' budgets: one instance with the cores' paid gate, so the reservations in flight are shared. Default: the
+   * workspace host's, else one of its own.
+   */
+  budgets?: Budgets;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -141,6 +148,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     ...(deps.workspaceHost ? { closeSocketsOf: deps.workspaceHost.closeSocketsOf.bind(deps.workspaceHost) } : {}),
   };
   const host = deps.workspaceHost;
+  const budgets = deps.budgets ?? host?.budgets ?? new Budgets(store, ctx.audit, now);
 
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
   const onError = platformErrorReply(logError);
@@ -201,6 +209,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       if (id !== undefined && (typeof id !== 'string' || !UUID.test(id))) throw notFound();
     });
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
+    registerBudgetRoutes(scope, ctx, budgets);
     await deps.routes?.workspace?.(scope, ctx);
     // Everything else of a workspace goes to its own core, behind the guards above. The platform's specific routes win
     // (static path segments beat the wildcard). A child context, so its body pass-through leaves the platform's JSON

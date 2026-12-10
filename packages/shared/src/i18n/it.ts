@@ -4530,5 +4530,12 @@ Variabili: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (array JSON)`,
     notOnServer: 'Questa funzione non è disponibile sul server.',
     routeUnclassified: 'Questa richiesta non è consentita sul server.',
     internal: 'Si è verificato un problema sul server. Riprova.',
+    budgetScopeTotal: 'servizi a pagamento',
+    budgetExceeded: (p: { scope: string; spent: string; cap: string }) =>
+      `Il budget mensile di questo spazio di lavoro per ${p.scope} è esaurito (${p.spent} su ${p.cap} USD). Un amministratore dello spazio di lavoro può alzarlo; altrimenti attendi il nuovo mese.`,
+    budgetWouldExceed: (p: { scope: string; spent: string; cap: string; estimate: string }) =>
+      `Questa chiamata (circa ${p.estimate} USD) supererebbe il budget mensile di questo spazio di lavoro per ${p.scope} (usati ${p.spent} su ${p.cap} USD). Un amministratore dello spazio di lavoro può alzarlo; altrimenti attendi il nuovo mese.`,
+    budgetWarn: (p: { scope: string; percent: number; cap: string }) =>
+      `Questo spazio di lavoro ha usato il ${p.percent}% del budget mensile per ${p.scope} (${p.cap} USD).`,
   },
 };

@@ -178,3 +178,38 @@ export const auditQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 export type AuditQuery = z.infer<typeof auditQuerySchema>;
+
+// ---- budgets (server phase 2, spec §2.7 and §16) ----
+
+/** A monthly cap in USD: null = no cap; 0 refuses every paid call of its scope. */
+const budgetCapSchema = z.number().finite().min(0).max(1_000_000).nullable();
+
+/** The monthly caps of a workspace (UTC calendar month): the total of the paid services and each provider's own. */
+export const budgetCapsSchema = z.strictObject({
+  totalUsd: budgetCapSchema,
+  openaiUsd: budgetCapSchema,
+  elevenlabsUsd: budgetCapSchema,
+});
+export type BudgetCaps = z.infer<typeof budgetCapsSchema>;
+
+/** A cap's scope: one paid provider, or the total of them. */
+export const budgetScopeSchema = z.enum(['total', 'openai', 'elevenlabs']);
+export type BudgetScope = z.infer<typeof budgetScopeSchema>;
+
+/** What the paid services cost this month (estimates at list price, as recorded). */
+export const budgetSpentSchema = z.object({ total: z.number(), openai: z.number(), elevenlabs: z.number() });
+export type BudgetSpent = z.infer<typeof budgetSpentSchema>;
+
+/**
+ * `GET /api/w/:id/budget`: the caps, this month's spend, `warn` (a capped scope at 80% or more), the scopes refused
+ * (`blocked`, at 100%) and the Claude runs of the month, shown apart: they never count against a cap (spec §16).
+ */
+export const budgetViewSchema = z.object({
+  caps: budgetCapsSchema,
+  spent: budgetSpentSchema,
+  month: z.string(),
+  warn: z.boolean(),
+  blocked: z.array(budgetScopeSchema),
+  claude: z.object({ runs: z.number().int(), costUsd: z.number() }),
+});
+export type BudgetView = z.infer<typeof budgetViewSchema>;

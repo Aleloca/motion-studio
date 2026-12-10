@@ -191,9 +191,10 @@ export interface ServerDeps {
    * confirmation rule (`provider:openai-images`, `provider:tts-elevenlabs`…) or `transcription:<provider>`; `estimatedUsd`
    * the call's estimate at list price. `ok: false` refuses the call with 409 `budget-exceeded` and the gate's message;
    * `warn` is shown in the confirmation's detail; `release` is called once the paid call has finished, failed or been
-   * cancelled (also when the confirmation is declined). Absent: today's behaviour.
+   * cancelled (also when the confirmation is declined). `jobId`: the job the call runs in (Generate's pre-check names the job it
+   * is about to queue). Absent: today's behaviour.
    */
-  paidGate?: (e: { provider: PaidProvider; operation: string; estimatedUsd: number | null; actor: PlatformActor | null }) =>
+  paidGate?: (e: { provider: PaidProvider; operation: string; estimatedUsd: number | null; actor: PlatformActor | null; jobId?: string }) =>
     { ok: true; warn?: string; release?: () => void } | { ok: false; code: 'budget-exceeded'; message: string };
   /** Told every route this core registers (method and pattern as registered), HEAD routes included. Absent: nothing. */
   onRoute?: (route: { method: string; url: string }) => void;
@@ -360,7 +361,7 @@ export function platformHooks(queue: Pick<JobQueue, 'actorOf'>, deps: Pick<Serve
   const actorOfJob = (jobId: string): PlatformActor | null => queue.actorOf(jobId) ?? null;
   const { usageSink, paidGate: gate } = deps;
   return {
-    ...(gate ? { paidGate: (e: Parameters<CorePaidGate>[0]) => gate({ provider: e.provider, operation: e.operation, estimatedUsd: e.estimatedUsd, actor: e.actor !== undefined ? e.actor : actorOfJob(e.jobId) }) } : {}),
+    ...(gate ? { paidGate: (e: Parameters<CorePaidGate>[0]) => gate({ provider: e.provider, operation: e.operation, estimatedUsd: e.estimatedUsd, actor: e.actor !== undefined ? e.actor : actorOfJob(e.jobId), jobId: e.jobId }) } : {}),
     ...(usageSink ? { onAppend: (projectDir: string, record: UsageRecord) => usageSink({ projectDir, record, actor: actorOfJob(record.jobId) }) } : {}),
   };
 }

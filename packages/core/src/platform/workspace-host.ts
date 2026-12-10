@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -12,6 +12,7 @@ import { IntegrityStore } from '../project-integrity.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { WorkspaceStore } from '../workspace-store.ts';
 import { AuditLog } from './audit.ts';
+import { Budgets } from './budgets.ts';
 import type { PlatformDb } from './db.ts';
 import { allows, needFor } from './route-policy.ts';
 import { WorkspaceVault } from './workspace-vault.ts';
@@ -27,7 +28,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases' | 'agentSecurityServerAdminOnly'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases' | 'agentSecurityServerAdminOnly' | 'usageSink' | 'paidGate'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -35,6 +36,8 @@ export interface WorkspaceHostOptions {
   store: PlatformDb;
   secretKey: Buffer;
   baseDeps: WorkspaceBaseDeps;
+  /** The workspaces' budgets (shared with the platform's budget routes); default one on `store`. */
+  budgets?: Budgets;
   /** Test seam (counts builds, fakes an instance); default `buildServer`. */
   build?: typeof buildServer;
 }
@@ -81,6 +84,8 @@ export class WorkspaceHost {
    */
   private readonly actorScope = new AsyncLocalStorage<PlatformActor | null>();
   private readonly audit: AuditLog;
+  /** Monthly budgets: every core's paid gate and usage sink go through this one instance (its reservations are in memory). */
+  readonly budgets: Budgets;
   private readonly instances = new Map<string, Instance>();
   private readonly sockets = new Map<string, Set<LiveSocket>>();
   private readonly build: typeof buildServer;
@@ -96,6 +101,7 @@ export class WorkspaceHost {
   constructor(private readonly opts: WorkspaceHostOptions) {
     this.build = opts.build ?? buildServer;
     this.audit = new AuditLog(opts.store);
+    this.budgets = opts.budgets ?? new Budgets(opts.store, this.audit);
     this.integrity = new IntegrityStore(opts.dataDir).activate();
     // Not applied here: building the host (or a core) never changes the current locale.
     this.language = opts.baseDeps.language ?? new LanguageController('system', []);
@@ -163,6 +169,10 @@ export class WorkspaceHost {
       localCodebases: false,
       // The settings that loosen the agent's containment (sandbox, auto-approval, extra domains): a server admin's alone.
       agentSecurityServerAdminOnly: true,
+      // Budgets (spec §2.7, §16): every usage record of this workspace's projects is counted (paid) or shown (Claude), and
+      // every paid call asks the workspace's caps first; the project is the folder's name (its slug).
+      usageSink: ({ projectDir, record, actor }) => { this.budgets.record(id, record, actor, basename(projectDir)); },
+      paidGate: ({ provider, estimatedUsd, jobId }) => this.budgets.check(id, provider, estimatedUsd, jobId !== undefined ? { jobId } : {}),
       trustedFront: {
         publicApiBase: `/api/w/${id}`,
         actor: (req) => this.actorOf(req.raw),

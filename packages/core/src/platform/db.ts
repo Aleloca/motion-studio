@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -96,6 +96,31 @@ const MIGRATIONS: Record<number, string> = {
       set_at INTEGER NOT NULL,
       PRIMARY KEY (workspace_id, provider)
     );
+  `,
+  // Server phase 2: monthly budgets per workspace (null = no cap) and the usage they are checked against (spec §2.7, §16).
+  // `month` is the UTC calendar month the usage was recorded in ('YYYY-MM'); provider `claude` rows are shown, never capped.
+  5: `
+    CREATE TABLE workspace_budgets (
+      workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+      total_usd REAL,
+      openai_usd REAL,
+      elevenlabs_usd REAL,
+      updated_by TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE workspace_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      month TEXT NOT NULL,
+      provider TEXT NOT NULL CHECK (provider IN ('openai','elevenlabs','claude')),
+      cost_usd REAL NOT NULL,
+      kind TEXT NOT NULL,
+      project TEXT,
+      job_id TEXT,
+      actor_id TEXT,
+      at INTEGER NOT NULL
+    );
+    CREATE INDEX workspace_usage_workspace_month ON workspace_usage (workspace_id, month);
   `,
 };
 

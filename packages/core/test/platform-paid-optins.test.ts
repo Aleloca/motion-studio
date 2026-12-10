@@ -128,7 +128,7 @@ describe('paidGate', () => {
     expect(r.statusCode).toBe(409);
     expect(r.json()).toEqual({ code: 'budget-exceeded', error: 'Monthly OpenAI budget reached.' });
     expect(calls).toEqual([]);
-    expect(gate).toHaveBeenCalledWith({ provider: 'openai', operation: 'provider:openai-images', estimatedUsd: expect.any(Number), actor: ACTOR });
+    expect(gate).toHaveBeenCalledWith({ provider: 'openai', operation: 'provider:openai-images', estimatedUsd: expect.any(Number), actor: ACTOR, jobId: expect.any(String) });
     expect(gate.mock.calls[0]![0].estimatedUsd).toBeGreaterThan(0);
     expect((await a.inject('/api/jobs')).json()).toEqual([]);
   });
@@ -339,6 +339,8 @@ describe('the actor of queued requests (fix round 1)', () => {
       hooks.onAppend!('/p', { jobId: job.id } as UsageRecord);
     });
     expect(gate.mock.calls.map((c) => c[0].actor)).toEqual([B_ACTOR, null, ACTOR]);
+    // The job is passed on: the platform's budgets key the call's reservation by it (Task 3).
+    expect(gate.mock.calls.map((c) => c[0].jobId)).toEqual([job.id, 'gone', 'not-yet']);
     expect(sink.mock.calls.map((c) => c[0].actor)).toEqual([null, B_ACTOR]);
     expect(platformHooks(queue, {})).toEqual({});
     await queue.whenIdle();
