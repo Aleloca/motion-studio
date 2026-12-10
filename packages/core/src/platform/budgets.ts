@@ -197,7 +197,8 @@ export class Budgets {
     let warn = false;
     for (const scope of SCOPE_ORDER) {
       const cap = capOf(caps, scope);
-      if (cap === null) continue;
+      // A cap of 0 means the scope is disabled (the gate refuses every call): nothing to warn about, nothing used up.
+      if (cap === null || cap <= 0) continue;
       if (spent[scope] >= cap) blocked.push(scope);
       if (spent[scope] >= round(cap * WARN_RATIO)) warn = true;
     }

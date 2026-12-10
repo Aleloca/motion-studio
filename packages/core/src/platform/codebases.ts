@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { chmodSync, type Dirent, lstatSync, readdirSync, rmSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { join, sep } from 'node:path';
@@ -141,6 +142,45 @@ async function removeTree(path: string): Promise<void> {
   await rm(path, { recursive: true, force: true });
 }
 
+/** Prefixes of the store's own temporary entries, next to the codebases: never a codebase (whose name is a UUID). */
+const LEFTOVER = /^\.(stage|old|upload)-/;
+
+/** Folders writable again, synchronously (the store's start), symlinks never followed. */
+function makeWritableSync(root: string): void {
+  const st = lstatSyncSafe(root);
+  if (!st?.isDirectory()) return;
+  try { chmodSync(root, 0o755); } catch { /* removed meanwhile */ }
+  let entries: Dirent[] = [];
+  try { entries = readdirSync(root, { withFileTypes: true }); } catch { /* unreadable */ }
+  for (const e of entries) if (e.isDirectory()) makeWritableSync(join(root, e.name));
+}
+function lstatSyncSafe(path: string) {
+  try { return lstatSync(path); } catch { return null; }
+}
+
+/**
+ * Removes the `.stage-*`, `.old-*` and `.upload-*` entries a stopped server left in each workspace's codebase store
+ * (`<workspacesDir>/<ws>/codebases/`). Nothing else is touched. Best effort: an entry that can't go stays.
+ */
+function sweepLeftovers(workspacesDir: string): void {
+  let wss: Dirent[] = [];
+  try { wss = readdirSync(workspacesDir, { withFileTypes: true }); } catch { return; }
+  for (const w of wss) {
+    if (!w.isDirectory()) continue;
+    const root = join(workspacesDir, w.name, 'codebases');
+    let entries: Dirent[] = [];
+    try { entries = readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (!LEFTOVER.test(e.name)) continue;
+      const full = join(root, e.name);
+      try {
+        makeWritableSync(full);
+        rmSync(full, { recursive: true, force: true });
+      } catch { /* best effort */ }
+    }
+  }
+}
+
 /** Every entry under `stage` is a plain file or folder whose real path stays inside `stage` (after extraction). */
 async function assertContained(stage: string): Promise<void> {
   const root = await realpath(stage);
@@ -205,6 +245,8 @@ export class CodebaseStore {
     this.home = join(dataDir, 'tmp', 'git-home');
     // A sync cut short by a stop of the server never finishes: its codebase says so instead of `syncing` forever.
     store.db.prepare(`UPDATE workspace_codebases SET status = 'error', error = ? WHERE status = 'syncing'`).run(t().platform.codebaseStopped);
+    // ...and what it left behind (staging folders, old copies, uploads not yet extracted) goes.
+    sweepLeftovers(join(dataDir, 'workspaces'));
   }
 
   private get db() { return this.store.db; }
@@ -214,8 +256,11 @@ export class CodebaseStore {
 
   private root(ws: string): string { return join(this.dataDir, 'workspaces', ws, 'codebases'); }
 
-  /** `<dataDir>/workspaces/<ws>/codebases/<id>/`: what the workspace's agent may read. */
-  folderOf(ws: string, id: string): string { return join(this.root(ws), id) + '/'; }
+  /**
+   * `<dataDir>/workspaces/<ws>/codebases/<id>`: what the workspace's agent may read. No trailing slash: the shape a linked
+   * folder is stored in once normalised, so a form can tell a codebase it already links.
+   */
+  folderOf(ws: string, id: string): string { return join(this.root(ws), id); }
 
   private log(ws: string, actor: CodebaseActor, action: string, target: string, details?: Record<string, unknown>): void {
     this.audit.append({

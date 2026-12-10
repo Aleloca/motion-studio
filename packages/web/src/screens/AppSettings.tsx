@@ -1,6 +1,7 @@
 import { KEY_CAPABILITIES, KEY_PERMISSIONS, LOCALES, shownTotal, type ChromeDownloadOffer, type KeyCheckResult, type RenderEngineStatus, type DoctorCheck, type LanguageSetting, type Locale, type PaidUnits, type PaidUsageReport, type ProviderId, type SecretStatus, type UpdatesState, type UsageReport, type WorkspaceSettings, type WorkspaceSettingsView } from '@motion-studio/shared';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api } from '../api.ts';
+import { useCanManage } from '../platform/common.tsx';
 import { isPlatformMode } from '../platform/session.ts';
 import { formatDate, formatNumber, useLocale, useT, type LanguageState } from '../i18n.tsx';
 import { anim, D, E, enter } from '../motion/index.ts';
@@ -310,20 +311,26 @@ function Paid({ secrets, error, onChange, reload }: { secrets: SecretStatus[] | 
   const p = t.web.appSettings.paid;
   // What the core knows about each key (its memory only): shown on open, without testing again.
   const [checks, setChecks] = useState<Partial<Record<ProviderId, KeyCheckResult | null>>>({});
+  // Behind the platform only a workspace administrator (or a server admin) changes, tests and reads the checks of the
+  // keys: the others read the rows.
+  const canManage = useCanManage();
+  const readOnly = isPlatformMode() && !canManage;
   useEffect(() => {
+    if (readOnly) return;
     let alive = true;
     Promise.resolve().then(() => api.getKeyChecks()).then((x) => { if (alive) setChecks((cur) => ({ ...x, ...cur })); }).catch(() => {});
     return () => { alive = false; };
-  }, []);
+  }, [readOnly]);
   const setCheck = (id: ProviderId, r: KeyCheckResult | null) => setChecks((cur) => ({ ...cur, [id]: r }));
   return (
     <div className="ms-set-narrow">
       <Head title={p.title} sub={isPlatformMode() ? p.subWorkspace : p.sub} />
       {error ? <Alert>{error}</Alert> : null}
+      {readOnly ? <p className="ms-key-note" role="status">{p.readOnly}</p> : null}
       <Card className="ms-set-card" data-enter>
         {!secrets && !error ? <div className="ms-set-pad"><Spinner size={16} /></div> : null}
         {secrets ? PROVIDERS.map(([id, name, env, mark]) => (
-          <KeyRow key={id} id={id} name={name} env={env} mark={mark} status={secrets.find((x) => x.provider === id)} onChange={onChange} reload={reload}
+          <KeyRow key={id} id={id} name={name} env={env} mark={mark} status={secrets.find((x) => x.provider === id)} onChange={onChange} reload={reload} readOnly={readOnly}
             check={checks[id] ?? null} onCheck={(r) => setCheck(id, r)} />
         )) : null}
       </Card>
@@ -376,9 +383,10 @@ function KeyChecks({ id, name, check }: { id: ProviderId; name: string; check: K
   );
 }
 
-function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck }: { id: ProviderId; name: string; env: string; mark: string; status?: SecretStatus; onChange(s: SecretStatus): void; reload(all: SecretStatus[]): void; check: KeyCheckResult | null; onCheck(r: KeyCheckResult | null): void }) {
+function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck, readOnly = false }: { id: ProviderId; name: string; env: string; mark: string; status?: SecretStatus; onChange(s: SecretStatus): void; reload(all: SecretStatus[]): void; check: KeyCheckResult | null; onCheck(r: KeyCheckResult | null): void; readOnly?: boolean }) {
   const t = useT();
   const p = t.web.appSettings.paid;
+  const locale = useLocale();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
@@ -439,13 +447,18 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck 
         <div className="ms-key-text">
           <b><span>{name}</span> <span className="ms-set-faint">· {p.uses[id]}</span></b>
           {fromEnv ? <span>{p.fromEnv({ env })}</span> : inKeychain ? <span className="ms-ok">{status?.source === 'workspace' ? p.inWorkspace : p.inKeychain}</span> : <span>{p.notConnected}</span>}
+          {/* Behind the platform: who saved the workspace's key, and when. */}
+          {status?.source === 'workspace' && status.setAt !== undefined ? (() => {
+            const date = formatDate(locale, new Date(status.setAt).toISOString(), { day: 'numeric', month: 'short', year: 'numeric' });
+            return <span className="ms-set-faint">{status.setBy ? p.savedBy({ name: status.setBy, date }) : p.savedOn({ date })}</span>;
+          })() : null}
         </div>
-        {status?.configured && !confirming ? (
+        {status?.configured && !confirming && !readOnly ? (
           <Button size="sm" variant="ghost" aria-label={p.testLabel({ name })} loading={testing === 'test'} disabled={testing !== null} onClick={() => void test('test')}>
             {testing === 'test' ? p.testing : p.test}
           </Button>
         ) : null}
-        {fromEnv ? null : (
+        {fromEnv || readOnly ? null : (
           <div className="ms-key-actions">
             {inKeychain && confirming ? (
               <span className="ms-key-confirm" role="group" aria-label={p.removeConfirm({ name })}>
@@ -464,7 +477,7 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck 
           </div>
         )}
       </div>
-      {open && !fromEnv ? (
+      {open && !fromEnv && !readOnly ? (
         <form ref={form} className="ms-key-form" onSubmit={(e) => void save(e)}>
           <Input type="password" autoFocus autoComplete="off" spellCheck={false} value={value} onChange={(e) => setValue(e.target.value)}
             placeholder={p.keyPlaceholder} aria-label={p.keyLabel({ name })} />

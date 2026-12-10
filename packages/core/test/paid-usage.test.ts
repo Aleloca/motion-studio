@@ -1,9 +1,9 @@
-import { appendFile, mkdtemp, mkdir } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { usageRecordSchema, type UsageRecord } from '@motion-studio/shared';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { imageBill, musicBill, PAID_PRICES, paidRecord, sfxBill, sttBill, voiceBill } from '../src/usage/paid-usage.ts';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { imageBill, musicBill, PAID_PRICES, paidRecord, recordPaidUsage, sfxBill, sttBill, voiceBill } from '../src/usage/paid-usage.ts';
 import { UsageLedger, usageLedgerFile } from '../src/usage/usage-ledger.ts';
 import { buildUsageReport, defaultUsageRange } from '../src/usage/usage-report.ts';
 import { sumUsage } from '../src/usage/usage-tracker.ts';
@@ -131,5 +131,22 @@ describe('buildUsageReport · paid services', () => {
     expect(r.paid.costUsd).toBe(0);
     expect(r.paid.byDay).toHaveLength(7);
     expect(r.paid.byService.map((s) => s.provider)).toEqual(['openai', 'elevenlabs']);
+  });
+});
+
+describe('recordPaidUsage', () => {
+  it('a ledger write that fails is logged through the ledger\'s logError (the budget would miss it), never thrown', async () => {
+    const logError = vi.fn();
+    const dir = await mkdtemp(join(tmpdir(), 'ms-paid-usage-'));
+    // A file where the project folder should be: `.studio/` can't be made, the append fails.
+    const projectDir = join(dir, 'not-a-folder');
+    await writeFile(projectDir, 'x');
+    const ledger = new UsageLedger({ logError });
+    await expect(recordPaidUsage(ledger, projectDir, { jobId: 'j1', bill: voiceBill('openai', 1000) })).resolves.toBeUndefined();
+    expect(logError).toHaveBeenCalledTimes(1);
+    const err = logError.mock.calls[0]![0] as Error;
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toMatch(/paid usage was not recorded/);
+    expect(err.message).toMatch(/openai/);
   });
 });

@@ -219,7 +219,7 @@ describe('CodebaseStore: git', () => {
     expect(done).toMatchObject({ status: 'ready', error: null, syncedAt: clock() });
     expect(done.sizeBytes).toBeGreaterThan(0);
     const folder = s.folderOf(ws, cb.id);
-    expect(folder).toBe(join(dir, 'workspaces', ws, 'codebases', cb.id) + '/');
+    expect(folder).toBe(join(dir, 'workspaces', ws, 'codebases', cb.id));
     expect(readFileSync(join(folder, 'README.md'), 'utf8')).toBe('v1');
     expect(readFileSync(join(folder, 'src/a.ts'), 'utf8')).toContain('a = 1');
     expect(existsSync(join(folder, '.git'))).toBe(false);
@@ -391,6 +391,28 @@ describe('CodebaseStore: git', () => {
     const next = newStore();
     expect(next.list(ws)[0]).toMatchObject({ status: 'error' });
     await s.close();
+  });
+
+  it('leftovers of a stopped server (.stage-*, .old-*, .upload-*) are removed at start, in every workspace; nothing else', async () => {
+    const other = new Workspaces(p, dir, clock).create('B', 'u-admin').id;
+    const make = (w: string) => {
+      const root = join(dir, 'workspaces', w, 'codebases');
+      // A read-only staging folder (as a sync leaves it) and an old copy, an upload, a real codebase and a stranger.
+      mkdirSync(join(root, '.stage-abc-1234', 'src'), { recursive: true });
+      writeFileSync(join(root, '.stage-abc-1234', 'src', 'a.ts'), 'x');
+      chmodSync(join(root, '.stage-abc-1234', 'src', 'a.ts'), 0o444);
+      chmodSync(join(root, '.stage-abc-1234', 'src'), 0o555);
+      chmodSync(join(root, '.stage-abc-1234'), 0o555);
+      mkdirSync(join(root, '.old-abc-5678'));
+      chmodSync(join(root, '.old-abc-5678'), 0o555);
+      writeFileSync(join(root, '.upload-0011.zip'), 'zip');
+      mkdirSync(join(root, 'cb-kept'));
+      writeFileSync(join(root, '.keep-me'), 'x');
+      return root;
+    };
+    const roots = [make(ws), make(other)];
+    newStore();
+    for (const root of roots) expect(readdirSync(root).sort()).toEqual(['.keep-me', 'cb-kept']);
   });
 
   it('oversize clone refused (2 GB cap, here lowered)', async () => {
@@ -727,6 +749,8 @@ describe('codebase routes', () => {
     wss.setMember(ws, admin.id, 'admin', { isServerAdmin: true });
     const member = await mk('wm@x.test');
     wss.setMember(ws, member.id, 'member', { isServerAdmin: true });
+    const viewer = await mk('wv@x.test');
+    wss.setMember(ws, viewer.id, 'viewer', { isServerAdmin: true });
     await mk('stranger@x.test');
     app = await buildPlatformApp({
       dataDir: dir, secretKey: key, insecureCookies: true, now: clock, logError: () => {},
@@ -809,8 +833,16 @@ describe('codebase routes', () => {
     expect(list.json()).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: gitCb.id, status: 'ready' }), expect.objectContaining({ id: zipCb.id, status: 'ready' }),
     ]));
-    // Members get the folder each ready codebase is linked by (a path under the data dir, in the store's own shape).
-    expect(list.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: gitCb.id, folder: join(dir, 'workspaces', ws, 'codebases', gitCb.id) + '/' })]));
+    // Members get the folder each ready codebase is linked by (a path under the data dir), in the shape a linked path is
+    // stored in (normalised: no trailing slash), so the picker recognises a codebase that is already linked.
+    expect(list.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: gitCb.id, folder: join(dir, 'workspaces', ws, 'codebases', gitCb.id) })]));
+    // A viewer can't link anything: the list without the server paths.
+    const vc = await login('wv@x.test', '10.5.1.4');
+    const viewed = await app!.inject({ method: 'GET', url: base, headers: { cookie: vc } });
+    expect(viewed.statusCode).toBe(200);
+    expect(viewed.json()).toHaveLength(2);
+    expect(viewed.body).not.toContain(join(dir, 'workspaces'));
+    for (const c of viewed.json() as Array<Record<string, unknown>>) expect(c.folder).toBeUndefined();
 
     expect((await app!.inject({ method: 'POST', url: `${base}/${gitCb.id}/refresh`, headers: { cookie: mc } })).statusCode).toBe(403);
     expect((await app!.inject({ method: 'POST', url: `${base}/${gitCb.id}/refresh`, headers: { cookie: ac } })).statusCode).toBe(202);

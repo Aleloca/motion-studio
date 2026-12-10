@@ -68,7 +68,9 @@ function CapsForm({ budget, reload }: { budget: BudgetView; reload(): void }) {
             const cap = budget.caps[KEY[s]];
             const spent = budget.spent[s];
             const pct = cap !== null && cap > 0 ? Math.round((spent / cap) * 100) : null;
-            const blocked = budget.blocked.includes(s);
+            // A cap of 0 disables the scope (every call refused): said as such, not as a limit reached.
+            const disabled = cap === 0;
+            const blocked = !disabled && budget.blocked.includes(s);
             const warn = !blocked && pct !== null && pct >= 80;
             return (
               <tr key={s}>
@@ -79,7 +81,7 @@ function CapsForm({ budget, reload }: { budget: BudgetView; reload(): void }) {
                     : (cap === null ? b.noCap : usd(cap))}
                 </td>
                 <td>{usd(spent)}{pct !== null ? ` (${pct}%)` : ''}</td>
-                <td>{blocked ? <Pill tone="warn">{b.blocked}</Pill> : warn ? <Pill tone="warn">{b.warn}</Pill> : null}</td>
+                <td>{disabled ? <Pill tone="neutral">{b.disabled}</Pill> : blocked ? <Pill tone="warn">{b.blocked}</Pill> : warn ? <Pill tone="warn">{b.warn}</Pill> : null}</td>
               </tr>
             );
           })}

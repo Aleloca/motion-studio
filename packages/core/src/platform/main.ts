@@ -163,6 +163,8 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
         language,
         // One Chrome for Testing for the server, in `<dataDir>/chromium/` (where the shared renderer looks for it).
         chromeInstaller: defaultChromeInstaller(opts.dataDir),
+        // What a workspace's usage ledger could not record (a budget missing a billed call) goes to the server's error log.
+        logError: (err: unknown) => console.error(err),
       },
       ...(opts.buildCore ? { build: opts.buildCore } : {}),
     });

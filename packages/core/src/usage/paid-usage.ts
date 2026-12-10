@@ -110,10 +110,16 @@ export function paidRecord(i: { jobId: string; creativeSlug?: string | null; bil
   };
 }
 
-/** Appends the paid call's line; a failed write is logged and swallowed (recording never fails the call it measures). */
+/**
+ * Appends the paid call's line; a failed write is logged through the ledger's `logError` and swallowed (recording never
+ * fails the call it measures). Behind the platform a line not written is a call the workspace's budget does not count.
+ */
 export async function recordPaidUsage(ledger: UsageLedger, projectDir: string, i: { jobId: string; creativeSlug?: string | null; bill: PaidBill }): Promise<void> {
   try { await ledger.append(projectDir, paidRecord(i)); }
-  catch (err) { console.warn(`Motion Studio: the paid usage was not recorded: ${(err as Error).message}`); }
+  catch (err) {
+    const b = i.bill;
+    ledger.logError(new Error(`the paid usage was not recorded (${b.provider} ${b.service}, $${b.costUsd}, job ${i.jobId}): ${(err as Error).message}`));
+  }
 }
 
 const STT_BY_MODEL = new Map<string, PaidProvider>([[PAID_PRICES.stt.openai.model, 'openai'], [PAID_PRICES.stt.elevenlabs.model, 'elevenlabs']]);

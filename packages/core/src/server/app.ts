@@ -199,6 +199,11 @@ export interface ServerDeps {
    */
   usageSink?: (e: { projectDir: string; record: UsageRecord; actor: PlatformActor | null }) => void;
   /**
+   * Server phase 2: where the usage ledger reports what it could not record (a paid call's line not written, a failed
+   * usage sink): behind the platform, a budget that misses a billed call. Absent: a console warning (today's behaviour).
+   */
+  logError?: (err: unknown) => void;
+  /**
    * Server phase 2: asked before every paid provider call (Generate, the agent's paid tools, a localize turn's voices, a
    * paid transcription), before the confirmation card and whatever the confirmation setting says. `operation` is the
    * confirmation rule (`provider:openai-images`, `provider:tts-elevenlabs`…) or `transcription:<provider>`; `estimatedUsd`
@@ -519,7 +524,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const actorOfJob = (jobId: string): PlatformActor | null => queue.actorOf(jobId) ?? null;
   const { paidGate, onAppend } = platformHooks(queue, deps);
   // One ledger for the launcher (writes) and the usage report (cached reads); every record reaches the sink when there is one.
-  const usageLedger = new UsageLedger(onAppend ? { onAppend } : {});
+  const usageLedger = new UsageLedger({ ...(onAppend ? { onAppend } : {}), ...(deps.logError ? { logError: deps.logError } : {}) });
   const launcher = new AgentLauncher({
     runner: deps.runner, bridge, approvals, sandbox, usageLedger,
     settings: currentSettings,

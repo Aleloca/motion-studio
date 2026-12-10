@@ -27,9 +27,19 @@ export class UsageLedger {
   /**
    * `onAppend` (server phase 2, the platform's usage sink): told every record once it is in the file (`append` and
    * `appendComputed` alike). Its errors are logged and swallowed: recording never fails the work it measures. Absent:
-   * nothing is told.
+   * nothing is told. `logError` (the platform's error log): where a failed sink or a paid call's line that could not be
+   * written is reported; absent, a console warning (today's behaviour).
    */
-  constructor(private readonly opts: { onAppend?: (projectDir: string, record: UsageRecord) => void | Promise<void> } = {}) {}
+  constructor(private readonly opts: {
+    onAppend?: (projectDir: string, record: UsageRecord) => void | Promise<void>;
+    logError?: (err: unknown) => void;
+  } = {}) {}
+
+  /** Reports a recording failure (never thrown into the work it measures). */
+  logError(err: Error): void {
+    if (this.opts.logError) this.opts.logError(err);
+    else console.warn(`Motion Studio: ${err.message}`);
+  }
 
   /**
    * One `appendFile` of one whole line (O_APPEND: concurrent appends, even from another ledger instance, never
@@ -64,7 +74,7 @@ export class UsageLedger {
   }
 
   private tell(projectDir: string, record: UsageRecord): void {
-    const failed = (err: unknown) => console.warn(`Motion Studio: the usage sink failed: ${err instanceof Error ? err.message : String(err)}`);
+    const failed = (err: unknown) => this.logError(new Error(`the usage sink failed: ${err instanceof Error ? err.message : String(err)}`));
     try {
       const out = this.opts.onAppend!(projectDir, record);
       if (out && typeof out.catch === 'function') out.catch(failed);

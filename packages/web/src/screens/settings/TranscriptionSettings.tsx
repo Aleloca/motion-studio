@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../../api.ts';
 import { desktop } from '../../desktop.ts';
 import { formatNumber, useLocale, useT } from '../../i18n.tsx';
+import { useSession } from '../../platform/session.ts';
 import { costText } from '../../shell/Tokens.tsx';
 import { Button, Card, Icon, Input, ProgressBar, Segmented, Select, Spinner, cx, toast } from '../../ui/index.ts';
 import { formatBytes } from '../assets/model.ts';
@@ -26,6 +27,10 @@ export function TranscriptionSettings() {
   const t = useT();
   const tr = t.transcription;
   const locale = useLocale();
+  // Behind the platform the models and the Whisper programs are the whole server's: only a server admin installs,
+  // searches or points to one (the route policy refuses the others); single-user keeps every control.
+  const session = useSession();
+  const serverAdmin = !session.platform || Boolean(session.me?.user.isAdmin);
   const [status, setStatus] = useState<TranscriptionStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -128,7 +133,7 @@ export function TranscriptionSettings() {
                     <b>{tr.models[m.id]}</b>
                     <span>{m.installed ? tr.installedSize({ size: size(m.bytesOnDisk || m.sizeBytes) }) : tr.notInstalled}</span>
                   </span>
-                  {m.installed
+                  {!serverAdmin ? null : m.installed
                     ? <Button size="sm" variant="ghost" disabled={busy !== null || downloading} loading={busy === `rm:${m.id}`}
                       onClick={() => void run(`rm:${m.id}`, async () => { await api.removeWhisperModel(m.id); }, tr.removeFailed)}><Icon name="trash" size={12} />{tr.remove}</Button>
                     : !downloading ? <Button size="sm" variant="outline" disabled={busy !== null || d.state === 'running'} loading={busy === `dl:${m.id}`}
@@ -145,6 +150,7 @@ export function TranscriptionSettings() {
             })}
           </ul>
         </div>
+        {serverAdmin ? null : <p className="ms-tset-note" role="note">{tr.serverAdminOnly}</p>}
         <Row title={tr.whyTitle} sub={tr.why} />
       </Card>
 
@@ -152,8 +158,8 @@ export function TranscriptionSettings() {
         <div className="ms-tset-block">
           <div className="ms-tset-headrow">
             <div className="ms-set-row-text"><b>{tr.useInstalled}</b><span>{status.whisper ? tr.inUse({ engine: status.whisper.engine, source: tr.sources[status.whisper.source] }) : tr.noneInUse}</span></div>
-            <Button size="sm" variant="ghost" disabled={status.detection.state === 'running'} loading={busy === 'detect'}
-              onClick={() => void run('detect', () => api.detectWhisper())}><Icon name="refresh" size={12} />{tr.searchAgain}</Button>
+            {serverAdmin ? <Button size="sm" variant="ghost" disabled={status.detection.state === 'running'} loading={busy === 'detect'}
+              onClick={() => void run('detect', () => api.detectWhisper())}><Icon name="refresh" size={12} />{tr.searchAgain}</Button> : null}
           </div>
           {status.whisper ? <p className="ms-tset-found" role="status"><Icon name="check" size={12} />{foundLine(t, status.whisper)}</p> : null}
           <span className="ms-lib-label ms-tset-cap">{tr.detected}</span>
@@ -168,14 +174,14 @@ export function TranscriptionSettings() {
                       {w.problem ? <span className="ms-tset-error">{tr.problem({ detail: w.problem })}</span>
                         : w.needsModel ? <span>{tr.needsModel}</span> : w.downloadsOwnModel ? <span>{tr.downloadsOwn}</span> : null}
                     </span>
-                    {!w.problem && s.custom?.program !== w.program
+                    {serverAdmin && !w.problem && s.custom?.program !== w.program
                       ? <Button size="sm" variant="outline" disabled={busy !== null} loading={busy === `use:${w.program}`} onClick={() => useFound(w)}>{tr.useThis}</Button> : null}
                   </li>
                 ))}
               </ul>
             )}
         </div>
-        <div className="ms-tset-block">
+        {serverAdmin ? <div className="ms-tset-block">
           <span className="ms-lib-label ms-tset-cap">{tr.custom}</span>
           <div className="ms-tset-field">
             <label htmlFor="ms-tset-program">{tr.program}</label>
@@ -207,7 +213,7 @@ export function TranscriptionSettings() {
               {busy === 'program' ? tr.testing : tr.testAndSave}
             </Button>
           </div>
-        </div>
+        </div> : null}
       </Card>
     </div>
   );

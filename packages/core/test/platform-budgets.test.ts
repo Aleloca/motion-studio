@@ -264,6 +264,17 @@ describe('Budgets', () => {
   });
 });
 
+describe('a cap of 0 = disabled', () => {
+  it('the view neither warns nor lists it as used up; the gate still refuses', () => {
+    caps({ openaiUsd: 0, elevenlabsUsd: 10 });
+    expect(budgets.view(ws)).toMatchObject({ caps: { openaiUsd: 0 }, warn: false, blocked: [] });
+    expect(budgets.check(ws, 'openai', 0.01)).toMatchObject({ ok: false, code: 'budget-exceeded' });
+    // The other scopes keep their warnings.
+    budgets.record(ws, paid('elevenlabs', 10), ACTOR, 'promo');
+    expect(budgets.view(ws)).toMatchObject({ warn: true, blocked: ['elevenlabs'] });
+  });
+});
+
 describe('budget routes', () => {
   async function setup() {
     const key = randomBytes(32);

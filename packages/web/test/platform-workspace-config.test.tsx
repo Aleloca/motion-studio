@@ -42,7 +42,7 @@ const budget = (over: Record<string, unknown> = {}) => ({
 const B = `/api/w/${WS1}/budget`;
 const CB = `/api/w/${WS1}/codebases`;
 const cb = (over: Record<string, unknown> = {}) => ({
-  id: 'c1', name: 'App', kind: 'git', url: 'https://github.com/o/app.git', ref: null, status: 'ready', error: null, sizeBytes: 10, syncedAt: 1, createdBy: 'u1', createdAt: 1, folder: `/data/workspaces/${WS1}/codebases/c1/`, ...over,
+  id: 'c1', name: 'App', kind: 'git', url: 'https://github.com/o/app.git', ref: null, status: 'ready', error: null, sizeBytes: 10, syncedAt: 1, createdBy: 'u1', createdAt: 1, folder: `/data/workspaces/${WS1}/codebases/c1`, ...over,
 });
 
 beforeEach(() => { browserLanguages(['en-US']); resetSessionForTests(); vi.stubGlobal('WebSocket', FakeWebSocket); });
@@ -77,6 +77,15 @@ describe('budget screen', () => {
     expect(screen.getByText('Only workspace admins can change the caps.')).toBeTruthy();
   });
 
+  it('a cap of 0 reads as Disabled, not as a limit reached', async () => {
+    open('#/settings/budget');
+    server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: null, openaiUsd: 0, elevenlabsUsd: null } })) });
+    render(<App />);
+    const row = (await screen.findByRole('cell', { name: 'OpenAI' })).closest('tr')!;
+    expect(within(row).getByText('Disabled')).toBeTruthy();
+    expect(within(row).queryByText('Limit reached')).toBeNull();
+  });
+
   it('a bad number is refused before any call', async () => {
     open('#/settings/budget');
     const seen = server({ 'GET /api/auth/me': () => reply(200, meOf('admin')) });
@@ -100,6 +109,15 @@ describe('budget banner', () => {
     server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET ${B}`]: () => reply(200, budget({ warn: true, blocked: ['openai'] })) });
     render(<App />);
     expect((await screen.findByRole('link', { name: /^Budget reached/ })).textContent).toBe('Budget reached (OpenAI): paid actions are refused.');
+  });
+  it('is absent when a cap of 0 only disables a provider', async () => {
+    open('#/');
+    const off = budget({ caps: { totalUsd: null, openaiUsd: 0, elevenlabsUsd: null }, blocked: ['openai'] });
+    const seen = server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET ${B}`]: () => reply(200, off) });
+    render(<App />);
+    await waitFor(() => expect(seen.some((r) => r.url === B)).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('link', { name: /^Budget/ })).toBeNull();
   });
   it('is absent under the caps', async () => {
     open('#/');
@@ -232,14 +250,27 @@ describe('CodebasePicker in the forms', () => {
     open('#/');
     server({
       'GET /api/auth/me': () => reply(200, meOf('member')),
-      [`GET ${CB}`]: () => reply(200, [cb(), cb({ id: 'c2', name: 'Syncing', status: 'syncing', folder: '/x/c2/' })]),
+      [`GET ${CB}`]: () => reply(200, [cb(), cb({ id: 'c2', name: 'Syncing', status: 'syncing', folder: '/x/c2' })]),
     });
     const onChange = vi.fn();
     render(<I18nProvider locale="en"><Gate><CodebaseList value={[]} onChange={onChange} /></Gate></I18nProvider>);
     await userEvent.click(await screen.findByRole('button', { name: 'App' }));
-    expect(onChange).toHaveBeenCalledWith([{ path: `/data/workspaces/${WS1}/codebases/c1/`, note: 'App' }]);
+    expect(onChange).toHaveBeenCalledWith([{ path: `/data/workspaces/${WS1}/codebases/c1`, note: 'App' }]);
     expect(screen.queryByRole('button', { name: 'Syncing' })).toBeNull();
     expect(screen.queryByLabelText('Absolute folder path')).toBeNull();
+  });
+
+  it('a codebase already linked (its stored, normalised path) shows as taken', async () => {
+    open('#/');
+    server({
+      'GET /api/auth/me': () => reply(200, meOf('member')),
+      // The server's folder, exactly as GET codebases sends it.
+      [`GET ${CB}`]: () => reply(200, [cb(), cb({ id: 'c2', name: 'Other', folder: `/data/workspaces/${WS1}/codebases/c2` })]),
+    });
+    // As a project stores it after a reload: normalised, no trailing slash.
+    render(<I18nProvider locale="en"><Gate><CodebaseList value={[{ path: `/data/workspaces/${WS1}/codebases/c1`, note: 'App' }]} onChange={() => {}} /></Gate></I18nProvider>);
+    expect((await screen.findByRole('button', { name: 'App' })).getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Other' }).getAttribute('aria-disabled')).toBeNull();
   });
 
   it('single-user keeps the folder field', () => {
@@ -258,6 +289,78 @@ describe('paid keys', () => {
     render(<App />);
     expect(await screen.findByText(/Keys are stored in the workspace, encrypted on the server/)).toBeTruthy();
     expect(screen.queryByText(/system keychain/)).toBeNull();
+  });
+});
+
+describe('paid keys by role', () => {
+  const SECRETS = [
+    { provider: 'openai', configured: true, source: 'workspace', setBy: 'Grace Hopper', setAt: Date.UTC(2026, 10, 3, 12) },
+    { provider: 'elevenlabs', configured: false, source: null },
+  ];
+  it('show who saved a key and when', async () => {
+    open('#/settings/paid');
+    server({ 'GET /api/auth/me': () => reply(200, meOf('admin')), [`GET /api/w/${WS1}/secrets`]: () => reply(200, SECRETS) });
+    render(<App />);
+    expect(await screen.findByText(/Saved by Grace Hopper · .*Nov.*2026|Saved by Grace Hopper · .*3/)).toBeTruthy();
+  });
+
+  it('a workspace admin replaces and removes keys', async () => {
+    open('#/settings/paid');
+    server({ 'GET /api/auth/me': () => reply(200, meOf('admin')), [`GET /api/w/${WS1}/secrets`]: () => reply(200, SECRETS) });
+    render(<App />);
+    expect(await screen.findByRole('button', { name: 'Replace OpenAI key' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove OpenAI key' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Add key' }).length).toBeGreaterThan(0);
+  });
+
+  it('below workspace admin the rows are read-only', async () => {
+    open('#/settings/paid');
+    server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET /api/w/${WS1}/secrets`]: () => reply(200, SECRETS) });
+    render(<App />);
+    expect(await screen.findByText(/Saved by Grace Hopper/)).toBeTruthy();
+    expect(screen.getByText('Only a workspace administrator can change the keys.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Replace OpenAI key' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove OpenAI key' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add key' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test the OpenAI key' })).toBeNull();
+  });
+});
+
+describe('transcription settings by role', () => {
+  const TR = {
+    settings: { method: 'ask', model: 'small', custom: { program: '/usr/bin/whisper-cli', engine: 'whisper.cpp' } },
+    models: [
+      { id: 'small', sizeBytes: 487_601_967, installed: true, bytesOnDisk: 487_601_967 },
+      { id: 'large-v3-turbo', sizeBytes: 1_624_555_275, installed: false, bytesOnDisk: 0 },
+    ],
+    whisper: { engine: 'whisper.cpp', program: '/usr/bin/whisper-cli', version: '1.7.6', model: '/data/ggml-small.bin', gpu: false, source: 'settings' },
+    detected: [{ engine: 'openai-whisper', program: '/usr/local/bin/whisper', version: null, model: 'small', gpu: null, source: 'detected' }],
+    detection: { state: 'done', at: '2026-10-21T10:00:00.000Z' },
+    bundled: false,
+    download: { state: 'idle', model: null, bytes: 0, total: 0 },
+    providers: { openai: true, elevenlabs: false },
+    prices: { openai: 0.006, elevenlabs: 0.0037 },
+  };
+  const ADMIN_CONTROLS = [/^Install/, /^Remove$/, /^Search again$/, /^Use this$/, /^Stop using it$/, /^Test and save$/];
+
+  it('a workspace admin (not a server admin) sees no server controls, and where models are managed', async () => {
+    open('#/settings/transcription');
+    server({ 'GET /api/auth/me': () => reply(200, meOf('admin')), [`GET /api/w/${WS1}/transcription`]: () => reply(200, TR) });
+    render(<App />);
+    expect(await screen.findByText(/managed by a server administrator, in Administration \(\/admin\)/)).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Method' })).toBeTruthy();
+    for (const name of ADMIN_CONTROLS) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByLabelText('Program')).toBeNull();
+  });
+
+  it('a server admin keeps them', async () => {
+    open('#/settings/transcription');
+    const me = meOf('admin');
+    server({ 'GET /api/auth/me': () => reply(200, { ...me, user: { ...me.user, isAdmin: true } }), [`GET /api/w/${WS1}/transcription`]: () => reply(200, TR) });
+    render(<App />);
+    expect(await screen.findByRole('button', { name: /^Install/ })).toBeTruthy();
+    for (const name of ADMIN_CONTROLS) expect(screen.getByRole('button', { name })).toBeTruthy();
+    expect(screen.queryByText(/managed by a server administrator/)).toBeNull();
   });
 });
 

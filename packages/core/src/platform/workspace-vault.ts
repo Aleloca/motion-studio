@@ -45,10 +45,16 @@ export class WorkspaceVault implements SecretsVault {
   }
 
   async status(): Promise<SecretStatus[]> {
-    const rows = this.store.db.prepare('SELECT provider FROM workspace_secrets WHERE workspace_id = ?').all(this.workspaceId) as Array<{ provider: string }>;
-    const have = new Set(rows.map((r) => r.provider));
-    return PROVIDER_IDS.map((provider) => have.has(provider)
-      ? { provider, configured: true, source: 'workspace' as const }
-      : { provider, configured: false, source: null });
+    // Who saved each key, by display name (the users table), and when: never the user's id nor the value.
+    const rows = this.store.db.prepare(
+      `SELECT s.provider, s.set_at, u.name FROM workspace_secrets s LEFT JOIN users u ON u.id = s.set_by WHERE s.workspace_id = ?`,
+    ).all(this.workspaceId) as Array<{ provider: string; set_at: number; name: string | null }>;
+    const have = new Map(rows.map((r) => [r.provider, r]));
+    return PROVIDER_IDS.map((provider): SecretStatus => {
+      const r = have.get(provider);
+      return r
+        ? { provider, configured: true, source: 'workspace', setBy: r.name ?? null, setAt: Number(r.set_at) }
+        : { provider, configured: false, source: null };
+    });
   }
 }

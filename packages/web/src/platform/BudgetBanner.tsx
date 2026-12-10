@@ -27,6 +27,11 @@ export function useBudget(refreshKey: unknown = 0): { budget: BudgetView | null;
   return { budget, error, reload };
 }
 
+/** The cap of one scope (null: no cap; 0: the scope is disabled). */
+export function capOfScope(budget: BudgetView, scope: BudgetScope): number | null {
+  return scope === 'total' ? budget.caps.totalUsd : scope === 'openai' ? budget.caps.openaiUsd : budget.caps.elevenlabsUsd;
+}
+
 export function useScopeNames(): Record<BudgetScope, string> {
   return useT().web.platform.budget.scopes;
 }
@@ -38,11 +43,13 @@ export function BudgetBanner() {
   const { live } = useShell();
   const finished = Object.values(live.jobs).filter((j) => j.state !== 'queued' && j.state !== 'running').length;
   const { budget } = useBudget(finished);
-  if (!budget || (!budget.warn && budget.blocked.length === 0)) return null;
-  const blocked = budget.blocked.length > 0;
+  // A cap of 0 disables its scope on purpose: nothing to announce about it.
+  const reached = (budget?.blocked ?? []).filter((s) => capOfScope(budget!, s) !== 0);
+  if (!budget || (!budget.warn && reached.length === 0)) return null;
+  const blocked = reached.length > 0;
   return (
     <a className={`ms-budget-banner ${blocked ? 'ms-blocked' : 'ms-warn'}`} href={href.budget()}>
-      {blocked ? b.bannerBlocked({ scopes: budget.blocked.map((s) => names[s]).join(', ') }) : b.bannerWarn}
+      {blocked ? b.bannerBlocked({ scopes: reached.map((s) => names[s]).join(', ') }) : b.bannerWarn}
     </a>
   );
 }

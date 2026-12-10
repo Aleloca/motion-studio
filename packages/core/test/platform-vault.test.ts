@@ -65,12 +65,16 @@ describe('WorkspaceVault', () => {
     await expect(new WorkspaceVault(p, key, a.id).set('openai', '   ')).rejects.toMatchObject({ status: 400 });
   });
 
-  it('status reports source workspace', async () => {
-    const { a } = await twoWorkspaces();
-    const vault = new WorkspaceVault(p, key, a.id);
+  it('status reports source workspace, and who set the key (their name, not their id) and when', async () => {
+    const { a, acc } = await twoWorkspaces();
+    const root = acc.listUsers().find((u) => u.email === 'root@x.test')!;
+    const vault = new WorkspaceVault(p, key, a.id, { setBy: () => root.id, now: () => 1_765_000_000_000 });
     await vault.set('pexels', KEY);
     const st = await vault.status();
-    expect(st.find((s) => s.provider === 'pexels')).toEqual({ provider: 'pexels', configured: true, source: 'workspace' });
+    expect(st.find((s) => s.provider === 'pexels')).toEqual({ provider: 'pexels', configured: true, source: 'workspace', setBy: 'Root', setAt: 1_765_000_000_000 });
+    // Nobody known (set outside a request, or the user is gone): no name, the date stays.
+    await new WorkspaceVault(p, key, a.id, { now: () => 5 }).set('unsplash', KEY);
+    expect((await vault.status()).find((s) => s.provider === 'unsplash')).toEqual({ provider: 'unsplash', configured: true, source: 'workspace', setBy: null, setAt: 5 });
     expect(st.find((s) => s.provider === 'openai')).toEqual({ provider: 'openai', configured: false, source: null });
   });
 
@@ -114,6 +118,11 @@ describe('through the platform', () => {
     const ac = await login('wa@x.test', '10.2.0.2');
     const ok = await app.inject({ method: 'PUT', url, payload: { value: KEY, check: false }, headers: { cookie: ac } });
     expect(ok.statusCode).toBe(200);
+    // Every member reads who saved it (the admin's name, not their id) and when; never the value.
+    const listed = await app.inject({ method: 'GET', url: `/api/w/${a.id}/secrets`, headers: { cookie: mc } });
+    expect(listed.json().find((s: { provider: string }) => s.provider === 'openai')).toMatchObject({ configured: true, source: 'workspace', setBy: 'wa@x.test', setAt: expect.any(Number) });
+    expect(listed.body).not.toContain(KEY);
+    expect(listed.body).not.toContain(admin.id);
     expect((await app.inject({ method: 'DELETE', url, headers: { cookie: ac } })).statusCode).toBe(200);
 
     const entries = new AuditLog(p).query({ workspaceId: a.id }).entries.filter((e) => e.action.startsWith('secrets.'));
