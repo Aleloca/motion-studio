@@ -464,6 +464,38 @@ describe('storage service', () => {
       expect(await manifestFiles(manifestKey())).toEqual(expect.arrayContaining(['b.txt', 'c.txt']));
     });
 
+    it('after a crashed PUT, a next manifest PUT that fails without landing does not lose the record of the landed one', async () => {
+      let mode: 'ok' | 'land-then-die' | 'fail-once' = 'ok';
+      const flaky: ObjectStore = {
+        get: (k) => store.get(k), getToFile: (k, f) => store.getToFile(k, f), head: (k) => store.head(k),
+        list: (p) => store.list(p), delete: (k) => store.delete(k),
+        put: async (k, b) => {
+          if (k.endsWith('/manifest.json') && mode === 'fail-once') { mode = 'ok'; throw new Error('connection reset'); }
+          await store.put(k, b);
+          if (k.endsWith('/manifest.json') && mode === 'land-then-die') throw new Error('killed');
+        },
+      };
+      const s1 = service({ store: flaky });
+      const dir = await newProject();
+      await s1.syncUnitNow(dir);
+      await writeFile(join(dir, 'b.txt'), 'b');
+      mode = 'land-then-die';
+      await s1.syncUnitNow(dir); // S1 is in the bucket; the basis still names the one before
+      s1.close();
+      await s1.idle();
+      mode = 'ok';
+      forgetRemoteState(`workspaces/${ws}/projects/acme`);
+
+      const s2 = service({ store: flaky });
+      await writeFile(join(dir, 'c.txt'), 'c');
+      mode = 'fail-once';
+      await s2.syncUnitNow(dir); // S2's PUT never lands
+      expect(s2.status().lastError).not.toMatch(/diverged/);
+      await s2.syncUnitNow(dir);
+      expect(s2.status()).toMatchObject({ failing: 0, lastError: null });
+      expect(await manifestFiles(manifestKey())).toEqual(expect.arrayContaining(['b.txt', 'c.txt']));
+    });
+
     async function workspaceWithCodebase() {
       const s0 = service();
       await mkdir(join(wsDir(), '.config'), { recursive: true });

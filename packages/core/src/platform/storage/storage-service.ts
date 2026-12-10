@@ -266,8 +266,7 @@ export class StorageService {
   private async reconcileRoot(u: UnitState): Promise<void> {
     const store = this.store!;
     const remote = await remoteManifestSha(store, u.key);
-    if (remote === null || remote === (await this.readBasis(u))) return;
-    if (remote === (await this.readPending(u))) { await this.writeBasis(u, remote); return; }
+    if (remote === null || (await this.accepts(u, remote))) return;
     if (await absentOrEmpty(u.unit.dir)) { await this.restore(u); return; }
     const merged = await hydrateMissing(store, u.unit, this.staging(), { log: this.opts.log });
     if (merged) {
@@ -306,6 +305,28 @@ export class StorageService {
     await rm(`${u.basisFile}.pending`, { force: true });
   }
 
+  /**
+   * The shas of the bucket's manifest this disk may write over: its basis, and a pending write that may have landed
+   * before a crash. A pending sha found in the bucket is promoted to the basis first, so a later pending write (one that
+   * may fail without landing) never erases the record of it. Asks the bucket only when a pending sha is recorded.
+   */
+  private async knownShas(u: UnitState): Promise<{ basis: string | null; pending: string | null }> {
+    const basis = await this.readBasis(u);
+    const pending = await this.readPending(u);
+    if (pending === null) return { basis, pending };
+    const remote = await remoteManifestSha(this.store!, u.key);
+    if (remote === pending) {
+      await this.writeBasis(u, remote);
+      return { basis: remote, pending: null };
+    }
+    return { basis, pending };
+  }
+
+  /** The one accept rule: the bucket's manifest `remote` is this disk's own (its basis, or its landed pending write). */
+  private async accepts(u: UnitState, remote: string): Promise<boolean> {
+    const { basis, pending } = await this.knownShas(u);
+    return remote === basis || remote === pending;
+  }
 
   /**
    * On close: snapshots every unit of every built workspace and every unit with a pending change, for at most
@@ -426,8 +447,7 @@ export class StorageService {
     u.inflightSince = prev ?? started;
     try {
       const attempt = async () => {
-        const basis = await this.readBasis(u);
-        const alsoAccept = await this.readPending(u);
+        const { basis, pending: alsoAccept } = await this.knownShas(u);
         const take = () => snapshotUnit(store, u.unit, {
           basis, alsoAccept, beforeManifest: (sha) => this.writeShaFile(`${u.basisFile}.pending`, sha),
         });
@@ -453,7 +473,7 @@ export class StorageService {
         const remote = await remoteManifestSha(store, u.key);
         if (remote !== null) {
           if (await absentOrEmpty(u.unit.dir)) await this.restore(u);
-          else if (remote !== (await this.readBasis(u))) {
+          else if (!(await this.accepts(u, remote))) {
             if (u.isProject) throw new MirrorError('exists', 'the bucket has a copy of this project but its folder holds nothing to mirror');
             await this.reconcileRoot(u);
           }
