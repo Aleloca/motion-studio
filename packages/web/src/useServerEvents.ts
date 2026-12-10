@@ -2,7 +2,7 @@ import { shownTotal, type ServerMessage } from '@motion-studio/shared';
 import { useEffect, useReducer } from 'react';
 import { api } from './api.ts';
 import { apiBase } from './platform/base.ts';
-import { isPlatformMode } from './platform/session.ts';
+import { isPlatformMode, sessionAlive } from './platform/session.ts';
 import { eventsReducer, initialEventsState, type EventsState } from './eventsReducer.ts';
 import { localDay, localMidnightIso, msToMidnight } from './usageLive.ts';
 import { onUiTokenChange, pairingNeeded, renewUiToken, uiToken } from './uiToken.ts';
@@ -52,8 +52,14 @@ export function useServerEvents(): EventsState {
       // Without a valid token retrying is pointless: a new token (pasted link) reconnects instead.
       // A newer token known meanwhile (desktop: the main process's; B3) reconnects at once through the token listener.
       socket.onclose = () => {
-        if (!stopped && ws === socket) renewUiToken(token);
-        if (!stopped && ws === socket && !pairingNeeded()) retry = setTimeout(connect, 1000);
+        if (stopped || ws !== socket) return;
+        // Platform: a closed socket may mean the session ended; ask, and stop when it did (the sign-in screen takes over).
+        if (isPlatformMode()) {
+          void sessionAlive().then((alive) => { if (alive && !stopped && ws === socket) retry = setTimeout(connect, 1000); });
+          return;
+        }
+        renewUiToken(token);
+        if (!pairingNeeded()) retry = setTimeout(connect, 1000);
       };
     };
     connect();

@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.tsx';
-import { resetSessionForTests } from '../src/platform/session.ts';
+import { nav, resetSessionForTests } from '../src/platform/session.ts';
 import { browserLanguages } from './setup-locale.ts';
 
 const WS1 = '11111111-2222-4333-8444-555555555555';
@@ -72,8 +72,10 @@ describe('workspace switcher', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Workspace' }));
     const globex = await screen.findByText('Globex');
     expect(screen.getAllByText('Acme').length).toBeGreaterThan(0);
+    const assign = vi.spyOn(nav, 'assign').mockImplementation(() => undefined);
     await userEvent.click(globex);
-    expect(location.pathname).toBe(`/w/${WS2}/`);
+    // A full page load: no module cache of one workspace can show in the other.
+    expect(assign).toHaveBeenCalledWith(`/w/${WS2}/`);
     expect(localStorage.getItem('motion-studio-last-workspace')).toBe(WS2);
   });
 
@@ -82,6 +84,29 @@ describe('workspace switcher', () => {
     server({ 'GET /api/auth/me': () => reply(200, full) });
     render(<App />);
     await waitFor(() => expect(location.pathname).toBe(`/w/${WS2}/`));
+  });
+});
+
+describe('which server is this', () => {
+  it('a 500 on /api/auth/me is not single-user: it offers a retry that works', async () => {
+    let up = false;
+    server({ 'GET /api/auth/me': () => (up ? reply(401, { code: 'signed-out', error: 'x' }) : reply(500, { error: 'boom' })) });
+    render(<App />);
+    expect((await screen.findByRole('alert')).textContent).toBe("Can't reach the server.");
+    expect(screen.queryByLabelText('Email')).toBeNull();
+    up = true;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByLabelText('Email')).toBeTruthy();
+  });
+
+  it('a network error is not single-user either', async () => {
+    let up = false;
+    vi.stubGlobal('fetch', vi.fn(async () => { if (!up) throw new TypeError('Failed to fetch'); return reply(401, { code: 'signed-out', error: 'x' }); }));
+    render(<App />);
+    expect((await screen.findByRole('alert')).textContent).toBe("Can't reach the server.");
+    up = true;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByLabelText('Email')).toBeTruthy();
   });
 });
 

@@ -1562,6 +1562,8 @@ Variables: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (JSON array)`,
     /** Platform mode (server phase 1): sign-in, invites, two-step verification and the workspace switcher. */
     platform: {
       loading: 'Loading…',
+      unreachable: "Can't reach the server.",
+      retry: 'Retry',
       signIn: {
         title: 'Sign in to Motion Studio',
         email: 'Email',

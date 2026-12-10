@@ -1545,6 +1545,8 @@ Variabili: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (array JSON)`,
     /** Modalità piattaforma (server fase 1): accesso, inviti, verifica in due passaggi e selettore di workspace. */
     platform: {
       loading: 'Caricamento…',
+      unreachable: 'Impossibile raggiungere il server.',
+      retry: 'Riprova',
       signIn: {
         title: 'Accedi a Motion Studio',
         email: 'Email',

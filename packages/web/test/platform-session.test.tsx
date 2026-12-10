@@ -13,7 +13,7 @@ const user = { id: 'u1', email: 'ada@example.test', name: 'Ada', isAdmin: false,
 const me = (role: string) => ({ user, workspaces: [{ id: WS, name: 'Acme', role }], mustEnrollTotp: false, totpPending: false });
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-class FakeWebSocket { static urls: string[] = []; onmessage: unknown; onclose: unknown; onerror: unknown; constructor(url: string) { FakeWebSocket.urls.push(url); } close() {} }
+class FakeWebSocket { static urls: string[] = []; static last: FakeWebSocket | null = null; onmessage: unknown; onclose: unknown; onerror: unknown; constructor(url: string) { FakeWebSocket.urls.push(url); FakeWebSocket.last = this; } close() {} }
 
 type Handler = (url: string, init?: RequestInit) => Response | undefined;
 function stubFetch(...handlers: Handler[]) {
@@ -79,6 +79,23 @@ describe('platform mode', () => {
     render(<App />);
     await waitFor(() => expect(FakeWebSocket.urls.length).toBeGreaterThan(0));
     expect(FakeWebSocket.urls[0]).toMatch(new RegExp(`/api/w/${WS}/events$`));
+  });
+
+  it('a closed events socket asks the session and stops reconnecting once it is signed out', async () => {
+    history.replaceState(null, '', `/w/${WS}/`);
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    let out = false;
+    stubFetch(
+      (url) => (url === '/api/auth/me' ? (out ? reply(401, { code: 'signed-out', error: 'x' }) : reply(200, me('admin'))) : undefined),
+      (url) => (url.startsWith('/api/w/') ? reply(200, []) : undefined),
+    );
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.urls).toHaveLength(1));
+    out = true;
+    (FakeWebSocket.last!.onclose as () => void)();
+    expect(await screen.findByRole('heading', { name: 'Sign in to Motion Studio' })).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(FakeWebSocket.urls).toHaveLength(1);
   });
 
   it('single-user mode (404 on /api/auth/me) keeps /api and the token', async () => {

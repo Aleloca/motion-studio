@@ -6,9 +6,10 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
  * `GET /api/auth/me` tells: 200 or 401 `signed-out` is the platform, 404 is the single-user core (today's UI, unchanged).
  */
 type Mode = 'unknown' | 'single' | 'platform';
-interface Snapshot { mode: Mode; me: MeResponse | null; loading: boolean }
+/** `unreachable`: the first answer was a 5xx, another status or a network error: the mode is still undecided. */
+interface Snapshot { mode: Mode; me: MeResponse | null; loading: boolean; unreachable: boolean }
 
-let snap: Snapshot = { mode: 'unknown', me: null, loading: true };
+let snap: Snapshot = { mode: 'unknown', me: null, loading: true, unreachable: false };
 const listeners = new Set<() => void>();
 const set = (next: Partial<Snapshot>) => { snap = { ...snap, ...next }; for (const l of [...listeners]) l(); };
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
@@ -30,17 +31,24 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 
 export const isPlatformMode = (): boolean => snap.mode === 'platform';
 
-/** Asks `/api/auth/me` and records the answer. A page that cannot reach it at all is treated as the single-user core. */
+/** The desktop app always runs the single-user core: no need to ask. */
+const isDesktop = (): boolean => (window as unknown as { motionStudio?: { isDesktop?: unknown } }).motionStudio?.isDesktop === true;
+
+/**
+ * Asks `/api/auth/me` and records the answer. Only a 404 means the single-user core; 200 and 401 are the platform. Anything
+ * else (5xx, a network error) leaves an undecided mode `unreachable`, so a platform never falls back to single-user.
+ */
 async function load(): Promise<void> {
+  if (isDesktop()) { set({ mode: 'single', me: null, loading: false, unreachable: false }); return; }
+  const undecided = () => set(snap.mode === 'unknown' ? { loading: false, unreachable: true } : { loading: false });
   try {
     const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
-    if (res.status === 404) { set({ mode: 'single', me: null, loading: false }); return; }
-    if (res.ok) { set({ mode: 'platform', me: (await res.json()) as MeResponse, loading: false }); return; }
-    const code = ((await res.json().catch(() => ({}))) as { code?: unknown }).code;
-    if (res.status === 401 && code === 'signed-out') { set({ mode: 'platform', me: null, loading: false }); return; }
-    set({ mode: snap.mode === 'platform' ? 'platform' : 'single', loading: false });
+    if (res.status === 404) { set({ mode: 'single', me: null, loading: false, unreachable: false }); return; }
+    if (res.ok) { set({ mode: 'platform', me: (await res.json()) as MeResponse, loading: false, unreachable: false }); return; }
+    if (res.status === 401) { set({ mode: 'platform', me: null, loading: false, unreachable: false }); return; }
+    undecided();
   } catch {
-    set({ mode: snap.mode === 'platform' ? 'platform' : 'single', loading: false });
+    undecided();
   }
 }
 
@@ -48,14 +56,18 @@ let detecting: Promise<void> | null = null;
 /** A call answered 401 `signed-out`: the session is gone, the sign-in screen shows. */
 export function signedOut(): void { if (snap.mode === 'platform' && snap.me) set({ me: null }); }
 
-export function useSession(): { me: MeResponse | null; loading: boolean; platform: boolean; refresh(): void } {
+/** Asks again; true while the session is still signed in (the events socket uses it after a close). */
+export async function sessionAlive(): Promise<boolean> { await load(); return snap.me !== null; }
+
+export function useSession(): { me: MeResponse | null; loading: boolean; unreachable: boolean; platform: boolean; refresh(): void; retry(): void } {
   const s = useSyncExternalStore(subscribe, () => snap);
   useEffect(() => { if (snap.mode === 'unknown') detecting ??= load().finally(() => { detecting = null; }); }, []);
   const refresh = useCallback(() => { void load(); }, []);
-  return { me: s.me, loading: s.loading, platform: s.mode === 'platform', refresh };
+  const retry = useCallback(() => { set({ loading: true, unreachable: false }); void load(); }, []);
+  return { me: s.me, loading: s.loading, unreachable: s.unreachable, platform: s.mode === 'platform', refresh, retry };
 }
 
-export function resetSessionForTests(): void { snap = { mode: 'unknown', me: null, loading: true }; detecting = null; for (const l of [...listeners]) l(); }
+export function resetSessionForTests(): void { snap = { mode: 'unknown', me: null, loading: true, unreachable: false }; detecting = null; for (const l of [...listeners]) l(); }
 
 // ---- actions ----
 export const login = (email: string, password: string) => call<LoginResponse>('POST', '/api/auth/login', { email, password });
@@ -77,11 +89,8 @@ export function lastWorkspace(): string | null { try { return localStorage.getIt
 export function rememberWorkspace(id: string): void { try { localStorage.setItem(LAST_KEY, id); } catch { /* storage blocked */ } }
 
 const pathListeners = new Set<() => void>();
-/** Moves to a path of the app (a workspace, the root) without reloading; every path listener hears it. */
-export function navigatePath(path: string): void {
-  history.pushState(null, '', path);
-  for (const l of [...pathListeners]) l();
-}
+/** Opens a workspace with a full page load: nothing of the previous one (module caches, sockets) can leak into it. */
+export const nav = { assign: (path: string): void => { location.assign(path); } };
 export function usePathname(): string {
   return useSyncExternalStore((l) => {
     pathListeners.add(l); addEventListener('popstate', l);

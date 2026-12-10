@@ -32,7 +32,7 @@ import { installMenuZoom } from './shell/menuZoom.ts';
 import { applyTheme } from './theme.ts';
 import { Spinner, Toasts } from './ui/index.ts';
 import { AnalysisQuestionHost } from './components/AnalysisQuestionHost.tsx';
-import { PlatformApp } from './platform/PlatformApp.tsx';
+import { PlatformApp, Unreachable } from './platform/PlatformApp.tsx';
 import { useSession } from './platform/session.ts';
 import { usePairingNeeded } from './uiToken.ts';
 import type { EventsState } from './eventsReducer.ts';
@@ -73,8 +73,9 @@ export function useHashRoute(): string {
  * on the platform it sits behind sign-in and takes the workspace from the path.
  */
 export function App() {
-  const { loading, platform } = useSession();
+  const { loading, platform, unreachable, retry } = useSession();
   if (loading) return <div className="ms-boot"><Spinner size={18} /></div>;
+  if (unreachable) return <Unreachable onRetry={retry} />;
   if (platform) return <PlatformApp workspace={(id) => <WorkspaceApp key={id} />} />;
   return <WorkspaceApp />;
 }

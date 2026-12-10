@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from 'react';
 import { detectedLocale, I18nProvider, useT } from '../i18n.tsx';
-import { Spinner } from '../ui/index.ts';
+import { Button, Spinner } from '../ui/index.ts';
 import { AcceptInvite } from './AcceptInvite.tsx';
 import { EnrollTotp } from './EnrollTotp.tsx';
 import { RoleProvider } from './role.tsx';
@@ -46,6 +46,27 @@ function Message({ kind }: { kind: 'noWorkspaces' | 'noAccess' }) {
       <section className="ms-card ms-platform-card ms-platform-form">
         <p role="status">{kind === 'noWorkspaces' ? p.noWorkspaces : p.noAccess}</p>
         {kind === 'noAccess' ? <a href="/">{p.goBack}</a> : null}
+      </section>
+    </main>
+  );
+}
+
+/** The first answer of `/api/auth/me` was an error or none: which server this is stays unknown, so offer a retry. */
+export function Unreachable({ onRetry }: { onRetry(): void }) {
+  return (
+    <I18nProvider locale={detectedLocale()}>
+      <UnreachableBody onRetry={onRetry} />
+    </I18nProvider>
+  );
+}
+
+function UnreachableBody({ onRetry }: { onRetry(): void }) {
+  const p = useT().web.platform;
+  return (
+    <main className="ms-platform-page">
+      <section className="ms-card ms-platform-card ms-platform-form">
+        <p role="alert">{p.unreachable}</p>
+        <Button variant="ink" onClick={onRetry}>{p.retry}</Button>
       </section>
     </main>
   );
