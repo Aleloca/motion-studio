@@ -8,7 +8,8 @@ import { Button, Icon, NavItem, Popover, Spinner, cx, initials } from '../ui/ind
 import { ActivityCenter } from './ActivityCenter.tsx';
 import { setBarSlot, useBarSlots } from './barSlots.ts';
 import { ProjectSwitcher } from './ProjectSwitcher.tsx';
-import { logout, usePathname, useSession, workspaceIdOfPath } from '../platform/session.ts';
+import { useCanManage } from '../platform/common.tsx';
+import { logout, useSession } from '../platform/session.ts';
 import { WorkspaceSwitcher } from '../platform/WorkspaceSwitcher.tsx';
 import { go, useShell } from './ShellContext.tsx';
 import { TokensButton } from './Tokens.tsx';
@@ -109,10 +110,7 @@ function AccountMenu() {
   const [open, setOpen] = useState(false);
   const pick = (hash: string) => { setOpen(false); go(hash); };
   const { me, platform } = useSession();
-  // The workspace's own role (Members and Audit need an admin of it, or a server admin).
-  const path = usePathname();
-  const workspace = me?.workspaces.find((w) => w.id === workspaceIdOfPath(path));
-  const canManage = Boolean(me && (me.user.isAdmin || workspace?.role === 'admin' || workspace?.role === 'server-admin'));
+  const canManage = useCanManage();
   return (
     <>
       <button ref={anchor} type="button" className="ms-avatar" aria-label={s.account} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>

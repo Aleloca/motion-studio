@@ -93,7 +93,10 @@ function EnableTotp() {
     if (asking.current) return;
     asking.current = true;
     try { setSetup(await beginTotp()); setNote(null); }
-    catch (err) { setNote({ ok: false, text: errorText(err) }); }
+    catch (err) {
+      // Already on (another tab): the session says so, and the screen shows the enabled state.
+      if (err instanceof PlatformError && err.code === 'totp-already-enabled') refresh(); else setNote({ ok: false, text: errorText(err) });
+    }
     finally { asking.current = false; }
   };
   const confirm = async (e: FormEvent) => {

@@ -4,8 +4,8 @@ import { useT } from '../i18n.tsx';
 import { go } from '../shell/ShellContext.tsx';
 import { Button, Input, Pill, Select, Spinner, Toggle } from '../ui/index.ts';
 import { AuditTable } from './AuditTable.tsx';
-import { InviteForm, Page, Section, useErrorText, useRoleOptions } from './common.tsx';
-import { call, nav } from './session.ts';
+import { Denied, InviteForm, Page, Section, useConfirm, useErrorText, useRoleOptions } from './common.tsx';
+import { call, nav, useSession } from './session.ts';
 
 /** Reloads a list from `url`; `null` until the first answer. */
 function useList<T>(url: string) {
@@ -18,6 +18,10 @@ function useList<T>(url: string) {
 
 /** `#/admin` (server admins): users, workspaces and server settings. */
 export function ServerAdminScreen() {
+  return useSession().me?.user.isAdmin ? <ServerAdmin /> : <Denied />;
+}
+
+function ServerAdmin() {
   const p = useT().web.platform;
   return (
     <Page title={p.admin.title}>
@@ -33,6 +37,7 @@ function UsersSection() {
   const p = useT().web.platform;
   const errorText = useErrorText();
   const roles = useRoleOptions();
+  const confirm = useConfirm();
   const users = useList<UserView>('/api/admin/users');
   const workspaces = useList<WorkspaceView>('/api/admin/workspaces');
   const [makeAdmin, setMakeAdmin] = useState(false);
@@ -46,6 +51,7 @@ function UsersSection() {
   const wsOptions = [{ value: '', label: p.admin.noWorkspace }, ...(workspaces.list ?? []).map((w) => ({ value: w.id, label: w.name }))];
   return (
     <Section title={p.admin.users}>
+      {confirm.node}
       {users.error ? <p role="alert" className="ms-platform-error">{errorText(users.error)}</p> : null}
       {users.list === null ? (users.error ? null : <Spinner size={16} />) : (
         <table className="ms-pf-table">
@@ -56,9 +62,9 @@ function UsersSection() {
                 <td>{u.name}{u.isAdmin ? <> <Pill>{p.admin.admin}</Pill></> : null}{u.disabled ? <> <Pill>{p.admin.disabledBadge}</Pill></> : null}</td>
                 <td>{u.email}</td>
                 <td className="ms-pf-actions">
-                  <Button variant="ghost" onClick={() => void update(u, { disabled: !u.disabled })}>{u.disabled ? p.admin.enable({ name: u.name }) : p.admin.disable({ name: u.name })}</Button>
-                  <Button variant="ghost" onClick={() => void update(u, { isAdmin: !u.isAdmin })}>{u.isAdmin ? p.admin.revokeAdmin({ name: u.name }) : p.admin.grantAdmin({ name: u.name })}</Button>
-                  {u.totpEnabled ? <Button variant="ghost" onClick={() => void act(() => call('POST', `/api/admin/users/${encodeURIComponent(u.id)}/reset-totp`))}>{p.admin.resetTotp({ name: u.name })}</Button> : null}
+                  <Button variant="ghost" onClick={() => (u.disabled ? void update(u, { disabled: false }) : confirm.ask(p.confirm.disableUser({ name: u.name }), () => void update(u, { disabled: true })))}>{u.disabled ? p.admin.enable({ name: u.name }) : p.admin.disable({ name: u.name })}</Button>
+                  <Button variant="ghost" onClick={() => (u.isAdmin ? confirm.ask(p.confirm.revokeAdmin({ name: u.name }), () => void update(u, { isAdmin: false })) : void update(u, { isAdmin: true }))}>{u.isAdmin ? p.admin.revokeAdmin({ name: u.name }) : p.admin.grantAdmin({ name: u.name })}</Button>
+                  {u.totpEnabled ? <Button variant="ghost" onClick={() => confirm.ask(p.confirm.resetTotp({ name: u.name }), () => void act(() => call('POST', `/api/admin/users/${encodeURIComponent(u.id)}/reset-totp`)))}>{p.admin.resetTotp({ name: u.name })}</Button> : null}
                 </td>
               </tr>
             ))}
@@ -164,6 +170,10 @@ function SettingsSection() {
 
 /** `#/admin/audit`: the server-wide audit log, filterable by workspace too. */
 export function ServerAuditScreen() {
+  return useSession().me?.user.isAdmin ? <ServerAudit /> : <Denied />;
+}
+
+function ServerAudit() {
   const p = useT().web.platform;
   const users = useList<UserView>('/api/admin/users');
   const workspaces = useList<WorkspaceView>('/api/admin/workspaces');

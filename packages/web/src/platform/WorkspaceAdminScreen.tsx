@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useT } from '../i18n.tsx';
 import { Button, Select, Spinner } from '../ui/index.ts';
 import { AuditTable } from './AuditTable.tsx';
-import { InviteForm, Page, Section, useErrorText, useRoleOptions } from './common.tsx';
+import { Denied, InviteForm, Page, Section, useCanManage, useConfirm, useErrorText, useRoleOptions } from './common.tsx';
 import { apiBase } from './base.ts';
 import { call } from './session.ts';
 
@@ -20,11 +20,16 @@ function useMembers() {
 
 /** `/w/<id>/#/settings/members`: roles, removal and invitations (the link is shown to copy; no email is sent). */
 export function MembersScreen() {
+  return useCanManage() ? <Members /> : <Denied />;
+}
+
+function Members() {
   const p = useT().web.platform;
   const errorText = useErrorText();
   const roles = useRoleOptions();
   const { members, error, reload, setError } = useMembers();
   const base = apiBase();
+  const confirm = useConfirm();
 
   const act = async (run: () => Promise<unknown>) => {
     try { await run(); setError(null); } catch (err) { setError(err); }
@@ -35,6 +40,7 @@ export function MembersScreen() {
 
   return (
     <Page title={p.members.title}>
+      {confirm.node}
       <Section title={p.members.title}>
         {error ? <p role="alert" className="ms-platform-error">{errorText(error)}</p> : null}
         {members === null ? (error ? null : <Spinner size={16} />) : members.length === 0 ? <p className="ms-platform-note">{p.members.empty}</p> : (
@@ -46,7 +52,7 @@ export function MembersScreen() {
                   <td>{m.name}</td>
                   <td>{m.email}</td>
                   <td><Select label={p.members.roleOf({ name: m.name })} value={m.role} options={roles} onChange={(r) => void setRole(m, r)} /></td>
-                  <td><Button variant="ghost" onClick={() => void remove(m)}>{p.members.remove({ name: m.name })}</Button></td>
+                  <td><Button variant="ghost" onClick={() => confirm.ask(p.confirm.removeMember({ name: m.name }), () => void remove(m))}>{p.members.remove({ name: m.name })}</Button></td>
                 </tr>
               ))}
             </tbody>
@@ -62,6 +68,10 @@ export function MembersScreen() {
 
 /** `/w/<id>/#/settings/audit`: the workspace's audit log. */
 export function WorkspaceAuditScreen() {
+  return useCanManage() ? <WorkspaceAudit /> : <Denied />;
+}
+
+function WorkspaceAudit() {
   const p = useT().web.platform;
   const { members } = useMembers();
   return (

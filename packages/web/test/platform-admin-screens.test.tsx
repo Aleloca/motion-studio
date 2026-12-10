@@ -94,6 +94,9 @@ describe('members', () => {
     });
     render(<App />);
     await userEvent.click(await screen.findByRole('button', { name: 'Remove Bo' }));
+    expect(await screen.findByText('Remove Bo from this workspace?')).toBeTruthy();
+    expect(seen.some((r) => r.method === 'DELETE')).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(seen.some((r) => r.method === 'DELETE' && r.url === `/api/w/${WS1}/members/u2`)).toBe(true));
   });
 });
@@ -198,6 +201,54 @@ describe('account', () => {
   });
 });
 
+describe('access', () => {
+  it.each(['#/admin', '#/admin/audit'])('%s shows one message and fetches nothing for a non-admin', async (hash) => {
+    open(hash);
+    const seen = server({ 'GET /api/auth/me': () => reply(200, meOf('member')) });
+    render(<App />);
+    expect((await screen.findAllByText("You don't have access to this page.")).length).toBeGreaterThan(0);
+    expect(seen.filter((r) => r.url.startsWith('/api/admin'))).toEqual([]);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each(['#/settings/members', '#/settings/audit'])('%s is denied to a plain member without fetching', async (hash) => {
+    open(hash);
+    const seen = server({ 'GET /api/auth/me': () => reply(200, meOf('viewer')) });
+    render(<App />);
+    expect((await screen.findAllByText("You don't have access to this page.")).length).toBeGreaterThan(0);
+    expect(seen.filter((r) => /\/(members|audit)/.test(r.url))).toEqual([]);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('turning on 2FA that is already on refreshes the session', async () => {
+    open('#/account');
+    let on = false;
+    server({
+      'GET /api/auth/me': () => reply(200, meOf('member', false, on)),
+      'POST /api/account/totp/begin': () => { on = true; return reply(409, { code: 'totp-already-enabled', error: 'x' }); },
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Turn on two-step verification' }));
+    expect(await screen.findByRole('button', { name: 'Turn off two-step verification' })).toBeTruthy();
+  });
+
+  it('revoking server admin asks first', async () => {
+    open('#/admin');
+    const seen = server({
+      'GET /api/auth/me': () => reply(200, meOf('server-admin', true)),
+      'GET /api/admin/users': () => reply(200, [{ ...user, id: 'u1', isAdmin: true }, { id: 'u3', email: 'cy@example.test', name: 'Cy', isAdmin: true, disabled: false, totpEnabled: false }]),
+      'GET /api/admin/workspaces': () => reply(200, []),
+      'GET /api/admin/settings': () => reply(200, { requireTotp: false, auditRetentionDays: 365 }),
+      'PUT /api/admin/users/u3': () => reply(200, {}),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Cy as server admin' }));
+    expect(seen.some((r) => r.method === 'PUT')).toBe(false);
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ isAdmin: false }));
+  });
+});
+
 describe('admin', () => {
   const users = [
     { ...user, id: 'u1' },
@@ -238,11 +289,19 @@ describe('admin', () => {
       'PUT /api/admin/users/u1': () => reply(403, { code: 'self-change', error: 'x' }),
     });
     render(<App />);
+    const confirm = async () => userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Disable Cy' }));
+    await screen.findByRole('button', { name: 'Confirm' });
+    expect(seen.some((r) => r.method === 'PUT')).toBe(false);
+    await confirm();
     await waitFor(() => expect(seen.find((r) => r.url === '/api/admin/users/u3')?.body).toEqual({ disabled: true }));
     await userEvent.click(screen.getByRole('button', { name: 'Reset 2FA of Cy' }));
+    await screen.findByRole('button', { name: 'Confirm' });
+    expect(seen.some((r) => r.url.endsWith('/reset-totp'))).toBe(false);
+    await confirm();
     await waitFor(() => expect(seen.some((r) => r.url === '/api/admin/users/u3/reset-totp')).toBe(true));
-    await userEvent.click(screen.getByRole('button', { name: 'Disable Ada' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Disable Ada' }));
+    await confirm();
     expect((await screen.findByRole('alert')).textContent).toBe('You cannot change your own account here.');
   });
 

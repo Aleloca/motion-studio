@@ -1,8 +1,40 @@
 import type { WorkspaceRole } from '@motion-studio/shared';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useT } from '../i18n.tsx';
-import { Button, Input, Select, type SelectOption } from '../ui/index.ts';
-import { PlatformError, call } from './session.ts';
+import { Button, Input, Modal, Select, type SelectOption } from '../ui/index.ts';
+import { PlatformError, call, usePathname, useSession, workspaceIdOfPath } from './session.ts';
+
+/** Whether the user may open the workspace's Members and Audit screens: admin of the open workspace, or server admin. */
+export function useCanManage(): boolean {
+  const { me } = useSession();
+  const path = usePathname();
+  const role = me?.workspaces.find((w) => w.id === workspaceIdOfPath(path))?.role;
+  return Boolean(me && (me.user.isAdmin || role === 'admin' || role === 'server-admin'));
+}
+
+/** A screen the user may not use: one message, nothing fetched. */
+export function Denied() {
+  const p = useT().web.platform;
+  return <Page title={p.pageDenied}><p role="status" className="ms-platform-note">{p.pageDenied}</p></Page>;
+}
+
+/** Asks "are you sure" before a destructive action; `ask(text, run)` opens the dialog, `node` goes in the render. */
+export function useConfirm(): { ask(text: string, run: () => void): void; node: ReactNode } {
+  const p = useT().web.platform.confirm;
+  const [pending, setPending] = useState<{ text: string; run: () => void } | null>(null);
+  const node = (
+    <Modal open={pending !== null} onClose={() => setPending(null)} label={pending?.text ?? p.confirm} width={420}>
+      <div className="ms-pf-confirm">
+        <p>{pending?.text}</p>
+        <div className="ms-pf-actions">
+          <Button onClick={() => setPending(null)}>{p.cancel}</Button>
+          <Button variant="danger" onClick={() => { const run = pending?.run; setPending(null); run?.(); }}>{p.confirm}</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+  return { ask: (text, run) => setPending({ text, run }), node };
+}
 
 /** The localized text of a platform error answer (`{ code, error }`); `own` maps the codes a screen explains itself. */
 export function useErrorText(): (err: unknown, own?: Record<string, string>) => string {

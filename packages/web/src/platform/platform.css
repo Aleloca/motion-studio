@@ -30,3 +30,4 @@
 .ms-pf-audit .ms-pf-table { align-self: stretch; width: auto; }
 .ms-pf-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .ms-pf-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ms-pf-confirm { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
