@@ -1,6 +1,12 @@
+---
+stubwise:
+  project: motionstudio
+  backlogItem: e57e13cc-a3f8-4a6c-8452-8c1093e99887  # https://stubwise.thecove.it/#/p/MOST/requests?request=e57e13cc-a3f8-4a6c-8452-8c1093e99887
+---
+
 # Motion Studio su server: workspace, team, Claude Code integrato — design
 
-Data: 2026-12-10. Stato: bozza da approvare, rivista da un revisore indipendente. Le decisioni marcate **(utente)** sono state prese dall'utente in chat,
+Data: 2026-12-10. Stato: approvato dall'utente in chat (2026-12-10), dopo la revisione di un revisore indipendente. Le decisioni marcate **(utente)** sono state prese dall'utente in chat,
 una per una; quelle marcate **(scelta mia)** sono proposte del designer da confermare o correggere.
 Riferimento: il pivot di Prototyper (`~/git/prototyper`, `docs/DESIGN.md`, commit `f412b43`), da cui riprendiamo
 login, 2FA, workspace, OAuth del plugin, git interno dei sorgenti e link di revisione per i clienti.
