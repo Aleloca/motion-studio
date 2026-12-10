@@ -166,6 +166,98 @@ describe('restore from an empty disk', () => {
   });
 });
 
+describe('fix round 1: a bucket outage at start, and a backup at start', () => {
+  it('a start with storage takes a database backup right away: latest.json names a backup that is in the bucket', async () => {
+    const s = await start(join(root, 'h'));
+    await vi.waitFor(async () => {
+      const latest = await bucket.get(LATEST_KEY);
+      expect(latest).not.toBeNull();
+      const named = (JSON.parse(latest!.toString('utf8')) as { key: string }).key;
+      expect(named).toMatch(/^backups\/db\/\d{8}T\d{6}Z\.sqlite\.sealed$/);
+      expect(bucket.keys()).toContain(named);
+    }, { timeout: 5_000, interval: 10 });
+    await vi.waitFor(() => expect(s.storageStatus().lastBackup).not.toBeNull(), { timeout: 5_000, interval: 10 });
+  });
+
+  it('bucket down with a local database: the server starts, writes nothing to the bucket, shows the error; once the bucket is back the marker is verified, units sync and a backup is taken', async () => {
+    const dir = join(root, 'o');
+    // A previous life: marker, database, a workspace with a project, all in the bucket.
+    const first = await start(dir);
+    const store = openPlatformDb(dir);
+    let wsId: string;
+    try {
+      const acc = new Accounts(store, key);
+      const { token } = acc.createInvite({ email: 'boss@example.test', isAdmin: true, createdBy: null });
+      const { user } = await acc.acceptInvite(token, { name: 'Boss', password: PW });
+      wsId = new Workspaces(store, dir).create('Studio', user.id).id;
+    } finally { store.close(); }
+    const newProject = async (url: string, name: string) => {
+      const cookie = await login(url, 'boss@example.test');
+      const res = await fetch(`${url}/api/w/${wsId}/projects`, {
+        method: 'POST', headers: { cookie, 'content-type': 'application/json', origin: url }, body: JSON.stringify({ name }),
+      });
+      expect(res.status, await res.text()).toBeLessThan(300);
+    };
+    await newProject(first.url, 'Acme');
+    await first.close();
+    const putsBefore = bucket.puts;
+    const latestAt = async () => (JSON.parse((await bucket.get(LATEST_KEY))!.toString('utf8')) as { at: number }).at;
+    const atBefore = await latestAt();
+
+    bucket.failWith('unreachable');
+    const s = await start(dir, { storageRetryBaseMs: 30 });
+    await newProject(s.url, 'Beta');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(bucket.puts).toBe(putsBefore);
+    const st = s.storageStatus();
+    expect(st.lastError).toMatch(/unreachable/);
+    expect(st.failing).toBeGreaterThan(0);
+    expect(logs.some((l) => /bucket.*(unreachable|could not)/i.test(l))).toBe(true);
+
+    bucket.failWith(null);
+    await vi.waitFor(async () => {
+      expect(bucket.keys()).toContain(`workspaces/${wsId}/projects/beta/manifest.json`);
+      expect(await latestAt()).toBeGreaterThan(atBefore);
+      expect(s.storageStatus()).toMatchObject({ lastError: null, failing: 0, backupError: null });
+    }, { timeout: 10_000, interval: 20 });
+  });
+
+  it('bucket down and no local database: the start is refused (it cannot know whether the bucket holds a backup)', async () => {
+    bucket.failWith('unreachable');
+    await expect(start(join(root, 'n'))).rejects.toThrow(/unreachable/);
+    expect(existsSync(join(root, 'n', 'platform.sqlite'))).toBe(false);
+  });
+
+  it('a held service writes nothing: no snapshot, no clean-up, no backup on close, until the marker verifies', async () => {
+    const dir = join(root, 'held');
+    const db = openPlatformDb(dir);
+    const svc = new StorageService({ store: bucket, dataDir: dir, git: new Git(), log: () => {}, scanIntervalMs: 3_600_000, debounceMs: 10 });
+    try {
+      const b = new DbBackups(bucket, db, key, Date.now, { logError: () => {} });
+      svc.attachBackups(b);
+      let verified = 0;
+      let ok = false;
+      svc.holdUntilVerified(async () => { if (!ok) throw new Error('injected: unreachable'); }, new Error('injected: unreachable'), () => { verified += 1; }, 20);
+      const ws = randomUUID();
+      await mkdir(join(dir, 'workspaces', ws), { recursive: true });
+      await writeFile(join(dir, 'workspaces', ws, 'a.txt'), 'a');
+      svc.markDirty(join(dir, 'workspaces', ws));
+      await svc.syncWorkspace(ws);
+      expect(await svc.gcAll(0)).toBe(0);
+      await svc.backupOnClose();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(bucket.puts).toBe(0);
+      expect(svc.status()).toMatchObject({ pending: 1, lastError: expect.stringMatching(/unreachable/) as unknown });
+      ok = true;
+      await vi.waitFor(() => {
+        expect(verified).toBe(1);
+        expect(bucket.keys()).toContain(`workspaces/${ws}/root/manifest.json`);
+        expect(svc.status()).toMatchObject({ pending: 0, lastError: null, failing: 0 });
+      }, { timeout: 5_000, interval: 10 });
+    } finally { svc.close(); db.close(); }
+  });
+});
+
 describe('DbBackups', () => {
   it('a backup object is stored sealed: its raw bytes do not contain "SQLite format 3"; latest.json names it', async () => {
     const dir = join(root, 'd');

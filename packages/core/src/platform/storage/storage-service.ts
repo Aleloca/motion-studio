@@ -18,7 +18,7 @@ import {
   hydrateMissing, hydrateUnit, MirrorError, projectExclude, remoteManifestSha, rootExclude, snapshotUnit, type MirrorUnit,
 } from './folder-mirror.ts';
 import { gcBlobs } from './blob-gc.ts';
-import type { DbBackups } from './db-backups.ts';
+import { StorageMarkerError, type DbBackups } from './db-backups.ts';
 import { StorageError, type ObjectStore } from './object-store.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,6 +96,11 @@ export class StorageService {
   private gcTimer: NodeJS.Timeout | null = null;
   private gcRunning = false;
   private backups: DbBackups | null = null;
+  /**
+   * The bucket marker could not be checked at start (bucket down, credentials refused): nothing is written to the bucket
+   * (no snapshot, no clean-up, no backup) until a retry verifies it. Changes stay pending meanwhile.
+   */
+  private hold: { error: string; failures: number; timer: NodeJS.Timeout | null } | null = null;
   private scanning = false;
   private closed = false;
   private readonly unsubscribe: (() => void) | null;
@@ -374,6 +379,51 @@ export class StorageService {
     }
   }
 
+  /**
+   * Holds every write to the bucket until `verify` (the marker check) succeeds; retried with backoff from `baseMs`
+   * (default 5 s, capped at 5 min). On success `onVerified` runs (the server starts its backups) and the pending units
+   * sync. A StorageMarkerError on a retry keeps the hold for good: the bucket is not this server's.
+   */
+  holdUntilVerified(verify: () => Promise<unknown>, firstError: unknown, onVerified: () => void, baseMs: number = BACKOFF_BASE_MS): void {
+    if (!this.store) return;
+    const hold = { error: `the bucket could not be checked: ${messageOf(firstError)}`, failures: 1, timer: null as NodeJS.Timeout | null };
+    this.hold = hold;
+    this.lastError = hold.error;
+    const schedule = () => {
+      if (this.closed) return;
+      const delay = Math.min(baseMs * 2 ** (hold.failures - 1), BACKOFF_CAP_MS);
+      this.opts.log(`storage: nothing is written to the bucket until it is reachable again (retry in ${Math.round(delay / 1000)} s): ${hold.error}`);
+      hold.timer = setTimeout(() => {
+        hold.timer = null;
+        void verify().then(() => {
+          if (this.hold !== hold || this.closed) return;
+          this.hold = null;
+          this.opts.log('storage: the bucket is reachable and its marker verified: syncing');
+          try { onVerified(); } catch (err) { this.opts.log(`storage: ${messageOf(err)}`); }
+          this.resume();
+        }, (err: unknown) => {
+          if (this.hold !== hold) return;
+          hold.error = `the bucket could not be checked: ${messageOf(err)}`;
+          this.lastError = hold.error;
+          if (err instanceof StorageMarkerError) {
+            this.opts.log(`storage: ${err.message}`);
+            return;
+          }
+          hold.failures += 1;
+          schedule();
+        });
+      }, delay);
+      hold.timer.unref?.();
+    };
+    schedule();
+  }
+
+  /** After a hold: every unit with a pending change, and every built workspace, is synced. */
+  private resume(): void {
+    for (const u of this.units.values()) if (u.dirtySince !== null || u.error !== null) void this.run(u);
+    void this.scan();
+  }
+
   /** The database backups (storage on): shown in `status()`, and run once more by `backupOnClose`. */
   attachBackups(backups: DbBackups): void { this.backups = backups; }
 
@@ -382,6 +432,7 @@ export class StorageService {
     const b = this.backups;
     if (!b) return;
     b.stop();
+    if (this.hold) return;
     try {
       const r = await b.backupNow();
       this.opts.log(`storage: database backed up on close (${r.key})`);
@@ -395,7 +446,7 @@ export class StorageService {
    */
   async gcAll(olderThanMs: number): Promise<number> {
     const store = this.store;
-    if (!store || this.closed || this.gcRunning) return 0;
+    if (!store || this.closed || this.gcRunning || this.hold) return 0;
     this.gcRunning = true;
     try {
       const found: Array<{ ws: string; slug: string | null }> = [];
@@ -443,7 +494,7 @@ export class StorageService {
   status(): StorageStatus {
     const configured = this.store !== null;
     const pending = this.pendingUnits();
-    const failing = [...this.units.values()].filter((u) => u.error !== null).length + this.undiscovered.size;
+    const failing = [...this.units.values()].filter((u) => u.error !== null).length + this.undiscovered.size + (this.hold ? 1 : 0);
     const since = pending.map((u) => Math.min(u.dirtySince ?? Infinity, u.inflightSince ?? Infinity));
     return {
       configured,
@@ -454,7 +505,7 @@ export class StorageService {
       failing,
       oldestUnsyncedAt: since.length ? Math.min(...since) : null,
       lastSyncAt: this.lastSyncAt,
-      lastError: failing > 0 ? this.lastError : null,
+      lastError: this.hold ? this.hold.error : failing > 0 ? this.lastError : null,
       lastBackup: this.backups?.lastBackup ?? null,
       backupError: this.backups?.backupError ?? null,
     };
@@ -468,6 +519,7 @@ export class StorageService {
     this.scanTimer = null;
     if (this.gcTimer) clearTimeout(this.gcTimer);
     this.gcTimer = null;
+    if (this.hold?.timer) clearTimeout(this.hold.timer);
     this.backups?.stop();
     for (const u of this.units.values()) {
       if (u.debounce) clearTimeout(u.debounce);
@@ -497,6 +549,8 @@ export class StorageService {
   /** At most one snapshot per unit: a call while one runs gets one more run after it (shared by every such call). */
   private run(u: UnitState): Promise<void> {
     if (!this.store) return Promise.resolve();
+    // Held: the change stays pending (resume() runs it once the marker verifies).
+    if (this.hold) { u.dirtySince ??= this.now(); return Promise.resolve(); }
     if (u.running) {
       if (!u.again) {
         let resolveAgain!: () => void;

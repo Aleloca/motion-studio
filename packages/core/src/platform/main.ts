@@ -1,5 +1,7 @@
+import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
-import type { LanguageSetting } from '@motion-studio/shared';
+import { join } from 'node:path';
+import type { LanguageSetting, StorageStatus } from '@motion-studio/shared';
 import { emailSchema, isLocale } from '@motion-studio/shared';
 import { claudeCommandFromEnv } from '../agent/claude-code-runner.ts';
 import { detectSystemLocales, LanguageController } from '../i18n.ts';
@@ -14,7 +16,7 @@ import { AuditLog, retentionDays } from './audit.ts';
 import { loadSecretKey } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
 import { DbBackups, ensureBucketMarker, restoreDbIfMissing } from './storage/db-backups.ts';
-import type { ObjectStore } from './storage/object-store.ts';
+import { StorageError, type ObjectStore } from './storage/object-store.ts';
 import type { S3Config } from './storage/s3-config.ts';
 import { S3ObjectStore } from './storage/s3-object-store.ts';
 import { StorageService } from './storage/storage-service.ts';
@@ -56,6 +58,8 @@ export interface PlatformServerOptions {
   s3?: S3Config | null;
   /** Test seam: an ObjectStore used instead of the one built from `s3` (takes precedence over it). */
   objectStore?: ObjectStore;
+  /** Test seam: first retry delay of the bucket marker check after a start during a bucket outage (default 5 s). */
+  storageRetryBaseMs?: number;
   /** Test seam: how each workspace core is built (default `buildServer`). */
   buildCore?: typeof buildServer;
 }
@@ -128,7 +132,9 @@ function checkOrigin(opts: PlatformServerOptions): string | undefined {
  * Doctor, the shared Chrome for Testing download, the `studio` MCP command) are built once and shared by every workspace
  * core; the server language is one setting, kept in `server_settings`.
  */
-export async function startPlatformServer(opts: PlatformServerOptions): Promise<{ url: string; port: number; close(): Promise<void> }> {
+export async function startPlatformServer(
+  opts: PlatformServerOptions,
+): Promise<{ url: string; port: number; storageStatus(): StorageStatus; close(): Promise<void> }> {
   // The settings arrive in `opts`: the environment's copies (SECRET_KEY above all) go now, before any program is started.
   scrubPlatformEnv();
   const secretKey = loadSecretKey(opts.secretKey);
@@ -137,11 +143,21 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
   // The bucket the workspaces and the database are mirrored to (spec §12): the test seam first, else the one `S3_*`
   // describes, else none.
   const objectStore = opts.objectStore ?? (opts.s3 ? new S3ObjectStore(opts.s3) : null);
+  // Set when the bucket could not be checked at start but the disk has its database: storage is held (nothing written).
+  let unverified: unknown = null;
   if (objectStore) {
     // Before the database opens: the bucket must be this server's (else nothing is written to it), and a disk without a
-    // database takes the newest backup, so the server never starts blank against a bucket that has one.
-    if ((await ensureBucketMarker(objectStore, secretKey)) === 'created') log('storage: the bucket marker (server.json) was created');
-    if ((await restoreDbIfMissing(objectStore, opts.dataDir, secretKey)) === 'restored') {
+    // database takes the newest backup, so the server never starts blank against a bucket that has one. A bucket that
+    // cannot be reached (or refuses the credentials) stops the start only when the disk has no database.
+    let marker: 'created' | 'ok' | null = null;
+    try { marker = await ensureBucketMarker(objectStore, secretKey); } catch (err) {
+      if (!(err instanceof StorageError) || !existsSync(join(opts.dataDir, 'platform.sqlite'))) throw err;
+      unverified = err;
+      log(`storage: the bucket could not be checked at start (${err.message}); the server runs on this disk's database `
+        + 'and writes nothing to the bucket until it can be checked');
+    }
+    if (marker === 'created') log('storage: the bucket marker (server.json) was created');
+    if (marker !== null && (await restoreDbIfMissing(objectStore, opts.dataDir, secretKey)) === 'restored') {
       log('storage: the platform database was restored from the bucket\'s latest backup');
     }
   }
@@ -182,10 +198,13 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
       ...(opts.s3 ? { endpoint: opts.s3.endpoint, bucket: opts.s3.bucket } : {}),
     });
     if (objectStore) {
-      // Hourly sealed backups of the database (and one on close, after the units' flush): status().lastBackup.
+      // Sealed backups of the database: one now (a bucket never holds workspaces with no backup), then hourly, and one
+      // on close after the units' flush. During a start-up outage: from the moment the marker verifies.
       const backups = new DbBackups(objectStore, store, secretKey);
       storage.attachBackups(backups);
-      backups.start();
+      const begin = () => { backups.start(); void backups.backupNow().catch(() => {}); };
+      if (unverified === null) begin();
+      else storage.holdUntilVerified(() => ensureBucketMarker(objectStore, secretKey), unverified, begin, opts.storageRetryBaseMs);
     }
     host = new WorkspaceHost({
       dataDir: opts.dataDir, store, secretKey, storage,
@@ -233,7 +252,8 @@ export async function startPlatformServer(opts: PlatformServerOptions): Promise<
       if (purgeTimer) clearInterval(purgeTimer);
       unsubscribeLanguage?.();
     };
-    return { url, port, close: async () => { stop(); await running.close(); } };
+    const storageRef = storage;
+    return { url, port, storageStatus: () => storageRef.status(), close: async () => { stop(); await running.close(); } };
   } catch (err) {
     if (purgeTimer) clearInterval(purgeTimer);
     unsubscribeLanguage?.();
