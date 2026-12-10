@@ -1,8 +1,9 @@
-import type { ServerSettings, UserView, WorkspaceView } from '@motion-studio/shared';
+import type { ServerSettings, UserView, WhisperAdminView, WorkspaceView } from '@motion-studio/shared';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useT } from '../i18n.tsx';
+import { formatNumber, useLocale, useT } from '../i18n.tsx';
 import { go } from '../shell/ShellContext.tsx';
-import { Button, Input, Pill, Select, Spinner, Toggle } from '../ui/index.ts';
+import { formatBytes } from '../screens/assets/model.ts';
+import { Button, Input, Pill, ProgressBar, Select, Spinner, Toggle } from '../ui/index.ts';
 import { AuditTable } from './AuditTable.tsx';
 import { Denied, InviteForm, Page, Section, useConfirm, useErrorText, useRoleOptions } from './common.tsx';
 import { call, nav, usePathname, useSession, workspaceIdOfPath } from './session.ts';
@@ -34,6 +35,7 @@ function ServerAdmin() {
       <UsersSection />
       <WorkspacesSection />
       <SettingsSection />
+      <WhisperSection />
       <p><a href={links.audit}>{p.admin.auditLink}</a></p>
     </Page>
   );
@@ -173,6 +175,63 @@ function SettingsSection() {
         </>
       )}
       {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
+    </Section>
+  );
+}
+
+/** Whisper on the server: the program found on its PATH and the models shared by every workspace (install runs in the background). */
+function WhisperSection() {
+  const p = useT().web.platform.admin.whisper;
+  const locale = useLocale();
+  const errorText = useErrorText();
+  const confirm = useConfirm();
+  const [view, setView] = useState<WhisperAdminView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const running = view?.install?.state === 'running';
+  useEffect(() => {
+    call<WhisperAdminView>('GET', '/api/admin/whisper').then(setView).catch((err) => setError(errorText(err)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // While an install runs, its progress is read again every couple of seconds.
+  useEffect(() => {
+    if (!running) return undefined;
+    const timer = setInterval(() => { call<WhisperAdminView>('GET', '/api/admin/whisper').then(setView).catch(() => {}); }, 2000);
+    return () => clearInterval(timer);
+  }, [running]);
+  const act = async (method: 'POST' | 'DELETE', id: string) => {
+    try { setView(await call<WhisperAdminView>(method, `/api/admin/whisper/models/${id}`)); setError(null); }
+    catch (err) { setError(errorText(err)); }
+  };
+  const size = (bytes: number) => formatBytes(bytes, (n) => formatNumber(locale, n));
+  return (
+    <Section title={p.title}>
+      {view === null ? (error ? null : <Spinner size={16} />) : (
+        <>
+          <p>{view.program ? p.program({ path: view.program.path, version: view.program.version ?? '' }) : p.noProgram}</p>
+          <ul className="ms-pf-list">
+            {view.models.map((m) => {
+              const name = p.modelNames[m.id];
+              const install = view.install?.model === m.id ? view.install : null;
+              return (
+                <li key={m.id}>
+                  <span>{name} ({size(m.sizeBytes)})</span>
+                  <Pill>{m.installed ? p.installed : p.notInstalled}</Pill>
+                  {install?.state === 'running' ? (
+                    <span role="status">{p.installing({ name, done: size(install.bytes), total: size(install.total) })}<ProgressBar value={install.total ? (install.bytes / install.total) * 100 : 0} /></span>
+                  ) : m.installed ? (
+                    <Button variant="danger" aria-label={p.remove({ name })} onClick={() => confirm.ask(p.removeConfirm({ name }), () => { void act('DELETE', m.id); })}>{p.remove({ name })}</Button>
+                  ) : (
+                    <Button aria-label={p.install({ name })} onClick={() => { void act('POST', m.id); }}>{p.install({ name })}</Button>
+                  )}
+                  {install?.state === 'failed' && !m.installed ? <span role="alert" className="ms-platform-error">{p.installFailed({ name })}</span> : null}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
+      {confirm.node}
     </Section>
   );
 }

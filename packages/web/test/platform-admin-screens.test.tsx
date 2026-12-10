@@ -259,6 +259,7 @@ describe('admin', () => {
     'GET /api/admin/users': () => reply(200, users),
     'GET /api/admin/workspaces': () => reply(200, [{ id: WS1, name: 'Acme', createdAt: 1, createdBy: 'u1' }]),
     'GET /api/admin/settings': () => reply(200, { requireTotp: false, auditRetentionDays: 365 }),
+    'GET /api/admin/whisper': () => reply(200, { program: null, models: [], install: null }),
     ...extra,
   });
 
@@ -279,6 +280,41 @@ describe('admin', () => {
     await userEvent.type(days, '90');
     await userEvent.click(screen.getByRole('button', { name: 'Save retention' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ requireTotp: false, auditRetentionDays: 90 }));
+  });
+
+  it('shows the Whisper block: the program, the models, install and (confirmed) remove', async () => {
+    open('#/admin');
+    let installed = false;
+    const view = () => ({
+      program: { path: '/usr/local/bin/whisper-cli', version: '1.7.2' },
+      models: [{ id: 'small', sizeBytes: 487_601_967, installed }, { id: 'large-v3-turbo', sizeBytes: 1_624_555_275, installed: false }],
+      install: null,
+    });
+    const seen = adminServer({
+      'GET /api/admin/whisper': () => reply(200, view()),
+      'POST /api/admin/whisper/models/small': () => { installed = true; return reply(202, { ...view(), install: { model: 'small', state: 'running', bytes: 1, total: 2 } }); },
+      'DELETE /api/admin/whisper/models/small': () => { installed = false; return reply(200, view()); },
+    });
+    render(<App />);
+    const block = within(await screen.findByRole('region', { name: 'Transcription (Whisper)' }));
+    expect(await block.findByText(/\/usr\/local\/bin\/whisper-cli/)).toBeTruthy();
+    expect(block.getByText(/^Small \(/)).toBeTruthy();
+    expect(block.getByText(/^Large v3 Turbo \(/)).toBeTruthy();
+    await userEvent.click(block.getByRole('button', { name: 'Install Small' }));
+    await waitFor(() => expect(seen.some((r) => r.method === 'POST' && r.url === '/api/admin/whisper/models/small')).toBe(true));
+    await userEvent.click(await block.findByRole('button', { name: 'Remove Small' }));
+    await screen.findByRole('button', { name: 'Confirm' });
+    expect(seen.some((r) => r.method === 'DELETE')).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(seen.some((r) => r.method === 'DELETE' && r.url === '/api/admin/whisper/models/small')).toBe(true));
+  });
+
+  it('says so when no Whisper program is found', async () => {
+    open('#/admin');
+    adminServer({ 'GET /api/admin/whisper': () => reply(200, { program: null, models: [], install: null }) });
+    render(<App />);
+    const block = within(await screen.findByRole('region', { name: 'Transcription (Whisper)' }));
+    expect(await block.findByText('No Whisper program was found on the server.')).toBeTruthy();
   });
 
   it('disables a user, resets 2FA, and refuses on yourself', async () => {

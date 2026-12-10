@@ -213,3 +213,16 @@ export const budgetViewSchema = z.object({
   claude: z.object({ runs: z.number().int(), costUsd: z.number() }),
 });
 export type BudgetView = z.infer<typeof budgetViewSchema>;
+
+/**
+ * `GET /api/admin/whisper` (server admins): the Whisper program found on the server's PATH (detected once, at start; null:
+ * none), the models with their size and whether they are installed (shared by every workspace), and the last install.
+ */
+export const whisperAdminViewSchema = z.object({
+  program: z.object({ path: z.string(), version: z.string().nullable() }).nullable(),
+  models: z.array(z.object({ id: z.enum(['small', 'large-v3-turbo']), sizeBytes: z.number().int(), installed: z.boolean() })),
+  install: z.object({
+    model: z.enum(['small', 'large-v3-turbo']), state: z.enum(['running', 'done', 'failed']), bytes: z.number(), total: z.number(), error: z.string().optional(),
+  }).nullable(),
+});
+export type WhisperAdminView = z.infer<typeof whisperAdminViewSchema>;

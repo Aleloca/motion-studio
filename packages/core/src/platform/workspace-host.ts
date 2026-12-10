@@ -28,7 +28,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases' | 'agentSecurityServerAdminOnly' | 'usageSink' | 'paidGate'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases' | 'agentSecurityServerAdminOnly' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -169,6 +169,9 @@ export class WorkspaceHost {
       localCodebases: false,
       // The settings that loosen the agent's containment (sandbox, auto-approval, extra domains): a server admin's alone.
       agentSecurityServerAdminOnly: true,
+      // Whisper models are the server's: one folder, `<dataDir>/whisper/`, for every workspace; method and model are the
+      // workspace's, the program (`custom`) a server admin's alone.
+      whisperModelsDir: this.opts.dataDir, serverOnlyTranscription: true,
       // Budgets (spec §2.7, §16): every usage record of this workspace's projects is counted (paid) or shown (Claude), and
       // every paid call asks the workspace's caps first; the project is the folder's name (its slug).
       usageSink: ({ projectDir, record, actor }) => { this.budgets.record(id, record, actor, basename(projectDir)); },

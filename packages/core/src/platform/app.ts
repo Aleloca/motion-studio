@@ -10,6 +10,7 @@ import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
 import { AuditLog, clientOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
+import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
 import { Budgets } from './budgets.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
@@ -49,6 +50,8 @@ export interface PlatformDeps {
    * workspace host's, else one of its own.
    */
   budgets?: Budgets;
+  /** The server's Whisper (program on the PATH, models in `<dataDir>/whisper/`); the seams are for tests (no real download or program). */
+  whisper?: WhisperAdminDeps;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -148,6 +151,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     ...(deps.workspaceHost ? { closeSocketsOf: deps.workspaceHost.closeSocketsOf.bind(deps.workspaceHost) } : {}),
   };
   const host = deps.workspaceHost;
+  const whisper = new WhisperAdmin(deps.dataDir, ctx.audit, deps.whisper);
   const budgets = deps.budgets ?? host?.budgets ?? new Budgets(store, ctx.audit, now);
 
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
@@ -249,6 +253,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   await app.register(async (scope) => {
     scope.addHook('onRequest', async (req) => { requireTotpIfNeeded(req); });
     registerAdminRoutes(scope, ctx, deps.origin);
+    registerWhisperRoutes(scope, whisper);
     await deps.routes?.admin?.(scope, ctx);
     scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));
   }, { prefix: '/api/admin' });

@@ -48,7 +48,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   'GET /api/render-engine/download-info': 'viewer',
   'POST /api/render-engine/download': 'server-admin', // installs Chrome for Testing on the machine
   'GET /api/transcription': 'viewer',
-  'PUT /api/transcription': 'server-admin', // app-wide Whisper settings; `custom` names a program of the server
+  'PUT /api/transcription': 'workspace-admin', // method and model of this workspace; `custom` (a program of the server) is the core's server-admin guard
   'POST /api/transcription/detect': 'server-admin', // looks for Whisper programs on the machine (runs them)
   'POST /api/transcription/probe': 'server-admin', // runs a program at an absolute path of the server
   'POST /api/transcription/models/:id/download': 'server-admin',

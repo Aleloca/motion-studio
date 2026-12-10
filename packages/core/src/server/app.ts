@@ -93,7 +93,7 @@ import { registerSubtitlesRoutes } from './subtitles-routes.ts';
 import { registerAnalysisRoutes } from './analysis-routes.ts';
 import { TranscriptionService } from '../transcription/transcriber.ts';
 import type { WhisperModelManifest } from '../transcription/models.ts';
-import { registerTranscriptionRoutes } from './transcription-routes.ts';
+import { registerTranscriptionRoutes, sameCustom } from './transcription-routes.ts';
 import type { CommandExec } from '../exec.ts';
 import { z } from 'zod';
 import { LIVE_LIMITS, pinSchema, SESSION_ID_RE, type RedirectOutcome } from '@motion-studio/shared';
@@ -179,6 +179,17 @@ export interface ServerDeps {
    * false): today's behaviour.
    */
   agentSecurityServerAdminOnly?: boolean;
+  /**
+   * Server phase 2: the folder whose `whisper/` subfolder holds the Whisper models (behind the platform, one shared folder
+   * for every workspace). Absent: `configDir`, as before.
+   */
+  whisperModelsDir?: string;
+  /**
+   * Server phase 2: when the front's actor is not a `server-admin`, `PUT /api/transcription` answers 403 `role` to a change
+   * of `custom` (a program of the server) and saves nothing; sending the current value is not a change. `method` and `model`
+   * stay open to whoever the route policy lets in. Default (absent or false): today's behaviour.
+   */
+  serverOnlyTranscription?: boolean;
   /**
    * Server phase 2: told every usage record appended to a project's `usage.jsonl` (paid calls, transcriptions, agent runs),
    * with the actor of the job it belongs to (null: none, e.g. single-user or a job no request started). Its errors are
@@ -553,7 +564,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   // Spec §6–§7: the transcription of the analyses (settings app-wide in config.json, decision 1503).
   const transcription = new TranscriptionService({
-    config: deps.appConfig, vault, ledger: usageLedger, appDataDir: deps.configDir ?? null, fetch: deps.transcriptionHttp?.fetch ?? globalThis.fetch,
+    config: deps.appConfig, vault, ledger: usageLedger, appDataDir: deps.whisperModelsDir ?? deps.configDir ?? null, fetch: deps.transcriptionHttp?.fetch ?? globalThis.fetch,
     ...(paidGate ? { paidGate } : {}),
     ...(deps.whisperDir ? { whisperDir: deps.whisperDir } : {}), ...(deps.whisperDetect ? { detect: deps.whisperDetect } : {}),
     ...(deps.whisperModels ? { manifest: deps.whisperModels } : {}), ...(deps.whisperRedirectHosts ? { redirectHosts: deps.whisperRedirectHosts } : {}),
@@ -1075,7 +1086,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     requireWorkspace, subtitles, translate: subtitleTranslate, jobs: () => queue.list(), presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
     commits: subtitleCommits, broadcast: (msg) => hub.broadcast(msg),
   });
-  registerTranscriptionRoutes(app, { transcription });
+  registerTranscriptionRoutes(app, {
+    transcription,
+    ...(deps.serverOnlyTranscription ? { guardUpdate: (req, patch, current) => {
+      if (deps.trustedFront?.actor(req)?.role === 'server-admin' || !('custom' in patch)) return patch;
+      if (!sameCustom(patch.custom ?? null, current.custom)) throw new CodedError(403, t().platform.roleTooLow, 'role');
+      // The program is unchanged: it is neither saved again nor test-run on behalf of a workspace admin.
+      const { custom: _same, ...rest } = patch;
+      return rest;
+    } } : {}),
+  });
   registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch } });
   registerRenderEngineRoutes(app, {
     engine: deps.render,
