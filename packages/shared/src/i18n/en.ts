@@ -13,6 +13,7 @@ export const en = {
   errors: {
     toolUnavailable: 'Tool not available in this job',
     notFound: 'Not found',
+    codebasesNextPhase: "Linking folders arrives with the server's codebase support: for now a creative, a brief or a project cannot link a folder.",
     fileNotFoundShort: 'File not found',
     nonLocalOrigin: 'Request not allowed: non-local origin',
     kitUnreadable: 'Brand kit unreadable',

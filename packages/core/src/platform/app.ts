@@ -56,6 +56,11 @@ function workspaceIdOf(req: FastifyRequest): string {
 
 const notFound = () => new PlatformError(404, 'not-found', t().errors.notFound);
 
+/** Route params that are credentials (e.g. a preview session's `:token`): never written to the audit. */
+const SECRET_PARAM = /token|secret/i;
+const redactParams = (params: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(params).map(([k, v]) => [k, SECRET_PARAM.test(k) ? '[redacted]' : v]));
+
 /** Every method a workspace core may serve; HEAD listed so Fastify does not add its own. */
 const FORWARDED_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 
@@ -156,7 +161,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
         ctx.audit.append({
           actorType: 'user', actorId: user.id, actorLabel: user.email, workspaceId, action: 'core.request',
           target: m?.pattern ?? null,
-          details: { method: req.method, status: res.statusCode, params: m?.params ?? {}, ...(res.writableFinished ? {} : { aborted: true }) },
+          details: { method: req.method, status: res.statusCode, params: redactParams(m?.params ?? {}), ...(res.writableFinished ? {} : { aborted: true }) },
           ip: req.ip, client: clientOf(req.headers['user-agent']),
         });
       } catch (err) { logError(err); }

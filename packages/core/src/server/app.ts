@@ -7,7 +7,7 @@ import { PreviewService } from '../creatives/previews.ts';
 import { UrlSigner } from './signed-urls.ts';
 import { DEFAULT_API_BASE } from './api-base.ts';
 import type { AgentContract } from '../creatives/prompt.ts';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import fastifyMultipart from '@fastify/multipart';
@@ -39,7 +39,7 @@ import { VariantFanout } from '../creatives/variant-fanout.ts';
 import { COORDINATOR_LANE, GroupTurnService } from '../creatives/group-turn.ts';
 import { LocalizeService, ProjectActivity } from '../localization/localize-turn.ts';
 import type { LookupFn, Transport } from '../providers/safe-fetch.ts';
-import { agentCodebases } from '../codebases.ts';
+import { agentCodebases, refuseLocalCodebasesIn } from '../codebases.ts';
 import type { Git } from '../git.ts';
 import { JobConflictError, JobQueue } from '../jobs/job-queue.ts';
 import { JsonFileError } from '../json-file.ts';
@@ -154,15 +154,21 @@ export interface ServerDeps {
    * Set when this core runs behind the platform (one instance per workspace), which already authenticated the request:
    * the loopback Host/Origin check and the UI-token check are skipped, and the URLs the core puts in responses start
    * with `publicApiBase` (e.g. `/api/w/<id>`) instead of `/api`. `actor` names who a request acts for (read by later
-   * audit-producing services). `authorize`, when given, runs first on every request once the router has matched it
-   * (before body parsing and any handler, the WebSocket upgrade included): it may answer the request itself (a refusal)
-   * and return the reply, which ends the request there. Absent: today's single-user behaviour.
+   * audit-producing services). `authorize` (required: the checks it replaces are skipped) runs first on every request once
+   * the router has matched it (before body parsing and any handler, the WebSocket upgrade included): it may answer the
+   * request itself (a refusal) and return the reply, which ends the request there. Absent: today's single-user behaviour.
    */
   trustedFront?: {
     publicApiBase: string;
     actor: (req: FastifyRequest) => PlatformActor | null;
-    authorize?: (req: FastifyRequest, reply: FastifyReply) => FastifyReply | void | Promise<FastifyReply | void>;
+    authorize: (req: FastifyRequest, reply: FastifyReply) => FastifyReply | void | Promise<FastifyReply | void>;
   };
+  /**
+   * Server phase 1: `false` refuses every local codebase in this core's workspace (behind the platform no client may point
+   * an agent at a folder of the server): linking one answers 400 `codebases-next-phase`, and none stored reaches an agent.
+   * Default (absent or true): today's single-user behaviour.
+   */
+  localCodebases?: boolean;
   /** Told every route this core registers (method and pattern as registered), HEAD routes included. Absent: nothing. */
   onRoute?: (route: { method: string; url: string }) => void;
   /**
@@ -384,6 +390,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // restarts (config folder; in memory without an explicit one).
   const settingsHold = new SettingsHoldStore(deps.configDir ?? null);
   const configured = appConfig.workspacePath;
+  /** `localCodebases: false`: the workspace in use (its path and real path) refuses local codebases until the core closes. */
+  let forgetCodebaseRoots: Array<() => void> = [];
+  const refuseCodebasesIn = async (path: string) => {
+    if (deps.localCodebases !== false) return;
+    for (const forget of forgetCodebaseRoots) forget();
+    const real = await realpath(path).catch(() => path);
+    forgetCodebaseRoots = [...new Set([path, real])].map((p) => refuseLocalCodebasesIn(p));
+  };
+  app.addHook('onClose', async () => { for (const forget of forgetCodebaseRoots) forget(); forgetCodebaseRoots = []; });
+  if (configured) await refuseCodebasesIn(configured);
   if (configured) {
     try {
       // Never recreate a vanished workspace folder nor rewrite corrupt settings: report them instead.
@@ -584,7 +600,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Loopback-only by design: blocks DNS rebinding (Host) and cross-site requests/WebSockets (Origin).
   // In phase 5 Electron loads the UI from http://127.0.0.1:<port>, so this check stays valid.
   app.addHook('onRequest', async (req, reply) => {
-    if (deps.trustedFront) return deps.trustedFront.authorize?.(req, reply);
+    if (deps.trustedFront) {
+      // Fail closed: a trusted front without its policy check would leave the core open to whoever reaches it.
+      if (typeof deps.trustedFront.authorize !== 'function') {
+        if (req.raw.headers.upgrade) reply.raw.once('finish', () => req.raw.socket.destroy());
+        return reply.status(403).send({ code: 'route-unclassified', error: t().platform.routeUnclassified });
+      }
+      return deps.trustedFront.authorize(req, reply);
+    }
     const origin = req.headers.origin;
     if (!isLoopbackHost(req.headers.host) || (origin !== undefined && !isLoopbackOrigin(origin))) {
       // A rejected WebSocket upgrade leaves the raw socket open (nobody owns it any more): close it once the 403 is flushed.
@@ -659,6 +682,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // before anything is created in it: the agent's protected-file rules would not match under it.
     await assertAgentFolders(null, path);
     const ws = await WorkspaceStore.open(path, deps.git);
+    await refuseCodebasesIn(path);
     await ws.attachSettingsHold(settingsHold);
     const settings = await ws.readSettings(); // corrupt settings → 422 before the choice is persisted
     await deps.appConfig.setWorkspacePath(path);

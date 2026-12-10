@@ -205,6 +205,8 @@ describe('workspace host', () => {
     const seen: Array<{ url: string; actor: PlatformActor | null; header: unknown }> = [];
     await boot((async (deps) => {
       const fake = Fastify();
+      // The host refuses a core that reports no routes: the fake reports its own like buildServer does.
+      fake.addHook('onRoute', (r) => { for (const method of [r.method].flat()) deps.onRoute?.({ method, url: r.url }); });
       fake.addContentTypeParser('*', { parseAs: 'string' }, (_req, body, done) => done(null, body));
       fake.all('/*', async (req) => {
         seen.push({ url: req.raw.url!, actor: deps.trustedFront!.actor(req), header: req.headers['x-platform-actor'] });

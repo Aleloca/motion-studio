@@ -8,7 +8,7 @@ import {
 } from '@motion-studio/shared';
 import { readCompositionFolder } from '../compositions/composition-files.ts';
 import { parseConversation, PREMERGE_FILE } from './group-conversation.ts';
-import { assertCodebasesOutside, normalizeCodebaseList } from '../codebases.ts';
+import { assertCodebasesOutside, assertLocalCodebasesAllowed, normalizeCodebaseList } from '../codebases.ts';
 import { currentLocale, t } from '../i18n.ts';
 import { CodedError } from '../workspace-store.ts';
 import { copyVerified, versionDirReady } from './carry-over.ts';
@@ -497,6 +497,7 @@ export class VariantGroupService {
       if (self && self.letter !== 'a' && self.status === 'discarded') throw new CodedError(409, t().errors.variantDiscardedTurn, 'variant-discarded');
       const shared = await this.canonical(host, hostFile);
       const patch = typeof patchOrBuild === 'function' ? patchOrBuild(shared.brief) : patchOrBuild;
+      assertLocalCodebasesAllowed(patch.linkedCodebases?.length ?? 0, [host.projectDir, host.root]);
       const linkedCodebases = patch.linkedCodebases ? normalizeCodebaseList(patch.linkedCodebases) : null;
       if (linkedCodebases) await assertCodebasesOutside(linkedCodebases, [host.projectDir, host.root], shared.linkedCodebases);
       const change = await this.deps.turns.briefChange(this.deps.store, host.creativeSlug, { ...hostFile, ...shared }, patch);

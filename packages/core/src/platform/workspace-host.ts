@@ -36,7 +36,7 @@ export class DisabledVault implements SecretsVault {
 const keysNextPhase = () => new CodedError(503, t().platform.keysNextPhase, 'keys-next-phase');
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -144,6 +144,8 @@ export class WorkspaceHost {
       ...this.opts.baseDeps,
       language: this.language, integrity: this.integrity,
       appConfig, configDir, uiToken: null, bridge, vault: new DisabledVault(),
+      // No folder of the server is linked nor read by an agent (per-workspace codebases arrive with a later phase).
+      localCodebases: false,
       trustedFront: {
         publicApiBase: `/api/w/${id}`,
         actor: (req) => this.actors.get(req.raw) ?? null,
@@ -152,6 +154,8 @@ export class WorkspaceHost {
       onRoute: (r) => { routes.push({ method: r.method, url: r.url }); },
     });
     try {
+      // The route policy is checked on the routes this core reported: a core that reported none could not be checked.
+      if (routes.length === 0) throw new Error('workspace core reported no routes: the route policy cannot apply');
       // Each events socket is remembered with its user, so access lost (member removed, user disabled) closes it.
       app.websocketServer?.on('connection', (ws, req) => {
         const actor = this.actors.get(req);

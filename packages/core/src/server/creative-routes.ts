@@ -7,7 +7,7 @@ import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile,
 import { z } from 'zod';
 import { brandJobKey } from '../brand/brand-analysis.ts';
 import type { BriefClaim, BriefSessionService } from '../brief/brief-session.ts';
-import { assertCodebasesOutside, normalizeCodebaseList } from '../codebases.ts';
+import { assertCodebasesOutside, assertLocalCodebasesAllowed, normalizeCodebaseList } from '../codebases.ts';
 import { briefFilePaths, CreativeStore } from '../creatives/creative-store.ts';
 import type { CreativeSideStateStore, StoppedSession } from '../creatives/creative-side-state.ts';
 import { checkDestination, exportResolved, exportVersion, pendingRenders, profiledRenders, resolveExportPicks, resolveLocalizedItems, type ExportItem, type ExportResult } from '../creatives/export.ts';
@@ -475,6 +475,7 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     const body = parse(createBody, req.body);
     const ws = ctx.requireWorkspace();
     await ws.getProject(req.params.slug);
+    assertLocalCodebasesAllowed(body.linkedCodebases?.length ?? 0, [ws.projectDir(req.params.slug), ws.root]);
     const linkedCodebases = body.linkedCodebases ? normalizeCodebaseList(body.linkedCodebases) : null;
     if (linkedCodebases) await assertCodebasesOutside(linkedCodebases, [ws.projectDir(req.params.slug), ws.root]);
     const store = new CreativeStore(ws.projectDir(req.params.slug));

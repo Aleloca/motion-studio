@@ -63,7 +63,7 @@ let app: FastifyInstance;
 beforeEach(() => { base = mkdtempSync(join(tmpdir(), 'ms-test-optins-')); });
 afterEach(async () => { await app?.close(); rmSync(base, { recursive: true, force: true }); });
 
-async function boot(trusted: boolean) {
+async function boot(trusted: boolean | 'without-authorize') {
   const vault = new MemoryVault();
   await vault.set('elevenlabs', 'xi-secret-key-0123456789');
   app = await buildServer({
@@ -72,7 +72,9 @@ async function boot(trusted: boolean) {
     mcpCommand: [process.execPath, '-e', ''], chromeInstaller: null,
     voicesHttp: { fetch: fakeFetch, transport: fetchTransport(fakeFetch), lookup: async () => [{ address: '1.2.3.4', family: 4 }] },
     fontsHttp: { fetch: fakeFetch, transport: fetchTransport(fakeFetch), lookup: async () => [{ address: '142.250.180.3', family: 4 }] },
-    ...(trusted ? { trustedFront: { publicApiBase: BASE, actor } } : {}),
+    ...(trusted === true ? { trustedFront: { publicApiBase: BASE, actor, authorize: () => undefined } } : {}),
+    // A front that forgot its policy check (only possible past the type): the core must fail closed.
+    ...(trusted === 'without-authorize' ? { trustedFront: { publicApiBase: BASE, actor } as unknown as NonNullable<Parameters<typeof buildServer>[0]['trustedFront']> } : {}),
   });
   const h = trusted ? {} : H;
   await app.inject({ method: 'PUT', url: '/api/workspace', headers: h, payload: { path: join(base, 'ws') } });
@@ -92,6 +94,14 @@ describe('trustedFront', () => {
     await boot(true);
     const r = await app.inject({ url: '/api/projects', headers: { host: 'studio.example.com', origin: 'https://studio.example.com' } });
     expect(r.statusCode, r.body).toBe(200);
+  });
+  it('a trustedFront without authorize fails closed: every request answers 403', async () => {
+    await boot('without-authorize');
+    for (const url of ['/api/projects', '/api/health', '/api/no-such-route']) {
+      const r = await app.inject({ url, headers: { host: 'studio.example.com' } });
+      expect(r.statusCode, url).toBe(403);
+      expect(r.json().code).toBe('route-unclassified');
+    }
   });
   it('apiUrl joins a base and a path', () => {
     expect(apiUrl('/api', '/x/y')).toBe('/api/x/y');

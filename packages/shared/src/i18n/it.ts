@@ -11,6 +11,7 @@ export const it: Messages = {
   errors: {
     toolUnavailable: 'Strumento non disponibile in questo lavoro',
     notFound: 'Non trovato',
+    codebasesNextPhase: 'Il collegamento di cartelle arriva con il supporto ai codebase del server: per ora creatività, brief e progetti non possono collegare cartelle.',
     fileNotFoundShort: 'File non trovato',
     nonLocalOrigin: 'Richiesta non consentita: origine non locale',
     kitUnreadable: 'Brand kit non leggibile',

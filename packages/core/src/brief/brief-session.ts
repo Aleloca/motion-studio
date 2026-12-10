@@ -19,7 +19,7 @@ import type { CreativeRef } from '../creatives/creative-turns.ts';
 import { currentLocale, t } from '../i18n.ts';
 import type { JobQueue } from '../jobs/job-queue.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
-import { CodedError, WorkspaceError } from '../workspace-store.ts';
+import { assertLocalCodebasesAllowed, CodedError, localCodebasesRefused, WorkspaceError } from '../workspace-store.ts';
 import { briefDigest, briefFollowUp, buildBriefPrompt, type AssetFacts } from './brief-prompt.ts';
 import { readJsonFile } from '../json-file.ts';
 import { isUnreadable, type BriefSessionFile, type BriefSessionStore } from './brief-session-store.ts';
@@ -172,6 +172,7 @@ export class BriefSessionService {
 
   /** Opens the project's session with the form as the user has it (the open one when there is one). */
   async start(ref: BriefProjectRef, init: { form: BriefForm; userEdited: BriefField[] }): Promise<BriefSessionView> {
+    assertLocalCodebasesAllowed(init.form.linkedCodebases.length, [ref.projectDir, ref.root]);
     const s = await this.deps.store.create(ref.projectDir, init);
     this.changed(ref, s);
     return this.toView(ref, s);
@@ -215,6 +216,7 @@ export class BriefSessionService {
    * user's fields come from the client, the others keep the server's value. Returns the revision after the merge.
    */
   async saveForm(ref: BriefProjectRef, id: string, f: { form: BriefForm; userEdited: BriefField[]; baseRevision: number }): Promise<BriefFormSaved> {
+    assertLocalCodebasesAllowed(f.form.linkedCodebases.length, [ref.projectDir, ref.root]);
     let changed = false;
     const presets = f.userEdited.includes('formats') ? await this.deps.presets() : null;
     const s = await this.deps.store.update(ref.projectDir, id, (cur) => {
@@ -287,6 +289,8 @@ export class BriefSessionService {
 
   /** The session's folders that exist now, and those gone since they were linked. */
   private async readable(ref: BriefProjectRef, s: BriefSessionFile): Promise<{ codebases: LinkedCodebase[]; missingCodebases: string[] }> {
+    // Behind the platform (local codebases refused): no folder of the server reaches the agent, whatever is stored.
+    if (localCodebasesRefused([ref.projectDir, ref.root])) return { codebases: [], missingCodebases: [] };
     const codebases: LinkedCodebase[] = [];
     const missingCodebases: string[] = [];
     for (const c of s.context.codebases) {

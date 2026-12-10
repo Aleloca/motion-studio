@@ -214,11 +214,48 @@ export async function assertCodebasesLiteral(list: LinkedCodebase[], stored: Lin
 }
 
 /**
+ * Server phase 1: the workspace roots whose cores run behind the platform with `localCodebases: false`. In them no folder
+ * of the server is ever linked, nor read by an agent: a client could otherwise point an agent at another workspace or at
+ * the platform's own data. Keyed by root because every check that turns a client's path into a folder an agent reads
+ * already receives the workspace root (or a folder inside it) among its protected folders.
+ */
+const rootsWithoutLocalCodebases = new Map<string, number>();
+
+/** Registers a root (a core built with `localCodebases: false`); the returned function forgets it (the core's close). */
+export function refuseLocalCodebasesIn(root: string): () => void {
+  const r = resolve(root);
+  rootsWithoutLocalCodebases.set(r, (rootsWithoutLocalCodebases.get(r) ?? 0) + 1);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const n = (rootsWithoutLocalCodebases.get(r) ?? 1) - 1;
+    if (n > 0) rootsWithoutLocalCodebases.set(r, n); else rootsWithoutLocalCodebases.delete(r);
+  };
+}
+
+/** Whether any of `dirs` is, or is inside, a root registered by `refuseLocalCodebasesIn`. */
+export function localCodebasesRefused(dirs: readonly string[]): boolean {
+  if (rootsWithoutLocalCodebases.size === 0) return false;
+  return dirs.some((d) => {
+    const abs = resolve(d);
+    for (const root of rootsWithoutLocalCodebases.keys()) if (abs === root || abs.startsWith(root.endsWith(sep) ? root : root + sep)) return true;
+    return false;
+  });
+}
+
+/** 400 `codebases-next-phase` when folders are being linked where local codebases are refused (an empty list passes). */
+export function assertLocalCodebasesAllowed(count: number, dirs: readonly string[]): void {
+  if (count > 0 && localCodebasesRefused(dirs)) throw new CodedError(400, t().errors.codebasesNextPhase, 'codebases-next-phase');
+}
+
+/**
  * Refuses (400) linked folders the agent's rules cannot hold: a path with glob metacharacters (`codebase-glob-chars`, first),
  * and folders overlapping the project or the workspace (they would hand the project to --add-dir). Every route that links a
  * creative or project codebase goes through here.
  */
 export async function assertCodebasesOutside(list: LinkedCodebase[], protectedDirs: string[], stored: LinkedCodebase[] = []): Promise<void> {
+  assertLocalCodebasesAllowed(list.length, protectedDirs);
   await assertCodebasesLiteral(list, stored);
   // Decision 792: like the glob check, only paths new or changed (normalised) are tested; a stored overlapping one stays and is skipped at run time with a note.
   const known = storedKnown(stored);
@@ -565,6 +602,7 @@ export class WorkspaceStore {
   updateProject(slug: string, patch: { name?: string; description?: string; linkedCodebases?: LinkedCodebase[]; icon?: ProjectIcon | null }): Promise<ProjectFile> {
     return this.projectLock.run(slug, async () => {
       const current = await this.getProject(slug);
+      assertLocalCodebasesAllowed(patch.linkedCodebases?.length ?? 0, [this.projectDir(slug), this.root]);
       const linkedCodebases = patch.linkedCodebases
         ? normalizeCodebaseList(patch.linkedCodebases)
         : current.linkedCodebases;

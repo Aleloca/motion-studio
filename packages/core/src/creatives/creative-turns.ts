@@ -10,7 +10,7 @@ import type { AgentLauncher } from '../agent/launcher.ts';
 import { detachLinksUnder } from '../agent/protected-links.ts';
 import { noteCoreChange } from '../core-changes.ts';
 import { BrandStore } from '../brand/brand-store.ts';
-import { assertCodebasesOutside, checkCodebases, codebaseGlobCharsMessage, codebaseHasGlobChars, codebaseOverlaps, codebaseOverlapMessage, codebaseSnapshot, normalizeCodebaseList } from '../codebases.ts';
+import { assertCodebasesOutside, assertLocalCodebasesAllowed, checkCodebases, localCodebasesRefused, codebaseGlobCharsMessage, codebaseHasGlobChars, codebaseOverlaps, codebaseOverlapMessage, codebaseSnapshot, normalizeCodebaseList } from '../codebases.ts';
 import { readJsonFile, writeJsonFileAtomic } from '../json-file.ts';
 import { findPreset } from '../formats/format-catalog.ts';
 import { LibraryStore } from '../library/library-store.ts';
@@ -425,6 +425,7 @@ export class CreativeTurnService {
       // edit builds on it and is never overwritten by it afterwards.
       await this.applyPendingBriefLocked(ref);
       const stored = await store.get(ref.creativeSlug);
+      assertLocalCodebasesAllowed(patch.linkedCodebases?.length ?? 0, [ref.projectDir, ref.root]);
       const linkedCodebases = patch.linkedCodebases ? normalizeCodebaseList(patch.linkedCodebases) : null;
       // Decision 788: only new or changed paths get the glob check; a legacy one already stored passes (skipped at run time).
       if (linkedCodebases) await assertCodebasesOutside(linkedCodebases, [ref.projectDir, ref.root], stored.linkedCodebases ?? []);
@@ -2017,7 +2018,9 @@ export class CreativeTurnService {
     try { references = (await library.listReferences()).length; } catch (e) { await note(t().jobs.referenceListUnreadable({ detail: (e as Error).message })); }
     const project = await readJsonFile(join(ref.projectDir, 'project.json'), projectFileSchema);
     const normalized: LinkedCodebase[] = [];
-    for (const c of [...project.linkedCodebases, ...creativeCodebases]) {
+    // Behind the platform (local codebases refused): no folder of the server reaches the agent, whatever is stored.
+    const linked = localCodebasesRefused([ref.projectDir, ref.root]) ? [] : [...project.linkedCodebases, ...creativeCodebases];
+    for (const c of linked) {
       try {
         const [n] = normalizeCodebaseList([c]);
         // Decision 781: a stored folder whose path (or real path) has glob characters is left out, said in the chat.

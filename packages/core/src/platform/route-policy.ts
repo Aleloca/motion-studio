@@ -7,7 +7,8 @@ import type { WorkspaceRole } from '@motion-studio/shared';
  * - `member`: everything that creates, edits, generates, renders, imports, deletes, talks to the agent or answers an approval.
  * - `workspace-admin`: the workspace's settings and provider keys.
  * - `server-admin`: the machine's own setup (render engine, Whisper, its programs and models), the one process-wide
- *   language, and whatever points the core at a folder or a program of the server (linked codebases, a custom Whisper).
+ *   language, and whatever points the core at a program of the server (a custom Whisper). Linked codebases (folders of
+ *   the server) are refused inside the core behind the platform (`localCodebases: false`), whatever the route.
  * - `blocked`: meaningless or unsafe on a server, for everyone: choosing the workspace folder, writing exports to a server
  *   folder, revealing in the Finder, the desktop's setup and updater, and the agent's bridge (the agent reaches it only
  *   through the loopback-only `/w/<id>/api/bridge/<tool>`).
@@ -89,7 +90,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   'GET /api/projects': 'viewer',
   'POST /api/projects': 'member',
   [`GET ${P}`]: 'viewer',
-  [`PUT ${P}`]: 'server-admin', // `linkedCodebases` are absolute folders of the server (the body cannot be told apart here)
+  [`PUT ${P}`]: 'member', // name, description, icon; `linkedCodebases` are refused behind the platform (codebases-next-phase)
   [`GET ${P}/codebases`]: 'viewer',
   [`POST ${P}/turns`]: 'member',
   [`GET ${P}/integrity`]: 'viewer',
@@ -103,7 +104,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`GET ${P}/brand`]: 'viewer',
   [`PUT ${P}/brand/kit`]: 'member',
   [`PUT ${P}/brand/guidelines`]: 'member',
-  [`POST ${P}/brand/sources`]: 'server-admin', // a `codebase` source is an absolute folder of the server
+  [`POST ${P}/brand/sources`]: 'member', // a website or a library image; a `codebase` source is refused behind the platform
   [`DELETE ${P}/brand/sources/:id`]: 'member',
   [`POST ${P}/brand/analyze`]: 'member',
   [`POST ${P}/brand/proposals/:id/apply`]: 'member',

@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { WorkspaceRole } from '@motion-studio/shared';
+import Fastify from 'fastify';
+import { EMPTY_BRIEF_FORM, type WorkspaceRole } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
@@ -233,4 +234,77 @@ describe('route policy', () => {
       target: '/api/secrets/:provider', details: { method: 'DELETE', status: 403, params: { provider: 'openai' } }, client: 'desktop',
     });
   });
+
+  it('a route param that is a credential (a preview session :token) is redacted in the audit', async () => {
+    await boot();
+    const { ws, member } = await setup();
+    const call = await as(member.email);
+    const token = 'tok-ABCDEF0123456789';
+    await call('DELETE', `/api/w/${ws.id}/projects/acme/creatives/c/versions/1/preview-session/${token}`);
+    const [entry] = new AuditLog(p).query({ action: 'core.request' }).entries;
+    expect(entry).toMatchObject({
+      target: '/api/projects/:slug/creatives/:c/versions/:n/preview-session/:token',
+      details: { params: { slug: 'acme', c: 'c', n: '1', token: '[redacted]' } },
+    });
+    expect(JSON.stringify(entry)).not.toContain(token);
+  });
+
+  it('the host refuses a core that reports no routes (the policy could not apply)', async () => {
+    await boot((async () => Fastify()) as unknown as typeof buildServer);
+    const { ws, serverAdmin } = await setup();
+    const call = await as(serverAdmin.email);
+    const res = await call('GET', `/api/w/${ws.id}/projects`);
+    expect(res.statusCode).toBe(500);
+    expect(res.json().code).toBe('internal');
+  });
 });
+
+describe('local codebases behind the platform', () => {
+  const brief = { goal: 'Lancio app', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' };
+  const refused = (res: { statusCode: number; json(): { code?: string; error?: string } }, what: string) => {
+    expect(res.statusCode, what).toBe(400);
+    expect(res.json().code, `${what}: ${JSON.stringify(res.json())}`).toBe('codebases-next-phase');
+    expect(res.json().error, what).toBe(t().errors.codebasesNextPhase);
+  };
+
+  it('a member can create and edit creatives and use the brief without folders, and every way to link one answers 400', async () => {
+    await boot();
+    const { ws, member } = await setup();
+    const call = await as(member.email);
+    const w = `/api/w/${ws.id}`;
+    expect((await call('POST', `${w}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+    for (const path of ['/', dir]) {
+      const folders = [{ path }];
+      refused(await call('POST', `${w}/projects/acme/creatives`, { title: 'L', brief, generate: false, linkedCodebases: folders }), `create ${path}`);
+    }
+    // Without folders: created and edited as usual.
+    const created = await call('POST', `${w}/projects/acme/creatives`, { title: 'Lancio', brief, generate: false });
+    expect(created.statusCode, created.body).toBeLessThan(300);
+    const slug = (created.json() as { slug: string }).slug;
+    expect(slug).toBeTruthy();
+    const edited = await call('PUT', `${w}/projects/acme/creatives/${slug}`, { title: 'Lancio 2', linkedCodebases: [] });
+    expect(edited.statusCode, edited.body).toBeLessThan(300);
+    refused(await call('PUT', `${w}/projects/acme/creatives/${slug}`, { linkedCodebases: [{ path: '/' }] }), 'edit');
+
+    // The brief: starting, the context, a message and the form.
+    refused(await call('POST', `${w}/projects/acme/brief-session`, { form: { ...EMPTY_BRIEF_FORM, linkedCodebases: [{ path: '/' }] }, userEdited: [] }), 'start');
+    const started = await call('POST', `${w}/projects/acme/brief-session`, { form: EMPTY_BRIEF_FORM, userEdited: [] });
+    expect(started.statusCode, started.body).toBeLessThan(300);
+    const id = (started.json() as { id: string }).id;
+    refused(await call('PUT', `${w}/projects/acme/brief-session/${id}/context`, { codebases: [{ path: '/' }], assets: [] }), 'context');
+    refused(await call('POST', `${w}/projects/acme/brief-session/${id}/messages`, {
+      clientId: 'c-1', text: 'ciao', context: { codebases: [{ path: dir }], assets: [] }, form: EMPTY_BRIEF_FORM, userEdited: [], baseRevision: 0,
+    }), 'message');
+    refused(await call('PUT', `${w}/projects/acme/brief-session/${id}/form`, {
+      form: { ...EMPTY_BRIEF_FORM, linkedCodebases: [{ path: '/' }] }, userEdited: [], baseRevision: 0,
+    }), 'form');
+    const ctx = await call('PUT', `${w}/projects/acme/brief-session/${id}/context`, { codebases: [], assets: [] });
+    expect(ctx.statusCode, ctx.body).toBeLessThan(300);
+
+    // The project and the brand sources (now member routes): renaming works, a folder does not.
+    expect((await call('PUT', `${w}/projects/acme`, { name: 'Acme 2' })).statusCode).toBeLessThan(300);
+    refused(await call('PUT', `${w}/projects/acme`, { linkedCodebases: [{ path: '/' }] }), 'project');
+    refused(await call('POST', `${w}/projects/acme/brand/sources`, { kind: 'codebase', path: dir }), 'brand source');
+  });
+});
+
