@@ -17,7 +17,7 @@ import { t } from '../src/i18n.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { AuditLog } from '../src/platform/audit.ts';
-import { CodebaseStore, type GitRunner, type GitRunResult } from '../src/platform/codebases.ts';
+import { CodebaseStore, inspectZip, type GitRunner, type GitRunResult } from '../src/platform/codebases.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 
@@ -58,8 +58,8 @@ function makeRepo(): { url: string; work: string; commit: (file: string, text: s
 }
 
 // ---- a minimal STORE-only zip writer (entries with any name, unix mode bits) ----
-interface ZipEntry { name: string | Buffer; data?: string; mode?: number; flags?: number; extra?: Buffer }
-function makeZip(entries: ZipEntry[]): Buffer {
+interface ZipEntry { name: string | Buffer; data?: string; mode?: number; flags?: number; extra?: Buffer; cp437?: boolean }
+function makeZip(entries: ZipEntry[], o: { comment?: Buffer; zip64?: boolean } = {}): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -69,7 +69,7 @@ function makeZip(entries: ZipEntry[]): Buffer {
     const crc = crc32(data);
     const mode = e.mode ?? (name.toString('latin1').endsWith('/') ? 0o040755 : 0o100644);
     const extra = e.extra ?? Buffer.alloc(0);
-    const flags = 0x800 | (e.flags ?? 0);
+    const flags = (e.cp437 ? 0 : 0x800) | (e.flags ?? 0);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(flags, 6); local.writeUInt16LE(0, 8);
     local.writeUInt32LE(0, 10); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22);
@@ -84,17 +84,35 @@ function makeZip(entries: ZipEntry[]): Buffer {
     offset += 30 + name.length + extra.length + data.length;
   }
   const cd = Buffer.concat(centrals);
+  const comment = o.comment ?? Buffer.alloc(0);
   const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, cd, end]);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(comment.length, 20);
+  if (!o.zip64) {
+    end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, cd, end, comment]);
+  }
+  // Zip64: the counts, size and offset live in the zip64 end record, found through its locator.
+  const rec = Buffer.alloc(56);
+  rec.writeUInt32LE(0x06064b50, 0); rec.writeBigUInt64LE(44n, 4); rec.writeUInt16LE(45, 12); rec.writeUInt16LE(45, 14);
+  rec.writeBigUInt64LE(BigInt(entries.length), 24); rec.writeBigUInt64LE(BigInt(entries.length), 32);
+  rec.writeBigUInt64LE(BigInt(cd.length), 40); rec.writeBigUInt64LE(BigInt(offset), 48);
+  const loc = Buffer.alloc(20);
+  loc.writeUInt32LE(0x07064b50, 0); loc.writeBigUInt64LE(BigInt(offset + cd.length), 8); loc.writeUInt32LE(1, 16);
+  end.writeUInt16LE(0xffff, 8); end.writeUInt16LE(0xffff, 10); end.writeUInt32LE(0xffffffff, 12); end.writeUInt32LE(0xffffffff, 16);
+  return Buffer.concat([...locals, cd, rec, loc, end, comment]);
 }
-/** A Unicode Path extra field (0x7075) naming `path`. */
-const unicodePath = (path: string): Buffer => {
+/** A Unicode Path extra field (0x7075) naming `path`, with the CRC of the header name it stands for (unzip checks it). */
+const unicodePath = (path: string, header: Buffer = Buffer.alloc(0)): Buffer => {
   const name = Buffer.from(path, 'utf8');
   const head = Buffer.alloc(9);
-  head.writeUInt16LE(0x7075, 0); head.writeUInt16LE(5 + name.length, 2); head.writeUInt8(1, 4); head.writeUInt32LE(0, 5);
+  head.writeUInt16LE(0x7075, 0); head.writeUInt16LE(5 + name.length, 2); head.writeUInt8(1, 4); head.writeUInt32LE(crc32(header), 5);
   return Buffer.concat([head, name]);
+};
+const zipBytesFile = (bytes: Buffer): string => {
+  const f = join(dir, `up-${randomBytes(4).toString('hex')}.zip`);
+  writeFileSync(f, bytes);
+  return f;
 };
 const zipFile = (entries: ZipEntry[]): string => {
   const f = join(dir, `up-${randomBytes(4).toString('hex')}.zip`);
@@ -523,7 +541,6 @@ describe('CodebaseStore: zip', () => {
       [{ name: Buffer.from([0x61, 0x0a, 0x62]), data: 'x' }],
       [{ name: 'ok/dev', data: '', mode: 0o020644 }],
       [{ name: 'safe.txt', data: 'x', extra: unicodePath('../evil.txt') }],
-      [{ name: 'safe.txt', data: 'x', extra: unicodePath('other.txt') }],
     ];
     for (const entries of bad) {
       const f = zipFile(entries);
@@ -545,11 +562,66 @@ describe('CodebaseStore: zip', () => {
     expect(readFileSync(join(s.folderOf(ws, cb.id), 'plain.txt'), 'utf8')).toBe('p');
   });
 
+  it('a CP437 header with a safe UTF-8 Unicode Path passes the check; an unsafe one is refused either way', async () => {
+    // Whether unzip then uses the Unicode name depends on its build (Apple's has no Unicode support): the inspection is what
+    // is tested here; what is actually written is checked again after extraction.
+    const limits = { maxBytes: 1000, maxEntries: 10 };
+    const header = Buffer.from([0x63, 0x61, 0x66, 0x82, 0x2e, 0x74, 0x78, 0x74]); // "café.txt" in CP437
+    const ok = zipFile([{ name: header, cp437: true, data: 'c', extra: unicodePath('café.txt', header) }]);
+    await expect(inspectZip(ok, limits)).resolves.toEqual({ entries: 1, bytes: 1 });
+    const renamed = zipFile([{ name: 'safe.txt', data: 'x', extra: unicodePath('other.txt', Buffer.from('safe.txt')) }]);
+    await expect(inspectZip(renamed, limits)).resolves.toMatchObject({ entries: 1 });
+    const unsafe = zipFile([{ name: header, cp437: true, data: 'c', extra: unicodePath('a/../../x.txt', header) }]);
+    await expect(inspectZip(unsafe, limits)).rejects.toMatchObject({ kind: 'unsafe', entry: 'a/../../x.txt' });
+    const unsafeHeader = zipFile([{ name: '../x.txt', data: 'c', extra: unicodePath('fine.txt', Buffer.from('../x.txt')) }]);
+    await expect(inspectZip(unsafeHeader, limits)).rejects.toMatchObject({ kind: 'unsafe' });
+  });
+
   it('an encrypted entry → refused before anything is written', async () => {
     const s = newStore();
     const f = zipFile([{ name: 'a.txt', data: 'x' }, { name: 'secret.txt', data: 'x', flags: 0x1 }]);
     await expect(s.addZip(ws, { name: 'Enc', filePath: f }, ADMIN)).rejects.toMatchObject({ apiCode: 'codebase-zip-encrypted' });
     expect(s.list(ws)).toEqual([]);
+  });
+
+  it('an end record hidden in the comment (another directory for unzip) → refused (I-1)', async () => {
+    const s = newStore();
+    // The real archive is safe; its comment carries a second archive (a symlink) whose end record is followed by junk.
+    const fake = makeZip([{ name: 'lnk', data: '/etc/passwd', mode: 0o120777 }, { name: Buffer.from('a\x01b'), data: 'x' }]);
+    const f = zipBytesFile(makeZip([{ name: 'a.txt', data: 'a' }], { comment: Buffer.concat([fake, Buffer.from('junk')]) }));
+    await expect(s.addZip(ws, { name: 'Hidden', filePath: f }, ADMIN)).rejects.toMatchObject({ apiCode: 'codebase-zip-invalid' });
+    expect(s.list(ws)).toEqual([]);
+  });
+
+  it('parser robustness: truncated or garbled directory and a wrong count refused; a comment and zip64 accepted', async () => {
+    const s = newStore({ limits: { maxBytes: 1000, maxEntries: 10 } });
+    const two: ZipEntry[] = [{ name: 'a.txt', data: 'a' }, { name: 'b.txt', data: 'b' }];
+    const base = makeZip(two);
+    const eocd = base.length - 22;
+    const cdOffset = base.readUInt32LE(eocd + 16);
+    const variant = (edit: (b: Buffer) => void) => { const b = Buffer.from(base); edit(b); return zipBytesFile(b); };
+    const bad = [
+      variant((b) => b.writeUInt32LE(b.readUInt32LE(eocd + 12) - 10, eocd + 12)), // directory cut short
+      variant((b) => b.fill(0xaa, cdOffset, cdOffset + 8)), // garbage in the directory
+      variant((b) => { b.writeUInt16LE(3, eocd + 8); b.writeUInt16LE(3, eocd + 10); }), // more entries than present
+      zipBytesFile(base.subarray(0, base.length - 30)), // truncated file
+    ];
+    for (const f of bad) await expect(s.addZip(ws, { name: 'Bad', filePath: f }, ADMIN)).rejects.toMatchObject({ apiCode: 'codebase-zip-invalid' });
+
+    const commented = await s.addZip(ws, { name: 'Commented', filePath: zipBytesFile(makeZip(two, { comment: Buffer.from('built by hand') })) }, ADMIN);
+    const z64 = await s.addZip(ws, { name: 'Zip64', filePath: zipBytesFile(makeZip(two, { zip64: true })) }, ADMIN);
+    await s.whenIdle(commented.id);
+    await s.whenIdle(z64.id);
+    expect(s.list(ws).map((c) => c.status)).toEqual(['ready', 'ready']);
+    expect(readFileSync(join(s.folderOf(ws, z64.id), 'b.txt'), 'utf8')).toBe('b');
+
+    // A zip64 size field (0x0001) declaring more than the cap: refused before extraction.
+    const big = Buffer.alloc(12);
+    big.writeUInt16LE(0x0001, 0); big.writeUInt16LE(8, 2); big.writeBigUInt64LE(5000n, 4);
+    const sized = Buffer.from(makeZip([{ name: 'big.bin', data: 'x', extra: big }]));
+    const cd = sized.readUInt32LE(sized.length - 22 + 16);
+    sized.writeUInt32LE(0xffffffff, cd + 24); // uncompressed size: see the zip64 field
+    await expect(s.addZip(ws, { name: 'Big', filePath: zipBytesFile(sized) }, ADMIN)).rejects.toMatchObject({ apiCode: 'codebase-too-large' });
   });
 
   it('not a zip → refused', async () => {

@@ -90,7 +90,7 @@ const systemGit: GitRunner = (args, opts) => new Promise((resolve) => {
 function unzip(args: string[], signal?: AbortSignal): Promise<GitRunResult> {
   return new Promise((resolve) => {
     try {
-      execFile('unzip', args, { maxBuffer: 1024 * 1024, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LC_ALL: 'C' }, ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
+      execFile('unzip', args, { maxBuffer: 1024 * 1024, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', LC_ALL: 'C.UTF-8' }, ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
         if (err && signal?.aborted) return resolve({ code: -1, stdout: '', stderr: '', aborted: true });
         if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') return resolve({ code: -1, stdout: '', stderr: '', notFound: true });
         resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: stdout ?? '', stderr: stderr ?? '' });
@@ -182,8 +182,8 @@ const S_IFDIR = 0o040000;
  * Reads the zip's central directory in Node (never a tool's display listing): every entry's raw name, general-purpose
  * flags, external attributes, sizes (zip64 aware) and Unicode Path extra field. Refuses: an entry that is not a plain file
  * or folder (a symlink, a device; no type bits at all = a plain file), an encrypted entry, a name that `unsafeZipName`
- * refuses, a Unicode Path (0x7075) that names another path than the header, more entries than allowed, a declared
- * uncompressed total over the cap, and anything that does not parse (multi-disk archives included).
+ * refuses (the header's name and its Unicode Path, 0x7075, alike), more entries than allowed, a declared uncompressed total
+ * over the cap, and anything that does not parse (multi-disk archives and an end record that is not the file's end included).
  */
 export async function inspectZip(file: string, limits: ZipCheckLimits): Promise<{ entries: number; bytes: number }> {
   const fh = await open(file, 'r');
@@ -200,11 +200,10 @@ export async function inspectZip(file: string, limits: ZipCheckLimits): Promise<
     const tailLen = Math.min(size, 22 + 0xffff);
     const tail = await read(size - tailLen, tailLen);
     let eocd = -1;
-    // The record whose comment ends exactly at the end of the file (a signature inside a comment does not count).
-    for (let i = tail.length - 22; i >= 0; i--) {
-      if (tail.readUInt32LE(i) === 0x06054b50 && i + 22 + tail.readUInt16LE(i + 20) === tail.length) { eocd = i; break; }
-    }
-    if (eocd < 0) throw new ZipRefusal('invalid');
+    // The LAST signature, as unzip picks it; refused unless its record (and comment) ends exactly at the end of the file. So a
+    // comment that hides another directory and end record (which unzip would extract instead) never passes.
+    for (let i = tail.length - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0 || eocd + 22 + tail.readUInt16LE(eocd + 20) !== tail.length) throw new ZipRefusal('invalid');
     if (tail.readUInt16LE(eocd + 4) !== 0 || tail.readUInt16LE(eocd + 6) !== 0) throw new ZipRefusal('invalid'); // multi-disk
     let count = tail.readUInt16LE(eocd + 10);
     let cdSize = tail.readUInt32LE(eocd + 12);
@@ -251,8 +250,13 @@ export async function inspectZip(file: string, limits: ZipCheckLimits): Promise<
           if (body.length < 8) throw new ZipRefusal('invalid');
           usize = Number(body.readBigUInt64LE(0));
         }
-        // Unicode Path: unzip may extract under this name instead of the header's, so it must be the very same bytes.
-        if (id === 0x7075 && (body.length < 5 || !body.subarray(5).equals(raw))) throw new ZipRefusal('unsafe', shown);
+        // Unicode Path: unzip may extract under this name instead of the header's (a CP437 header with its UTF-8 name), so it
+        // passes the same name rules.
+        if (id === 0x7075) {
+          if (body.length < 5) throw new ZipRefusal('invalid');
+          const unicode = body.subarray(5);
+          if (unsafeZipName(unicode)) throw new ZipRefusal('unsafe', unicode.toString('utf8').replace(/[\u0000-\u001f\u007f]/g, '?').slice(0, 200));
+        }
         e += 4 + len;
       }
       total += usize;
