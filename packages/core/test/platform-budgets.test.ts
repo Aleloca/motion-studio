@@ -122,12 +122,51 @@ describe('Budgets', () => {
     expect(third.ok).toBe(true);
     expect(budgets.check(ws, 'openai', 0.08, { jobId: 'd' })).toMatchObject({ ok: false });
 
-    // Recorded: the reservation becomes what was actually spent (cheaper than estimated), then its release is a no-op.
+    // Recorded: the cost moves from the reservation to the spend (cheaper than estimated: 0.07 stays reserved).
     budgets.record(ws, paid('openai', 0.01, 'c'), ACTOR, 'promo');
+    expect(budgets.check(ws, 'openai', 0.08, { jobId: 'd' })).toMatchObject({ ok: false });
+    // Once the call is over its release frees the rest: only what was spent counts.
+    third.ok && third.release?.();
     const fourth = budgets.check(ws, 'openai', 0.08, { jobId: 'd' });
     expect(fourth.ok).toBe(true);
-    third.ok && third.release?.();
     expect(budgets.check(ws, 'openai', 0.08, { jobId: 'e' })).toMatchObject({ ok: false });
+  });
+
+  it('a batch pass keeps what is left of its reservation after each record (localize voices)', () => {
+    caps({ elevenlabsUsd: 1 });
+    const batch = budgets.check(ws, 'elevenlabs', 1, { jobId: 'loc-1' });
+    expect(batch.ok).toBe(true);
+    budgets.record(ws, paid('elevenlabs', 0.25, 'loc-1'), ACTOR, 'promo');
+    // 0.25 spent + 0.75 still reserved: another job's 0.5 would go past the cap.
+    expect(budgets.check(ws, 'elevenlabs', 0.5, { jobId: 'other' })).toMatchObject({ ok: false, code: 'budget-exceeded' });
+    budgets.record(ws, paid('elevenlabs', 0.25, 'loc-1'), ACTOR, 'promo');
+    expect(budgets.check(ws, 'elevenlabs', 0.5, { jobId: 'other' })).toMatchObject({ ok: false });
+    // Released (the batch ended cheaper than estimated): only what was spent counts.
+    batch.ok && batch.release?.();
+    expect(budgets.check(ws, 'elevenlabs', 0.5, { jobId: 'other' }).ok).toBe(true);
+  });
+
+  it('a transcription billed by pieces behaves the same', () => {
+    caps({ openaiUsd: 1 });
+    const stt = budgets.check(ws, 'openai', 0.9, { jobId: 'an-1' });
+    expect(stt.ok).toBe(true);
+    const piece = (cost: number): UsageRecord => ({ ...paidRecord({ jobId: 'an-1', bill: { provider: 'openai', service: 'transcription', model: 'whisper-1', units: { amount: 1, unit: 'minutes' }, costUsd: cost } }) });
+    budgets.record(ws, piece(0.3), ACTOR, 'promo');
+    expect(budgets.check(ws, 'openai', 0.2, { jobId: 'other' })).toMatchObject({ ok: false });
+    budgets.record(ws, piece(0.3), ACTOR, 'promo');
+    budgets.record(ws, piece(0.3), ACTOR, 'promo');
+    // The reservation is used up (0.9 spent, nothing pending): a 0.1 call still fits.
+    expect(budgets.check(ws, 'openai', 0.1, { jobId: 'other' }).ok).toBe(true);
+    stt.ok && stt.release?.();
+  });
+
+  it('a non-finite cost is recorded as 0 (never throws, never blocks the month)', () => {
+    caps({ openaiUsd: 1 });
+    expect(() => budgets.record(ws, { ...paid('openai', 0), costUsd: Number.NaN }, ACTOR, 'promo')).not.toThrow();
+    expect(() => budgets.record(ws, { ...paid('openai', 0), costUsd: Number.POSITIVE_INFINITY }, ACTOR, 'promo')).not.toThrow();
+    expect(() => budgets.record(ws, { ...claude(0), costUsd: Number.NaN }, ACTOR, 'promo')).not.toThrow();
+    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0 });
+    expect(budgets.check(ws, 'openai', 0.5).ok).toBe(true);
   });
 
   it('a null estimate reserves nothing but is still refused at the cap', () => {

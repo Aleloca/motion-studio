@@ -34,7 +34,8 @@ interface CapsRow { total_usd: number | null; openai_usd: number | null; elevenl
  *
  * Concurrency (Review Focus 1): `check` compares and reserves the call's estimate in one synchronous step (no await in
  * between), so two calls racing at 99% cannot both pass. The reservation is held in memory until the call is recorded
- * (it becomes spent) or released (failed, cancelled, declined, or a pre-check that holds nothing).
+ * (each record moves its cost from the reservation to the spend) and released (finished, failed, cancelled, declined, or a
+ * pre-check that holds nothing).
  */
 export class Budgets {
   private readonly pending = new Map<string, Set<Reservation>>();
@@ -92,7 +93,8 @@ export class Budgets {
   /**
    * The paid gate: refused when the provider's or the total spend (plus the estimates still in flight) has reached its cap,
    * or when `estimatedUsd` would take it past the cap; a warning from 80%. A pass reserves the estimate (0 when unknown)
-   * until `record` (the same job and provider) or `release()` (idempotent) frees it. Synchronous from end to end.
+   * until `release()` (idempotent) frees it; each `record` of the same job and provider moves its cost from the
+   * reservation to the spend meanwhile. Synchronous from end to end.
    */
   check(ws: string, provider: PaidProvider, estimatedUsd: number | null, opts: { jobId?: string } = {}): PaidGateResult {
     const est = typeof estimatedUsd === 'number' && Number.isFinite(estimatedUsd) && estimatedUsd >= 0 ? estimatedUsd : null;
@@ -135,7 +137,7 @@ export class Budgets {
 
   /**
    * A usage record of one of the workspace's projects (`ServerDeps.usageSink`). A paid one is added to the month's spend
-   * (its job's reservation becomes spent), audited as `service.call` and may cross a threshold (`budget.threshold`, once
+   * (its cost is taken off its job's reservation, which its release then frees), audited as `service.call` and may cross a threshold (`budget.threshold`, once
    * per month, scope and percent). Claude's runs are stored as provider `claude` and nothing else.
    */
   record(ws: string, record: UsageRecord, actor: PlatformActor | null, project: string | null = null): void {
@@ -143,14 +145,18 @@ export class Budgets {
     const paid = paidRun ? paidUsageOf(record) : null;
     if (paidRun && !paid) return; // an older paid line whose provider is unknown: nothing to attribute
     const month = currentUtcMonth(this.now);
-    const cost = round(Math.max(0, record.costUsd ?? 0));
+    // A cost that is not a finite number counts as 0: NaN must not throw in the sink, Infinity must not block the month.
+    const raw = record.costUsd;
+    const cost = typeof raw === 'number' && Number.isFinite(raw) ? round(Math.max(0, raw)) : 0;
     this.db.prepare(
       `INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, project, job_id, actor_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(ws, month, paid?.provider ?? 'claude', cost, record.kind, project, record.jobId, actor?.userId ?? null, this.now());
     if (!paid) return;
 
+    // The cost moves from the job's reservation to the spend: a pass that covers several records (a localize voice batch,
+    // a transcription billed by pieces) keeps what is left of its estimate until its release.
     for (const r of this.pending.get(ws) ?? []) {
-      if (r.jobId === record.jobId && r.provider === paid.provider) { this.free(ws, r); break; }
+      if (r.jobId === record.jobId && r.provider === paid.provider) { r.amount = round(Math.max(0, r.amount - cost)); break; }
     }
     this.audit.append({
       actorType: actor ? 'user' : 'system', actorId: actor?.userId ?? null, actorLabel: actor?.label ?? 'system', workspaceId: ws,
