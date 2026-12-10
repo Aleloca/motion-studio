@@ -1,5 +1,5 @@
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -59,23 +59,46 @@ export class S3ObjectStore implements ObjectStore {
     throw new StorageError('protocol', detail);
   }
 
+  private async isNoSuchKey(res: Response): Promise<boolean> {
+    if (res.status !== 404) return false;
+    const text = await res.text().catch(() => '');
+    if (tag(text, 'Code') === 'NoSuchKey') return true;
+    throw new StorageError('not-found', `HTTP 404${tag(text, 'Code') ? ` ${tag(text, 'Code')}` : ''}: the bucket or object is not there as expected`);
+  }
+
+  private async assertBucket(): Promise<void> {
+    const res = await this.send('GET', this.url('', '?list-type=2&max-keys=1'));
+    if (!res.ok) await this.fail(res, 'bucket check');
+    await res.body?.cancel();
+  }
+
   async put(key: string, body: Buffer | { file: string; size: number }): Promise<void> {
     const size = Buffer.isBuffer(body) ? body.length : body.size;
     if (size > MAX_OBJECT_BYTES) throw new StorageError('too-large', `"${key}" is ${size} bytes: one upload holds at most 5 GiB`);
-    const res = Buffer.isBuffer(body)
-      ? await this.send('PUT', this.url(key), { body, headers: { 'content-length': String(size) } })
-      : await this.send('PUT', this.url(key), {
-        body: Readable.toWeb(createReadStream(body.file)) as ReadableStream,
+    if (Buffer.isBuffer(body)) {
+      const res = await this.send('PUT', this.url(key), { body, headers: { 'content-length': String(size) } });
+      if (!res.ok) await this.fail(res, `PUT ${key}`);
+      await res.body?.cancel();
+      return;
+    }
+    // Opened here, before anything is sent: a missing or unreadable file surfaces as its own fs error, not as a bucket failure.
+    const handle = await open(body.file, 'r');
+    try {
+      const stream = handle.createReadStream({ autoClose: false });
+      const res = await this.send('PUT', this.url(key), {
+        body: Readable.toWeb(stream) as ReadableStream,
         headers: { 'content-length': String(size), 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD' },
       });
-    if (!res.ok) await this.fail(res, `PUT ${key}`);
-    await res.body?.cancel();
+      if (!res.ok) await this.fail(res, `PUT ${key}`);
+      await res.body?.cancel();
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
   }
 
   async get(key: string): Promise<Buffer | null> {
     const res = await this.send('GET', this.url(key));
-    if (res.status === 404) { await res.body?.cancel(); return null; }
-    if (!res.ok) await this.fail(res, `GET ${key}`);
+    if (!res.ok) { if (await this.isNoSuchKey(res)) return null; await this.fail(res, `GET ${key}`); }
     try { return Buffer.from(await res.arrayBuffer()); } catch (err) {
       throw new StorageError('unreachable', `GET ${key} was cut short: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -83,8 +106,7 @@ export class S3ObjectStore implements ObjectStore {
 
   async getToFile(key: string, file: string): Promise<boolean> {
     const res = await this.send('GET', this.url(key));
-    if (res.status === 404) { await res.body?.cancel(); return false; }
-    if (!res.ok) await this.fail(res, `GET ${key}`);
+    if (!res.ok) { if (await this.isNoSuchKey(res)) return false; await this.fail(res, `GET ${key}`); }
     await mkdir(dirname(file), { recursive: true });
     const part = join(dirname(file), `.${basename(file)}.${process.pid}.${Date.now()}.part`);
     try {
@@ -93,6 +115,8 @@ export class S3ObjectStore implements ObjectStore {
       await rename(part, file);
     } catch (err) {
       await rm(part, { force: true });
+      // A local file-system error (disk full, no permission) is not the bucket's fault: it surfaces as it is.
+      if (err instanceof Error && typeof (err as NodeJS.ErrnoException).syscall === 'string') throw err;
       throw new StorageError('unreachable', `GET ${key} was cut short: ${err instanceof Error ? err.message : String(err)}`);
     }
     return true;
@@ -100,7 +124,11 @@ export class S3ObjectStore implements ObjectStore {
 
   async head(key: string): Promise<ObjectInfo | null> {
     const res = await this.send('HEAD', this.url(key));
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      // A HEAD has no body to tell a missing key from a missing bucket: look at the bucket before saying "absent".
+      await this.assertBucket();
+      return null;
+    }
     if (!res.ok) await this.fail(res, `HEAD ${key}`);
     const size = Number(res.headers.get('content-length'));
     const modified = Date.parse(res.headers.get('last-modified') ?? '');
@@ -124,7 +152,10 @@ export class S3ObjectStore implements ObjectStore {
         if (key === undefined || !Number.isFinite(size) || !Number.isFinite(modified)) throw new StorageError('protocol', `LIST ${prefix}: a malformed entry`);
         yield { key, size, lastModified: modified };
       }
-      token = tag(xml, 'IsTruncated') === 'true' ? tag(xml, 'NextContinuationToken') : undefined;
+      if (tag(xml, 'IsTruncated') === 'true') {
+        token = tag(xml, 'NextContinuationToken');
+        if (!token) throw new StorageError('protocol', `LIST ${prefix}: truncated listing without a continuation token`);
+      } else token = undefined;
     } while (token);
   }
 

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -119,10 +119,69 @@ describe('S3ObjectStore without a server', () => {
     const err = await new S3ObjectStore(cfg).put('k', { file: f, size: 6 * 1024 ** 3 }).then(() => null, (e: unknown) => e);
     expect((err as StorageError).code).toBe('too-large');
   });
-  it('maps statuses: 500 unreachable, 400 protocol, 404 on get is null', async () => {
+  it('maps statuses: 500 unreachable, 400 protocol, 404 without NoSuchKey is not-found', async () => {
     const mk = (status: number) => new S3ObjectStore(cfg, (async () => new Response('<Error><Code>Boom</Code></Error>', { status })) as typeof fetch);
     expect(((await mk(500).get('k').catch((e: unknown) => e)) as StorageError).code).toBe('unreachable');
     expect(((await mk(400).get('k').catch((e: unknown) => e)) as StorageError).code).toBe('protocol');
-    expect(await mk(404).get('k')).toBeNull();
+    expect(((await mk(404).get('k').catch((e: unknown) => e)) as StorageError).code).toBe('not-found'); // not NoSuchKey: not "absent"
+  });
+});
+
+describe('S3ObjectStore with a fake fetch', () => {
+  const cfg: S3Config = { endpoint: 'http://s3.test', bucket: 'b', accessKey: 'a', secretKey: 'zzz-secret', region: 'r', pathStyle: true };
+  const err = (code: string, status = 404) => new Response(`<Error><Code>${code}</Code></Error>`, { status });
+  const store = (f: (req: Request) => Response | Promise<Response>) => new S3ObjectStore(cfg, (async (req: Request) => f(req)) as unknown as typeof fetch);
+
+  it('get/getToFile: NoSuchKey is absent; NoSuchBucket is an error', async () => {
+    expect(await store(() => err('NoSuchKey')).get('k')).toBeNull();
+    expect(await store(() => err('NoSuchKey')).getToFile('k', join(dir, 'f1'))).toBe(false);
+    for (const call of [(s: S3ObjectStore) => s.get('k'), (s: S3ObjectStore) => s.getToFile('k', join(dir, 'f2'))]) {
+      const e = await call(store(() => err('NoSuchBucket'))).catch((x: unknown) => x);
+      expect((e as StorageError).code).toBe('not-found');
+    }
+  });
+
+  it('head: a 404 is absent only when the bucket exists', async () => {
+    const ok = store((req) => (req.method === 'HEAD' ? new Response(null, { status: 404 }) : new Response('<ListBucketResult></ListBucketResult>')));
+    expect(await ok.head('k')).toBeNull();
+    const wrong = store((req) => (req.method === 'HEAD' ? new Response(null, { status: 404 }) : err('NoSuchBucket')));
+    expect(((await wrong.head('k').catch((x: unknown) => x)) as StorageError).code).toBe('not-found');
+  });
+
+  it('list pages over two results, with an XML-escaped key', async () => {
+    const seen: string[] = [];
+    const s = store((req) => {
+      const u = new URL(req.url);
+      seen.push(u.searchParams.get('continuation-token') ?? '-');
+      const item = (k: string) => `<Contents><Key>${k}</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified><Size>3</Size></Contents>`;
+      return new Response(u.searchParams.has('continuation-token')
+        ? `<ListBucketResult><IsTruncated>false</IsTruncated>${item('p/c')}</ListBucketResult>`
+        : `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok+1/=</NextContinuationToken>${item('p/a&amp;b&lt;1&gt;')}${item('p/b')}</ListBucketResult>`);
+    });
+    const keys: string[] = [];
+    for await (const o of s.list('p/')) keys.push(o.key);
+    expect(keys).toEqual(['p/a&b<1>', 'p/b', 'p/c']);
+    expect(seen).toEqual(['-', 'tok+1/=']);
+  });
+
+  it('list: truncated without a continuation token is a protocol error', async () => {
+    const s = store(() => new Response('<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>'));
+    const e = await (async () => { for await (const o of s.list('p/')) void o; })().catch((x: unknown) => x);
+    expect((e as StorageError).code).toBe('protocol');
+  });
+
+  it('local I/O errors are not bucket errors', async () => {
+    const e = await store(() => new Response('')).put('k', { file: join(dir, 'does-not-exist'), size: 1 }).catch((x: unknown) => x);
+    expect((e as NodeJS.ErrnoException).code).toBe('ENOENT');
+    expect(e).not.toBeInstanceOf(StorageError);
+    // The target's folder is a file: the write fails locally, and no .part is left.
+    const blocker = join(dir, 'blocker');
+    await writeFile(blocker, 'x');
+    const e2 = await store(() => new Response('data')).getToFile('k', join(blocker, 'out')).catch((x: unknown) => x);
+    expect(e2).toBeInstanceOf(Error);
+    expect(e2).not.toBeInstanceOf(StorageError);
+    const ok = join(dir, 'okdir');
+    await store(() => new Response('data')).getToFile('k', join(ok, 'out'));
+    expect(await readdir(ok)).toEqual(['out']);
   });
 });

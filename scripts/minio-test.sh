@@ -8,10 +8,10 @@ PORT=9100
 ACCESS=ms-test-access
 SECRET=ms-test-secret-key
 BUCKET=ms-test
-# Override when minio/minio cannot be pulled (any S3-compatible image works), e.g.
-#   MS_MINIO_IMAGE=rustfs/rustfs:latest MS_MINIO_ARGS=/data scripts/minio-test.sh up
-IMAGE="${MS_MINIO_IMAGE:-minio/minio}"
-ARGS="${MS_MINIO_ARGS:-server /data}"
+# MinIO no longer publishes pullable images, so the default is RustFS (S3-compatible). Any S3 server works, e.g. MinIO from a
+# private registry:  MS_MINIO_IMAGE=my/minio MS_MINIO_ARGS="server /data" scripts/minio-test.sh up
+IMAGE="${MS_MINIO_IMAGE:-rustfs/rustfs:latest}"
+ARGS="${MS_MINIO_ARGS:-/data}"
 
 case "${1:-}" in
   up)
