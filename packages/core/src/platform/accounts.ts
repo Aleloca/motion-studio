@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { SessionView, User, UserView, WorkspaceRole } from '@motion-studio/shared';
+import { emailSchema, type SessionView, type User, type UserView, type WorkspaceRole } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { WorkspaceError } from '../workspace-store.ts';
 import type { PlatformDb } from './db.ts';
@@ -14,7 +14,7 @@ const MIN_PASSWORD = 10;
 
 export type AccountErrorCode =
   | 'invite-invalid' | 'password-weak' | 'locked' | 'bad-credentials' | 'disabled'
-  | 'bad-totp' | 'totp-not-pending' | 'totp-already-enabled' | 'user-not-found';
+  | 'bad-totp' | 'totp-not-pending' | 'totp-already-enabled' | 'user-not-found' | 'email-invalid';
 
 const STATUS: Record<AccountErrorCode, 400 | 401 | 403 | 404 | 409 | 423> = {
   'invite-invalid': 400,
@@ -26,6 +26,7 @@ const STATUS: Record<AccountErrorCode, 400 | 401 | 403 | 404 | 409 | 423> = {
   'totp-not-pending': 400,
   'totp-already-enabled': 409,
   'user-not-found': 404,
+  'email-invalid': 400,
 };
 
 function message(code: AccountErrorCode): string {
@@ -40,6 +41,7 @@ function message(code: AccountErrorCode): string {
     case 'totp-not-pending': return m.totpNotPending;
     case 'totp-already-enabled': return m.totpAlreadyEnabled;
     case 'user-not-found': return m.userNotFound;
+    case 'email-invalid': return m.emailInvalid;
   }
 }
 
@@ -83,6 +85,8 @@ export class Accounts {
   createInvite(input: {
     email: string; isAdmin?: boolean; workspaceId?: string; role?: WorkspaceRole; createdBy: string | null; ttlDays?: number;
   }): { token: string; inviteId: string } {
+    const email = emailSchema.safeParse(input.email);
+    if (!email.success) throw new AccountError('email-invalid');
     const token = randomToken();
     const hash = sha256(token);
     const at = this.now();
@@ -90,7 +94,7 @@ export class Accounts {
       `INSERT INTO invites (token_hash, email, is_admin, workspace_id, role, created_by, created_at, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      hash, input.email.trim().toLowerCase(), input.isAdmin ? 1 : 0, input.workspaceId ?? null,
+      hash, email.data.toLowerCase(), input.isAdmin ? 1 : 0, input.workspaceId ?? null,
       input.workspaceId ? (input.role ?? 'member') : null, input.createdBy ?? 'system', at, at + (input.ttlDays ?? 7) * DAY,
     );
     return { token, inviteId: hash };
@@ -154,20 +158,21 @@ export class Accounts {
   async checkPassword(email: string, password: string): Promise<User> {
     const addr = email.trim().toLowerCase();
     // Count check and reservation of the attempt in one synchronous block: parallel logins cannot all pass the check.
-    if (this.isLocked(addr)) throw new AccountError('locked');
-    this.db.prepare('INSERT INTO login_attempts (email, at) VALUES (?, ?)').run(addr, this.now());
+    if (this.isLocked('password', addr)) throw new AccountError('locked');
+    this.db.prepare(`INSERT INTO login_attempts (kind, email, at) VALUES ('password', ?, ?)`).run(addr, this.now());
     const row = this.db.prepare('SELECT * FROM users WHERE email = ?').get(addr) as UserRow | undefined;
     // Same work for an unknown email, so the timing does not tell whether it exists.
     const ok = await verifyPassword(password, row ? row.password_hash : await this.dummy());
     if (!row || !ok) throw new AccountError('bad-credentials');
-    this.db.prepare('DELETE FROM login_attempts WHERE email = ?').run(addr);
+    this.db.prepare(`DELETE FROM login_attempts WHERE kind = 'password' AND email = ?`).run(addr);
     if (row.disabled === 1) throw new AccountError('disabled');
     return toUser(row);
   }
 
   /** Locked for 15 minutes from the failure that made five within one window. */
-  private isLocked(addr: string): boolean {
-    const rows = this.db.prepare('SELECT at FROM login_attempts WHERE email = ? ORDER BY at DESC LIMIT ?').all(addr, MAX_FAILURES) as { at: number }[];
+  private isLocked(kind: 'password' | 'totp', key: string): boolean {
+    const rows = this.db.prepare('SELECT at FROM login_attempts WHERE kind = ? AND email = ? ORDER BY at DESC LIMIT ?')
+      .all(kind, key, MAX_FAILURES) as { at: number }[];
     if (rows.length < MAX_FAILURES) return false;
     return rows[0]!.at + LOCK_WINDOW > this.now() && rows[0]!.at - rows[MAX_FAILURES - 1]!.at < LOCK_WINDOW;
   }
@@ -297,16 +302,15 @@ export class Accounts {
     this.db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(step, userId);
   }
 
-  /** TOTP failures share `login_attempts` under the key `totp:<userId>` (never a valid email: no `@`). */
+  /** TOTP failures: `login_attempts` rows of kind `totp`, keyed by user id (a namespace no login email reaches). */
   private attemptTotp(userId: string, verify: () => number | null): number {
-    const key = `totp:${userId}`;
-    if (this.isLocked(key)) throw new AccountError('locked');
+    if (this.isLocked('totp', userId)) throw new AccountError('locked');
     const step = verify();
     if (step === null) {
-      this.db.prepare('INSERT INTO login_attempts (email, at) VALUES (?, ?)').run(key, this.now());
-      throw new AccountError(this.isLocked(key) ? 'locked' : 'bad-totp');
+      this.db.prepare(`INSERT INTO login_attempts (kind, email, at) VALUES ('totp', ?, ?)`).run(userId, this.now());
+      throw new AccountError(this.isLocked('totp', userId) ? 'locked' : 'bad-totp');
     }
-    this.db.prepare('DELETE FROM login_attempts WHERE email = ?').run(key);
+    this.db.prepare(`DELETE FROM login_attempts WHERE kind = 'totp' AND email = ?`).run(userId);
     return step;
   }
 

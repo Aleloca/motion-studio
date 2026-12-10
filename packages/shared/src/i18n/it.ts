@@ -4354,6 +4354,7 @@ Variabili: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (array JSON)`,
     rateLimited: 'Troppi tentativi. Attendi un minuto e riprova.',
     invalidRequest: 'La richiesta non è valida.',
     workspacesUnavailable: 'Gli spazi di lavoro non sono ancora disponibili su questo server.',
+    emailInvalid: 'Inserisci un indirizzo email valido.',
     internal: 'Si è verificato un problema sul server. Riprova.',
   },
 };

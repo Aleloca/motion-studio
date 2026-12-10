@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -83,6 +83,9 @@ const MIGRATIONS: Record<number, string> = {
     );
   `,
   2: `ALTER TABLE users ADD COLUMN totp_pending_enc TEXT;`,
+  // Password and TOTP failures in separate namespaces: no login "email" can count against a user's second factor.
+  3: `ALTER TABLE login_attempts ADD COLUMN kind TEXT NOT NULL DEFAULT 'password' CHECK (kind IN ('password', 'totp'));
+      CREATE INDEX login_attempts_kind_email_at ON login_attempts (kind, email, at);`,
 };
 
 function migrate(db: DatabaseSync): void {

@@ -59,6 +59,24 @@ describe('accounts', () => {
     expect(p.db.prepare('SELECT role FROM workspace_members WHERE user_id = ?').get(u.id)).toMatchObject({ role: 'viewer' });
   });
 
+  it('an invite needs a plausible email', () => {
+    for (const email of ['totp:abc', 'no-at', 'a@', '@b', 'a@b@c', 'a b@c']) {
+      expect(() => acc.createInvite({ email, createdBy: null }), email).toThrow(expect.objectContaining({ accountCode: 'email-invalid' }));
+    }
+  });
+
+  it('password failures and TOTP failures are separate namespaces', async () => {
+    const u = await makeUser();
+    const { secret } = acc.beginTotp(u.id);
+    acc.confirmTotp(u.id, totpCode(secret, Math.floor(clock / 1000 / 30)));
+    clock += 30_000;
+    // Five password failures recorded under the user's id as an "email" do not lock the user's TOTP.
+    for (let i = 0; i < 5; i++) expect(await codeOf(acc.checkPassword(u.id, 'wrong-password'))).toBe('bad-credentials');
+    expect(acc.verifyUserTotp(u.id, totpCode(secret, Math.floor(clock / 1000 / 30)))).toBe(true);
+    const kinds = p.db.prepare('SELECT DISTINCT kind FROM login_attempts').all() as Array<{ kind: string }>;
+    expect(kinds.map((k) => k.kind)).toEqual(['password']);
+  });
+
   it('an invite works once', async () => {
     const { token } = acc.createInvite({ email: 'a@x.test', createdBy: null });
     await acc.acceptInvite(token, { name: 'A', password: PW });

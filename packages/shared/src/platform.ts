@@ -76,8 +76,11 @@ export type AuditEntry = z.infer<typeof auditEntrySchema>;
 
 // ---- auth and account API (platform) ----
 
+/** A plausible email address: one `@`, non-empty parts, no spaces. Used by sign-in and invites. */
+export const emailSchema = z.string().trim().max(320).regex(/^[^@\s]+@[^@\s]+$/);
+
 export const loginRequestSchema = z.strictObject({
-  email: z.string().trim().min(1).max(320),
+  email: emailSchema,
   password: z.string().min(1).max(1024),
 });
 export type LoginRequest = z.infer<typeof loginRequestSchema>;

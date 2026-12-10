@@ -41,14 +41,20 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const pathOf = (url: string) => url.split('?', 1)[0]!;
 
-/** The request path as the router saw it (percent-decoded); 400 `invalid-request` when it does not decode. */
-function decodedPath(req: FastifyRequest): string {
+/**
+ * The workspace id of a `/api/w/...` request as the router binds it: the raw third path segment (up to the next raw `/`),
+ * percent-decoded on its own, so an encoded `/` stays inside the id (and fails the UUID rule). 400 when it does not decode.
+ */
+function workspaceIdOf(req: FastifyRequest): string {
+  const raw = pathOf(req.url).split('/')[3] ?? '';
   try {
-    return decodeURIComponent(pathOf(req.url));
+    return decodeURIComponent(raw);
   } catch {
     throw new PlatformError(400, 'invalid-request', t().platform.invalidRequest);
   }
 }
+
+const notFound = () => new PlatformError(404, 'not-found', t().errors.notFound);
 
 /**
  * The platform's error responses, always `{ code, error }`: the machine code of account, workspace-access, platform and
@@ -109,9 +115,13 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   await app.register(async (scope) => {
     scope.addHook('onRequest', async (req) => {
       // Any workspace id that is not a UUID: 404 before the guards.
-      const id = decodedPath(req).slice('/api/w/'.length).split('/', 1)[0]!;
-      if (!UUID.test(id)) throw new PlatformError(404, 'not-found', t().errors.notFound);
+      if (!UUID.test(workspaceIdOf(req))) throw notFound();
       requireTotpIfNeeded(req);
+    });
+    // Tripwire: whatever the path parsing above, a handler never sees an `:id` that is not a UUID.
+    scope.addHook('preHandler', async (req) => {
+      const id = (req.params as { id?: unknown } | undefined)?.id;
+      if (id !== undefined && (typeof id !== 'string' || !UUID.test(id))) throw notFound();
     });
     await deps.routes?.workspace?.(scope, ctx);
     // Past the guards: the workspace forwarder is not mounted yet (Task 7).

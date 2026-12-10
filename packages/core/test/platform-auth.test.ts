@@ -348,6 +348,12 @@ describe('guarded scopes and errors', () => {
         expect(r.json().code, url).toBe('2fa-required');
       }
       expect((await other.inject({ method: 'GET', url: '/api/%77/not-a-uuid/x', headers: { cookie } })).statusCode).toBe(404);
+      // An encoded "/" stays inside the id the router binds: never a UUID.
+      for (const url of [`/api/w/${id}%2F..%2Fother/x`, `/api/w/${id}%2Fx`, `/api/%77/${id}%2F..%2F${id}/x`]) {
+        const r = await other.inject({ method: 'GET', url, headers: { cookie } });
+        expect(r.statusCode, url).toBe(404);
+        expect(r.json().code, url).toBe('not-found');
+      }
       const bad = await other.inject({ method: 'GET', url: '/api/w/%E0%A4%A/x', headers: { cookie } });
       expect(bad.statusCode).toBe(400);
       expect(bad.json().code).toBe('invalid-request');
@@ -359,6 +365,21 @@ describe('guarded scopes and errors', () => {
     } finally {
       await other.close();
     }
+  });
+
+  it('a login "email" without @ is refused 400 and cannot lock anyone\'s second factor', async () => {
+    const user = await makeUser();
+    const secret = await enableTotp(user.id);
+    for (let i = 0; i < 6; i++) {
+      const r = await login(`totp:${user.id}`, 'wrong-password-xx', `10.3.0.${i}`);
+      expect(r.statusCode).toBe(400);
+      expect(r.json().code).toBe('invalid-request');
+    }
+    // Even recorded straight in the password namespace, such attempts do not count against TOTP.
+    for (let i = 0; i < 5; i++) await acc.checkPassword(user.id, 'wrong-password-xx').catch(() => undefined);
+    const cookie = cookieOf(await login());
+    const ok = await app.inject({ method: 'POST', url: '/api/auth/totp', headers: { cookie }, payload: { code: totpCode(secret, Math.floor(clock / STEP)) } });
+    expect(ok.statusCode).toBe(200);
   });
 
   it('a body that is not JSON → 400 invalid-request', async () => {
