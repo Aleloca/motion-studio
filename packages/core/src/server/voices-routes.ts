@@ -7,14 +7,15 @@ import { fetchVoicePreview, isElevenLabsPreviewUrl, OPENAI_VOICES, VOICE_ID } fr
 import type { SecretsVault } from '../secrets/vault.ts';
 import { WorkspaceError } from '../workspace-store.ts';
 import type { UrlSigner } from './signed-urls.ts';
+import { DEFAULT_API_BASE, signedApiUrl } from './api-base.ts';
 import { t } from '../i18n.ts';
 
-export interface VoicesRoutesContext { vault: SecretsVault; http: HttpDeps; signer: UrlSigner; keyChecks: KeyCheckCache }
+export interface VoicesRoutesContext { vault: SecretsVault; http: HttpDeps; signer: UrlSigner; keyChecks: KeyCheckCache; /** Public base of the API URLs in responses; default `/api`. */ apiBase?: string }
 
 export interface VoiceEntry { id: string; name: string; labels: Record<string, string>; /** Signed, short-lived core URL of the preview; null when the voice has none. */ previewUrl: string | null }
 
 const PREVIEW_BASE = '/api/voices/preview';
-const previewPath = (provider: string, id: string) => `${PREVIEW_BASE}/${provider}/${encodeURIComponent(id)}`;
+const previewPath = (provider: string, id: string) => `/voices/preview/${provider}/${encodeURIComponent(id)}`;
 const listQuery = z.object({ provider: z.enum(['elevenlabs', 'openai']), q: z.string().max(100).optional() });
 const previewParams = z.object({ provider: z.literal('elevenlabs'), id: z.string().regex(VOICE_ID) });
 const parse = <T>(s: z.ZodType<T>, b: unknown): T => { const r = s.safeParse(b ?? {}); if (!r.success) throw new WorkspaceError(400, t().errors.invalidRequest); return r.data; };
@@ -69,7 +70,7 @@ export function registerVoicesRoutes(app: FastifyInstance, ctx: VoicesRoutesCont
       let previewUrl: string | null = null;
       if (v.previewUrl && isElevenLabsPreviewUrl(v.previewUrl)) {
         remember(v.id, v.previewUrl);
-        const s = ctx.signer.sign(previewPath('elevenlabs', v.id));
+        const s = signedApiUrl(ctx.signer, ctx.apiBase ?? DEFAULT_API_BASE, previewPath('elevenlabs', v.id));
         previewUrl = s.url;
         expiresAt = s.expiresAt;
       }

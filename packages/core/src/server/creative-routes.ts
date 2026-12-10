@@ -22,6 +22,7 @@ import { storyboardDir, storyboardKey, storyboardSchema, sweepStoryboardTemps, w
 import { readJsonFile } from '../json-file.ts';
 import { isRealDirChain } from '../creatives/core-files.ts';
 import type { UrlSigner } from './signed-urls.ts';
+import { DEFAULT_API_BASE, signedApiUrl } from './api-base.ts';
 import { formatSummaries } from '../creatives/format-summary.ts';
 import { MAX_DIRECTION_CHARS, VariantGroupService } from '../creatives/variant-group.ts';
 import { localeAssetsCheck, prepareExportRenders } from '../creatives/export-prepare.ts';
@@ -76,6 +77,8 @@ export interface CreativeRoutesContext {
   previews: PreviewService;
   /** Signs the storyboard image URLs (fix I4). */
   signer: UrlSigner;
+  /** Public base of the API URLs in responses (`trustedFront.publicApiBase`); default `/api`. */
+  apiBase?: string;
   /** Commits the brand kit change of "Use as brand logo" (Phase 14); absent: the change is written and not committed. */
   git?: Git;
   /** Phase 15: starts variants (`POST …/variants/run`): directions turn, then the fan-out. */
@@ -1490,9 +1493,9 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     if (!r) throw new CodedError(404, t().errors.previewUnavailable, 'storyboard-unavailable');
     // Signed, short-lived image URLs (fix I4), content-addressed by the composition hash (and the drawn subtitles', Task 19:
     // a regenerated storyboard of other content never reuses a URL). The UI asks again before `expiresAt` for fresh ones.
-    const base = `/api/projects/${encodeURIComponent(req.params.slug)}/creatives/${encodeURIComponent(ref.creativeSlug)}/storyboard-files/${n}/${r.folder}/${storyboardKey(r.storyboard)}`;
+    const base = `/projects/${encodeURIComponent(req.params.slug)}/creatives/${encodeURIComponent(ref.creativeSlug)}/storyboard-files/${n}/${r.folder}/${storyboardKey(r.storyboard)}`;
     let expiresAt = 0;
-    const frames = r.storyboard.frames.map(({ file, ...f }) => { const s = ctx.signer.sign(`${base}/${file}`); expiresAt = s.expiresAt; return { ...f, url: s.url }; });
+    const frames = r.storyboard.frames.map(({ file, ...f }) => { const s = signedApiUrl(ctx.signer, ctx.apiBase ?? DEFAULT_API_BASE, `${base}/${file}`); expiresAt = s.expiresAt; return { ...f, url: s.url }; });
     return { format: r.folder, hash: r.storyboard.hash, width: r.storyboard.width, expiresAt: new Date(expiresAt).toISOString(), frames };
   });
 
@@ -1532,9 +1535,9 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
       if (st?.isFile() && st.nlink === 1) names.push({ file, i: Number(m[2]), end: m[3] ? 1 : 0 });
     }
     names.sort((a, b) => a.i - b.i || a.end - b.end);
-    const base = `/api/projects/${encodeURIComponent(req.params.slug)}/creatives/${encodeURIComponent(ref.creativeSlug)}/pin-frame-files/${n}`;
+    const base = `/projects/${encodeURIComponent(req.params.slug)}/creatives/${encodeURIComponent(ref.creativeSlug)}/pin-frame-files/${n}`;
     let expiresAt: number | null = null;
-    const frames = names.map(({ file }) => { const s = ctx.signer.sign(`${base}/${file}`); expiresAt = s.expiresAt; return { file, url: s.url }; });
+    const frames = names.map(({ file }) => { const s = signedApiUrl(ctx.signer, ctx.apiBase ?? DEFAULT_API_BASE, `${base}/${file}`); expiresAt = s.expiresAt; return { file, url: s.url }; });
     return { n, expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(), frames };
   });
 

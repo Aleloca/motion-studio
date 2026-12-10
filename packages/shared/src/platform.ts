@@ -3,6 +3,14 @@ import { z } from 'zod';
 export const workspaceRoleSchema = z.enum(['admin', 'member', 'viewer']);
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>;
 
+/** Who a request acts for, as the platform in front of a workspace core names them (audit trails read it). */
+export const platformActorSchema = z.object({
+  userId: z.string(),
+  label: z.string(),
+  role: z.union([workspaceRoleSchema, z.literal('server-admin')]),
+});
+export type PlatformActor = z.infer<typeof platformActorSchema>;
+
 export const userSchema = z.object({
   id: z.string(),
   email: z.string(),

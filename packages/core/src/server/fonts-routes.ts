@@ -9,12 +9,15 @@ import { installGoogleFont, removeQuietly, type InstallIo } from '../providers/g
 import type { GoogleFontsCatalog } from '../providers/google-fonts-catalog.ts';
 import { ProviderError, type HttpDeps } from '../providers/http.ts';
 import type { UrlSigner } from './signed-urls.ts';
+import { DEFAULT_API_BASE, signedApiUrl } from './api-base.ts';
 import { WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
 
 export interface FontsRoutesContext {
   requireWorkspace: () => WorkspaceStore; media: MediaTools; git: Git; broadcast: (m: ServerMessage) => void;
   catalog: GoogleFontsCatalog; http: HttpDeps; installIo?: InstallIo; signer: UrlSigner;
+  /** Public base of the API URLs in responses; default `/api`. */
+  apiBase?: string;
 }
 
 const addBody = z.object({
@@ -25,7 +28,7 @@ const addBody = z.object({
 });
 const previewParams = z.object({ family: z.string().min(1).max(60), weight: z.coerce.number().int() });
 const PREVIEW_BASE = '/api/fonts/google/preview';
-const previewPath = (family: string, weight: number) => `${PREVIEW_BASE}/${weight}/${encodeURIComponent(family)}`;
+const previewPath = (family: string, weight: number) => `/fonts/google/preview/${weight}/${encodeURIComponent(family)}`;
 const searchQuery = z.object({ q: z.string().max(80).optional(), category: z.string().max(40).optional(), limit: z.coerce.number().int().optional() });
 const parse = <T>(s: z.ZodType<T>, b: unknown): T => { const r = s.safeParse(b ?? {}); if (!r.success) throw new WorkspaceError(400, t().errors.invalidRequest); return r.data; };
 /** A provider failure is an answer with its own status, not a 500. */
@@ -46,7 +49,7 @@ export function registerFontsRoutes(app: FastifyInstance, ctx: FontsRoutesContex
     const found = await ctx.catalog.search(q, abortOnClose(reply));
     let expiresAt = 0;
     const families = found.families.map((f) => {
-      const s = ctx.signer.sign(previewPath(f.family, f.weights.includes(400) ? 400 : f.weights[0]!));
+      const s = signedApiUrl(ctx.signer, ctx.apiBase ?? DEFAULT_API_BASE, previewPath(f.family, f.weights.includes(400) ? 400 : f.weights[0]!));
       expiresAt = s.expiresAt;
       return { ...f, previewUrl: s.url };
     });

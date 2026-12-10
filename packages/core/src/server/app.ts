@@ -5,6 +5,7 @@ import { RenderJobService } from '../creatives/render-jobs.ts';
 import { ExportJobService } from '../creatives/export-jobs.ts';
 import { PreviewService } from '../creatives/previews.ts';
 import { UrlSigner } from './signed-urls.ts';
+import { DEFAULT_API_BASE } from './api-base.ts';
 import type { AgentContract } from '../creatives/prompt.ts';
 import { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { isLocale, workspaceSettingsSchema, type DoctorCheck, type UpdatesState, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
+import { isLocale, workspaceSettingsSchema, type PlatformActor, type DoctorCheck, type UpdatesState, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
 import { BrandService } from '../brand/brand-analysis.ts';
 import { UPLOAD_LIMITS } from '../library/upload.ts';
 import { CreativeTurnService, type CreativeRef } from '../creatives/creative-turns.ts';
@@ -149,6 +150,13 @@ export interface ServerDeps {
    * health, the bridge and the served files. null disables the check (tests only); startServer always sets it.
    */
   uiToken: string | null;
+  /**
+   * Set when this core runs behind the platform (one instance per workspace), which already authenticated the request:
+   * the loopback Host/Origin check and the UI-token check are skipped, and the URLs the core puts in responses start
+   * with `publicApiBase` (e.g. `/api/w/<id>`) instead of `/api`. `actor` names who a request acts for (read by later
+   * audit-producing services). Absent: today's single-user behaviour.
+   */
+  trustedFront?: { publicApiBase: string; actor: (req: FastifyRequest) => PlatformActor | null };
   /** Language state shared with startServer; defaults to the saved setting with no system languages. */
   language?: LanguageController;
   /** How Claude Code is paid for (doctor's auth check); cached by the server. Defaults to 'unknown'. */
@@ -549,11 +557,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     broadcast: (msg) => hub.broadcast(msg), configDir,
   });
 
+  const apiBase = deps.trustedFront?.publicApiBase ?? DEFAULT_API_BASE;
   app.setErrorHandler(errorReply);
 
   // Loopback-only by design: blocks DNS rebinding (Host) and cross-site requests/WebSockets (Origin).
   // In phase 5 Electron loads the UI from http://127.0.0.1:<port>, so this check stays valid.
   app.addHook('onRequest', async (req, reply) => {
+    if (deps.trustedFront) return;
     const origin = req.headers.origin;
     if (!isLoopbackHost(req.headers.host) || (origin !== undefined && !isLoopbackOrigin(origin))) {
       // A rejected WebSocket upgrade leaves the raw socket open (nobody owns it any more): close it once the 403 is flushed.
@@ -892,14 +902,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     model: async () => (await requireWorkspace().readSettings()).model,
   });
   groupsRef = groups;
-  registerCreativeRoutes(app, { requireWorkspace, turns, edits, renders, exports: new ExportJobService({ queue }), previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, openPath: deps.openPath ?? (async () => {}), isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
+  registerCreativeRoutes(app, { apiBase, requireWorkspace, turns, edits, renders, exports: new ExportJobService({ queue }), previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, openPath: deps.openPath ?? (async () => {}), isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
   registerStorePackRoutes(app, { requireWorkspace, turns, renders, media });
 
   const routeCtx = { requireWorkspace, brand: brandService, media, git: deps.git, broadcast: (m: ServerMessage) => hub.broadcast(m), configDir };
   registerBrandRoutes(app, routeCtx);
   registerLibraryRoutes(app, { ...routeCtx, analyses });
   const fontsHttp = deps.fontsHttp ?? { fetch: globalThis.fetch };
-  registerFontsRoutes(app, { ...routeCtx, catalog: new GoogleFontsCatalog({ configDir, http: fontsHttp }), http: fontsHttp, signer: new UrlSigner(deps.signedUrlTtlMs), ...(deps.fontsInstallIo ? { installIo: deps.fontsInstallIo } : {}) });
+  registerFontsRoutes(app, { ...routeCtx, apiBase, catalog: new GoogleFontsCatalog({ configDir, http: fontsHttp }), http: fontsHttp, signer: new UrlSigner(deps.signedUrlTtlMs), ...(deps.fontsInstallIo ? { installIo: deps.fontsInstallIo } : {}) });
   // Localize turns (Phase 12, Task 4): the agent translates through submit_localization; the core makes the voices.
   const voiceDeps = { vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m: ServerMessage) => hub.broadcast(m), ...deps.localizeHttp };
   const activity = new ProjectActivity();
@@ -915,7 +925,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
   registerLocalizationRoutes(app, { requireWorkspace, turns, media, presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets, fontsHttp,
     ...(deps.fontsInstallIo ? { fontsIo: deps.fontsInstallIo } : {}), localize, previews });
-  registerVoicesRoutes(app, { vault, http: deps.voicesHttp ?? { fetch: globalThis.fetch }, signer: new UrlSigner(deps.signedUrlTtlMs), keyChecks });
+  registerVoicesRoutes(app, { vault, http: deps.voicesHttp ?? { fetch: globalThis.fetch }, signer: new UrlSigner(deps.signedUrlTtlMs), keyChecks, apiBase });
   registerGenerateRoutes(app, { requireWorkspace, vault, approvals, media, queue, keyChecks, http: deps.generateHttp ?? { fetch: globalThis.fetch }, broadcast: (m) => hub.broadcast(m), ledger: usageLedger });
   registerProjectRoutes(app, { requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m) });
 
