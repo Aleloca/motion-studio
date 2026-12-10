@@ -159,6 +159,10 @@ export function registerWorkspaceAdminRoutes(scope: FastifyInstance, ctx: Platfo
   scope.put<{ Params: { id: string; userId: string } }>('/:id/members/:userId', async (req) => {
     const { s, actor } = requireWorkspaceAdmin(req, req.params.id);
     const { role } = parseBody(memberRoleRequestSchema, req.body);
+    // New members arrive through invites; only a server admin may add someone directly. Same answer for unknown users.
+    if (!actor.isServerAdmin && !workspaces.members(req.params.id).some((m) => m.userId === req.params.userId)) {
+      throw new PlatformError(404, 'not-found', t().errors.notFound);
+    }
     workspaces.setMember(req.params.id, req.params.userId, role, actor);
     audit.append({ ...userActor(s.user, req), action: 'workspace.member_set', workspaceId: req.params.id, target: req.params.userId, details: { role } });
     return { ok: true };

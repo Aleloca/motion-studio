@@ -144,6 +144,31 @@ describe('platform admin routes', () => {
     expect(audit.query({ action: 'workspace.member_removed' }).entries[0]?.workspaceId).toBe(wsA.id);
   });
 
+  it('a workspace admin cannot pull a non-member in by PUT (404, no membership); a server admin can', async () => {
+    const { wa, admin, wsA } = await setup();
+    const stranger = await makeUser();
+    const call = await as(wa.email);
+    const res = await call('PUT', `/api/w/${wsA.id}/members/${stranger.id}`, { role: 'admin' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().code).toBe('not-found');
+    expect((await call('PUT', `/api/w/${wsA.id}/members/${randomUUID()}`, { role: 'admin' })).json().code).toBe('not-found');
+    expect(wss.roleOf(stranger, wsA.id)).toBeNull();
+    const acall = await as(admin.email);
+    expect((await acall('PUT', `/api/w/${wsA.id}/members/${stranger.id}`, { role: 'viewer' })).statusCode).toBe(200);
+    expect(wss.roleOf(stranger, wsA.id)).toBe('viewer');
+  });
+
+  it('no audit entry carries the invite token or link', async () => {
+    const { wa, admin, wsA } = await setup();
+    const t1 = (await (await as(wa.email))('POST', `/api/w/${wsA.id}/invites`, { email: 'g1@x.test', role: 'member' })).json().link as string;
+    const t2 = (await (await as(admin.email))('POST', '/api/admin/invites', { email: 'g2@x.test' })).json().link as string;
+    const dump = JSON.stringify(audit.query({ limit: 500 }).entries);
+    for (const link of [t1, t2]) {
+      expect(dump).not.toContain(link);
+      expect(dump).not.toContain(link.split('/invite/')[1]!);
+    }
+  });
+
   it('a workspace admin invites into their workspace and gets a link', async () => {
     const { wa, wsA } = await setup();
     const call = await as(wa.email);
