@@ -12,14 +12,17 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { AuditLog } from '../src/platform/audit.ts';
 import { CodebaseStore, inspectZip, type GitRunner, type GitRunResult } from '../src/platform/codebases.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
+import { StorageService } from '../src/platform/storage/storage-service.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
+import { MemoryObjectStore } from './helpers/memory-object-store.ts';
 
 const PW = 'correct horse battery';
 const ADMIN = { userId: 'u-admin', label: 'boss@x.test' };
@@ -856,5 +859,37 @@ describe('codebase routes', () => {
     expect((await app!.inject({ method: 'GET', url: base, headers: { cookie: ac } })).json()).toHaveLength(1);
     const sc = await login('stranger@x.test', '10.5.1.3');
     expect((await app!.inject({ method: 'GET', url: base, headers: { cookie: sc } })).statusCode).toBe(404);
+  });
+});
+
+describe('CodebaseStore: storage (server phase 3)', () => {
+  it('a codebase upload or removal marks the workspace root dirty, so the root manifest follows it', async () => {
+    const bucket = new MemoryObjectStore();
+    const storage = new StorageService({ store: bucket, dataDir: dir, git: new Git(), log: () => {}, debounceMs: 20, scanIntervalMs: 3_600_000 });
+    const changed: string[] = [];
+    const s = newStore({ onChanged: (w) => { changed.push(w); storage.markDirty(join(dir, 'workspaces', w)); } });
+    try {
+      const f = zipFile([{ name: 'app/main.ts', data: 'main' }]);
+      const cb = await s.addZip(ws, { name: 'Upload', filePath: f }, ADMIN);
+      await s.whenIdle(cb.id);
+      expect(changed).toEqual([ws]);
+      const files = async () => (JSON.parse((await bucket.get(`workspaces/${ws}/root/manifest.json`))?.toString('utf8') ?? '{"files":[]}') as { files: { path: string }[] }).files.map((x) => x.path);
+      await vi.waitFor(async () => expect(await files()).toContain(`codebases/${cb.id}/app/main.ts`), { timeout: 5_000, interval: 20 });
+      await s.remove(ws, cb.id, ADMIN);
+      expect(changed).toEqual([ws, ws]);
+      // The last file gone: nothing left to mirror, so the manifest stays (absence is never deletion), and nothing fails.
+      await new Promise((r) => setTimeout(r, 100));
+      await storage.idle();
+      expect(storage.status()).toMatchObject({ failing: 0 });
+    } finally { storage.close(); }
+  });
+
+  it('a failed sync marks nothing', async () => {
+    const changed: string[] = [];
+    const s = newStore({ onChanged: (w) => { changed.push(w); } });
+    const f = zipFile([{ name: '../evil', data: 'x' }]);
+    await s.addZip(ws, { name: 'Bad', filePath: f }, ADMIN).catch(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+    expect(changed).toEqual([]);
   });
 });

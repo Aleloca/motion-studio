@@ -7,12 +7,15 @@
  * and on `flush` when the server closes. A failed unit retries with exponential backoff; the work itself never waits
  * for the bucket. `hydrateWorkspace` runs before a workspace's core is built: a missing folder comes back from the bucket.
  */
-import { lstat, readdir } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { StorageStatus } from '@motion-studio/shared';
 import type { Git } from '../../git.ts';
 import { SLUG_RE } from '../../workspace-store.ts';
-import { hydrateUnit, MirrorError, projectExclude, rootExclude, snapshotUnit, type MirrorUnit } from './folder-mirror.ts';
+import {
+  hydrateMissing, hydrateUnit, MirrorError, projectExclude, remoteManifestSha, rootExclude, snapshotUnit, type MirrorUnit,
+} from './folder-mirror.ts';
 import { StorageError, type ObjectStore } from './object-store.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,6 +43,9 @@ export interface StorageServiceOptions {
 
 interface UnitState {
   key: string;
+  ws: string;
+  /** `<dataDir>/storage/basis/<ws>/<root | projects/<slug>>`: sha256 of the manifest this disk last wrote or hydrated. */
+  basisFile: string;
   unit: MirrorUnit;
   /** A project unit: snapshotted under `git.exclusive(dir)`. */
   isProject: boolean;
@@ -67,6 +73,8 @@ export class StorageService {
   private readonly units = new Map<string, UnitState>();
   /** Workspaces whose folders were hydrated (their core is built or being built): the periodic scan covers them. */
   private readonly tracked = new Set<string>();
+  /** Tracked workspaces whose projects in the bucket could not be listed (bucket down): retried by the scan. */
+  private readonly undiscovered = new Map<string, string>();
   private readonly waiting: Array<() => void> = [];
   private active = 0;
   private lastSyncAt: number | null = null;
@@ -100,8 +108,9 @@ export class StorageService {
       const unit: MirrorUnit = slug === null
         ? { prefix: key, dir: this.workspaceDir(ws), exclude: rootExclude, cacheFile: join(cacheDir, 'root.json') }
         : { prefix: key, dir: join(this.workspaceDir(ws), 'projects', slug), exclude: projectExclude, cacheFile: join(cacheDir, 'projects', `${slug}.json`) };
+      const basisDir = join(this.dataDir, 'storage', 'basis', ws);
       u = {
-        key, unit, isProject: slug !== null, dirtySince: null, inflightSince: null, debounce: null, retry: null,
+        key, ws, basisFile: slug === null ? join(basisDir, 'root') : join(basisDir, 'projects', slug), unit, isProject: slug !== null, dirtySince: null, inflightSince: null, debounce: null, retry: null,
         failures: 0, error: null, running: null, again: null,
       };
       this.units.set(key, u);
@@ -153,7 +162,10 @@ export class StorageService {
   /** Snapshots every unit of the workspace now. Never throws: failures are in `status()` and retried. */
   async syncWorkspace(ws: string): Promise<void> {
     if (!this.store) return;
-    await Promise.all((await this.statesOf(ws)).map((u) => this.run(u)));
+    const all = new Set(await this.statesOf(ws));
+    // A unit in error whose folder is not there (a project that could not be restored) is retried too.
+    for (const u of this.units.values()) if (u.ws === ws && u.error !== null) all.add(u);
+    await Promise.all([...all].map((u) => this.run(u)));
   }
 
   /** Snapshots the unit `dir` belongs to now (after any snapshot of it already running). Never throws. */
@@ -164,40 +176,97 @@ export class StorageService {
   }
 
   /**
-   * Before a workspace's core is built: the root unit when the workspace folder is absent or empty, then every project
-   * the bucket has whose folder is missing (or empty). Nothing is written to the bucket. A failure of the bucket (or of the
-   * root unit) throws: the core must not start on a folder the bucket would then be overwritten from. A damaged project
-   * manifest is logged and that project left out.
+   * Before a workspace's core is built. A blank workspace folder (absent or empty) is restored from the bucket, and any
+   * failure then throws: the core must not start on a blank root. A folder that is there is opened even when the bucket
+   * is down; its root is merged with the bucket's (files it lacks are downloaded, local ones kept) when this disk never
+   * synced from the bucket's root manifest. Then every project the bucket has whose folder is missing (or empty) is
+   * restored; a project that cannot be is left in error and retried, and a listing that fails is retried by the scan.
+   * Nothing is written to the bucket.
    */
   async hydrateWorkspace(ws: string): Promise<void> {
     if (!this.store) return;
     if (!UUID.test(ws)) throw new Error(`not a workspace id: ${ws}`);
-    const staging = join(this.dataDir, 'storage', 'staging');
-    const log = (line: string) => this.opts.log(line);
     const root = this.state(ws, null);
-    if (await absentOrEmpty(root.unit.dir)) {
-      if ((await hydrateUnit(this.store, root.unit, staging, { log })) === 'hydrated') log(`storage: ${root.key} restored from the bucket`);
+    const blank = await absentOrEmpty(root.unit.dir);
+    if (blank) {
+      // Through the remote state (kept for the process): an empty root later knows whether the bucket has a copy.
+      if ((await remoteManifestSha(this.store, root.key)) !== null) await this.restore(root);
+    } else {
+      try { await this.reconcileRoot(root); } catch (err) { this.fail(root, err); }
     }
+    try {
+      await this.discover(ws);
+    } catch (err) {
+      if (blank) throw err;
+      this.undiscovered.set(ws, `workspaces/${ws}: the projects in the bucket could not be listed: ${messageOf(err)}`);
+      this.lastError = this.undiscovered.get(ws)!;
+      this.opts.log(`storage: ${this.lastError}`);
+    }
+    this.tracked.add(ws);
+  }
+
+  /** Restores every project the bucket has whose folder is missing or empty; throws only when the listing fails. */
+  private async discover(ws: string): Promise<void> {
+    const store = this.store!;
     const prefix = `workspaces/${ws}/projects/`;
     const slugs: string[] = [];
-    for await (const o of this.store.list(prefix)) {
+    for await (const o of store.list(prefix)) {
       const m = /^([^/]+)\/manifest\.json$/.exec(o.key.slice(prefix.length));
       if (m && SLUG_RE.test(m[1]!)) slugs.push(m[1]!);
     }
+    this.undiscovered.delete(ws);
+    // Through `run`, one at a time per unit: a missing folder has nothing to mirror, so the run restores it (or leaves the
+    // unit in error, retried with backoff).
+    const missing: UnitState[] = [];
     for (const slug of slugs) {
       const u = this.state(ws, slug);
-      if (!(await absentOrEmpty(u.unit.dir))) continue;
-      try {
-        if ((await hydrateUnit(this.store, u.unit, staging, { log })) === 'hydrated') log(`storage: ${u.key} restored from the bucket`);
-      } catch (err) {
-        if (err instanceof MirrorError && err.code === 'exists') continue; // created meanwhile: the folder wins
-        if (!(err instanceof MirrorError)) throw err;
-        u.error = `${u.key}: could not be restored: ${err.message}`;
-        this.lastError = u.error;
-        log(`storage: ${u.error}`);
-      }
+      if (await absentOrEmpty(u.unit.dir)) missing.push(u);
     }
-    this.tracked.add(ws);
+    await Promise.all(missing.map((u) => this.run(u)));
+  }
+
+  /** Rebuilds the unit's (absent or empty) folder from the bucket and records the basis. */
+  private async restore(u: UnitState): Promise<void> {
+    let sha: string | null = null;
+    const r = await hydrateUnit(this.store!, u.unit, this.staging(), { log: this.opts.log, onManifest: (x) => { sha = x; } });
+    if (sha) await this.writeBasis(u, sha);
+    if (r === 'hydrated') this.opts.log(`storage: ${u.key} restored from the bucket`);
+  }
+
+  /**
+   * The root unit's folder is there but this disk never synced from the bucket's root manifest (a new disk where the
+   * folder gained files first): merge the bucket's files in, then adopt its manifest as the basis.
+   */
+  private async reconcileRoot(u: UnitState): Promise<void> {
+    const store = this.store!;
+    const remote = await remoteManifestSha(store, u.key);
+    if (remote === null || remote === (await this.readBasis(u))) return;
+    if (await absentOrEmpty(u.unit.dir)) { await this.restore(u); return; }
+    const merged = await hydrateMissing(store, u.unit, this.staging(), { log: this.opts.log });
+    if (merged) {
+      await this.writeBasis(u, merged);
+      this.opts.log(`storage: ${u.key} merged with the copy in the bucket`);
+    }
+  }
+
+  private staging(): string { return join(this.dataDir, 'storage', 'staging'); }
+
+  private async readBasis(u: UnitState): Promise<string | null> {
+    const text = await readFile(u.basisFile, 'utf8').catch(() => null);
+    return text !== null && /^[0-9a-f]{64}$/.test(text.trim()) ? text.trim() : null;
+  }
+
+  private async writeBasis(u: UnitState, sha: string): Promise<void> {
+    if ((await this.readBasis(u)) === sha) return;
+    await mkdir(dirname(u.basisFile), { recursive: true });
+    const tmp = `${u.basisFile}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      await writeFile(tmp, sha);
+      await rename(tmp, u.basisFile);
+    } catch (err) {
+      await rm(tmp, { force: true });
+      throw err;
+    }
   }
 
   /**
@@ -230,7 +299,7 @@ export class StorageService {
   status(): StorageStatus {
     const configured = this.store !== null;
     const pending = this.pendingUnits();
-    const failing = [...this.units.values()].filter((u) => u.error !== null).length;
+    const failing = [...this.units.values()].filter((u) => u.error !== null).length + this.undiscovered.size;
     const since = pending.map((u) => Math.min(u.dirtySince ?? Infinity, u.inflightSince ?? Infinity));
     return {
       configured,
@@ -270,7 +339,10 @@ export class StorageService {
     this.scanning = true;
     try {
       for (const ws of this.tracked) {
-        try { await this.syncWorkspace(ws); } catch (err) { this.opts.log(`storage: scan of workspaces/${ws} failed: ${messageOf(err)}`); }
+        try {
+          if (this.undiscovered.has(ws)) await this.discover(ws).catch((err: unknown) => { this.undiscovered.set(ws, `workspaces/${ws}: the projects in the bucket could not be listed: ${messageOf(err)}`); });
+          await this.syncWorkspace(ws);
+        } catch (err) { this.opts.log(`storage: scan of workspaces/${ws} failed: ${messageOf(err)}`); }
       }
     } finally { this.scanning = false; }
   }
@@ -315,28 +387,61 @@ export class StorageService {
     u.dirtySince = null;
     u.inflightSince = prev ?? started;
     try {
-      const take = () => snapshotUnit(store, u.unit);
-      // The walk reads `.git/objects` before the refs: no commit may land meanwhile.
-      if (u.isProject) await this.opts.git.exclusive(u.unit.dir, take);
-      else await take();
-      this.lastSyncAt = this.now();
+      const attempt = async () => {
+        const basis = await this.readBasis(u);
+        const take = () => snapshotUnit(store, u.unit, { basis });
+        // The walk reads `.git/objects` before the refs: no commit may land meanwhile.
+        return u.isProject ? this.opts.git.exclusive(u.unit.dir, take) : take();
+      };
+      try {
+        let r;
+        try { r = await attempt(); } catch (err) {
+          // The root's copy in the bucket is not the one this disk synced from: merge it in first, then snapshot.
+          if (u.isProject || !(err instanceof MirrorError && err.code === 'diverged')) throw err;
+          await this.reconcileRoot(u);
+          r = await attempt();
+        }
+        if (r.manifestSha) await this.writeBasis(u, r.manifestSha);
+        this.lastSyncAt = this.now();
+      } catch (err) {
+        if (!(err instanceof MirrorError && err.code === 'empty')) throw err;
+        // Nothing to mirror: never a manifest (absence is never deletion). With no copy in the bucket: clean. With one:
+        // a missing (or empty) folder is restored from it. A folder that is there but holds nothing to mirror is clean
+        // when the bucket's copy is the one this disk last synced (its content was removed here); otherwise the root
+        // is merged with it, and a project is an error.
+        const remote = await remoteManifestSha(store, u.key);
+        if (remote !== null) {
+          if (await absentOrEmpty(u.unit.dir)) await this.restore(u);
+          else if (remote !== (await this.readBasis(u))) {
+            if (u.isProject) throw new MirrorError('exists', 'the bucket has a copy of this project but its folder holds nothing to mirror');
+            await this.reconcileRoot(u);
+          }
+        }
+      }
       this.succeeded(u);
     } catch (err) {
-      // Nothing to mirror (a new workspace, a folder not created yet): clean, and never a manifest (absence is not deletion).
-      if (err instanceof MirrorError && err.code === 'empty') { this.succeeded(u); return; }
-      u.failures += 1;
-      u.error = `${u.key}: ${err instanceof MirrorError || err instanceof StorageError ? err.message : messageOf(err)}`;
-      this.lastError = u.error;
-      u.dirtySince = Math.min(prev ?? started, u.dirtySince ?? Infinity);
-      const delay = Math.min(BACKOFF_BASE_MS * 2 ** (u.failures - 1), BACKOFF_CAP_MS);
-      this.opts.log(`storage: ${u.key} failed (attempt ${u.failures}), retry in ${Math.round(delay / 1000)} s: ${u.error.slice(u.key.length + 2)}`);
-      if (!this.closed) {
-        if (u.debounce) { clearTimeout(u.debounce); u.debounce = null; }
-        u.retry = setTimeout(() => { u.retry = null; void this.run(u); }, delay);
-        u.retry.unref?.();
-      }
+      this.fail(u, err, prev ?? started);
     } finally {
       u.inflightSince = null;
+    }
+  }
+
+  /** Records a failure. `diverged` is not retried on a timer (only the scan sees it again): it needs a person. */
+  private fail(u: UnitState, err: unknown, since: number = this.now()): void {
+    u.failures += 1;
+    u.error = `${u.key}: ${err instanceof MirrorError || err instanceof StorageError ? err.message : messageOf(err)}`;
+    this.lastError = u.error;
+    const diverged = err instanceof MirrorError && err.code === 'diverged';
+    if (!diverged) u.dirtySince = Math.min(since, u.dirtySince ?? Infinity);
+    const delay = Math.min(BACKOFF_BASE_MS * 2 ** (u.failures - 1), BACKOFF_CAP_MS);
+    const detail = u.error.slice(u.key.length + 2);
+    if (diverged) { this.opts.log(`storage: ${u.key} not synced: ${detail}`); return; }
+    this.opts.log(`storage: ${u.key} failed (attempt ${u.failures}), retry in ${Math.round(delay / 1000)} s: ${detail}`);
+    if (!this.closed) {
+      if (u.debounce) { clearTimeout(u.debounce); u.debounce = null; }
+      if (u.retry) clearTimeout(u.retry);
+      u.retry = setTimeout(() => { u.retry = null; void this.run(u); }, delay);
+      u.retry.unref?.();
     }
   }
 

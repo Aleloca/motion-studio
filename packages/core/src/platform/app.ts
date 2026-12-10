@@ -175,9 +175,17 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   const host = deps.workspaceHost;
   const whisper = new WhisperAdmin(deps.dataDir, ctx.audit, deps.whisper);
   const budgets = deps.budgets ?? host?.budgets ?? new Budgets(store, ctx.audit, now);
+  // A codebase that changed changes its workspace's root unit (server phase 3): the mirror is told.
+  const codebaseOpts = deps.codebases instanceof CodebaseStore ? null : deps.codebases;
   const codebases = deps.codebases instanceof CodebaseStore
     ? deps.codebases
-    : new CodebaseStore(store, deps.secretKey, deps.dataDir, ctx.audit, { now, ...deps.codebases });
+    : new CodebaseStore(store, deps.secretKey, deps.dataDir, ctx.audit, {
+      now, ...codebaseOpts,
+      onChanged: (ws) => {
+        codebaseOpts?.onChanged?.(ws);
+        deps.storage?.markDirty(join(deps.dataDir, 'workspaces', ws));
+      },
+    });
 
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
   const onError = platformErrorReply(logError);

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  forgetRemoteState, hydrateUnit, MirrorError, projectExclude, rootExclude, snapshotUnit, type MirrorUnit,
+  forgetRemoteState, hydrateMissing, hydrateUnit, MirrorError, projectExclude, rootExclude, snapshotUnit, type MirrorUnit,
 } from '../src/platform/storage/folder-mirror.ts';
 import { MemoryObjectStore } from './helpers/memory-object-store.ts';
 
@@ -123,7 +123,7 @@ describe('folder mirror: snapshot and hydrate', () => {
     await put(u.dir, 'b/c.txt', 'c');
     await snapshotUnit(store, u);
     const before = store.puts;
-    expect(await snapshotUnit(store, u)).toEqual({ uploaded: 0, bytes: 0, changed: false });
+    expect(await snapshotUnit(store, u)).toMatchObject({ uploaded: 0, bytes: 0, changed: false });
     expect(store.puts).toBe(before);
   });
 
@@ -134,7 +134,7 @@ describe('folder mirror: snapshot and hydrate', () => {
     await snapshotUnit(store, u);
     forgetRemoteState(u.prefix);
     const before = store.puts;
-    expect(await snapshotUnit(store, u)).toEqual({ uploaded: 0, bytes: 0, changed: false });
+    expect(await snapshotUnit(store, u)).toMatchObject({ uploaded: 0, bytes: 0, changed: false });
     expect(store.puts).toBe(before);
   });
 
@@ -147,7 +147,7 @@ describe('folder mirror: snapshot and hydrate', () => {
     await snapshotUnit(store, u);
     const keysBefore = store.keys();
     await put(u.dir, 'b.txt', 'b, edited');
-    expect(await snapshotUnit(store, u)).toEqual({ uploaded: 1, bytes: 9, changed: true });
+    expect(await snapshotUnit(store, u)).toMatchObject({ uploaded: 1, bytes: 9, changed: true });
     expect(store.keys().filter((k) => !keysBefore.includes(k))).toEqual([`${u.prefix}/blobs/${sha('b, edited')}`]);
     expect((await manifestOf(store, u.prefix))!.files.find((f) => f.path === 'b.txt')!.sha256).toBe(sha('b, edited'));
   });
@@ -181,7 +181,7 @@ describe('folder mirror: snapshot and hydrate', () => {
     const u = unit();
     const big = Buffer.alloc(9 * 1024 * 1024, 7);
     await put(u.dir, 'outputs/big.mp4', big);
-    expect(await snapshotUnit(store, u)).toEqual({ uploaded: 1, bytes: big.length, changed: true });
+    expect(await snapshotUnit(store, u)).toMatchObject({ uploaded: 1, bytes: big.length, changed: true });
     const target = join(base, 'restored');
     await hydrateUnit(store, { prefix: u.prefix, dir: target }, join(base, 'staging'));
     expect((await readFile(join(target, 'outputs/big.mp4'))).equals(big)).toBe(true);
@@ -383,5 +383,102 @@ describe('folder mirror: hostile or broken buckets', () => {
     const store = new MemoryObjectStore();
     await store.put(`${prefix}/manifest.json`, Buffer.from('{"schema":"something-else"}'));
     await expect(hydrateUnit(store, { prefix, dir: join(base, 'r') }, join(base, 'staging'))).rejects.toMatchObject({ code: 'bad-manifest' });
+  });
+});
+
+describe('folder mirror: basis guard', () => {
+  it('a manifest is written over a remote one only from the basis it was last synced at; same content adopts it', async () => {
+    const store = new MemoryObjectStore();
+    const u = unit();
+    await put(u.dir, 'a.txt', 'one');
+    const first = await snapshotUnit(store, u, { basis: null }); // nothing remote yet: allowed
+    expect(first.changed).toBe(true);
+    const remote = await store.get(`${u.prefix}/manifest.json`);
+    expect(first.manifestSha).toBe(sha(remote!));
+    // Same content, unknown basis: nothing written, the remote manifest is reported (the caller adopts it).
+    expect(await snapshotUnit(store, u, { basis: null })).toMatchObject({ changed: false, manifestSha: first.manifestSha });
+    await put(u.dir, 'a.txt', 'two');
+    await expect(snapshotUnit(store, u, { basis: null })).rejects.toMatchObject({ name: 'MirrorError', code: 'diverged' });
+    await expect(snapshotUnit(store, u, { basis: 'f'.repeat(64) })).rejects.toMatchObject({ code: 'diverged' });
+    expect((await store.get(`${u.prefix}/manifest.json`))!.equals(remote!)).toBe(true);
+    const next = await snapshotUnit(store, u, { basis: first.manifestSha });
+    expect(next.changed).toBe(true);
+    expect(next.manifestSha).toBe(sha((await store.get(`${u.prefix}/manifest.json`))!));
+    // Without the option (Task 2 callers), no guard.
+    await put(u.dir, 'a.txt', 'three');
+    expect((await snapshotUnit(store, u)).changed).toBe(true);
+  });
+
+  it('hydrate reports the sha of the manifest it restored', async () => {
+    const store = new MemoryObjectStore();
+    const u = unit();
+    await put(u.dir, 'a.txt', 'one');
+    const { manifestSha } = await snapshotUnit(store, u);
+    let seen: string | null = null;
+    await hydrateUnit(store, { prefix: u.prefix, dir: join(base, 'h') }, join(base, 'staging'), { onManifest: (s) => { seen = s; } });
+    expect(seen).toBe(manifestSha);
+  });
+});
+
+describe('folder mirror: hydrateMissing (merge into a folder that is there)', () => {
+  it('adds what the folder lacks, keeps every local file, skips excluded paths, conflicts and links', async () => {
+    const store = new MemoryObjectStore();
+    const src = unit(join(base, 'src'), rootExclude);
+    await put(src.dir, '.config/config.json', 'remote config');
+    await put(src.dir, 'projects/.studio/settings.json', 'remote settings');
+    await put(src.dir, 'shared.txt', 'remote shared');
+    await put(src.dir, 'clash/inner.txt', 'remote clash');
+    await put(src.dir, 'bin/run.sh', '#!/bin/sh\n', 0o755);
+    await mkdir(join(src.dir, 'void'), { recursive: true });
+    await symlink('shared.txt', join(src.dir, 'link'));
+    const { manifestSha } = await snapshotUnit(store, src);
+
+    const dst = join(base, 'dst');
+    await put(dst, 'codebases/x/file.ts', 'local codebase');
+    await put(dst, 'shared.txt', 'local shared');
+    await put(dst, 'clash', 'a file where the bucket has a folder');
+    const logs: string[] = [];
+    expect(await hydrateMissing(store, { prefix: src.prefix, dir: dst, exclude: rootExclude }, join(base, 'staging'), { log: (l) => logs.push(l) })).toBe(manifestSha);
+    const tree = await describeTree(dst);
+    expect(tree['.config/config.json']).toBe(`file:-:${Buffer.from('remote config').toString('base64')}`);
+    expect(tree['projects/.studio/settings.json']).toBeDefined();
+    expect(tree['bin/run.sh']).toMatch(/^file:x:/);
+    expect(tree['void']).toBe('dir');
+    expect(tree['shared.txt']).toBe(`file:-:${Buffer.from('local shared').toString('base64')}`);
+    expect(tree['clash']).toBe(`file:-:${Buffer.from('a file where the bucket has a folder').toString('base64')}`);
+    expect(tree['codebases/x/file.ts']).toBeDefined();
+    expect(tree['link']).toBeUndefined();
+    expect(logs.some((l) => l.includes('link'))).toBe(true);
+    expect(await readdir(join(base, 'staging'))).toEqual([]);
+  });
+
+  it('refuses an unsafe manifest and never writes outside the folder or into an excluded one', async () => {
+    const store = new MemoryObjectStore();
+    const prefix = 'workspaces/w/root';
+    const body = 'pwned';
+    await store.put(`${prefix}/blobs/${sha(body)}`, Buffer.from(body));
+    const manifest = (path: string) => JSON.stringify({ schema: 'motion-studio/mirror@1', createdAt: '', files: [{ path, sha256: sha(body), size: 5, exec: false }], links: [], dirs: [] });
+    const dst = join(base, 'ws', 'root');
+    await mkdir(dst, { recursive: true });
+    await store.put(`${prefix}/manifest.json`, Buffer.from(manifest('../escape.txt')));
+    await expect(hydrateMissing(store, { prefix, dir: dst, exclude: rootExclude }, join(base, 'staging'))).rejects.toMatchObject({ code: 'bad-manifest' });
+    expect(await exists(join(base, 'ws', 'escape.txt'))).toBe(false);
+    await store.put(`${prefix}/manifest.json`, Buffer.from(manifest('projects/acme/evil.txt')));
+    await hydrateMissing(store, { prefix, dir: dst, exclude: rootExclude }, join(base, 'staging'));
+    expect(await exists(join(dst, 'projects', 'acme'))).toBe(false);
+    // Through a local link: never followed.
+    await mkdir(join(base, 'outside'), { recursive: true });
+    await symlink(join(base, 'outside'), join(dst, 'sub'));
+    await store.put(`${prefix}/manifest.json`, Buffer.from(manifest('sub/evil.txt')));
+    await hydrateMissing(store, { prefix, dir: dst, exclude: rootExclude }, join(base, 'staging'));
+    expect(await readdir(join(base, 'outside'))).toEqual([]);
+  });
+
+  it('no remote manifest → null, nothing written', async () => {
+    const store = new MemoryObjectStore();
+    const dst = join(base, 'none');
+    await mkdir(dst);
+    expect(await hydrateMissing(store, { prefix: 'workspaces/none/root', dir: dst, exclude: rootExclude }, join(base, 'staging'))).toBeNull();
+    expect(await readdir(dst)).toEqual([]);
   });
 });

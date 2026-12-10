@@ -7,7 +7,7 @@
  * The disk is a cache: `snapshotUnit` uploads what changed, `hydrateUnit` rebuilds a folder from the bucket.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmod, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { constants, createReadStream, type Stats } from 'node:fs';
 import { dirname, join, posix, sep } from 'node:path';
 import { SLUG_RE } from '../../workspace-store.ts';
@@ -20,7 +20,8 @@ export type MirrorErrorCode =
   | 'too-large' // a file is over the single-PUT limit
   | 'bad-manifest' // the manifest is unreadable or names an unsafe path
   | 'missing-blob' // the manifest names a blob that is not in the bucket
-  | 'corrupt'; // a blob's content does not match its sha256
+  | 'corrupt' // a blob's content does not match its sha256
+  | 'diverged'; // the manifest in the bucket is not the one this disk last synced from: never overwritten
 
 export class MirrorError extends Error {
   readonly code: MirrorErrorCode;
@@ -60,9 +61,13 @@ export function projectExclude(rel: string, isDir: boolean): boolean {
   return false;
 }
 
-/** The workspace root unit: the project excludes, plus every project folder (each is its own unit) and `tmp/`. */
+/**
+ * The workspace root unit: the project excludes, plus every project folder (each is its own unit), `tmp/` and the codebase
+ * store's work folders (`codebases/.stage-*`, `.old-*`, `.upload-*`: a sync in progress, removed at start).
+ */
 export function rootExclude(rel: string, isDir: boolean): boolean {
   if (isDir && rel === 'tmp') return true;
+  if (/^codebases\/\.(?:stage|old|upload)-[^/]*$/.test(rel)) return true;
   const m = /^projects\/([^/]+)$/.exec(rel);
   if (isDir && m && SLUG_RE.test(m[1]!)) return true;
   return projectExclude(rel, isDir);
@@ -74,7 +79,11 @@ export function rootExclude(rel: string, isDir: boolean): boolean {
  * What this process knows of a unit in the bucket: the blob set (learned once from a listing, then kept current) and
  * the body of the last manifest (without `createdAt`). Whoever deletes blobs (GC) must call `forgetRemoteState`.
  */
-interface RemoteState { blobs: Set<string>; lastManifest: string | null; lastFiles: Map<string, ManifestFile> }
+interface RemoteState {
+  blobs: Set<string>; lastManifest: string | null; lastFiles: Map<string, ManifestFile>;
+  /** sha256 of the manifest object's bytes as in the bucket (null: none). */
+  manifestSha: string | null;
+}
 const remote = new Map<string, RemoteState>();
 
 /** Drops what this process knows of `prefix` in the bucket; the next snapshot lists it again. */
@@ -88,6 +97,7 @@ async function remoteState(store: ObjectStore, prefix: string): Promise<RemoteSt
   let lastManifest: string | null = null;
   let lastFiles = new Map<string, ManifestFile>();
   const body = await store.get(`${prefix}/manifest.json`);
+  const manifestSha = body ? sha256(body) : null;
   if (body) {
     try {
       const m = JSON.parse(body.toString('utf8')) as Manifest;
@@ -95,9 +105,14 @@ async function remoteState(store: ObjectStore, prefix: string): Promise<RemoteSt
       lastFiles = new Map(m.files.filter((f) => blobs.has(f.sha256)).map((f) => [f.path, f]));
     } catch { /* unreadable: rewrite it */ }
   }
-  const state = { blobs, lastManifest, lastFiles };
+  const state = { blobs, lastManifest, lastFiles, manifestSha };
   remote.set(prefix, state);
   return state;
+}
+
+/** sha256 of the unit's manifest in the bucket (null: none), as this process last read or wrote it. */
+export async function remoteManifestSha(store: ObjectStore, prefix: string): Promise<string | null> {
+  return (await remoteState(store, prefix)).manifestSha;
 }
 
 /** The manifest minus `createdAt`: two snapshots of the same content compare equal. */
@@ -197,11 +212,19 @@ async function readStable(file: string): Promise<{ body: Buffer; st: Stats } | n
   } finally { await fh.close(); }
 }
 
+export interface SnapshotResult {
+  uploaded: number; bytes: number; changed: boolean;
+  /** sha256 of the unit's manifest in the bucket after the snapshot (the one written, or the unchanged one). */
+  manifestSha: string | null;
+}
+
 /**
  * Uploads the blobs the bucket lacks, then the manifest if the content differs from the last one.
  * Throws `MirrorError('empty')` before any bucket call when `dir` is missing or holds no file.
+ * `basis` (the sha256 of the manifest this disk last wrote or hydrated; null: unknown): when given, a different manifest
+ * already in the bucket is never overwritten (`MirrorError('diverged')`, after the blobs). Same content is not a write.
  */
-export async function snapshotUnit(store: ObjectStore, unit: MirrorUnit): Promise<{ uploaded: number; bytes: number; changed: boolean }> {
+export async function snapshotUnit(store: ObjectStore, unit: MirrorUnit, opts: { basis?: string | null } = {}): Promise<SnapshotResult> {
   const tree = await walk(unit);
   if (tree.files.length === 0) throw new MirrorError('empty', `Nothing to mirror in ${unit.dir}`);
 
@@ -274,12 +297,17 @@ export async function snapshotUnit(store: ObjectStore, unit: MirrorUnit): Promis
   if (files.length === 0) throw new MirrorError('empty', `Nothing to mirror in ${unit.dir}`); // everything vanished meanwhile
   const content = { schema: MANIFEST_SCHEMA, files, links: tree.links, dirs: tree.dirs } as const;
   const body = contentOf(content);
-  if (body === state.lastManifest) return { uploaded, bytes, changed: false };
+  if (body === state.lastManifest) return { uploaded, bytes, changed: false, manifestSha: state.manifestSha };
+  if (opts.basis !== undefined && state.manifestSha !== null && state.manifestSha !== opts.basis) {
+    throw new MirrorError('diverged', 'diverged: the copy in the bucket changed since this disk last synced it; it is not overwritten');
+  }
   const manifest: Manifest = { schema: MANIFEST_SCHEMA, createdAt: new Date().toISOString(), files, links: tree.links, dirs: tree.dirs };
-  await store.put(`${unit.prefix}/manifest.json`, Buffer.from(JSON.stringify(manifest)));
+  const bytesOut = Buffer.from(JSON.stringify(manifest));
+  await store.put(`${unit.prefix}/manifest.json`, bytesOut);
   state.lastManifest = body;
   state.lastFiles = new Map(files.map((f) => [f.path, f]));
-  return { uploaded, bytes, changed: true };
+  state.manifestSha = sha256(bytesOut);
+  return { uploaded, bytes, changed: true, manifestSha: state.manifestSha };
 }
 
 // ---------------------------------------------------------------- hydrate
@@ -370,12 +398,13 @@ async function assertHydratable(dir: string): Promise<void> {
  */
 export async function hydrateUnit(
   store: ObjectStore, unit: Pick<MirrorUnit, 'prefix' | 'dir'>, stagingRoot: string,
-  opts: { log?: (line: string) => void } = {},
+  opts: { log?: (line: string) => void; onManifest?: (sha256: string) => void } = {},
 ): Promise<'hydrated' | 'no-manifest'> {
   const log = opts.log ?? ((line: string) => console.warn(line));
   const body = await store.get(`${unit.prefix}/manifest.json`);
   if (!body) return 'no-manifest';
   const manifest = parseManifest(body);
+  const manifestSha = sha256(body);
   await assertHydratable(unit.dir);
 
   await mkdir(stagingRoot, { recursive: true });
@@ -425,9 +454,82 @@ export async function hydrateUnit(
     await mkdir(dirname(unit.dir), { recursive: true });
     await rmdir(unit.dir).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'ENOENT') throw err; });
     await rename(staging, unit.dir);
+    opts.onManifest?.(manifestSha);
     return 'hydrated';
   } catch (err) {
     await rm(staging, { recursive: true, force: true });
     throw err;
+  }
+}
+
+/** True when `rel` or one of its folders is excluded from the unit. */
+function excludedAlong(exclude: MirrorUnit['exclude'], rel: string, isDir: boolean): boolean {
+  const parts = rel.split('/');
+  for (let i = 1; i < parts.length; i++) if (exclude(parts.slice(0, i).join('/'), true)) return true;
+  return exclude(rel, isDir);
+}
+
+/**
+ * Merges the unit's manifest into a folder that is there (server phase 3: a workspace root that gained files before it was
+ * first opened): every file and empty folder the folder lacks is downloaded (verified, then linked into place, never
+ * replacing anything); every local file is kept. Excluded paths, paths that clash with a local entry (or sit under a
+ * local link or a folder the server cannot write) and links are skipped, the last two logged. The manifest is validated
+ * like `hydrateUnit`'s. Returns the sha256 of the merged manifest, null when the bucket has none.
+ */
+export async function hydrateMissing(
+  store: ObjectStore, unit: Pick<MirrorUnit, 'prefix' | 'dir' | 'exclude'>, stagingRoot: string,
+  opts: { log?: (line: string) => void } = {},
+): Promise<string | null> {
+  const log = opts.log ?? ((line: string) => console.warn(line));
+  const body = await store.get(`${unit.prefix}/manifest.json`);
+  if (!body) return null;
+  const manifest = parseManifest(body);
+  await mkdir(unit.dir, { recursive: true });
+  await mkdir(stagingRoot, { recursive: true });
+  const staging = join(stagingRoot, randomBytes(8).toString('hex'));
+  await mkdir(staging);
+  /** Creates the folders of `relDir`; false (logged) when a local entry is in the way. */
+  const folder = async (relDir: string, what: string): Promise<boolean> => {
+    try { await ensureDirInside(unit.dir, relDir); return true; } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (err instanceof MirrorError || code === 'EACCES' || code === 'EPERM' || code === 'EEXIST' || code === 'ENOTDIR') {
+        log(`mirror: kept the local copy, skipped "${what}" from the bucket (a local entry is in the way)`);
+        return false;
+      }
+      throw err;
+    }
+  };
+  try {
+    for (const d of manifest.dirs) {
+      if (excludedAlong(unit.exclude, d, true)) continue;
+      await folder(d, d);
+    }
+    let n = 0;
+    for (const f of manifest.files) {
+      if (excludedAlong(unit.exclude, f.path, false)) continue;
+      const target = join(unit.dir, f.path);
+      if (await lstat(target).then(() => true, () => false)) continue; // the local file wins
+      if (!(await folder(posix.dirname(f.path), f.path))) continue;
+      const tmp = join(staging, String(n++));
+      if (!(await store.getToFile(`${unit.prefix}/blobs/${f.sha256}`, tmp))) {
+        throw new MirrorError('missing-blob', `The bucket lacks the content of "${f.path}"`);
+      }
+      if ((await hashStream(tmp)) !== f.sha256) throw new MirrorError('corrupt', `The content of "${f.path}" in the bucket is damaged (sha256 mismatch)`);
+      await chmod(tmp, f.exec ? 0o755 : 0o644);
+      // A hard link never replaces an entry (EEXIST: created meanwhile, the local one wins) and never follows a link.
+      await link(tmp, target).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === 'EEXIST') return;
+        if (err.code === 'EACCES' || err.code === 'EPERM') { log(`mirror: kept the local copy, skipped "${f.path}" from the bucket (folder not writable)`); return; }
+        throw err;
+      });
+      await rm(tmp, { force: true });
+    }
+    for (const l of manifest.links) {
+      if (excludedAlong(unit.exclude, l.path, false)) continue;
+      if (!(await lstat(join(unit.dir, l.path)).then(() => true, () => false))) log(`mirror: skipped link "${l.path}" (links are not merged into an existing folder)`);
+    }
+    return sha256(body);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
   }
 }

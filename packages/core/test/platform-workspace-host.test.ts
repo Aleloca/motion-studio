@@ -431,6 +431,26 @@ describe('workspace host', () => {
       storage2.close();
     });
 
+    it('bucket down at start, disk populated → the workspace still opens and works', { timeout: 60_000 }, async () => {
+      const bucket = new MemoryObjectStore();
+      const git = new Git();
+      const storage = new StorageService({ store: bucket, dataDir: dir, git, log: () => {}, debounceMs: 3_600_000, scanIntervalMs: 3_600_000 });
+      await boot(undefined, { storage, git });
+      const { admin, wsA } = await setup();
+      let call = await as(admin.email);
+      expect((await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+      await app.close();
+      bucket.failWith('unreachable');
+      const storage2 = new StorageService({ store: bucket, dataDir: dir, git, log: () => {}, debounceMs: 3_600_000, scanIntervalMs: 3_600_000 });
+      await boot(undefined, { storage: storage2, git });
+      call = await as(admin.email);
+      const list = await call('GET', `/api/w/${wsA.id}/projects`);
+      expect(list.statusCode).toBe(200);
+      expect((list.json() as Array<{ slug: string }>).map((x) => x.slug)).toEqual(['acme']);
+      expect((await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Beta' })).statusCode).toBeLessThan(300);
+      expect(storage2.status().failing).toBeGreaterThanOrEqual(1);
+    });
+
     it('closing the platform flushes a change made 1 ms before close, and logs what is left', { timeout: 60_000 }, async () => {
       const bucket = new MemoryObjectStore();
       const git = new Git();

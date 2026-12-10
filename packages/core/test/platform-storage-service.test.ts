@@ -6,7 +6,7 @@
  */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -36,7 +36,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
-  for (const s of services.splice(0)) s.close();
+  for (const s of services.splice(0)) { s.close(); await s.idle(); }
   await rm(dataDir, { recursive: true, force: true });
 });
 
@@ -92,6 +92,10 @@ describe('storage service', () => {
     // The root unit leaves the project folders out (they are their own units).
     expect(units[0]!.exclude('projects/acme', true)).toBe(true);
     expect(units[0]!.exclude('projects/.studio', true)).toBe(false);
+    // …and the codebase store's work folders (a sync in progress).
+    expect(units[0]!.exclude('codebases/.stage-abc-1234', true)).toBe(true);
+    expect(units[0]!.exclude('codebases/.upload-abc.zip', false)).toBe(true);
+    expect(units[0]!.exclude('codebases/abc', true)).toBe(false);
   });
 
   it('markDirty maps a path to its unit; paths outside <dataDir>/workspaces/<ws>/ are ignored', async () => {
@@ -311,5 +315,123 @@ describe('storage service', () => {
   it('status names the endpoint and bucket, never the credentials', () => {
     const s = service({ endpoint: 'https://s3.example.test', bucket: 'studio' });
     expect(s.status()).toMatchObject({ configured: true, endpoint: 'https://s3.example.test', bucket: 'studio' });
+  });
+
+  describe('fix round 1: outages and the manifest basis', () => {
+    const basisDir = () => join(dataDir, 'storage', 'basis');
+    const rootKey = () => `workspaces/${ws}/root/manifest.json`;
+    const rootFiles = async () => manifestFiles(rootKey());
+
+    it('bucket down, disk populated → the workspace still opens; once the bucket is back, a project missing locally is hydrated by the scan', async () => {
+      const first = service();
+      await newProject('acme');
+      await newProject('beta');
+      await mkdir(join(wsDir(), '.config'), { recursive: true });
+      await writeFile(join(wsDir(), '.config', 'config.json'), '{}');
+      await first.syncWorkspace(ws);
+      first.close();
+      await rm(projectDir('beta'), { recursive: true, force: true });
+
+      store.failWith('unreachable');
+      const s = service({ scanIntervalMs: 40 });
+      await s.hydrateWorkspace(ws); // does not throw: the root is on disk
+      expect(s.status().failing).toBeGreaterThanOrEqual(1);
+      expect(s.status().lastError).toMatch(/unreachable/);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(await readdir(join(wsDir(), 'projects'))).not.toContain('beta');
+      store.failWith(null);
+      await vi.waitFor(async () => expect(await readdir(join(wsDir(), 'projects'))).toContain('beta'), { timeout: 5_000, interval: 20 });
+      await s.idle();
+      await vi.waitFor(() => expect(s.status()).toMatchObject({ failing: 0, lastError: null }), { timeout: 5_000, interval: 20 });
+      expect((await run('git', ['log', '--format=%s'], { cwd: projectDir('beta') })).stdout.trim()).toBe('create');
+    });
+
+    it('a blank workspace folder with the bucket down still refuses to open', async () => {
+      const s = service();
+      await mkdir(wsDir(), { recursive: true });
+      store.failWith('unreachable');
+      await expect(s.hydrateWorkspace(ws)).rejects.toThrow(/unreachable/);
+    });
+
+    it('codebases created before the first open on a new disk: the root is merged, and the bucket loses nothing', async () => {
+      const first = service();
+      await mkdir(join(wsDir(), '.config'), { recursive: true });
+      await writeFile(join(wsDir(), '.config', 'config.json'), '{"remote":true}');
+      await mkdir(join(wsDir(), 'projects', '.studio'), { recursive: true });
+      await writeFile(join(wsDir(), 'projects', '.studio', 'settings.json'), '{"s":1}');
+      await first.syncWorkspace(ws);
+      first.close();
+      const before = await rootFiles();
+      // A new disk: the workspace folder and every basis gone; a codebase arrives before anyone opens the workspace.
+      await rm(wsDir(), { recursive: true, force: true });
+      await rm(join(dataDir, 'storage'), { recursive: true, force: true });
+      await mkdir(join(wsDir(), 'codebases', 'x'), { recursive: true });
+      await writeFile(join(wsDir(), 'codebases', 'x', 'main.ts'), 'local');
+
+      const s = service();
+      await s.hydrateWorkspace(ws);
+      expect(await readFile(join(wsDir(), '.config', 'config.json'), 'utf8')).toBe('{"remote":true}');
+      expect(await readFile(join(wsDir(), 'projects', '.studio', 'settings.json'), 'utf8')).toBe('{"s":1}');
+      expect(await readFile(join(wsDir(), 'codebases', 'x', 'main.ts'), 'utf8')).toBe('local');
+      await s.syncWorkspace(ws);
+      const after = await rootFiles();
+      for (const f of before) expect(after).toContain(f);
+      expect(after).toContain('codebases/x/main.ts');
+      expect(s.status()).toMatchObject({ failing: 0 });
+    });
+
+    it('a project whose bucket copy differs from an unknown basis is diverged: reported, never overwritten', async () => {
+      const s = service();
+      const dir = await newProject();
+      await s.syncUnitNow(dir);
+      const remote = await store.get(manifestKey());
+      await rm(basisDir(), { recursive: true, force: true });
+      await writeFile(join(dir, 'local-only.txt'), 'local');
+      await s.syncUnitNow(dir);
+      expect(s.status().failing).toBe(1);
+      expect(s.status().lastError).toMatch(/projects\/acme.*diverged/);
+      expect((await store.get(manifestKey()))!.equals(remote!)).toBe(true);
+      await s.flush(5_000);
+      expect((await store.get(manifestKey()))!.equals(remote!)).toBe(true);
+      expect(s.status().failing).toBe(1);
+    });
+
+    it('an unknown basis with the same content as the bucket is adopted, and later changes sync', async () => {
+      const s = service();
+      const dir = await newProject();
+      await s.syncUnitNow(dir);
+      await rm(basisDir(), { recursive: true, force: true });
+      await s.syncUnitNow(dir);
+      expect(s.status().failing).toBe(0);
+      await writeFile(join(dir, 'later.txt'), 'x');
+      await s.syncUnitNow(dir);
+      expect(s.status().failing).toBe(0);
+      expect(await manifestFiles(manifestKey())).toContain('later.txt');
+    });
+
+    it('a project whose hydration failed stays in error (flush does not clear it) and is hydrated once the bucket is whole again', async () => {
+      const s0 = service();
+      const dir = await newProject();
+      await s0.syncUnitNow(dir);
+      s0.close();
+      const blobKey = store.keys().find((k) => k.startsWith(`workspaces/${ws}/projects/acme/blobs/`))!;
+      const blob = (await store.get(blobKey))!;
+      await store.delete(blobKey);
+      await rm(dir, { recursive: true, force: true });
+      await mkdir(join(wsDir(), '.config'), { recursive: true });
+      await writeFile(join(wsDir(), '.config', 'c.json'), '{}');
+
+      const s = service();
+      await s.hydrateWorkspace(ws);
+      expect(s.status().failing).toBe(1);
+      expect(s.status().lastError).toMatch(/projects\/acme/);
+      await s.flush(5_000);
+      expect(s.status().failing).toBe(1);
+      expect(store.keys()).toContain(manifestKey());
+      await store.put(blobKey, blob);
+      await s.flush(5_000);
+      expect(s.status().failing).toBe(0);
+      expect(await readdir(dir)).toContain('project.json');
+    });
   });
 });

@@ -40,6 +40,11 @@ export interface CodebaseStoreOptions {
   allowFileUrlsForTests?: boolean;
   limits?: Partial<CodebaseLimits>;
   now?: () => number;
+  /**
+   * Called with the workspace id once a codebase's folder changed (a sync swapped in, or a removal): the bucket mirror
+   * marks the workspace's root unit dirty (server phase 3). A throwing listener never fails the operation.
+   */
+  onChanged?: (ws: string) => void;
 }
 
 export interface CodebaseActor { userId: string; label: string; ip?: string | null }
@@ -251,6 +256,10 @@ export class CodebaseStore {
 
   private get db() { return this.store.db; }
 
+  private changed(ws: string): void {
+    try { this.opts.onChanged?.(ws); } catch { /* the listener's failure is its own */ }
+  }
+
   /** The largest upload the zip route accepts. */
   get maxUploadBytes(): number { return this.limits.maxBytes; }
 
@@ -460,6 +469,7 @@ export class CodebaseStore {
       await removeTree(join(this.root(ws), id));
       this.db.prepare('DELETE FROM workspace_codebases WHERE id = ?').run(id);
       this.log(ws, actor, 'codebase.removed', id, { name: row.name });
+      this.changed(ws);
     } finally {
       this.removing.delete(id);
     }
@@ -524,6 +534,7 @@ export class CodebaseStore {
         await removeTree(old);
         this.db.prepare(`UPDATE workspace_codebases SET status = 'ready', error = NULL, size_bytes = ?, synced_at = ? WHERE id = ?`)
           .run(size, this.now(), id);
+        this.changed(ws);
       } catch (e) {
         const message = stop.reason === 'timeout' ? t().platform.codebaseTimeout
           : stop.reason === 'size' ? t().platform.codebaseTooLarge
