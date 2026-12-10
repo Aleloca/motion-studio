@@ -34,6 +34,8 @@ import { Spinner, Toasts } from './ui/index.ts';
 import { AnalysisQuestionHost } from './components/AnalysisQuestionHost.tsx';
 import { AccountScreen } from './platform/AccountScreen.tsx';
 import { ServerAdminScreen, ServerAuditScreen } from './platform/ServerAdminScreen.tsx';
+import { BudgetScreen } from './platform/BudgetScreen.tsx';
+import { CodebasesScreen } from './platform/CodebasesScreen.tsx';
 import { MembersScreen, WorkspaceAuditScreen } from './platform/WorkspaceAdminScreen.tsx';
 import { PlatformApp, ServerNotReady, Unreachable } from './platform/PlatformApp.tsx';
 import { useSession } from './platform/session.ts';
@@ -305,6 +307,8 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'account': return <AccountScreen />;
       case 'members': return <MembersScreen />;
       case 'audit': return <WorkspaceAuditScreen />;
+      case 'budget': return <BudgetScreen />;
+      case 'codebases': return <CodebasesScreen />;
       case 'admin': return <ServerAdminScreen />;
       case 'admin-audit': return <ServerAuditScreen />;
       // The setup: a full page without the bar, at depth 0.

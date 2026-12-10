@@ -5,6 +5,8 @@ import { Button, Chip, Icon, Input } from '../../ui/index.ts';
 import '../../components/codebase.css';
 import { message } from '../common.tsx';
 import { folderName } from '../brandModel.ts';
+import { CodebasePicker } from '../../platform/CodebasePicker.tsx';
+import { isPlatformMode } from '../../platform/session.ts';
 
 /**
  * Adds a codebase as a brand source (Phase 14): the desktop folder picker or a path input, the project's linked
@@ -40,16 +42,17 @@ export function CodebaseSourceForm({ suggestions, taken, submitLabel, onSubmit, 
   };
   return (
     <form className="ms-cbl" onSubmit={(e) => void submit(e)}>
-      {offered.length ? (
+      {isPlatformMode() ? <CodebasePicker selected={path} taken={taken} onPick={(folder) => { setPath(folder); setError(null); }} /> : null}
+      {!isPlatformMode() && offered.length ? (
         <div className="ms-bcb-sugg" role="group" aria-label={c.suggestions}>
           <span className="ms-bsmall-text ms-muted">{c.suggestions}</span>
           {offered.map((p) => <Chip key={p} icon="folder" on={path.trim() === p} title={c.suggestionTitle({ path: p })} onClick={() => { setPath(p); setError(null); }}>{folderName(p)}</Chip>)}
         </div>
       ) : null}
-      <div className="ms-cbl-add">
+      {isPlatformMode() ? null : <div className="ms-cbl-add">
         <Input className="ms-cbl-input ms-cbl-mono" aria-label={c.pathAria} placeholder={c.pathPlaceholder} value={path} autoFocus={autoFocus} aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined} onChange={(e) => { setPath(e.target.value); setError(null); }} />
         {bridge ? <Button size="sm" variant="outline" onClick={() => void choose()}><Icon name="folder" size={12} />{t.web.common.chooseFolder}</Button> : null}
-      </div>
+      </div>}
       <Input className="ms-cbl-input" aria-label={c.noteAria} placeholder={c.notePlaceholder} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
       <p className="ms-cbl-hint">{c.hint}</p>
       {error ? <p id={errorId} role="alert" className="ms-cbl-error">{error}</p> : null}

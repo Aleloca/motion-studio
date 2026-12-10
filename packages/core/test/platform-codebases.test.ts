@@ -809,6 +809,8 @@ describe('codebase routes', () => {
     expect(list.json()).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: gitCb.id, status: 'ready' }), expect.objectContaining({ id: zipCb.id, status: 'ready' }),
     ]));
+    // Members get the folder each ready codebase is linked by (a path under the data dir, in the store's own shape).
+    expect(list.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: gitCb.id, folder: join(dir, 'workspaces', ws, 'codebases', gitCb.id) + '/' })]));
 
     expect((await app!.inject({ method: 'POST', url: `${base}/${gitCb.id}/refresh`, headers: { cookie: mc } })).statusCode).toBe(403);
     expect((await app!.inject({ method: 'POST', url: `${base}/${gitCb.id}/refresh`, headers: { cookie: ac } })).statusCode).toBe(202);

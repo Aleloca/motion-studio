@@ -1,6 +1,8 @@
 import { domainSchema, type DoctorCheck, type LinkedCodebase, type PermissionsFile, type ProjectIcon, type WorkspaceSettings, type WorkspaceSettingsView } from '@motion-studio/shared';
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api, type CodebaseCheck } from '../api.ts';
+import { CodebasePicker } from '../platform/CodebasePicker.tsx';
+import { isPlatformMode } from '../platform/session.ts';
 import { desktop } from '../desktop.ts';
 import type { EventsState } from '../eventsReducer.ts';
 import { formatWhen, useLocale, useT } from '../i18n.tsx';
@@ -545,7 +547,12 @@ function CodeCard({ slug, linked, checks, onLinked }: { slug: string; linked: Li
           </div>
         );
       })}
-      {adding ? (
+      {adding && isPlatformMode() ? (
+        <div className="ms-code-form">
+          <CodebasePicker taken={linked.map((x) => x.path)} onPick={(folder, name) => void link(folder, name)} />
+          <Button size="sm" variant="ghost" onClick={() => { setAdding(false); setError(null); }}>{c.cancel}</Button>
+        </div>
+      ) : adding ? (
         <form ref={form} className="ms-code-form" onSubmit={(e) => { e.preventDefault(); void link(path, note); }}>
           <Input autoFocus value={path} onChange={(e) => { setPath(e.target.value); setError(null); }} placeholder={c.pathPlaceholder} aria-label={c.pathLabel} className="ms-set-mono" />
           <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={c.notePlaceholder} aria-label={c.notePlaceholder} />

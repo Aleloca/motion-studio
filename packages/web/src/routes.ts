@@ -13,6 +13,9 @@ export type Route =
   | { name: 'account' }
   | { name: 'members' }
   | { name: 'audit' }
+  /** Server phase 2: the workspace's budget and codebases. */
+  | { name: 'budget' }
+  | { name: 'codebases' }
   | { name: 'admin' }
   | { name: 'admin-audit' }
   | { name: 'settings'; section: SettingsSection }
@@ -49,6 +52,8 @@ export function parseRoute(hash: string): Route {
   if (hash === '#/account') return { name: 'account' };
   if (hash === '#/settings/members') return { name: 'members' };
   if (hash === '#/settings/audit') return { name: 'audit' };
+  if (hash === '#/settings/budget') return { name: 'budget' };
+  if (hash === '#/settings/codebases') return { name: 'codebases' };
   if (hash === '#/admin') return { name: 'admin' };
   if (hash === '#/admin/audit') return { name: 'admin-audit' };
   if (hash === '#/settings') return { name: 'settings', section: 'general' };
@@ -93,6 +98,8 @@ export const href = {
   account: () => '#/account',
   members: () => '#/settings/members',
   audit: () => '#/settings/audit',
+  budget: () => '#/settings/budget',
+  codebases: () => '#/settings/codebases',
   admin: () => '#/admin',
   adminAudit: () => '#/admin/audit',
   settings: (section: SettingsSection = 'general') => `#/settings/${section}`,
@@ -109,7 +116,7 @@ export function depthOf(r: Route): number {
   switch (r.name) {
     case 'welcome': return 0;
     case 'projects': return 1;
-    case 'settings': case 'project': case 'account': case 'members': case 'audit': case 'admin': case 'admin-audit': return 2;
+    case 'settings': case 'project': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'admin': case 'admin-audit': return 2;
     case 'new-creative': case 'creative': return 3;
     case 'format': case 'subtitles': return 4;
   }
@@ -118,7 +125,7 @@ export function depthOf(r: Route): number {
 /** Page identity for the page host: tabs of a project and sections of the settings stay on the same page. */
 export function routeKey(r: Route): string {
   switch (r.name) {
-    case 'welcome': case 'projects': case 'settings': case 'account': case 'members': case 'audit': case 'admin': case 'admin-audit': return r.name;
+    case 'welcome': case 'projects': case 'settings': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'admin': case 'admin-audit': return r.name;
     case 'project': return `project:${r.slug}`;
     case 'new-creative': return `new:${r.slug}`;
     case 'creative': return `creative:${r.slug}/${r.creative}`;

@@ -4,6 +4,8 @@ import type { CodebaseCheck } from '../api.ts';
 import { desktop } from '../desktop.ts';
 import { useT } from '../i18n.tsx';
 import { Button, Icon, Input, Pill } from '../ui/index.ts';
+import { CodebasePicker } from '../platform/CodebasePicker.tsx';
+import { isPlatformMode } from '../platform/session.ts';
 import './codebase.css';
 import { message } from '../errors.ts';
 
@@ -42,12 +44,16 @@ export function CodebaseList({ value, checks, onChange, disabled }: { value: Lin
             onClick={() => onChange(value.filter((_, k) => k !== i))}><Icon name="close" size={11} /></Button>
         </div>
       ))}
+      {isPlatformMode() ? (
+        <CodebasePicker disabled={disabled} taken={value.map((x) => x.path)} onPick={(folder, name) => onChange([...value, { path: folder, note: name }])} />
+      ) : (
       <div className="ms-cbl-add">
         <Input className="ms-cbl-input ms-cbl-mono" aria-label={c.pathAria} placeholder={c.pathPlaceholder} value={path} disabled={disabled} onChange={(e) => setPath(e.target.value)} onKeyDown={onEnter} />
         <Input className="ms-cbl-input" aria-label={c.noteAria} placeholder={c.notePlaceholder} value={note} disabled={disabled} onChange={(e) => setNote(e.target.value)} onKeyDown={onEnter} />
         {bridge ? <Button size="sm" variant="outline" disabled={disabled} onClick={() => void choose()}><Icon name="folder" size={12} />{t.web.common.chooseFolder}</Button> : null}
         <Button size="sm" variant="ink" disabled={disabled} onClick={add}>{c.link}</Button>
       </div>
+      )}
       {error ? <p role="alert" className="ms-cbl-error">{error}</p> : null}
     </div>
   );

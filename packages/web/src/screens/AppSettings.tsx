@@ -1,6 +1,7 @@
 import { KEY_CAPABILITIES, KEY_PERMISSIONS, LOCALES, shownTotal, type ChromeDownloadOffer, type KeyCheckResult, type RenderEngineStatus, type DoctorCheck, type LanguageSetting, type Locale, type PaidUnits, type PaidUsageReport, type ProviderId, type SecretStatus, type UpdatesState, type UsageReport, type WorkspaceSettings, type WorkspaceSettingsView } from '@motion-studio/shared';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api } from '../api.ts';
+import { isPlatformMode } from '../platform/session.ts';
 import { formatDate, formatNumber, useLocale, useT, type LanguageState } from '../i18n.tsx';
 import { anim, D, E, enter } from '../motion/index.ts';
 import { href, type SettingsSection } from '../routes.ts';
@@ -317,7 +318,7 @@ function Paid({ secrets, error, onChange, reload }: { secrets: SecretStatus[] | 
   const setCheck = (id: ProviderId, r: KeyCheckResult | null) => setChecks((cur) => ({ ...cur, [id]: r }));
   return (
     <div className="ms-set-narrow">
-      <Head title={p.title} sub={p.sub} />
+      <Head title={p.title} sub={isPlatformMode() ? p.subWorkspace : p.sub} />
       {error ? <Alert>{error}</Alert> : null}
       <Card className="ms-set-card" data-enter>
         {!secrets && !error ? <div className="ms-set-pad"><Spinner size={16} /></div> : null}

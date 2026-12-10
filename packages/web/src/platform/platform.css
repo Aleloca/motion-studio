@@ -31,3 +31,7 @@
 .ms-pf-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .ms-pf-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .ms-pf-confirm { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.ms-budget-banner { font-size: 12px; padding: 4px 10px; border-radius: 999px; text-decoration: none; white-space: nowrap; }
+.ms-budget-banner.ms-warn { background: var(--warn-bg, #fff3cd); color: var(--warn, #7a5b00); }
+.ms-budget-banner.ms-blocked { background: var(--danger-bg, #fde2df); color: var(--danger, #c0362c); }
+.ms-pf-form.ms-pf-wide { max-width: none; }

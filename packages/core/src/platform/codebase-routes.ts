@@ -57,7 +57,8 @@ export async function registerCodebaseRoutes(scope: FastifyInstance, ctx: Platfo
 
   scope.get<{ Params: { id: string } }>('/:id/codebases', async (req): Promise<CodebaseView[]> => {
     roleIn(req, req.params.id);
-    return store.list(req.params.id);
+    // The folder (a path under the server's data dir) is what a form links; members may see it.
+    return store.list(req.params.id).map((c) => ({ ...c, folder: store.folderOf(req.params.id, c.id) }));
   });
 
   scope.post<{ Params: { id: string; cbId: string } }>('/:id/codebases/:cbId/refresh', async (req, reply): Promise<CodebaseView> => {

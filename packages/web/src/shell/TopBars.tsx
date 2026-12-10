@@ -10,6 +10,7 @@ import { setBarSlot, useBarSlots } from './barSlots.ts';
 import { ProjectSwitcher } from './ProjectSwitcher.tsx';
 import { useCanManage } from '../platform/common.tsx';
 import { logout, nav, useSession } from '../platform/session.ts';
+import { BudgetBanner } from '../platform/BudgetBanner.tsx';
 import { WorkspaceSwitcher } from '../platform/WorkspaceSwitcher.tsx';
 import { go, useShell } from './ShellContext.tsx';
 import { TokensButton } from './Tokens.tsx';
@@ -130,6 +131,8 @@ function AccountMenu() {
           <>
             <div className="ms-pop-sep" role="separator" />
             <NavItem data-row="" icon="user" onClick={() => pick(href.account())}>{t.web.platform.menu.account}</NavItem>
+            <NavItem data-row="" icon="chart" onClick={() => pick(href.budget())}>{t.web.platform.menu.budget}</NavItem>
+            <NavItem data-row="" icon="code" onClick={() => pick(href.codebases())}>{t.web.platform.menu.codebases}</NavItem>
             {canManage ? <NavItem data-row="" icon="user" onClick={() => pick(href.members())}>{t.web.platform.menu.members}</NavItem> : null}
             {canManage ? <NavItem data-row="" icon="shield" onClick={() => pick(href.audit())}>{t.web.platform.menu.audit}</NavItem> : null}
             {/* The administration lives outside any workspace (`/admin`), where a fresh server's first admin also lands. */}
@@ -142,11 +145,18 @@ function AccountMenu() {
   );
 }
 
+/** The budget notice, only behind the platform and once signed in. */
+function BannerIfPlatform() {
+  const { me, platform } = useSession();
+  return platform && me ? <BudgetBanner /> : null;
+}
+
 /** Right side shared by every bar. */
 function Status({ running = true }: { running?: boolean }) {
   return (
     <div className="ms-topbar-end">
       <WorkspaceSwitcher />
+      <BannerIfPlatform />
       {running ? <RunningBadge /> : null}
       <Bell />
       <Tokens />

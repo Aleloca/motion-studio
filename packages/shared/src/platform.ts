@@ -266,5 +266,7 @@ export const codebaseViewSchema = z.object({
   syncedAt: z.number().nullable(),
   createdBy: z.string().nullable(),
   createdAt: z.number(),
+  /** Only in the list (`GET`): the folder to link the codebase by (a server path). */
+  folder: z.string().optional(),
 });
 export type CodebaseView = z.infer<typeof codebaseViewSchema>;
