@@ -2,6 +2,7 @@
 stubwise:
   project: motionstudio
   backlogItem: e57e13cc-a3f8-4a6c-8452-8c1093e99887  # https://stubwise.thecove.it/#/p/MOST/requests?request=e57e13cc-a3f8-4a6c-8452-8c1093e99887
+  ticket: 1  # https://stubwise.thecove.it/#/p/MOST/tasks?task=MOST-1
 ---
 
 # Server Phase 1 — Foundations Implementation Plan
