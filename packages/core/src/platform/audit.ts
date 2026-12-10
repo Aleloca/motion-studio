@@ -1,0 +1,98 @@
+import type { AuditActorType, AuditEntry, AuditEntryInput } from '@motion-studio/shared';
+import type { PlatformDb } from './db.ts';
+
+const DAY = 86_400_000;
+const DEFAULT_RETENTION = 365;
+const MIN_RETENTION = 30;
+const RETENTION_KEY = 'audit_retention_days';
+
+export interface AuditFilter {
+  /** `null` = server-wide entries only; undefined = any workspace. */
+  workspaceId?: string | null;
+  actorId?: string;
+  action?: string;
+  target?: string;
+  from?: number;
+  to?: number;
+  /** Id cursor: only entries with a smaller id. */
+  before?: number;
+  limit?: number;
+}
+
+interface Row {
+  id: number; at: number; actor_type: AuditActorType; actor_id: string | null; actor_label: string; workspace_id: string | null;
+  action: string; target: string | null; details_json: string | null; ip: string | null; client: string | null; cost_usd: number | null;
+}
+
+const toEntry = (r: Row): AuditEntry => ({
+  id: r.id, at: r.at, actorType: r.actor_type, actorId: r.actor_id, actorLabel: r.actor_label, workspaceId: r.workspace_id,
+  action: r.action, target: r.target, details: r.details_json ? JSON.parse(r.details_json) : null,
+  ip: r.ip, client: r.client, costUsd: r.cost_usd,
+});
+
+function csvCell(v: string): string {
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+}
+
+export class AuditLog {
+  constructor(private readonly store: PlatformDb, private readonly now: () => number = Date.now) {}
+
+  append(e: AuditEntryInput): void {
+    this.store.db.prepare(
+      `INSERT INTO audit_log (at, actor_type, actor_id, actor_label, workspace_id, action, target, details_json, ip, client, cost_usd)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      this.now(), e.actorType, e.actorId ?? null, e.actorLabel, e.workspaceId ?? null, e.action, e.target ?? null,
+      e.details ? JSON.stringify(e.details) : null, e.ip ?? null, e.client ?? null, e.costUsd ?? null,
+    );
+  }
+
+  query(f: AuditFilter = {}): { entries: AuditEntry[]; nextBefore: number | null } {
+    const where: string[] = [];
+    const args: Array<string | number> = [];
+    if (f.workspaceId === null) where.push('workspace_id IS NULL');
+    else if (f.workspaceId !== undefined) { where.push('workspace_id = ?'); args.push(f.workspaceId); }
+    if (f.actorId !== undefined) { where.push('actor_id = ?'); args.push(f.actorId); }
+    if (f.action !== undefined) { where.push('action = ?'); args.push(f.action); }
+    if (f.target !== undefined) { where.push('target = ?'); args.push(f.target); }
+    if (f.from !== undefined) { where.push('at >= ?'); args.push(f.from); }
+    if (f.to !== undefined) { where.push('at <= ?'); args.push(f.to); }
+    if (f.before !== undefined) { where.push('id < ?'); args.push(f.before); }
+    const limit = Math.min(Math.max(Math.floor(f.limit ?? 100), 1), 500);
+    const rows = this.store.db.prepare(
+      `SELECT * FROM audit_log ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`,
+    ).all(...args, limit + 1) as unknown as Row[];
+    const page = rows.slice(0, limit).map(toEntry);
+    return { entries: page, nextBefore: rows.length > limit ? page[page.length - 1]!.id : null };
+  }
+
+  toCsv(entries: AuditEntry[]): string {
+    const lines = ['at,actor,workspace,action,target,details,ip,client,cost_usd'];
+    for (const e of entries) {
+      lines.push([
+        new Date(e.at).toISOString(), e.actorLabel, e.workspaceId ?? '', e.action, e.target ?? '',
+        e.details ? JSON.stringify(e.details) : '', e.ip ?? '', e.client ?? '', e.costUsd === null ? '' : String(e.costUsd),
+      ].map(csvCell).join(','));
+    }
+    return lines.join('\r\n') + '\r\n';
+  }
+
+  purge(olderThanDays: number): number {
+    const r = this.store.db.prepare('DELETE FROM audit_log WHERE at < ?').run(this.now() - olderThanDays * DAY);
+    return Number(r.changes);
+  }
+}
+
+export function retentionDays(store: PlatformDb): number {
+  const r = store.db.prepare('SELECT value_json FROM server_settings WHERE key = ?').get(RETENTION_KEY) as { value_json: string } | undefined;
+  if (!r) return DEFAULT_RETENTION;
+  const n = Number(JSON.parse(r.value_json));
+  return Number.isFinite(n) ? Math.max(MIN_RETENTION, n) : DEFAULT_RETENTION;
+}
+
+export function setRetentionDays(store: PlatformDb, n: number): void {
+  const v = Math.max(MIN_RETENTION, Math.floor(n));
+  store.db.prepare(
+    `INSERT INTO server_settings (key, value_json) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+  ).run(RETENTION_KEY, JSON.stringify(v));
+}

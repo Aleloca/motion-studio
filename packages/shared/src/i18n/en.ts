@@ -4395,5 +4395,7 @@ Variables: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (JSON array)`,
     totpNotPending: 'Two-factor setup was not started.',
     totpAlreadyEnabled: 'Two-factor authentication is already on. Turn it off first.',
     userNotFound: 'User not found.',
+    workspaceNotFound: 'Workspace not found.',
+    lastAdmin: 'A workspace needs at least one administrator.',
   },
 } as const satisfies Catalog;

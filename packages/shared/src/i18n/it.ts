@@ -4343,5 +4343,7 @@ Variabili: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (array JSON)`,
     totpNotPending: 'La configurazione della verifica in due passaggi non è stata avviata.',
     totpAlreadyEnabled: 'La verifica in due passaggi è già attiva. Disattivala prima.',
     userNotFound: 'Utente non trovato.',
+    workspaceNotFound: 'Spazio di lavoro non trovato.',
+    lastAdmin: 'Uno spazio di lavoro deve avere almeno un amministratore.',
   },
 };
