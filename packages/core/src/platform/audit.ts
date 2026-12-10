@@ -30,7 +30,9 @@ const toEntry = (r: Row): AuditEntry => ({
   ip: r.ip, client: r.client, costUsd: r.cost_usd,
 });
 
-function csvCell(v: string): string {
+function csvCell(raw: string): string {
+  // Neutralise spreadsheet formulas: a cell starting with = + - @ tab or CR gets a leading single quote.
+  const v = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
 

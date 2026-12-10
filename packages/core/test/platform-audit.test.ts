@@ -53,6 +53,13 @@ describe('audit log', () => {
     expect(rest[0]).toMatch(/^2027-/);
   });
 
+  it('CSV neutralises spreadsheet formulas', () => {
+    log.append({ actorType: 'user', actorLabel: '=HYPERLINK("x")', action: 'a.x', target: '+1' });
+    const row = log.toCsv(log.query().entries).split('\r\n')[1]!;
+    expect(row).toContain(',"\'=HYPERLINK(""x"")",');
+    expect(row).toContain(",\'+1,");
+  });
+
   it('purge removes only entries older than N days', () => {
     add('old');
     clock += 40 * DAY;
