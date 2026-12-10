@@ -1,5 +1,7 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { STATUS_CODES, type IncomingMessage } from 'node:http';
 import { stat } from 'node:fs/promises';
+import type { Duplex } from 'node:stream';
+import type { PlatformActor, User } from '@motion-studio/shared';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { t } from '../i18n.ts';
@@ -10,14 +12,10 @@ import { AuditLog } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { openPlatformDb } from './db.ts';
 import {
-  createRateLimit, isTotpRequired, originCheck, PlatformError, readSessionCookie, requireTotpIfNeeded,
+  createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, readSessionCookie, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
+import type { WorkspaceHost } from './workspace-host.ts';
 import { WorkspaceAccessError, Workspaces } from './workspaces.ts';
-
-/** The per-workspace core host (Task 7); until then only its presence matters. */
-export interface WorkspaceHost {
-  forward(workspaceId: string, req: IncomingMessage, res: ServerResponse): Promise<void>;
-}
 
 /** Registers routes inside a guarded scope (its prefix already applied). */
 export type ScopeRoutes = (scope: FastifyInstance, ctx: PlatformContext) => void | Promise<void>;
@@ -31,6 +29,7 @@ export interface PlatformDeps {
   insecureCookies?: boolean;
   now?: () => number;
   webDir?: string;
+  /** The per-workspace cores; absent, `/api/w/*` past the platform's own routes answers 503 `workspaces-unavailable`. Closed with the platform. */
   workspaceHost?: WorkspaceHost;
   /** Routes mounted behind the guards of `/api/w` and `/api/admin` (later tasks; tests). */
   routes?: { workspace?: ScopeRoutes; admin?: ScopeRoutes };
@@ -56,6 +55,32 @@ function workspaceIdOf(req: FastifyRequest): string {
 }
 
 const notFound = () => new PlatformError(404, 'not-found', t().errors.notFound);
+
+/** Every method a workspace core may serve; HEAD listed so Fastify does not add its own. */
+const FORWARDED_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+
+/** Leaves the body stream untouched: the workspace core reads and parses it itself (JSON, multipart, raw uploads). */
+const passBodyThrough = (_req: unknown, _payload: unknown, done: (err: Error | null, body?: unknown) => void) => done(null);
+
+const LOOPBACK_ADDRESS = /^(127(?:\.\d{1,3}){3}|::1|::ffff:127(?:\.\d{1,3}){3})$/;
+
+/** The user's role in a workspace that exists, or 404 (unknown workspace and stranger alike). */
+function workspaceActor(ctx: PlatformContext, user: User, id: string): PlatformActor {
+  const role = ctx.workspaces.roleOf(user, id);
+  if (role === null) throw notFound();
+  try { ctx.workspaces.get(id); } catch { throw notFound(); }
+  return { userId: user.id, label: user.email, role };
+}
+
+/** Answers a refused WebSocket upgrade with a plain HTTP response (`{ code, error }`) and closes the socket. */
+function refuseUpgrade(socket: Duplex, status: number, code: string, message: string): void {
+  const body = JSON.stringify({ code, error: message });
+  socket.end(
+    `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ''}\r\nConnection: close\r\nContent-Type: application/json; charset=utf-8\r\n`
+    + `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    () => socket.destroy(),
+  );
+}
 
 /**
  * The platform's error responses, always `{ code, error }`: the machine code of account, workspace-access, platform and
@@ -92,12 +117,17 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     rateLimit: createRateLimit(now),
     now,
     secureCookies: !deps.insecureCookies,
+    ...(deps.workspaceHost ? { closeSocketsOf: deps.workspaceHost.closeSocketsOf.bind(deps.workspaceHost) } : {}),
   };
+  const host = deps.workspaceHost;
 
-  const onError = platformErrorReply(deps.logError ?? ((err) => console.error(err)));
+  const logError = deps.logError ?? ((err: unknown) => console.error(err));
+  const onError = platformErrorReply(logError);
   // `frameworkErrors`: a URL that does not decode is answered by the router itself; it gets the same `{ code, error }` shape.
   const app = Fastify({ logger: false, frameworkErrors: (err, req, reply) => { onError(err, req, reply); } });
   app.addHook('onClose', async () => store.close());
+  // The cores first (they cancel their jobs and close their sockets), so the platform's server is not held open by them.
+  if (host) app.addHook('preClose', async () => host.close());
   app.setErrorHandler(onError);
   app.decorateRequest('platform', null as never);
 
@@ -126,8 +156,33 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     });
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     await deps.routes?.workspace?.(scope, ctx);
-    // Past the guards: the workspace forwarder is not mounted yet (Task 7).
-    scope.setNotFoundHandler((_req, reply) => deps.workspaceHost
+    // Everything else of a workspace goes to its own core, behind the guards above. The platform's specific routes win
+    // (static path segments beat the wildcard). A child context, so its body pass-through leaves the platform's JSON
+    // parsing of its own routes alone.
+    if (host) {
+      await scope.register(async (fwd) => {
+        fwd.removeAllContentTypeParsers();
+        fwd.addContentTypeParser('*', passBodyThrough);
+        const handler = async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+          const s = requireTotpIfNeeded(req);
+          const id = req.params.id;
+          const actor = workspaceActor(ctx, s.user, id);
+          // Route policy per role: Task 8 (until then every role passes).
+          await host.get(id); // a failed build is answered here, as a platform error
+          host.actors.set(req.raw, actor);
+          reply.hijack();
+          await host.forward(id, req.raw, reply.raw).catch((err: unknown) => {
+            // The reply is the core's now: an unexpected failure is answered by hand, never by Fastify a second time.
+            logError(err);
+            if (!reply.raw.headersSent) reply.raw.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+            reply.raw.end(JSON.stringify({ code: 'internal', error: t().platform.internal }));
+          });
+        };
+        fwd.route({ method: FORWARDED_METHODS, url: '/:id', handler });
+        fwd.route({ method: FORWARDED_METHODS, url: '/:id/*', handler });
+      });
+    }
+    scope.setNotFoundHandler((_req, reply) => host
       ? reply.status(404).send({ code: 'not-found', error: t().errors.notFound })
       : reply.status(503).send({ code: 'workspaces-unavailable', error: t().platform.workspacesUnavailable }));
   }, { prefix: '/api/w' });
@@ -138,6 +193,52 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     await deps.routes?.admin?.(scope, ctx);
     scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));
   }, { prefix: '/api/admin' });
+
+  if (host) {
+    // The `studio` MCP server of a workspace's agent calls back here (its bridge origin is `http://127.0.0.1:<port>/w/<id>`):
+    // loopback only, no session (the per-job bridge token is checked by the core), and only to a core that is running.
+    await app.register(async (b) => {
+      b.removeAllContentTypeParsers();
+      b.addContentTypeParser('*', passBodyThrough);
+      b.post<{ Params: { id: string; tool: string } }>('/w/:id/api/bridge/:tool', async (req, reply) => {
+        const id = req.params.id;
+        if (!LOOPBACK_ADDRESS.test(req.socket.remoteAddress ?? '') || !UUID.test(id)) throw notFound();
+        reply.hijack();
+        if (!(await host.forwardBridge(id, req.raw, reply.raw))) {
+          reply.raw.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+          reply.raw.end(JSON.stringify({ code: 'not-found', error: t().errors.notFound }));
+        }
+      });
+    });
+
+    // The events WebSocket of a workspace (`/api/w/<id>/events`): the core skips its own checks behind the platform, so the
+    // upgrade is authenticated here like an HTTP request — Origin, session cookie, second factor, membership.
+    const handleUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      const m = /^\/api\/w\/([^/?#]+)\/events(?:\?.*)?$/.exec(req.url ?? '');
+      const id = m?.[1];
+      if (!id || !UUID.test(id)) return refuseUpgrade(socket, 404, 'not-found', t().errors.notFound);
+      if (!originAllowed(deps.origin, req.headers.origin, req.headers.host)) {
+        return refuseUpgrade(socket, 403, 'cross-origin', t().platform.crossOrigin);
+      }
+      const raw = readSessionCookie(req.headers.cookie);
+      const session = raw ? ctx.accounts.session(raw) : null;
+      if (!session) return refuseUpgrade(socket, 401, 'signed-out', t().platform.signedOut);
+      const refusal = totpRefusal(session, isTotpRequired(store));
+      if (refusal) return refuseUpgrade(socket, refusal.status, refusal.platformCode, refusal.message);
+      let actor: PlatformActor;
+      try { actor = workspaceActor(ctx, session.user, id); } catch { return refuseUpgrade(socket, 404, 'not-found', t().errors.notFound); }
+      host.actors.set(req, actor);
+      await host.upgrade(id, req, socket, head);
+    };
+    app.server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      // Node removes its own error listener before 'upgrade': a reset socket must not crash the process.
+      socket.on('error', () => {});
+      handleUpgrade(req, socket, head).catch((err: unknown) => {
+        logError(err);
+        if (!socket.destroyed) refuseUpgrade(socket, 500, 'internal', t().platform.internal);
+      });
+    });
+  }
 
   const serveWeb = Boolean(deps.webDir && (await stat(deps.webDir).catch(() => null))?.isDirectory());
   // `wildcard: false`: one route per built file, so no catch-all GET route shadows the guarded scopes' not-found handlers.

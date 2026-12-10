@@ -1,0 +1,176 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Duplex } from 'node:stream';
+import type { FastifyInstance } from 'fastify';
+import { PROVIDER_IDS, type PlatformActor, type ProviderId, type SecretStatus } from '@motion-studio/shared';
+import { AppConfigStore } from '../app-config.ts';
+import { AgentBridge } from '../bridge/bridge.ts';
+import { t } from '../i18n.ts';
+import type { SecretsVault } from '../secrets/vault.ts';
+import { buildServer, type ServerDeps } from '../server/app.ts';
+import { CodedError, WorkspaceStore } from '../workspace-store.ts';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The provider keys of a workspace core in phase 1: none. Reading finds no key (and never the server's own environment);
+ * setting or removing one answers 503 `keys-next-phase` (per-workspace keys arrive in phase 2).
+ */
+export class DisabledVault implements SecretsVault {
+  async get(_p: ProviderId): Promise<string | null> { return null; }
+  async set(_p: ProviderId, _value: string): Promise<void> { throw keysNextPhase(); }
+  async delete(_p: ProviderId): Promise<void> { throw keysNextPhase(); }
+  async status(): Promise<SecretStatus[]> { return PROVIDER_IDS.map((provider) => ({ provider, configured: false, source: null })); }
+}
+const keysNextPhase = () => new CodedError(503, t().platform.keysNextPhase, 'keys-next-phase');
+
+/** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge'>;
+
+export interface WorkspaceHostOptions {
+  dataDir: string;
+  baseDeps: WorkspaceBaseDeps;
+  /** Test seam (counts builds, fakes an instance); default `buildServer`. */
+  build?: typeof buildServer;
+}
+
+interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge }
+interface LiveSocket { userId: string; close(code: number, reason: string): void }
+
+/**
+ * `url` without its first `drop` path segments, `prefix` put in their place. The rest of the path and the query string are
+ * kept byte for byte (signed URLs are signed over the internal path). `id` must be the last dropped segment, decoded: a
+ * request is never sent to another workspace's core than the one the platform checked.
+ */
+function rewriteUrl(url: string, drop: number, prefix: string, id: string): string {
+  const q = url.indexOf('?');
+  const path = q < 0 ? url : url.slice(0, q);
+  const parts = path.split('/');
+  let seg: string;
+  try { seg = decodeURIComponent(parts[drop] ?? ''); } catch { seg = ''; }
+  if (parts[0] !== '' || parts.length <= drop || seg !== id) throw new Error(`workspace url mismatch: ${url}`);
+  const rest = parts.slice(drop + 1);
+  return (rest.length ? `${prefix}/${rest.join('/')}` : prefix || '/') + (q < 0 ? '' : url.slice(q));
+}
+
+/**
+ * Server phase 1 (spec §6 A): one single-user core (`buildServer`) per workspace, built on first use and kept, behind the
+ * platform. Instances never listen: the platform hands them its requests (`forward`), WebSocket upgrades (`upgrade`) and,
+ * from loopback, the `studio` MCP server's bridge calls (`forwardBridge`).
+ */
+export class WorkspaceHost {
+  /** Who each forwarded request acts for, set by the platform before it forwards (never a header a client could send). */
+  readonly actors = new WeakMap<IncomingMessage, PlatformActor>();
+  private readonly instances = new Map<string, Instance>();
+  private readonly sockets = new Map<string, Set<LiveSocket>>();
+  private readonly build: typeof buildServer;
+  private platformPort: number | null = null;
+  private closed = false;
+
+  constructor(private readonly opts: WorkspaceHostOptions) {
+    this.build = opts.build ?? buildServer;
+  }
+
+  /** The port the platform listens on (Task 9 calls it right after `listen`): the agents' bridge goes through it. */
+  setPlatformPort(port: number): void {
+    this.platformPort = port;
+    for (const [id, inst] of this.instances) inst.bridge.setOrigin(this.bridgeUrl(id));
+  }
+
+  private bridgeUrl(id: string): string { return `http://127.0.0.1:${this.platformPort}/w/${id}`; }
+
+  /** The bridge origin the agents of a running workspace core call back to, or null (not built, or no port yet). */
+  bridgeOrigin(id: string): string | null { return this.instances.get(id)?.bridge.origin ?? null; }
+
+  /** The workspace's core, built once: concurrent callers share one build; a failed build is forgotten, so the next call retries. */
+  get(workspaceId: string): Promise<FastifyInstance> {
+    if (!UUID.test(workspaceId)) return Promise.reject(new Error(`not a workspace id: ${workspaceId}`));
+    if (this.closed) return Promise.reject(new Error('workspace host closed'));
+    const existing = this.instances.get(workspaceId);
+    if (existing) return existing.ready;
+    const bridge = new AgentBridge();
+    if (this.platformPort !== null) bridge.setOrigin(this.bridgeUrl(workspaceId));
+    const inst: Instance = { bridge, ready: this.start(workspaceId, bridge) };
+    this.instances.set(workspaceId, inst);
+    inst.ready.catch(() => { if (this.instances.get(workspaceId) === inst) this.instances.delete(workspaceId); });
+    return inst.ready;
+  }
+
+  private async start(id: string, bridge: AgentBridge): Promise<FastifyInstance> {
+    const folder = join(this.opts.dataDir, 'workspaces', id);
+    const configDir = join(folder, '.config');
+    const projects = join(folder, 'projects');
+    await mkdir(configDir, { recursive: true });
+    // The projects folder is the core's workspace from the first build on (the core never recreates a missing one itself).
+    await WorkspaceStore.open(projects, this.opts.baseDeps.git);
+    const appConfig = new AppConfigStore(configDir);
+    if ((await appConfig.read()).workspacePath !== projects) await appConfig.setWorkspacePath(projects);
+    const app = await this.build({
+      ...this.opts.baseDeps,
+      appConfig, configDir, uiToken: null, bridge, vault: new DisabledVault(),
+      trustedFront: { publicApiBase: `/api/w/${id}`, actor: (req) => this.actors.get(req.raw) ?? null },
+    });
+    try {
+      // Each events socket is remembered with its user, so access lost (member removed, user disabled) closes it.
+      app.websocketServer?.on('connection', (ws, req) => {
+        const actor = this.actors.get(req);
+        if (!actor) { ws.close(1008, 'forbidden'); return; }
+        const set = this.sockets.get(id) ?? new Set<LiveSocket>();
+        this.sockets.set(id, set);
+        const live: LiveSocket = { userId: actor.userId, close: (code, reason) => ws.close(code, reason) };
+        set.add(live);
+        ws.on('close', () => set.delete(live));
+      });
+      await app.ready();
+    } catch (err) {
+      await app.close().catch(() => {});
+      throw err;
+    }
+    return app;
+  }
+
+  /** Hands an HTTP request for `/api/w/<id>/…` to the workspace's core as `/api/…`. */
+  async forward(workspaceId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const app = await this.get(workspaceId);
+    req.url = rewriteUrl(req.url ?? '/', 3, '/api', workspaceId);
+    app.routing(req, res);
+  }
+
+  /**
+   * Hands a `studio` MCP bridge call (`/w/<id>/api/bridge/<tool>`) to the workspace's core as `/api/bridge/<tool>`. Only a
+   * running core has agents (and bridge tokens): false, and nothing built, when it is not running.
+   */
+  async forwardBridge(workspaceId: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const inst = this.instances.get(workspaceId);
+    if (!inst) return false;
+    const app = await inst.ready.catch(() => null);
+    if (!app) return false;
+    req.url = rewriteUrl(req.url ?? '/', 2, '', workspaceId);
+    app.routing(req, res);
+    return true;
+  }
+
+  /** Hands a WebSocket upgrade for `/api/w/<id>/…` (already authenticated by the platform) to the workspace's core. */
+  async upgrade(workspaceId: string, req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const app = await this.get(workspaceId);
+    req.url = rewriteUrl(req.url ?? '/', 3, '/api', workspaceId);
+    app.server.emit('upgrade', req, socket, head);
+  }
+
+  /** Closes the events sockets of a user: on every workspace, or on one. */
+  closeSocketsOf(userId: string, workspaceId?: string): void {
+    for (const [id, set] of this.sockets) {
+      if (workspaceId !== undefined && id !== workspaceId) continue;
+      for (const s of [...set]) if (s.userId === userId) { set.delete(s); s.close(1008, 'access-revoked'); }
+    }
+  }
+
+  /** Closes every core (each cancels its jobs and closes its sockets); later `get` calls fail. */
+  async close(): Promise<void> {
+    this.closed = true;
+    const all = [...this.instances.values()];
+    this.instances.clear();
+    await Promise.allSettled(all.map(async (i) => (await i.ready).close()));
+  }
+}

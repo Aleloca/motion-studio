@@ -26,6 +26,8 @@ export interface PlatformContext {
   rateLimit: RateLimit;
   now: () => number;
   secureCookies: boolean;
+  /** Closes a user's live workspace sockets (all workspaces, or one) when they lose access; absent without a workspace host. */
+  closeSocketsOf?: (userId: string, workspaceId?: string) => void;
 }
 
 /** Parses a JSON body with a shared schema; anything else is 400 `invalid-request`. */

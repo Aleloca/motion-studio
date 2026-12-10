@@ -84,9 +84,16 @@ export function requireUser(req: FastifyRequest): SessionView {
  */
 export function requireTotpIfNeeded(req: FastifyRequest): SessionView {
   const s = requireUser(req);
-  if (s.user.totpEnabled && !s.totpVerified) throw new PlatformError(403, '2fa-pending', t().platform.twoFactorPending);
-  if (!s.user.totpEnabled && req.platform.totpRequired) throw new PlatformError(403, '2fa-required', t().platform.twoFactorRequired);
+  const refusal = totpRefusal(s, req.platform.totpRequired);
+  if (refusal) throw refusal;
   return s;
+}
+
+/** The second-factor refusal of a signed-in session (see requireTotpIfNeeded), or null when it may go on. */
+export function totpRefusal(s: SessionView, totpRequired: boolean): PlatformError | null {
+  if (s.user.totpEnabled && !s.totpVerified) return new PlatformError(403, '2fa-pending', t().platform.twoFactorPending);
+  if (!s.user.totpEnabled && totpRequired) return new PlatformError(403, '2fa-required', t().platform.twoFactorRequired);
+  return null;
 }
 
 export function requireServerAdmin(req: FastifyRequest): SessionView {
@@ -102,21 +109,26 @@ const STATE_CHANGING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
  * otherwise the request's own `Host`. Requests without an `Origin` header pass (not sent by a browser cross-site).
  */
 export function originCheck(origin?: string) {
-  const expected = origin ? new URL(origin).origin : null;
+  const expected = origin ? new URL(origin).origin : undefined; // a malformed PLATFORM_ORIGIN fails at start
   return async (req: FastifyRequest, _reply: FastifyReply): Promise<void> => {
     if (!STATE_CHANGING.has(req.method)) return;
-    const given = req.headers.origin;
-    if (given === undefined) return;
-    let ok = false;
-    try {
-      const u = new URL(given);
-      // Host compared through URL with the Origin's scheme, so a default port written out ("host:80") still matches.
-      ok = expected ? u.origin === expected : req.headers.host !== undefined && new URL(`${u.protocol}//${req.headers.host}`).host === u.host;
-    } catch {
-      ok = false; // "null" or garbage
-    }
-    if (!ok) throw new PlatformError(403, 'cross-origin', t().platform.crossOrigin);
+    if (!originAllowed(expected, req.headers.origin, req.headers.host)) throw new PlatformError(403, 'cross-origin', t().platform.crossOrigin);
   };
+}
+
+/**
+ * Whether an `Origin` header is the server's own: `origin` when configured, otherwise the request's `Host`. An absent
+ * header passes (browsers always send one cross-site); "null" or garbage never does.
+ */
+export function originAllowed(origin: string | undefined, given: string | undefined, host: string | undefined): boolean {
+  if (given === undefined) return true;
+  try {
+    const u = new URL(given);
+    // Host compared through URL with the Origin's scheme, so a default port written out ("host:80") still matches.
+    return origin ? u.origin === new URL(origin).origin : host !== undefined && new URL(`${u.protocol}//${host}`).host === u.host;
+  } catch {
+    return false;
+  }
 }
 
 /**

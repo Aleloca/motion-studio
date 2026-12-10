@@ -46,12 +46,12 @@ function sendAudit(ctx: PlatformContext, req: FastifyRequest, reply: FastifyRepl
     .send(ctx.audit.toCsv(rows));
 }
 
-// One helper per action, so the socket layer (a later task) can hook in when a user loses access.
-function afterMemberRemoved(_ctx: PlatformContext, _workspaceId: string, _userId: string): void {
-  // Later: close that user's live sockets on this workspace.
+// One helper per action: a user who loses access loses their live sockets at once (their next request is refused anyway).
+function afterMemberRemoved(ctx: PlatformContext, workspaceId: string, userId: string): void {
+  ctx.closeSocketsOf?.(userId, workspaceId);
 }
-function afterUserDisabled(_ctx: PlatformContext, _userId: string): void {
-  // Later: close all of that user's live sockets.
+function afterUserDisabled(ctx: PlatformContext, userId: string): void {
+  ctx.closeSocketsOf?.(userId);
 }
 
 /** Routes of `/api/admin` (server administrators). `scope` already carries the prefix and the sign-in guards. */

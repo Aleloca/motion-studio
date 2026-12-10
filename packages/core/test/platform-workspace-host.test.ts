@@ -1,0 +1,336 @@
+// @vitest-environment node
+/**
+ * Server phase 1, Task 7: one core per workspace behind the platform. `/api/w/<id>/…` is forwarded (after the platform's
+ * guards and the membership check) to that workspace's own `buildServer` instance, rewritten to `/api/…`; the events
+ * WebSocket is authenticated by the platform on upgrade; the `studio` MCP bridge reaches an instance through a
+ * loopback-only `/w/<id>/api/bridge/<tool>`.
+ */
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Fastify, { type FastifyInstance } from 'fastify';
+import WebSocket from 'ws';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { PlatformActor, ServerMessage } from '@motion-studio/shared';
+import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
+import { Git } from '../src/git.ts';
+import { t } from '../src/i18n.ts';
+import { Accounts } from '../src/platform/accounts.ts';
+import { buildPlatformApp } from '../src/platform/app.ts';
+import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
+import { setTotpRequired } from '../src/platform/guards.ts';
+import { DisabledVault, WorkspaceHost } from '../src/platform/workspace-host.ts';
+import { Workspaces } from '../src/platform/workspaces.ts';
+import { buildServer } from '../src/server/app.ts';
+import { multipart } from './helpers/multipart.ts';
+
+const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
+const PW = 'correct horse battery';
+
+let dir: string;
+let key: Buffer;
+let app: FastifyInstance;
+let host: WorkspaceHost;
+let builds: string[];
+let p: PlatformDb;
+let acc: Accounts;
+let wss: Workspaces;
+let failNextBuild = false;
+
+const baseDeps = () => ({
+  git: new Git(),
+  runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
+  doctor: async () => [],
+  sandbox: async () => ({ available: false, reason: 'test' }),
+  chromeInstaller: null,
+});
+
+async function boot(build?: typeof buildServer) {
+  builds = [];
+  const counted: typeof buildServer = async (deps) => {
+    builds.push(deps.trustedFront?.publicApiBase ?? '?');
+    if (failNextBuild) { failNextBuild = false; throw new Error('build failed'); }
+    return (build ?? buildServer)(deps);
+  };
+  host = new WorkspaceHost({ dataDir: dir, baseDeps: baseDeps(), build: counted });
+  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'ms-platform-host-'));
+  key = randomBytes(32);
+  p = openPlatformDb(dir);
+  acc = new Accounts(p, key);
+  wss = new Workspaces(p, dir);
+  failNextBuild = false;
+});
+afterEach(async () => {
+  await app?.close();
+  p.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+let n = 0;
+async function makeUser(isAdmin = false) {
+  const email = `h${++n}@x.test`;
+  const { token } = acc.createInvite({ email, isAdmin, createdBy: null });
+  return (await acc.acceptInvite(token, { name: `User ${n}`, password: PW })).user;
+}
+
+async function cookieOf(email: string) {
+  const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: `10.1.0.${n + 1}` });
+  return String(res.headers['set-cookie']).split(';')[0]!;
+}
+
+async function as(email: string) {
+  const cookie = await cookieOf(email);
+  return (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
+    app.inject({ method, url, payload: payload as object, headers: { cookie, ...headers } });
+}
+
+async function setup() {
+  const admin = await makeUser(true);
+  const wsA = wss.create('A', admin.id);
+  const wsB = wss.create('B', admin.id);
+  const member = await makeUser(); wss.setMember(wsA.id, member.id, 'member', { isServerAdmin: true });
+  wss.setMember(wsB.id, member.id, 'member', { isServerAdmin: true });
+  const stranger = await makeUser();
+  return { admin, wsA, wsB, member, stranger };
+}
+
+const waitFor = async (cond: () => boolean, ms = 10_000) => {
+  const start = Date.now();
+  while (!cond()) {
+    if (Date.now() - start > ms) throw new Error('timeout');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+async function listen(): Promise<string> {
+  const address = await app.listen({ port: 0, host: '127.0.0.1' });
+  host.setPlatformPort(Number(new URL(address).port));
+  return address.replace('http', 'ws');
+}
+
+function openSocket(url: string, opts: WebSocket.ClientOptions = {}) {
+  const ws = new WebSocket(url, opts);
+  const messages: ServerMessage[] = [];
+  ws.on('message', (d) => messages.push(JSON.parse(String(d))));
+  const opened = new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve());
+    ws.once('unexpected-response', (_req, res) => reject(new Error(`status ${res.statusCode}`)));
+    ws.once('error', reject);
+  });
+  const closed = new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)));
+  return { ws, messages, opened, closed };
+}
+
+describe('workspace host', () => {
+  it('a project created in workspace A is not listed in workspace B', async () => {
+    await boot();
+    const { admin, wsA, wsB } = await setup();
+    const call = await as(admin.email);
+    const created = await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Acme' });
+    expect(created.statusCode, created.body).toBeLessThan(300);
+    expect(existsSync(join(dir, 'workspaces', wsA.id, 'projects', 'acme'))).toBe(true);
+    const listA = (await call('GET', `/api/w/${wsA.id}/projects`)).json() as Array<{ slug: string }>;
+    expect(listA.map((x) => x.slug)).toEqual(['acme']);
+    const listB = await call('GET', `/api/w/${wsB.id}/projects`);
+    expect(listB.statusCode).toBe(200);
+    expect(listB.json()).toEqual([]);
+    // The platform's own routes still win over the forwarder.
+    expect((await call('GET', `/api/w/${wsA.id}/members`)).json()).toEqual([expect.objectContaining({ role: 'member' })]);
+  });
+
+  it('a stranger gets 404 on /api/w/<A>/projects, and nothing is built for them', async () => {
+    await boot();
+    const { wsA, stranger, admin } = await setup();
+    const call = await as(stranger.email);
+    const res = await call('GET', `/api/w/${wsA.id}/projects`);
+    expect(res.statusCode).toBe(404);
+    expect(res.json().code).toBe('not-found');
+    // A server admin naming a workspace that does not exist: 404 too, no instance built.
+    const asAdmin = await as(admin.email);
+    expect((await asAdmin('GET', `/api/w/${randomUUID()}/projects`)).statusCode).toBe(404);
+    expect(builds).toEqual([]);
+  });
+
+  it('a non-UUID workspace id answers 404', async () => {
+    await boot();
+    const { admin } = await setup();
+    const call = await as(admin.email);
+    for (const url of ['/api/w/not-a-uuid/projects', '/api/w/not-a-uuid', `/api/w/${randomUUID()}%2Fx/projects`]) {
+      const res = await call('GET', url);
+      expect(res.statusCode, url).toBe(404);
+    }
+    expect(builds).toEqual([]);
+  });
+
+  it('two concurrent first requests build one instance; a failed build is retried by the next request', async () => {
+    await boot();
+    const { admin, wsA, wsB } = await setup();
+    const call = await as(admin.email);
+    const [r1, r2] = await Promise.all([call('GET', `/api/w/${wsA.id}/projects`), call('GET', `/api/w/${wsA.id}/projects`)]);
+    expect([r1.statusCode, r2.statusCode]).toEqual([200, 200]);
+    expect(builds).toEqual([`/api/w/${wsA.id}`]);
+
+    failNextBuild = true;
+    const failed = await call('GET', `/api/w/${wsB.id}/projects`);
+    expect(failed.statusCode).toBe(500);
+    expect(failed.json().code).toBe('internal');
+    const retried = await call('GET', `/api/w/${wsB.id}/projects`);
+    expect(retried.statusCode).toBe(200);
+    expect(builds).toEqual([`/api/w/${wsA.id}`, `/api/w/${wsB.id}`, `/api/w/${wsB.id}`]);
+  });
+
+  it('forwards JSON and multipart bodies untouched to the instance', async () => {
+    await boot();
+    const { admin, wsA } = await setup();
+    const call = await as(admin.email);
+    expect((await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+    const form = multipart([{ name: 'mood.jpg', content: 'x' }]);
+    const up = await call('POST', `/api/w/${wsA.id}/projects/acme/references`, form.payload, form.headers);
+    expect(up.statusCode, up.body).toBeLessThan(300);
+    expect(existsSync(join(dir, 'workspaces', wsA.id, 'projects', 'acme', 'references', 'mood.jpg'))).toBe(true);
+    // A JSON body the instance parses itself: its own validation answers.
+    const bad = await call('POST', `/api/w/${wsA.id}/projects`, '{not json', { 'content-type': 'application/json' });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().code).toBeUndefined(); // the core's `{ error }` shape, not the platform's `{ code, error }`
+  });
+
+  it('rewrites /api/w/<id>/rest to /api/rest byte-exact and passes the actor out of band', async () => {
+    const seen: Array<{ url: string; actor: PlatformActor | null; header: unknown }> = [];
+    await boot((async (deps) => {
+      const fake = Fastify();
+      fake.addContentTypeParser('*', { parseAs: 'string' }, (_req, body, done) => done(null, body));
+      fake.all('/*', async (req) => {
+        seen.push({ url: req.raw.url!, actor: deps.trustedFront!.actor(req), header: req.headers['x-platform-actor'] });
+        return { ok: true, body: req.body ?? null };
+      });
+      return fake;
+    }) as typeof buildServer);
+    const { member, wsA } = await setup();
+    const call = await as(member.email);
+    const path = `/projects/a%20b/creatives/c/storyboard-files/1/f/h/x%2Fy.png?exp=1&sig=a%2Bb%3D`;
+    const res = await call('GET', `/api/w/${wsA.id}${path}`, undefined, { 'x-platform-actor': 'forged' });
+    expect(res.statusCode).toBe(200);
+    expect(seen[0]!.url).toBe(`/api${path}`);
+    expect(seen[0]!.actor).toEqual({ userId: member.id, label: member.email, role: 'member' });
+    expect(seen[0]!.header).toBe('forged');
+    // Every method, the bare workspace path, and a body of any type reach the instance as sent.
+    expect((await call('HEAD' as 'GET', `/api/w/${wsA.id}/projects`)).statusCode).toBe(200);
+    expect(seen[1]!.url).toBe('/api/projects');
+    expect((await call('GET', `/api/w/${wsA.id}?x=1`)).statusCode).toBe(200);
+    expect(seen[2]!.url).toBe('/api?x=1');
+    const text = await call('PUT', `/api/w/${wsA.id}/x`, 'raw text ✓', { 'content-type': 'text/x-anything' });
+    expect(text.json()).toEqual({ ok: true, body: 'raw text ✓' });
+  });
+
+  it('the events WebSocket of A receives A\'s job updates and not B\'s', async () => {
+    await boot();
+    const { admin, wsA, wsB } = await setup();
+    const base = await listen();
+    const call = await as(admin.email);
+    const cookie = await cookieOf(admin.email);
+    expect((await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+    const a = openSocket(`${base}/api/w/${wsA.id}/events`, { headers: { cookie } });
+    const b = openSocket(`${base}/api/w/${wsB.id}/events`, { headers: { cookie } });
+    await Promise.all([a.opened, b.opened]);
+    await waitFor(() => a.messages.length > 0 && b.messages.length > 0);
+    expect(a.messages[0]).toMatchObject({ type: 'snapshot' });
+    const turn = await call('POST', `/api/w/${wsA.id}/projects/acme/turns`, { prompt: 'ciao' });
+    expect(turn.statusCode, turn.body).toBe(202);
+    const jobId = turn.json().id as string;
+    await waitFor(() => a.messages.some((m) => m.type === 'job' && m.job.id === jobId && m.job.state === 'succeeded'));
+    expect(b.messages.some((m) => m.type === 'job')).toBe(false);
+    a.ws.close(); b.ws.close();
+  });
+
+  it('authenticates the events WebSocket upgrade: cookie, TOTP rules, Origin, membership, UUID', async () => {
+    await boot();
+    const { wsA, stranger, member } = await setup();
+    const base = await listen();
+    const url = `${base}/api/w/${wsA.id}/events`;
+    await expect(openSocket(url).opened).rejects.toThrow('status 401');
+    const strangerCookie = await cookieOf(stranger.email);
+    await expect(openSocket(url, { headers: { cookie: strangerCookie } }).opened).rejects.toThrow('status 404');
+    const cookie = await cookieOf(member.email);
+    await expect(openSocket(url, { headers: { cookie }, origin: 'https://evil.test' }).opened).rejects.toThrow('status 403');
+    await expect(openSocket(`${base}/api/w/not-a-uuid/events`, { headers: { cookie } }).opened).rejects.toThrow('status 404');
+    await expect(openSocket(`${base}/api/w/${wsA.id}/projects`, { headers: { cookie } }).opened).rejects.toThrow('status 404');
+    const ok = openSocket(url, { headers: { cookie }, origin: base.replace('ws', 'http') });
+    await ok.opened;
+    ok.ws.close();
+    setTotpRequired(p, true);
+    await expect(openSocket(url, { headers: { cookie } }).opened).rejects.toThrow('status 403');
+  });
+
+  it('removing a member closes their open events socket and their next request answers 404', async () => {
+    await boot();
+    const { admin, wsA, wsB, member } = await setup();
+    const base = await listen();
+    const memberCookie = await cookieOf(member.email);
+    const onA = openSocket(`${base}/api/w/${wsA.id}/events`, { headers: { cookie: memberCookie } });
+    const onB = openSocket(`${base}/api/w/${wsB.id}/events`, { headers: { cookie: memberCookie } });
+    await Promise.all([onA.opened, onB.opened]);
+    const asAdmin = await as(admin.email);
+    expect((await asAdmin('DELETE', `/api/w/${wsA.id}/members/${member.id}`)).statusCode).toBe(200);
+    await onA.closed;
+    expect(onB.ws.readyState).toBe(WebSocket.OPEN);
+    const next = await app.inject({ method: 'GET', url: `/api/w/${wsA.id}/projects`, headers: { cookie: memberCookie } });
+    expect(next.statusCode).toBe(404);
+    // Disabling the user closes the rest of their sockets.
+    expect((await asAdmin('PUT', `/api/admin/users/${member.id}`, { disabled: true })).statusCode).toBe(200);
+    await onB.closed;
+  });
+
+  it('a bridge call from loopback reaches the running instance\'s bridge route; from another address it answers 404', async () => {
+    await boot();
+    const { wsA } = await setup();
+    const call = (remoteAddress: string, id = wsA.id) => app.inject({
+      method: 'POST', url: `/w/${id}/api/bridge/approve`, payload: { x: 1 }, remoteAddress,
+      headers: { 'x-motion-studio-bridge': 'ab'.repeat(32) },
+    });
+    // Only a running core has agents: nothing is built for a bridge call.
+    expect((await call('127.0.0.1')).statusCode).toBe(404);
+    expect(builds).toEqual([]);
+    await host.get(wsA.id);
+    const local = await call('127.0.0.1');
+    // The instance's own answer: the token is unknown there.
+    expect(local.statusCode).toBe(401);
+    expect(local.json().error).toBe(t().errors.invalidBridgeAccess);
+    expect((await call('::1')).statusCode).toBe(401);
+    const remote = await call('10.0.0.9');
+    expect(remote.statusCode).toBe(404);
+    expect(remote.json().code).toBe('not-found');
+    expect((await call('127.0.0.1', 'not-a-uuid')).statusCode).toBe(404);
+    expect((await call('127.0.0.1', randomUUID())).statusCode).toBe(404);
+  });
+
+  it('the bridge origin of an instance is the platform\'s loopback port plus /w/<id>', async () => {
+    await boot();
+    const { wsA } = await setup();
+    await listen();
+    const port = (app.server.address() as { port: number }).port;
+    await host.get(wsA.id);
+    expect(host.bridgeOrigin(wsA.id)).toBe(`http://127.0.0.1:${port}/w/${wsA.id}`);
+  });
+
+  it('setting a provider key answers 503 keys-next-phase; reading shows none configured', async () => {
+    await boot();
+    const { admin, wsA } = await setup();
+    const call = await as(admin.email);
+    const res = await call('PUT', `/api/w/${wsA.id}/secrets/openai`, { value: 'sk-test-0123456789' });
+    expect(res.statusCode).toBe(503);
+    expect(res.json().code).toBe('keys-next-phase');
+    expect(res.json().error).toBe(t().platform.keysNextPhase);
+    const status = (await call('GET', `/api/w/${wsA.id}/secrets`)).json() as Array<{ configured: boolean }>;
+    expect(status.length).toBeGreaterThan(0);
+    expect(status.every((s) => !s.configured)).toBe(true);
+    const vault = new DisabledVault();
+    expect(await vault.get('openai')).toBeNull();
+    await expect(vault.delete('openai')).rejects.toMatchObject({ status: 503, apiCode: 'keys-next-phase' });
+  });
+});
