@@ -58,28 +58,30 @@ function makeRepo(): { url: string; work: string; commit: (file: string, text: s
 }
 
 // ---- a minimal STORE-only zip writer (entries with any name, unix mode bits) ----
-interface ZipEntry { name: string; data?: string; mode?: number }
+interface ZipEntry { name: string | Buffer; data?: string; mode?: number; flags?: number; extra?: Buffer }
 function makeZip(entries: ZipEntry[]): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
   for (const e of entries) {
-    const name = Buffer.from(e.name, 'utf8');
+    const name = typeof e.name === 'string' ? Buffer.from(e.name, 'utf8') : e.name;
     const data = Buffer.from(e.data ?? '', 'utf8');
     const crc = crc32(data);
-    const mode = e.mode ?? (e.name.endsWith('/') ? 0o040755 : 0o100644);
+    const mode = e.mode ?? (name.toString('latin1').endsWith('/') ? 0o040755 : 0o100644);
+    const extra = e.extra ?? Buffer.alloc(0);
+    const flags = 0x800 | (e.flags ?? 0);
     const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x800, 6); local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(flags, 6); local.writeUInt16LE(0, 8);
     local.writeUInt32LE(0, 10); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(name.length, 26); local.writeUInt16LE(0, 28);
+    local.writeUInt16LE(name.length, 26); local.writeUInt16LE(extra.length, 28);
     const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE((3 << 8) | 20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(0x800, 8);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE((3 << 8) | 20, 4); central.writeUInt16LE(20, 6); central.writeUInt16LE(flags, 8);
     central.writeUInt16LE(0, 10); central.writeUInt32LE(0, 12); central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28); central.writeUInt16LE(0, 30); central.writeUInt16LE(0, 32);
+    central.writeUInt32LE(data.length, 24); central.writeUInt16LE(name.length, 28); central.writeUInt16LE(extra.length, 30); central.writeUInt16LE(0, 32);
     central.writeUInt16LE(0, 34); central.writeUInt16LE(0, 36); central.writeUInt32LE((mode << 16) >>> 0, 38); central.writeUInt32LE(offset, 42);
-    locals.push(local, name, data);
-    centrals.push(central, name);
-    offset += 30 + name.length + data.length;
+    locals.push(local, name, extra, data);
+    centrals.push(central, name, extra);
+    offset += 30 + name.length + extra.length + data.length;
   }
   const cd = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
@@ -87,6 +89,13 @@ function makeZip(entries: ZipEntry[]): Buffer {
   end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, cd, end]);
 }
+/** A Unicode Path extra field (0x7075) naming `path`. */
+const unicodePath = (path: string): Buffer => {
+  const name = Buffer.from(path, 'utf8');
+  const head = Buffer.alloc(9);
+  head.writeUInt16LE(0x7075, 0); head.writeUInt16LE(5 + name.length, 2); head.writeUInt8(1, 4); head.writeUInt32LE(0, 5);
+  return Buffer.concat([head, name]);
+};
 const zipFile = (entries: ZipEntry[]): string => {
   const f = join(dir, `up-${randomBytes(4).toString('hex')}.zip`);
   writeFileSync(f, makeZip(entries));
@@ -280,6 +289,31 @@ describe('CodebaseStore: git', () => {
     }
   });
 
+  it('git gets an allow-listed environment: no proxy (any case), no server secrets', async () => {
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      HTTPS_PROXY: 'http://proxy.internal:3128', https_proxy: 'http://p', ALL_PROXY: 'socks5://p', all_proxy: 'x', HTTP_PROXY: 'x', NO_PROXY: '*', no_proxy: '*',
+      SECRET_KEY: 'a'.repeat(64), OPENAI_API_KEY: 'sk-test-secret', SSL_CERT_FILE: '/etc/ssl/cert.pem', LANG: 'en_US.UTF-8',
+    });
+    try {
+      const { runner, clones } = fakeGit();
+      const s = newStore({ git: runner, resolveHost: PUBLIC });
+      const a = await s.addGit(ws, { name: 'A', url: 'https://git.example.com/x.git' }, ADMIN);
+      await s.whenIdle(a.id);
+      const env = clones()[0]!.env;
+      for (const k of Object.keys(env)) expect(k.toLowerCase()).not.toMatch(/proxy/);
+      expect(env.SECRET_KEY).toBeUndefined();
+      expect(env.OPENAI_API_KEY).toBeUndefined();
+      expect(JSON.stringify(env)).not.toContain('sk-test-secret');
+      expect(env.SSL_CERT_FILE).toBe('/etc/ssl/cert.pem');
+      expect(env.LANG).toBe('en_US.UTF-8');
+      expect(env.PATH).toBe(process.env.PATH);
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+  });
+
   it('a git failure that echoes the token keeps it out of the stored error', async () => {
     const { runner } = fakeGit({ fail: `fatal: Authorization: Basic ${Buffer.from(`ann:${TOKEN}`).toString('base64')} ${TOKEN} refused` });
     const s = newStore({ git: runner, resolveHost: PUBLIC });
@@ -383,6 +417,62 @@ describe('CodebaseStore: git', () => {
     expect(readFileSync(join(s.folderOf(ws, cb.id), 'README.md'), 'utf8')).toBe('v1');
   });
 
+  it('remove during a refresh: the sync is stopped, no orphan folder, nothing written after the removal', async () => {
+    const repo = makeRepo();
+    let gate: (() => void) | null = null;
+    let reached: (() => void) | null = null;
+    const real = CodebaseStore.defaultGit;
+    const paused: GitRunner = async (args, opts) => {
+      const r = await real(args, opts);
+      if (args.includes('clone') && reached) await new Promise<void>((ok) => { gate = ok; reached!(); reached = null; });
+      return r;
+    };
+    const s = newStore({ allowFileUrlsForTests: true, git: paused });
+    const cb = await s.addGit(ws, { name: 'Site', url: repo.url }, ADMIN);
+    await s.whenIdle(cb.id);
+    repo.commit('README.md', 'v2');
+    const atGate = new Promise<void>((ok) => { reached = ok; });
+    await s.refresh(ws, cb.id, ADMIN);
+    await atGate; // the new clone is complete in its staging folder, not swapped in yet
+    const removing = s.remove(ws, cb.id, ADMIN);
+    gate!();
+    await removing;
+    await s.whenIdle(cb.id);
+    expect(existsSync(s.folderOf(ws, cb.id))).toBe(false);
+    expect(readdirSync(join(dir, 'workspaces', ws, 'codebases'))).toEqual([]);
+    expect(s.list(ws)).toEqual([]);
+    expect(audit.query({ workspaceId: ws, limit: 1 }).entries[0]!.action).toBe('codebase.removed');
+  });
+
+  it('remove while a refresh is still checking the host: the refresh gives up (404), git never runs', async () => {
+    const { runner, clones } = fakeGit();
+    let release: (() => void) | null = null;
+    let slow = false;
+    const s = newStore({ git: runner, resolveHost: async () => { if (slow) await new Promise<void>((ok) => { release = ok; }); return ['93.184.216.34']; } });
+    const cb = await s.addGit(ws, { name: 'A', url: 'https://git.example.com/x.git' }, ADMIN);
+    await s.whenIdle(cb.id);
+    slow = true;
+    const refreshing = s.refresh(ws, cb.id, ADMIN);
+    await expect(s.refresh(ws, cb.id, ADMIN)).rejects.toMatchObject({ apiCode: 'codebase-syncing' });
+    await new Promise((r) => setTimeout(r, 10));
+    await s.remove(ws, cb.id, ADMIN);
+    release!();
+    await expect(refreshing).rejects.toMatchObject({ status: 404 });
+    expect(clones()).toHaveLength(1);
+    expect(s.list(ws)).toEqual([]);
+    expect(audit.query({ workspaceId: ws, action: 'codebase.refreshed' }).entries).toEqual([]);
+  });
+
+  it('a closed store starts no sync', async () => {
+    const { runner, clones } = fakeGit();
+    const s = newStore({ git: runner, resolveHost: PUBLIC });
+    await s.close();
+    const cb = await s.addGit(ws, { name: 'A', url: 'https://git.example.com/x.git' }, ADMIN);
+    await s.whenIdle(cb.id);
+    expect(clones()).toHaveLength(0);
+    expect(s.list(ws)[0]).toMatchObject({ status: 'error' });
+  });
+
   it('remove deletes the folder and the row', async () => {
     const repo = makeRepo();
     const s = newStore({ allowFileUrlsForTests: true });
@@ -428,6 +518,12 @@ describe('CodebaseStore: zip', () => {
       [{ name: 'ok/', }, { name: 'ok/link', data: '/etc/passwd', mode: 0o120777 }],
       [{ name: 'C:\\evil.txt', data: 'x' }],
       [{ name: 'a\\..\\..\\evil.txt', data: 'x' }],
+      [{ name: 'dir\\file.txt', data: 'x' }],
+      [{ name: '.\x01./esc.txt', data: 'x' }],
+      [{ name: Buffer.from([0x61, 0x0a, 0x62]), data: 'x' }],
+      [{ name: 'ok/dev', data: '', mode: 0o020644 }],
+      [{ name: 'safe.txt', data: 'x', extra: unicodePath('../evil.txt') }],
+      [{ name: 'safe.txt', data: 'x', extra: unicodePath('other.txt') }],
     ];
     for (const entries of bad) {
       const f = zipFile(entries);
@@ -438,6 +534,22 @@ describe('CodebaseStore: zip', () => {
     expect(existsSync(join(dir, 'evil.txt'))).toBe(false);
     const cbDir = join(dir, 'workspaces', ws, 'codebases');
     expect(existsSync(cbDir) ? readdirSync(cbDir) : []).toEqual([]);
+  });
+
+  it('entries with no file-type bits are plain files; a matching Unicode Path is fine', async () => {
+    const s = newStore();
+    const f = zipFile([{ name: 'plain.txt', data: 'p', mode: 0o644 }, { name: 'u.txt', data: 'u', extra: unicodePath('u.txt') }]);
+    const cb = await s.addZip(ws, { name: 'Plain', filePath: f }, ADMIN);
+    await s.whenIdle(cb.id);
+    expect(s.list(ws)[0]).toMatchObject({ status: 'ready' });
+    expect(readFileSync(join(s.folderOf(ws, cb.id), 'plain.txt'), 'utf8')).toBe('p');
+  });
+
+  it('an encrypted entry → refused before anything is written', async () => {
+    const s = newStore();
+    const f = zipFile([{ name: 'a.txt', data: 'x' }, { name: 'secret.txt', data: 'x', flags: 0x1 }]);
+    await expect(s.addZip(ws, { name: 'Enc', filePath: f }, ADMIN)).rejects.toMatchObject({ apiCode: 'codebase-zip-encrypted' });
+    expect(s.list(ws)).toEqual([]);
   });
 
   it('not a zip → refused', async () => {
