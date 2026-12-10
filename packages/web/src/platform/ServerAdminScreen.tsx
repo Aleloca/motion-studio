@@ -1,0 +1,176 @@
+import type { ServerSettings, UserView, WorkspaceView } from '@motion-studio/shared';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useT } from '../i18n.tsx';
+import { go } from '../shell/ShellContext.tsx';
+import { Button, Input, Pill, Select, Spinner, Toggle } from '../ui/index.ts';
+import { AuditTable } from './AuditTable.tsx';
+import { InviteForm, Page, Section, useErrorText, useRoleOptions } from './common.tsx';
+import { call, nav } from './session.ts';
+
+/** Reloads a list from `url`; `null` until the first answer. */
+function useList<T>(url: string) {
+  const [list, setList] = useState<T[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const reload = useCallback(() => { call<T[]>('GET', url).then((l) => { setList(l); }).catch(setError); }, [url]);
+  useEffect(reload, [reload]);
+  return { list, error, reload, setError };
+}
+
+/** `#/admin` (server admins): users, workspaces and server settings. */
+export function ServerAdminScreen() {
+  const p = useT().web.platform;
+  return (
+    <Page title={p.admin.title}>
+      <UsersSection />
+      <WorkspacesSection />
+      <SettingsSection />
+      <p><a href="#/admin/audit">{p.admin.auditLink}</a></p>
+    </Page>
+  );
+}
+
+function UsersSection() {
+  const p = useT().web.platform;
+  const errorText = useErrorText();
+  const roles = useRoleOptions();
+  const users = useList<UserView>('/api/admin/users');
+  const workspaces = useList<WorkspaceView>('/api/admin/workspaces');
+  const [makeAdmin, setMakeAdmin] = useState(false);
+  const [workspaceId, setWorkspaceId] = useState('');
+  const [role, setRole] = useState<'admin' | 'member' | 'viewer'>('member');
+  const act = async (run: () => Promise<unknown>) => {
+    try { await run(); users.setError(null); } catch (err) { users.setError(err); }
+    users.reload();
+  };
+  const update = (u: UserView, patch: { disabled?: boolean; isAdmin?: boolean }) => act(() => call('PUT', `/api/admin/users/${encodeURIComponent(u.id)}`, patch));
+  const wsOptions = [{ value: '', label: p.admin.noWorkspace }, ...(workspaces.list ?? []).map((w) => ({ value: w.id, label: w.name }))];
+  return (
+    <Section title={p.admin.users}>
+      {users.error ? <p role="alert" className="ms-platform-error">{errorText(users.error)}</p> : null}
+      {users.list === null ? (users.error ? null : <Spinner size={16} />) : (
+        <table className="ms-pf-table">
+          <thead><tr><th>{p.members.name}</th><th>{p.members.email}</th><th /></tr></thead>
+          <tbody>
+            {users.list.map((u) => (
+              <tr key={u.id}>
+                <td>{u.name}{u.isAdmin ? <> <Pill>{p.admin.admin}</Pill></> : null}{u.disabled ? <> <Pill>{p.admin.disabledBadge}</Pill></> : null}</td>
+                <td>{u.email}</td>
+                <td className="ms-pf-actions">
+                  <Button variant="ghost" onClick={() => void update(u, { disabled: !u.disabled })}>{u.disabled ? p.admin.enable({ name: u.name }) : p.admin.disable({ name: u.name })}</Button>
+                  <Button variant="ghost" onClick={() => void update(u, { isAdmin: !u.isAdmin })}>{u.isAdmin ? p.admin.revokeAdmin({ name: u.name }) : p.admin.grantAdmin({ name: u.name })}</Button>
+                  {u.totpEnabled ? <Button variant="ghost" onClick={() => void act(() => call('POST', `/api/admin/users/${encodeURIComponent(u.id)}/reset-totp`))}>{p.admin.resetTotp({ name: u.name })}</Button> : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <InviteForm
+        url="/api/admin/invites"
+        extra={{
+          body: () => ({ ...(makeAdmin ? { isAdmin: true } : {}), ...(workspaceId ? { workspaceId, role } : {}) }),
+          fields: (
+            <>
+              <div className="ms-pf-check"><Toggle on={makeAdmin} onChange={setMakeAdmin} label={p.admin.makeAdmin} /><span>{p.admin.makeAdmin}</span></div>
+              <div className="ms-pf-field"><span>{p.admin.inviteWorkspace}</span><Select label={p.admin.inviteWorkspace} value={workspaceId} options={wsOptions} onChange={setWorkspaceId} /></div>
+              {workspaceId ? <div className="ms-pf-field"><span>{p.inviteForm.role}</span><Select label={p.inviteForm.role} value={role} options={roles} onChange={(v) => setRole(v)} /></div> : null}
+            </>
+          ),
+        }}
+      />
+    </Section>
+  );
+}
+
+function WorkspacesSection() {
+  const p = useT().web.platform;
+  const errorText = useErrorText();
+  const { list, error, reload, setError } = useList<WorkspaceView>('/api/admin/workspaces');
+  const [created, setCreated] = useState('');
+  const [names, setNames] = useState<Record<string, string>>({});
+  const act = async (run: () => Promise<unknown>) => {
+    try { await run(); setError(null); } catch (err) { setError(err); }
+    reload();
+  };
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
+    await act(() => call('POST', '/api/admin/workspaces', { name: created.trim() }));
+    setCreated('');
+  };
+  return (
+    <Section title={p.admin.workspaces}>
+      {error ? <p role="alert" className="ms-platform-error">{errorText(error)}</p> : null}
+      {list === null ? (error ? null : <Spinner size={16} />) : (
+        <ul className="ms-pf-list">
+          {list.map((w) => {
+            const name = names[w.id] ?? w.name;
+            return (
+              <li key={w.id}>
+                <Input aria-label={p.admin.workspaceName({ name: w.name })} value={name} onChange={(e) => setNames((n) => ({ ...n, [w.id]: e.target.value }))} />
+                <Button disabled={!name.trim() || name.trim() === w.name} onClick={() => void act(() => call('PUT', `/api/admin/workspaces/${encodeURIComponent(w.id)}`, { name: name.trim() }))}>{p.admin.rename({ name: w.name })}</Button>
+                <Button variant="ghost" onClick={() => nav.assign(`/w/${w.id}/#/settings/members`)}>{p.admin.openMembers({ name: w.name })}</Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <form className="ms-pf-form" onSubmit={(e) => void create(e)}>
+        <label>{p.admin.newWorkspace}<Input required value={created} onChange={(e) => setCreated(e.target.value)} /></label>
+        <Button type="submit" variant="ink">{p.admin.createWorkspace}</Button>
+      </form>
+    </Section>
+  );
+}
+
+function SettingsSection() {
+  const p = useT().web.platform;
+  const errorText = useErrorText();
+  const [settings, setSettings] = useState<ServerSettings | null>(null);
+  const [days, setDays] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    call<ServerSettings>('GET', '/api/admin/settings').then((s) => { setSettings(s); setDays(String(s.auditRetentionDays)); }).catch((err) => setError(errorText(err)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const save = async (next: ServerSettings) => {
+    try { setSettings(await call<ServerSettings>('PUT', '/api/admin/settings', next)); setError(null); }
+    catch (err) { setError(errorText(err)); }
+  };
+  const saveDays = (e: FormEvent) => {
+    e.preventDefault();
+    const n = Number(days);
+    if (!settings) return;
+    if (!Number.isInteger(n) || n < 30 || n > 36500) { setError(p.admin.retentionInvalid); return; }
+    void save({ ...settings, auditRetentionDays: n });
+  };
+  return (
+    <Section title={p.admin.settings}>
+      {settings === null ? (error ? null : <Spinner size={16} />) : (
+        <>
+          <div className="ms-pf-check">
+            <Toggle on={settings.requireTotp} label={p.admin.requireTotp} onChange={(on) => void save({ ...settings, requireTotp: on })} />
+            <span>{p.admin.requireTotp}</span>
+          </div>
+          <form className="ms-pf-form" onSubmit={saveDays}>
+            <label>{p.admin.retention}<Input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} /></label>
+            <Button type="submit" variant="ink">{p.admin.saveRetention}</Button>
+          </form>
+        </>
+      )}
+      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
+    </Section>
+  );
+}
+
+/** `#/admin/audit`: the server-wide audit log, filterable by workspace too. */
+export function ServerAuditScreen() {
+  const p = useT().web.platform;
+  const users = useList<UserView>('/api/admin/users');
+  const workspaces = useList<WorkspaceView>('/api/admin/workspaces');
+  return (
+    <Page title={p.audit.title}>
+      <p><a href="#/admin" onClick={(e) => { e.preventDefault(); go('#/admin'); }}>{p.admin.title}</a></p>
+      <AuditTable path="/api/admin/audit" people={(users.list ?? []).map((u) => ({ id: u.id, label: u.name }))} workspaces={(workspaces.list ?? []).map((w) => ({ id: w.id, label: w.name }))} />
+    </Page>
+  );
+}

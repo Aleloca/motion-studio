@@ -8,7 +8,7 @@ import { Button, Icon, NavItem, Popover, Spinner, cx, initials } from '../ui/ind
 import { ActivityCenter } from './ActivityCenter.tsx';
 import { setBarSlot, useBarSlots } from './barSlots.ts';
 import { ProjectSwitcher } from './ProjectSwitcher.tsx';
-import { logout, useSession } from '../platform/session.ts';
+import { logout, usePathname, useSession, workspaceIdOfPath } from '../platform/session.ts';
 import { WorkspaceSwitcher } from '../platform/WorkspaceSwitcher.tsx';
 import { go, useShell } from './ShellContext.tsx';
 import { TokensButton } from './Tokens.tsx';
@@ -109,6 +109,10 @@ function AccountMenu() {
   const [open, setOpen] = useState(false);
   const pick = (hash: string) => { setOpen(false); go(hash); };
   const { me, platform } = useSession();
+  // The workspace's own role (Members and Audit need an admin of it, or a server admin).
+  const path = usePathname();
+  const workspace = me?.workspaces.find((w) => w.id === workspaceIdOfPath(path));
+  const canManage = Boolean(me && (me.user.isAdmin || workspace?.role === 'admin' || workspace?.role === 'server-admin'));
   return (
     <>
       <button ref={anchor} type="button" className="ms-avatar" aria-label={s.account} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -119,6 +123,15 @@ function AccountMenu() {
         <NavItem data-row="" icon="shield" onClick={() => pick(href.settings('system'))}>{s.systemCheck}</NavItem>
         <div className="ms-pop-sep" role="separator" />
         <NavItem data-row="" icon="sparkle" onClick={() => pick(href.welcome())}>{s.replaySetup}</NavItem>
+        {platform && me ? (
+          <>
+            <div className="ms-pop-sep" role="separator" />
+            <NavItem data-row="" icon="user" onClick={() => pick(href.account())}>{t.web.platform.menu.account}</NavItem>
+            {canManage ? <NavItem data-row="" icon="user" onClick={() => pick(href.members())}>{t.web.platform.menu.members}</NavItem> : null}
+            {canManage ? <NavItem data-row="" icon="shield" onClick={() => pick(href.audit())}>{t.web.platform.menu.audit}</NavItem> : null}
+            {me.user.isAdmin ? <NavItem data-row="" icon="gear" onClick={() => pick(href.admin())}>{t.web.platform.menu.admin}</NavItem> : null}
+          </>
+        ) : null}
         {platform && me ? <NavItem data-row="" icon="lock" onClick={() => { setOpen(false); void logout().catch(() => undefined); }}>{t.web.platform.signOut}</NavItem> : null}
       </Popover>
     </>

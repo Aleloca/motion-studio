@@ -32,6 +32,9 @@ import { installMenuZoom } from './shell/menuZoom.ts';
 import { applyTheme } from './theme.ts';
 import { Spinner, Toasts } from './ui/index.ts';
 import { AnalysisQuestionHost } from './components/AnalysisQuestionHost.tsx';
+import { AccountScreen } from './platform/AccountScreen.tsx';
+import { ServerAdminScreen, ServerAuditScreen } from './platform/ServerAdminScreen.tsx';
+import { MembersScreen, WorkspaceAuditScreen } from './platform/WorkspaceAdminScreen.tsx';
 import { PlatformApp, Unreachable } from './platform/PlatformApp.tsx';
 import { useSession } from './platform/session.ts';
 import { usePairingNeeded } from './uiToken.ts';
@@ -286,6 +289,12 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
         <AppSettings section={r.section} settings={settings} checks={checks} checking={Boolean(setup.checking)} checksRun={setup.checksRun ?? 0}
           loadError={setup.loadError ?? null} onRecheck={setup.onRecheck} language={language} systemLocale={systemLocale} onLanguage={onLanguage} onSettings={onSettings} />
       ) : null;
+      // Platform screens: each one asks the server, which refuses what the role may not do.
+      case 'account': return <AccountScreen />;
+      case 'members': return <MembersScreen />;
+      case 'audit': return <WorkspaceAuditScreen />;
+      case 'admin': return <ServerAdminScreen />;
+      case 'admin-audit': return <ServerAuditScreen />;
       // The setup: a full page without the bar, at depth 0.
       case 'welcome': return <Welcome {...setup} step={r.step} />;
     }

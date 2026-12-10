@@ -9,3 +9,24 @@
 .ms-qr { align-self: center; border-radius: 6px; }
 .ms-switcher { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .ms-switcher:hover { background: var(--hover, rgba(127, 127, 127, 0.12)); }
+
+/* Account, members, audit and admin screens */
+.ms-pf-page { height: 100%; overflow: auto; padding: 24px; }
+.ms-pf-wrap { display: flex; flex-direction: column; gap: 18px; max-width: 960px; margin: 0 auto; }
+.ms-pf-title { font-size: 22px; margin: 0; }
+.ms-pf-section { padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.ms-pf-section h2 { font-size: 15px; margin: 0; }
+.ms-pf-form { display: flex; flex-direction: column; gap: 10px; max-width: 420px; }
+.ms-pf-form label, .ms-pf-filters label, .ms-pf-link label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.ms-pf-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.ms-pf-check { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.ms-pf-link { display: flex; flex-direction: column; gap: 8px; }
+.ms-pf-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ms-pf-table th { text-align: left; font-weight: 600; color: var(--muted); padding: 6px 8px; }
+.ms-pf-table td { padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: middle; }
+.ms-pf-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.ms-pf-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.ms-pf-audit { display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+.ms-pf-audit .ms-pf-table { align-self: stretch; width: auto; }
+.ms-pf-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ms-pf-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

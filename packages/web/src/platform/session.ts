@@ -19,7 +19,7 @@ export class PlatformError extends Error {
   constructor(public readonly status: number, message: string, public readonly code?: string) { super(message); this.name = 'PlatformError'; }
 }
 
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+export async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method, credentials: 'same-origin',
     ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),

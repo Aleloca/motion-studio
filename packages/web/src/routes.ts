@@ -9,6 +9,12 @@ export type WelcomeStep = 1 | 2 | 3;
 export type Route =
   | { name: 'welcome'; step?: WelcomeStep }
   | { name: 'projects' }
+  /** Platform screens (server phase 1): the account, the workspace's members and audit log, the server administration. */
+  | { name: 'account' }
+  | { name: 'members' }
+  | { name: 'audit' }
+  | { name: 'admin' }
+  | { name: 'admin-audit' }
   | { name: 'settings'; section: SettingsSection }
   | { name: 'project'; slug: string; tab: ProjectTab }
   | { name: 'new-creative'; slug: string }
@@ -40,6 +46,11 @@ export function redirectOf(hash: string): string | null {
 }
 
 export function parseRoute(hash: string): Route {
+  if (hash === '#/account') return { name: 'account' };
+  if (hash === '#/settings/members') return { name: 'members' };
+  if (hash === '#/settings/audit') return { name: 'audit' };
+  if (hash === '#/admin') return { name: 'admin' };
+  if (hash === '#/admin/audit') return { name: 'admin-audit' };
   if (hash === '#/settings') return { name: 'settings', section: 'general' };
   let m = hash.match(/^#\/settings\/([a-z]+)$/);
   if (m) {
@@ -79,6 +90,11 @@ function formatOfSeg(seg: string): string {
 export const href = {
   welcome: (step?: WelcomeStep) => (step ? `#/welcome/${step}` : '#/welcome'),
   projects: () => '#/',
+  account: () => '#/account',
+  members: () => '#/settings/members',
+  audit: () => '#/settings/audit',
+  admin: () => '#/admin',
+  adminAudit: () => '#/admin/audit',
   settings: (section: SettingsSection = 'general') => `#/settings/${section}`,
   project: (slug: string, tab: ProjectTab = 'creatives') => (tab === 'creatives' ? `#/p/${slug}` : `#/p/${slug}/${tab}`),
   newCreative: (slug: string) => `#/p/${slug}/new`,
@@ -93,7 +109,7 @@ export function depthOf(r: Route): number {
   switch (r.name) {
     case 'welcome': return 0;
     case 'projects': return 1;
-    case 'settings': case 'project': return 2;
+    case 'settings': case 'project': case 'account': case 'members': case 'audit': case 'admin': case 'admin-audit': return 2;
     case 'new-creative': case 'creative': return 3;
     case 'format': case 'subtitles': return 4;
   }
@@ -102,7 +118,7 @@ export function depthOf(r: Route): number {
 /** Page identity for the page host: tabs of a project and sections of the settings stay on the same page. */
 export function routeKey(r: Route): string {
   switch (r.name) {
-    case 'welcome': case 'projects': case 'settings': return r.name;
+    case 'welcome': case 'projects': case 'settings': case 'account': case 'members': case 'audit': case 'admin': case 'admin-audit': return r.name;
     case 'project': return `project:${r.slug}`;
     case 'new-creative': return `new:${r.slug}`;
     case 'creative': return `creative:${r.slug}/${r.creative}`;

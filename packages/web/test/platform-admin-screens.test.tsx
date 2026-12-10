@@ -1,0 +1,272 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../src/App.tsx';
+import { resetSessionForTests } from '../src/platform/session.ts';
+import { browserLanguages } from './setup-locale.ts';
+
+const WS1 = '11111111-2222-4333-8444-555555555555';
+const user = { id: 'u1', email: 'ada@example.test', name: 'Ada', isAdmin: false, disabled: false, totpEnabled: false };
+const meOf = (role: string, isAdmin = false, totpEnabled = false) => ({
+  user: { ...user, isAdmin, totpEnabled }, workspaces: [{ id: WS1, name: 'Acme', role, createdAt: 1, createdBy: 'u1' }], mustEnrollTotp: false, totpPending: false,
+});
+const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+class FakeWebSocket { onmessage: unknown; onclose: unknown; onerror: unknown; close() {} }
+const settings = { schemaVersion: 1, maxConcurrentJobs: 2, expertMode: false, theme: 'system', model: null, sandboxMode: 'auto', extraAllowedDomains: [], confirmPaidProviders: true, autoApproveSandboxed: true, exportNamePattern: '{title}-{format}-v{v}', agentLiveInput: false, agentInterrupt: false };
+
+interface Req { method: string; url: string; body: unknown }
+function server(routes: Record<string, (req: Req) => Response>) {
+  const seen: Req[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = { method: init?.method ?? 'GET', url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined };
+    seen.push(req);
+    const h = routes[`${req.method} ${req.url}`] ?? routes[`${req.method} ${req.url.split('?')[0]}`];
+    if (h) return h(req);
+    if (req.url.endsWith('/doctor')) return reply(200, [{ id: 'git', label: 'Git', ok: true, required: true, message: 'ok' }]);
+    if (req.url.endsWith('/workspace')) return reply(200, { path: '/w', settings, error: null });
+    if (req.url.startsWith('/api/w/')) return reply(200, []);
+    return reply(404, { error: 'not found' });
+  }));
+  return seen;
+}
+const open = (hash: string) => history.replaceState(null, '', `/w/${WS1}/${hash}`);
+
+beforeEach(() => { browserLanguages(['en-US']); resetSessionForTests(); vi.stubGlobal('WebSocket', FakeWebSocket); });
+afterEach(() => { Reflect.deleteProperty(navigator, 'clipboard'); vi.unstubAllGlobals(); history.replaceState(null, '', '/'); localStorage.clear(); });
+
+const members = [
+  { userId: 'u1', email: 'ada@example.test', name: 'Ada', role: 'admin', addedAt: 1 },
+  { userId: 'u2', email: 'bo@example.test', name: 'Bo', role: 'member', addedAt: 2 },
+];
+
+describe('members', () => {
+  it('invite from the members screen shows a copyable link', async () => {
+    open('#/settings/members');
+    const seen = server({
+      'GET /api/auth/me': () => reply(200, meOf('admin')),
+      [`GET /api/w/${WS1}/members`]: () => reply(200, members),
+      [`POST /api/w/${WS1}/invites`]: () => reply(200, { link: 'https://ms.test/invite/tok-secret' }),
+    });
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText('Email'), 'new@example.test');
+    await userEvent.click(screen.getByRole('button', { name: 'Create invitation' }));
+    expect(seen.find((r) => r.url === `/api/w/${WS1}/invites`)?.body).toEqual({ email: 'new@example.test', role: 'member' });
+    const link = await screen.findByLabelText('Invitation link');
+    expect((link as HTMLInputElement).value).toBe('https://ms.test/invite/tok-secret');
+    await userEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(writeText).toHaveBeenCalledWith('https://ms.test/invite/tok-secret');
+  });
+
+  it('a wrong email is explained', async () => {
+    open('#/settings/members');
+    server({
+      'GET /api/auth/me': () => reply(200, meOf('admin')),
+      [`GET /api/w/${WS1}/members`]: () => reply(200, members),
+      [`POST /api/w/${WS1}/invites`]: () => reply(400, { code: 'email-invalid', error: 'x' }),
+    });
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText('Email'), 'nope');
+    await userEvent.click(screen.getByRole('button', { name: 'Create invitation' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('That email address is not valid.');
+  });
+
+  it('changing a role calls PUT members/:userId', async () => {
+    open('#/settings/members');
+    const seen = server({
+      'GET /api/auth/me': () => reply(200, meOf('admin')),
+      [`GET /api/w/${WS1}/members`]: () => reply(200, members),
+      [`PUT /api/w/${WS1}/members/u2`]: () => reply(200, { ok: true }),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: /Role of Bo/ }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Viewer' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ role: 'viewer' }));
+  });
+
+  it('removing a member calls DELETE', async () => {
+    open('#/settings/members');
+    const seen = server({
+      'GET /api/auth/me': () => reply(200, meOf('admin')),
+      [`GET /api/w/${WS1}/members`]: () => reply(200, members),
+      [`DELETE /api/w/${WS1}/members/u2`]: () => reply(200, { ok: true }),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Bo' }));
+    await waitFor(() => expect(seen.some((r) => r.method === 'DELETE' && r.url === `/api/w/${WS1}/members/u2`)).toBe(true));
+  });
+});
+
+describe('audit table', () => {
+  const entry = (id: number, action: string) => ({ id, at: 1_700_000_000_000 + id, actorType: 'user', actorId: 'u1', actorLabel: 'Ada', workspaceId: WS1, action, target: null, details: null, ip: null, client: null, costUsd: null });
+
+  it('pages with nextBefore and the CSV link carries the filters', async () => {
+    open('#/settings/audit');
+    const seen = server({
+      'GET /api/auth/me': () => reply(200, meOf('admin')),
+      [`GET /api/w/${WS1}/members`]: () => reply(200, members),
+      [`GET /api/w/${WS1}/audit`]: (req) => (req.url.includes('before=') ? reply(200, { entries: [entry(1, 'auth.logout')], nextBefore: null }) : reply(200, { entries: [entry(2, 'auth.login')], nextBefore: 2 })),
+    });
+    render(<App />);
+    expect(await screen.findByText('auth.login')).toBeTruthy();
+    await userEvent.type(screen.getByLabelText('Action'), 'auth.login');
+    await userEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(seen.some((r) => r.url.includes('action=auth.login'))).toBe(true));
+    await userEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('auth.logout')).toBeTruthy();
+    expect(seen.at(-1)?.url).toContain('before=2');
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    const csv = screen.getByRole('link', { name: 'Export CSV' }).getAttribute('href')!;
+    expect(csv.startsWith(`/api/w/${WS1}/audit.csv?`)).toBe(true);
+    expect(csv).toContain('action=auth.login');
+    expect(csv).not.toContain('before=');
+  });
+});
+
+describe('menu', () => {
+  const openMenu = async () => { await userEvent.click(await screen.findByRole('button', { name: 'Account menu' })); };
+
+  it('the Admin entry is hidden for non-admins, Members and Audit for members', async () => {
+    open('#/');
+    server({ 'GET /api/auth/me': () => reply(200, meOf('member')) });
+    render(<App />);
+    await openMenu();
+    expect(screen.getByRole('button', { name: 'My account' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Administration' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Members' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Audit log' })).toBeNull();
+  });
+
+  it('a workspace admin sees Members and Audit, a server admin also Administration', async () => {
+    open('#/');
+    server({ 'GET /api/auth/me': () => reply(200, meOf('admin', true)) });
+    render(<App />);
+    await openMenu();
+    expect(screen.getByRole('button', { name: 'Members' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Audit log' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Administration' })).toBeTruthy();
+  });
+});
+
+describe('account', () => {
+  it('saves the name and changes the password', async () => {
+    open('#/account');
+    const seen = server({
+      'GET /api/auth/me': () => reply(200, meOf('member')),
+      'PUT /api/account/profile': () => reply(200, { ok: true }),
+      'PUT /api/account/password': () => reply(200, { ok: true }),
+    });
+    render(<App />);
+    const name = await screen.findByLabelText('Name');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Ada L');
+    await userEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    await waitFor(() => expect(seen.find((r) => r.url === '/api/account/profile')?.body).toEqual({ name: 'Ada L' }));
+    await userEvent.type(screen.getByLabelText('Current password'), 'old-password-1');
+    await userEvent.type(screen.getByLabelText('New password'), 'new-password-22');
+    await userEvent.click(screen.getByRole('button', { name: 'Change password' }));
+    await waitFor(() => expect(seen.find((r) => r.url === '/api/account/password')?.body).toEqual({ current: 'old-password-1', next: 'new-password-22' }));
+  });
+
+  it('enables 2FA with a QR and a code', async () => {
+    open('#/account');
+    const seen = server({
+      'GET /api/auth/me': () => reply(200, meOf('member')),
+      'POST /api/account/totp/begin': () => reply(200, { secret: 'JBSWY3DPEHPK3PXP', uri: 'otpauth://totp/Motion%20Studio:ada?secret=JBSWY3DPEHPK3PXP' }),
+      'POST /api/account/totp/confirm': () => reply(200, { ok: true }),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Turn on two-step verification' }));
+    expect(await screen.findByRole('img', { name: /QR code/ })).toBeTruthy();
+    await userEvent.type(screen.getByLabelText('Code'), '123456');
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(seen.find((r) => r.url === '/api/account/totp/confirm')?.body).toEqual({ code: '123456' }));
+  });
+
+  it('disabling 2FA is refused when the server requires it', async () => {
+    open('#/account');
+    server({
+      'GET /api/auth/me': () => reply(200, meOf('member', false, true)),
+      'POST /api/account/totp/disable': () => reply(403, { code: '2fa-required', error: 'x' }),
+    });
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText('Password', { selector: 'input' }), 'pw-pw-pw-pw');
+    await userEvent.type(screen.getByLabelText('Code'), '123456');
+    await userEvent.click(screen.getByRole('button', { name: 'Turn off two-step verification' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('This server requires two-step verification for everyone: you cannot turn it off.');
+  });
+});
+
+describe('admin', () => {
+  const users = [
+    { ...user, id: 'u1' },
+    { id: 'u3', email: 'cy@example.test', name: 'Cy', isAdmin: false, disabled: false, totpEnabled: true },
+  ];
+  const adminServer = (extra: Record<string, (req: Req) => Response> = {}) => server({
+    'GET /api/auth/me': () => reply(200, meOf('server-admin', true)),
+    'GET /api/admin/users': () => reply(200, users),
+    'GET /api/admin/workspaces': () => reply(200, [{ id: WS1, name: 'Acme', createdAt: 1, createdBy: 'u1' }]),
+    'GET /api/admin/settings': () => reply(200, { requireTotp: false, auditRetentionDays: 365 }),
+    ...extra,
+  });
+
+  it('require-2FA toggle saves', async () => {
+    open('#/admin');
+    const seen = adminServer({ 'PUT /api/admin/settings': (r) => reply(200, r.body) });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('switch', { name: 'Require two-step verification for everyone' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'PUT' && r.url === '/api/admin/settings')?.body).toEqual({ requireTotp: true, auditRetentionDays: 365 }));
+  });
+
+  it('saves the audit retention', async () => {
+    open('#/admin');
+    const seen = adminServer({ 'PUT /api/admin/settings': (r) => reply(200, r.body) });
+    render(<App />);
+    const days = await screen.findByLabelText('Keep the audit log for (days)');
+    await userEvent.clear(days);
+    await userEvent.type(days, '90');
+    await userEvent.click(screen.getByRole('button', { name: 'Save retention' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ requireTotp: false, auditRetentionDays: 90 }));
+  });
+
+  it('disables a user, resets 2FA, and refuses on yourself', async () => {
+    open('#/admin');
+    const seen = adminServer({
+      'PUT /api/admin/users/u3': () => reply(200, { ...users[1], disabled: true }),
+      'POST /api/admin/users/u3/reset-totp': () => reply(200, { ok: true }),
+      'PUT /api/admin/users/u1': () => reply(403, { code: 'self-change', error: 'x' }),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Disable Cy' }));
+    await waitFor(() => expect(seen.find((r) => r.url === '/api/admin/users/u3')?.body).toEqual({ disabled: true }));
+    await userEvent.click(screen.getByRole('button', { name: 'Reset 2FA of Cy' }));
+    await waitFor(() => expect(seen.some((r) => r.url === '/api/admin/users/u3/reset-totp')).toBe(true));
+    await userEvent.click(screen.getByRole('button', { name: 'Disable Ada' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('You cannot change your own account here.');
+  });
+
+  it('invites a user and creates and renames a workspace', async () => {
+    open('#/admin');
+    const seen = adminServer({
+      'POST /api/admin/invites': () => reply(200, { link: 'https://ms.test/invite/abc' }),
+      'POST /api/admin/workspaces': () => reply(200, { id: 'w2', name: 'Globex', createdAt: 2, createdBy: 'u1' }),
+      [`PUT /api/admin/workspaces/${WS1}`]: () => reply(200, { id: WS1, name: 'Acme 2', createdAt: 1, createdBy: 'u1' }),
+    });
+    render(<App />);
+    const invite = within(await screen.findByRole('region', { name: 'Users' }));
+    await userEvent.type(invite.getByLabelText('Email'), 'dee@example.test');
+    await userEvent.click(invite.getByRole('button', { name: 'Create invitation' }));
+    expect(((await screen.findByLabelText('Invitation link')) as HTMLInputElement).value).toBe('https://ms.test/invite/abc');
+    expect(seen.find((r) => r.url === '/api/admin/invites')?.body).toEqual({ email: 'dee@example.test' });
+    const ws = within(screen.getByRole('region', { name: 'Workspaces' }));
+    await userEvent.type(ws.getByLabelText('New workspace name'), 'Globex');
+    await userEvent.click(ws.getByRole('button', { name: 'Create workspace' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'POST' && r.url === '/api/admin/workspaces')?.body).toEqual({ name: 'Globex' }));
+    const rename = await ws.findByLabelText('Name of Acme');
+    await userEvent.clear(rename);
+    await userEvent.type(rename, 'Acme 2');
+    await userEvent.click(ws.getByRole('button', { name: 'Rename Acme' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'PUT' && r.url === `/api/admin/workspaces/${WS1}`)?.body).toEqual({ name: 'Acme 2' }));
+  });
+});
