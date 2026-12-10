@@ -45,10 +45,11 @@ describe('platform db', () => {
     p.db.prepare(
       `INSERT INTO sessions (id_hash, user_id, created_at, expires_at, last_seen_at, totp_verified) VALUES ('s','u1',1,2,1,0)`,
     ).run();
-    p.db.prepare(`DELETE FROM workspaces`).run();
+    addUser(p.db, 'u2');
+    p.db.prepare(`INSERT INTO workspace_members (workspace_id, user_id, role, added_at) VALUES ('w1','u2','member',1)`).run();
     p.db.prepare(`DELETE FROM users WHERE id='u1'`).run();
     expect(p.db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });
-    expect(p.db.prepare('SELECT COUNT(*) AS n FROM workspace_members').get()).toEqual({ n: 0 });
+    expect(p.db.prepare('SELECT user_id FROM workspace_members').all()).toEqual([{ user_id: 'u2' }]);
     p.close();
   });
 

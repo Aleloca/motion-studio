@@ -29,6 +29,13 @@ describe('platform crypto', () => {
     expect(() => unseal(key, parts.join('.'))).toThrow();
   });
 
+  it('unseal rejects a truncated auth tag', () => {
+    const key = loadSecretKey('a'.repeat(64));
+    const parts = seal(key, 'hello').split('.');
+    parts[2] = Buffer.from(parts[2]!, 'base64url').subarray(0, 4).toString('base64url');
+    expect(() => unseal(key, parts.join('.'))).toThrow();
+  });
+
   it('loadSecretKey rejects 31 bytes', () => {
     expect(() => loadSecretKey('ab'.repeat(31))).toThrow(/32 bytes/);
     expect(() => loadSecretKey(undefined)).toThrow(/32 bytes/);

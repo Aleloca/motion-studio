@@ -65,7 +65,7 @@ export function loadSecretKey(raw: string | undefined): Buffer {
 /** AES-256-GCM, `v1.<iv>.<tag>.<data>` (base64url). */
 export function seal(key: Buffer, plain: string): string {
   const iv = randomBytes(12);
-  const c = createCipheriv('aes-256-gcm', key, iv);
+  const c = createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   const data = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
   return ['v1', iv.toString('base64url'), c.getAuthTag().toString('base64url'), data.toString('base64url')].join('.');
 }
@@ -73,7 +73,7 @@ export function seal(key: Buffer, plain: string): string {
 export function unseal(key: Buffer, sealed: string): string {
   const parts = sealed.split('.');
   if (parts.length !== 4 || parts[0] !== 'v1') throw new Error('Invalid sealed value');
-  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(parts[1]!, 'base64url'));
+  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(parts[1]!, 'base64url'), { authTagLength: 16 });
   d.setAuthTag(Buffer.from(parts[2]!, 'base64url'));
   return Buffer.concat([d.update(Buffer.from(parts[3]!, 'base64url')), d.final()]).toString('utf8');
 }
