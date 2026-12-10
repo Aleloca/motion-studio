@@ -182,7 +182,12 @@ describe('2FA enrolment', () => {
       'POST /api/account/totp/confirm': () => { enrolled = true; return reply(200, { ok: true }); },
     });
     render(<App />);
+    // The password is asked again before the setup starts (nothing is begun without it).
+    await userEvent.type(await screen.findByLabelText('Password', { selector: 'input' }), 'my-password-1');
+    expect(seen.filter((r) => r.url === '/api/account/totp/begin')).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
     const qr = await screen.findByRole('img', { name: /QR code/ });
+    expect(seen.find((r) => r.url === '/api/account/totp/begin')?.body).toEqual({ password: 'my-password-1' });
     expect(qr.querySelector('path')?.getAttribute('d')?.length).toBeGreaterThan(100);
     expect(screen.getByText('JBSWY3DPEHPK3PXP')).toBeTruthy();
     await userEvent.type(screen.getByLabelText('Code'), '654321');

@@ -180,11 +180,27 @@ describe('account', () => {
       'POST /api/account/totp/confirm': () => reply(200, { ok: true }),
     });
     render(<App />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Turn on two-step verification' }));
+    // The current password first: the setup starts only with it.
+    await userEvent.type(await screen.findByLabelText('Password', { selector: 'input' }), 'my-password-1');
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on two-step verification' }));
     expect(await screen.findByRole('img', { name: /QR code/ })).toBeTruthy();
+    expect(seen.find((r) => r.url === '/api/account/totp/begin')?.body).toEqual({ password: 'my-password-1' });
     await userEvent.type(screen.getByLabelText('Code'), '123456');
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(seen.find((r) => r.url === '/api/account/totp/confirm')?.body).toEqual({ code: '123456' }));
+  });
+
+  it('turning on 2FA with a wrong password says so and shows no QR', async () => {
+    open('#/account');
+    server({
+      'GET /api/auth/me': () => reply(200, meOf('member')),
+      'POST /api/account/totp/begin': () => reply(401, { code: 'bad-credentials', error: 'x' }),
+    });
+    render(<App />);
+    await userEvent.type(await screen.findByLabelText('Password', { selector: 'input' }), 'wrong-password');
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on two-step verification' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('The current password is wrong.');
+    expect(screen.queryByRole('img', { name: /QR code/ })).toBeNull();
   });
 
   it('disabling 2FA is refused when the server requires it', async () => {
@@ -228,7 +244,8 @@ describe('access', () => {
       'POST /api/account/totp/begin': () => { on = true; return reply(409, { code: 'totp-already-enabled', error: 'x' }); },
     });
     render(<App />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Turn on two-step verification' }));
+    await userEvent.type(await screen.findByLabelText('Password', { selector: 'input' }), 'my-password-1');
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on two-step verification' }));
     expect(await screen.findByRole('button', { name: 'Turn off two-step verification' })).toBeTruthy();
   });
 
@@ -415,6 +432,19 @@ describe('administration outside any workspace', () => {
     history.replaceState(null, '', '/');
     render(<App />);
     expect(await screen.findByText('You are not in any workspace yet. Ask an admin to invite you.')).toBeTruthy();
+  });
+
+  it('/admin has a top bar with the signed-in user and Sign out', async () => {
+    history.replaceState(null, '', '/admin');
+    let signedIn = true;
+    const seen = base(() => (signedIn ? fresh() : null), { 'POST /api/auth/logout': () => { signedIn = false; return reply(200, { ok: true }); } });
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
+    const bar = within(screen.getByRole('banner'));
+    expect(bar.getByText('Ada')).toBeTruthy();
+    await userEvent.click(bar.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(seen.some((r) => r.method === 'POST' && r.url === '/api/auth/logout')).toBe(true));
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
   });
 
   it('the Administration entry of the account menu opens /admin', async () => {

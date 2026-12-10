@@ -285,6 +285,18 @@ const UI_TOKEN_EXEMPT: Record<string, ReadonlySet<string>> = {
 /** The workspace settings that loosen the agent's containment (see `agentSecurityServerAdminOnly`). */
 const AGENT_SECURITY_SETTINGS = ['sandboxMode', 'autoApproveSandboxed', 'extraAllowedDomains'] as const satisfies ReadonlyArray<keyof WorkspaceSettings>;
 
+/**
+ * Whether a sent agent-security value is the current one. `extraAllowedDomains` is a set of host names: compared trimmed,
+ * case-insensitively and in any order (the same domains sent again in another order are no change); the rest as JSON.
+ */
+function sameSecuritySetting(key: (typeof AGENT_SECURITY_SETTINGS)[number], sent: unknown, current: unknown): boolean {
+  if (key === 'extraAllowedDomains' && Array.isArray(sent) && Array.isArray(current)) {
+    const norm = (list: unknown[]) => [...new Set(list.map((d) => (typeof d === 'string' ? d.trim().toLowerCase() : JSON.stringify(d))))].sort();
+    return JSON.stringify(norm(sent)) === JSON.stringify(norm(current));
+  }
+  return JSON.stringify(sent) === JSON.stringify(current);
+}
+
 /** `code` is what the UI branches on; `error` is display text in the current language. */
 const uiTokenError = () => ({ code: 'ui-token', error: t().pairing.openFromLink });
 
@@ -737,12 +749,15 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.get('/api/agent/capabilities', async (): Promise<AgentCapabilities> => capabilitiesFor(await claudeVersion(), await agentOptIn()));
 
   app.get('/api/workspace', async (): Promise<WorkspaceInfo> => {
-    const suggestedPath = defaultWorkspacePath();
-    if (!workspace) return { path: workspaceProblem?.path ?? null, settings: null, error: workspaceProblem?.error ?? null, suggestedPath };
+    // Behind the platform the folder is the server's business (and set by it): no path, no suggestion, for any role.
+    const front = Boolean(deps.trustedFront);
+    const where = (path: string | null): Pick<WorkspaceInfo, 'path' | 'suggestedPath'> =>
+      front ? { path: null } : { path, suggestedPath: defaultWorkspacePath() };
+    if (!workspace) return { ...where(workspaceProblem?.path ?? null), settings: null, error: workspaceProblem?.error ?? null };
     try {
-      return { path: workspace.root, settings: await workspace.readSettings(), error: null, suggestedPath };
+      return { ...where(workspace.root), settings: await workspace.readSettings(), error: null };
     } catch (err) {
-      return { path: workspace.root, settings: null, error: describeWorkspaceProblem(err), suggestedPath };
+      return { ...where(workspace.root), settings: null, error: describeWorkspaceProblem(err) };
     }
   });
 
@@ -769,8 +784,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const { schemaVersion: _ignored, ...patch } = (req.body ?? {}) as Partial<WorkspaceSettings>;
     if (deps.agentSecurityServerAdminOnly && deps.trustedFront?.actor(req)?.role !== 'server-admin') {
       const current = await requireWorkspace().readSettings();
-      const changes = AGENT_SECURITY_SETTINGS.some((k) => k in patch && JSON.stringify(patch[k]) !== JSON.stringify(current[k]));
+      const changes = AGENT_SECURITY_SETTINGS.some((k) => k in patch && !sameSecuritySetting(k, patch[k], current[k]));
       if (changes) throw new CodedError(403, t().platform.roleTooLow, 'role');
+      // Unchanged values (the same domains in another order or case) are not written back: the stored ones stay as they are.
+      for (const k of AGENT_SECURITY_SETTINGS) delete patch[k];
     }
     const settings = await requireWorkspace().updateSettings(patch);
     queue.setConcurrency(settings.maxConcurrentJobs);
@@ -1048,7 +1065,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     ...(deps.fontsInstallIo ? { fontsIo: deps.fontsInstallIo } : {}), localize, previews });
   registerVoicesRoutes(app, { vault, http: deps.voicesHttp ?? { fetch: globalThis.fetch }, signer: new UrlSigner(deps.signedUrlTtlMs), keyChecks, apiBase });
   registerGenerateRoutes(app, { requireWorkspace, vault, approvals, media, queue, keyChecks, http: deps.generateHttp ?? { fetch: globalThis.fetch }, broadcast: (m) => hub.broadcast(m), ledger: usageLedger, ...(paidGate ? { paidGate } : {}) });
-  registerProjectRoutes(app, { requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m) });
+  registerProjectRoutes(app, {
+    requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m),
+    // Behind the platform a viewer is shown the linked folders by name, never the server's absolute paths.
+    namesOnly: (req) => deps.trustedFront?.actor(req)?.role === 'viewer',
+  });
 
   // Decision 917: the agent's actions on the app (creative turns only), through the same services as the routes above.
   const agentActions = new AgentActionService({

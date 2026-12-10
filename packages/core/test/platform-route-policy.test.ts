@@ -5,7 +5,7 @@
  * router matched, so the policy and the handler that runs always agree.
  */
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -195,6 +195,57 @@ describe('route policy', () => {
     wss.setMember(ws.id, serverAdmin.id, 'member', { isServerAdmin: true });
     const asMemberToo = await as(serverAdmin.email);
     expect((await asMemberToo('PUT', `/api/w/${ws.id}/settings`, { autoApproveSandboxed: false })).statusCode).toBe(200);
+  });
+
+  it('extraAllowedDomains: the same set in another order, case or spacing is no change; a different set is a server admin\'s', async () => {
+    await boot();
+    const { ws, admin, serverAdmin } = await setup();
+    const asServerAdmin = await as(serverAdmin.email);
+    expect((await asServerAdmin('PUT', `/api/w/${ws.id}/settings`, { extraAllowedDomains: ['example.com', 'cdn.example.org'] })).statusCode).toBe(200);
+    const asAdmin = await as(admin.email);
+    for (const same of [['cdn.example.org', 'example.com'], ['EXAMPLE.com', ' cdn.example.org '], ['example.com', 'cdn.example.org', 'Example.com']]) {
+      const res = await asAdmin('PUT', `/api/w/${ws.id}/settings`, { theme: 'dark', extraAllowedDomains: same });
+      expect(res.statusCode, JSON.stringify(same)).toBe(200);
+    }
+    for (const changed of [['example.com'], ['example.com', 'cdn.example.org', 'evil.test'], []]) {
+      const res = await asAdmin('PUT', `/api/w/${ws.id}/settings`, { extraAllowedDomains: changed });
+      expect(res.statusCode, JSON.stringify(changed)).toBe(403);
+      expect(res.json().code).toBe('role');
+    }
+  });
+
+  it('a viewer sees no server path: /workspace without path, /doctor refused, a project\'s codebases by name only', async () => {
+    await boot();
+    const { ws, viewer, member } = await setup();
+    const w = `/api/w/${ws.id}`;
+    const asMember = await as(member.email);
+    expect((await asMember('POST', `${w}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+    const folder = join(dir, 'workspaces', ws.id, 'codebases', 'site-repo');
+    mkdirSync(folder, { recursive: true });
+    const linked = await asMember('PUT', `${w}/projects/acme`, { linkedCodebases: [{ path: folder, note: 'the site' }] });
+    expect(linked.statusCode, linked.body).toBeLessThan(300);
+
+    const asViewer = await as(viewer.email);
+    const info = await asViewer('GET', `${w}/workspace`);
+    expect(info.statusCode).toBe(200);
+    expect(info.json().settings).toBeTruthy();
+    expect(info.json().path ?? null).toBeNull();
+    expect(info.json()).not.toHaveProperty('suggestedPath');
+    expect(info.body).not.toContain(dir);
+    // The same for every role behind the platform: the folder is the server's business.
+    expect((await asMember('GET', `${w}/workspace`)).body).not.toContain(dir);
+
+    const doctor = await asViewer('GET', `${w}/doctor`);
+    expect(doctor.statusCode).toBe(403);
+    expect(doctor.json().code).toBe('role');
+    expect((await asMember('GET', `${w}/doctor`)).statusCode).toBe(200);
+
+    const seen = await asViewer('GET', `${w}/projects/acme/codebases`);
+    expect(seen.statusCode).toBe(200);
+    expect(seen.json()).toEqual([{ path: 'site-repo', note: 'the site', exists: true }]);
+    expect(seen.body).not.toContain(dir);
+    // Members (and above) keep the paths: they link and unlink by them.
+    expect((await asMember('GET', `${w}/projects/acme/codebases`)).json()).toEqual([{ path: folder, note: 'the site', exists: true }]);
   });
 
   it('an OPTIONS request is not written to the audit', async () => {

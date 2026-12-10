@@ -15,11 +15,12 @@ const settings = { schemaVersion: 1, maxConcurrentJobs: 2, expertMode: false, th
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 class FakeWebSocket { onmessage: unknown; onclose: unknown; onerror: unknown; close() {} }
 
-function server(me: unknown, opts: { ready?: boolean } = {}) {
+function server(me: unknown, opts: { ready?: boolean; doctorRefused?: boolean } = {}) {
   const ready = opts.ready ?? true;
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url === '/api/auth/me') return reply(200, me);
+    if (url.endsWith('/doctor') && opts.doctorRefused) return reply(403, { code: 'role', error: 'Your role does not allow this.' });
     if (url.endsWith('/doctor')) return reply(200, [{ id: 'claude', label: 'Claude Code', ok: ready, required: true, message: ready ? 'ok' : 'Claude Code is not installed' }]);
     if (url.endsWith('/workspace')) return reply(200, { path: '/w', settings, error: null });
     if (url.endsWith('/settings/language')) return reply(200, { locale: 'en', languageSetting: 'system', systemLocale: 'en' });
@@ -48,6 +49,25 @@ describe('platform: no single-user setup', () => {
     render(<App />);
     expect(await screen.findByText("The server isn't ready yet. Contact an admin.")).toBeTruthy();
     expect(screen.getByText(/Claude Code is not installed/)).toBeTruthy();
+    // And a way to the server's administration, where it is set up.
+    expect(screen.getByRole('link', { name: 'Open the administration' }).getAttribute('href')).toBe('/admin');
+  });
+
+  it('a member is not offered the administration', async () => {
+    open('#/');
+    server(meOf('admin'), { ready: false });
+    render(<App />);
+    expect(await screen.findByText("The server isn't ready yet. Contact an admin.")).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Open the administration' })).toBeNull();
+  });
+
+  it('a viewer, whose role does not read the server checks, gets the projects, not the notice', async () => {
+    open('#/');
+    server(meOf('viewer'), { doctorRefused: true });
+    render(<App />);
+    await screen.findByRole('button', { name: 'Account menu' });
+    expect(screen.queryByText("The server isn't ready yet. Contact an admin.")).toBeNull();
+    expect(screen.getByText('Read only')).toBeTruthy();
   });
 
   it('the welcome route on a ready server shows the projects, not the setup', async () => {

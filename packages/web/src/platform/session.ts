@@ -85,7 +85,8 @@ export const logout = async (): Promise<void> => { await call('POST', '/api/auth
 export const inviteInfo = (token: string) => call<{ email: string; workspaceName: string | null }>('GET', `/api/auth/invite/${encodeURIComponent(token)}`);
 export const acceptInvite = (token: string, name: string, password: string) =>
   call<{ next?: 'login' | 'done' }>('POST', `/api/auth/invite/${encodeURIComponent(token)}`, { name, password });
-export const beginTotp = () => call<{ secret: string; uri: string }>('POST', '/api/account/totp/begin');
+/** Starts a 2FA enrolment: the server asks for the current password again (401 `bad-credentials` when wrong). */
+export const beginTotp = (password: string) => call<{ secret: string; uri: string }>('POST', '/api/account/totp/begin', { password });
 export const confirmTotp = (code: string) => call<unknown>('POST', '/api/account/totp/confirm', { code });
 
 // ---- location (the workspace is the path: /w/<id>/, the screens inside keep their #/ routes) ----

@@ -1,6 +1,6 @@
 import type { ApprovalRequest, DoctorCheck, LanguageSetting, Locale, WorkspaceInfo, WorkspaceSettings } from '@motion-studio/shared';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { api } from './api.ts';
+import { api, ApiError } from './api.ts';
 import { WorkspacePathContext } from './components/commandLog.ts';
 import { detectedLocale, I18nProvider, useLocale, type LanguageState } from './i18n.tsx';
 import { PageHost } from './motion/index.ts';
@@ -148,7 +148,7 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   const refresh = useCallback(() => {
     setChecking(true);
     const fail = (e: unknown) => setLoadError(message(e));
-    api.getDoctor()
+    readDoctor()
       .then((c) => { setChecks(c); setLoadError(null); setCheckRun((n) => n + 1); })
       .catch(fail)
       .finally(() => setChecking(false));
@@ -163,7 +163,7 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
     doctorLocale.current = locale;
     let stale = false;
     // The previous checks stay on screen until the new ones arrive (no flash of the setup).
-    api.getDoctor().then((c) => { if (!stale) setChecks(c); }).catch(() => { /* keep the previous checks */ });
+    readDoctor().then((c) => { if (!stale) setChecks(c); }).catch(() => { /* keep the previous checks */ });
     return () => { stale = true; };
   }, [locale]);
   // Paired again (a new link was pasted): reload what failed while the token was refused.
@@ -197,7 +197,7 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
     applyTheme(next.settings.theme);
     setWs({ path: next.path, settings: next.settings, error: null });
     // The `workspace-path` check depends on the chosen folder: reload the doctor so a path with `[ ] * ?` is flagged at once.
-    api.getDoctor().then(setChecks).catch(() => { /* keep the previous checks */ });
+    readDoctor().then(setChecks).catch(() => { /* keep the previous checks */ });
   }, []);
   const setup: SetupProps = {
     checks, checking, checksRun: checkRun, loadError, workspace: ws, canLeave: loaded && !needsSetup,
@@ -218,6 +218,15 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
     </WorkspacePathContext.Provider>
   );
 }
+
+/**
+ * The server's start-up checks. Behind the platform they are a member's (they name the server's folders and programs): a
+ * viewer's 403 `role` means no checks to show, not a server that is not ready.
+ */
+const readDoctor = (): Promise<DoctorCheck[]> => api.getDoctor().catch((e: unknown) => {
+  if (e instanceof ApiError && e.status === 403 && e.code === 'role') return [];
+  throw e;
+});
 
 /** The setup shown on the welcome route (or whenever it is required). */
 const SETUP_ROUTE: Route = { name: 'welcome' };

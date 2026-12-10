@@ -35,3 +35,7 @@
 .ms-budget-banner.ms-warn { background: var(--warn-bg, #fff3cd); color: var(--warn, #7a5b00); }
 .ms-budget-banner.ms-blocked { background: var(--danger-bg, #fde2df); color: var(--danger, #c0362c); }
 .ms-pf-form.ms-pf-wide { max-width: none; }
+
+/* The standalone /admin page's top bar: who is signed in, and Sign out. */
+.ms-platform-adminbar { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 8px 0; }
+.ms-platform-adminbar-name { font-size: 13px; }

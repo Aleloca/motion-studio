@@ -10,6 +10,7 @@ import { AuditLog, retentionDays } from '../src/platform/audit.ts';
 import { isTotpRequired } from '../src/platform/guards.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
+import type { WorkspaceHost } from '../src/platform/workspace-host.ts';
 
 const PW = 'correct horse battery';
 
@@ -216,6 +217,7 @@ describe('platform admin routes', () => {
 
     const wcall = await as(wa.email);
     const w = (await wcall('GET', `/api/w/${wsA.id}/audit?workspaceId=${wsB.id}`)).json();
+    expect((await wcall('GET', `/api/w/${wsA.id}/audit?workspaceId=none`)).statusCode).toBe(200); // ignored, not validated
     expect(w.entries.length).toBeGreaterThan(0);
     expect(w.entries.every((e: { workspaceId: string }) => e.workspaceId === wsA.id)).toBe(true);
     expect(w.entries.map((e: { action: string }) => e.action)).toContain('x.a');
@@ -243,6 +245,130 @@ describe('platform admin routes', () => {
     expect(wres.statusCode).toBe(200);
     expect(wres.headers['content-type']).toMatch(/^text\/csv/);
     expect(audit.query({ action: 'audit.exported', workspaceId: wsA.id }).entries).toHaveLength(1);
+  });
+
+  it('removing someone who is not a member answers 404: no audit entry, no socket hook', async () => {
+    const closed: Array<[string, string | undefined]> = [];
+    const fakeHost = { closeSocketsOf: (u: string, w?: string) => { closed.push([u, w]); }, close: async () => {} };
+    const other = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: fakeHost as unknown as WorkspaceHost });
+    try {
+      const { admin, wa, wsA, member } = await setup();
+      const stranger = await makeUser();
+      for (const email of [wa.email, admin.email]) {
+        const login = await other.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW } });
+        const cookie = String(login.headers['set-cookie']).split(';')[0]!;
+        for (const userId of [stranger.id, randomUUID()]) {
+          const res = await other.inject({ method: 'DELETE', url: `/api/w/${wsA.id}/members/${userId}`, headers: { cookie } });
+          expect(res.statusCode, email).toBe(404);
+          expect(res.json().code).toBe('not-found');
+        }
+      }
+      expect(audit.query({ action: 'workspace.member_removed' }).entries).toEqual([]);
+      expect(closed).toEqual([]);
+      // A real member: removed, audited, and their sockets of that workspace closed.
+      const login = await other.inject({ method: 'POST', url: '/api/auth/login', payload: { email: wa.email, password: PW } });
+      const cookie = String(login.headers['set-cookie']).split(';')[0]!;
+      expect((await other.inject({ method: 'DELETE', url: `/api/w/${wsA.id}/members/${member.id}`, headers: { cookie } })).statusCode).toBe(200);
+      expect(audit.query({ action: 'workspace.member_removed' }).entries).toHaveLength(1);
+      expect(closed).toEqual([[member.id, wsA.id]]);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('PUT /api/admin/users/:id applies disabled and isAdmin in one transaction', async () => {
+    const { admin, member } = await setup();
+    const logged: unknown[] = [];
+    const quiet = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, logError: (e) => logged.push(e) });
+    const login = await quiet.inject({ method: 'POST', url: '/api/auth/login', payload: { email: admin.email, password: PW } });
+    const cookie = String(login.headers['set-cookie']).split(';')[0]!;
+    const call = (method: 'PUT', url: string, payload: object) => quiet.inject({ method, url, payload, headers: { cookie } });
+    // The second write fails: the first is rolled back with it (the user stays enabled, their sessions alive).
+    const memberCall = await as(member.email);
+    p.db.exec(`CREATE TRIGGER no_admin BEFORE UPDATE OF is_admin ON users BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    const res = await call('PUT', `/api/admin/users/${member.id}`, { disabled: true, isAdmin: true });
+    expect(res.statusCode).toBe(500);
+    expect(acc.listUsers().find((u) => u.id === member.id)).toMatchObject({ disabled: false, isAdmin: false });
+    expect((await memberCall('GET', '/api/auth/me')).statusCode).toBe(200);
+    expect(audit.query({ action: 'admin.user_updated' }).entries).toEqual([]);
+    p.db.exec('DROP TRIGGER no_admin');
+    const ok = await call('PUT', `/api/admin/users/${member.id}`, { disabled: true, isAdmin: true });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ disabled: true, isAdmin: true });
+    expect((await memberCall('GET', '/api/auth/me')).statusCode).toBe(401);
+    expect(logged).toHaveLength(1);
+    await quiet.close();
+  });
+
+  it('workspace audit routes answer 404 for an unknown workspace, a server admin included', async () => {
+    const { admin } = await setup();
+    const call = await as(admin.email);
+    for (const url of [`/api/w/${randomUUID()}/audit`, `/api/w/${randomUUID()}/audit.csv`]) {
+      const res = await call('GET', url);
+      expect(res.statusCode, url).toBe(404);
+      expect(res.json().code, url).toBe('not-found');
+    }
+    expect(audit.query({ action: 'audit.exported' }).entries).toEqual([]);
+  });
+
+  it('the server audit filter: workspaceId must be a UUID, or "none" for the server-wide entries only', async () => {
+    const { admin, wsA, wsB } = await setup();
+    const mk = (workspaceId: string | null, action: string) =>
+      audit.append({ actorType: 'user', actorId: admin.id, actorLabel: admin.email, workspaceId, action });
+    mk(wsA.id, 'x.a'); mk(wsB.id, 'x.b'); mk(null, 'x.server');
+    const call = await as(admin.email);
+    for (const bad of ['nope', `${wsA.id}x`, '']) {
+      const res = await call('GET', `/api/admin/audit?workspaceId=${encodeURIComponent(bad)}`);
+      expect(res.statusCode, bad).toBe(400);
+      expect(res.json().code).toBe('invalid-request');
+      expect((await call('GET', `/api/admin/audit.csv?workspaceId=${encodeURIComponent(bad)}`)).statusCode, bad).toBe(400);
+    }
+    const one = (await call('GET', `/api/admin/audit?workspaceId=${wsB.id}`)).json().entries;
+    expect(one.map((e: { action: string }) => e.action)).toEqual(['x.b']);
+    const none = (await call('GET', '/api/admin/audit?workspaceId=none&limit=500')).json().entries as Array<{ action: string; workspaceId: string | null }>;
+    expect(none.map((e) => e.action)).toContain('x.server');
+    expect(none.every((e) => e.workspaceId === null)).toBe(true);
+    // The CSV of the server-wide entries is recorded as a server-wide export.
+    expect((await call('GET', '/api/admin/audit.csv?workspaceId=none')).statusCode).toBe(200);
+    expect(audit.query({ action: 'audit.exported' }).entries[0]!.workspaceId).toBeNull();
+  });
+
+  it('audit CSV: at most 10,000 rows; a cut export says truncated in its audit entry and an X-Truncated header', async () => {
+    const { admin, wsA } = await setup();
+    const call = await as(admin.email);
+    const insert = p.db.prepare(`INSERT INTO audit_log (at, actor_type, actor_id, actor_label, workspace_id, action) VALUES (?, 'user', ?, ?, ?, 'x.bulk')`);
+    const fill = (n: number, workspaceId: string | null) => {
+      p.db.exec('BEGIN');
+      for (let i = 0; i < n; i++) insert.run(1_800_000_000_000 + i, admin.id, admin.email, workspaceId);
+      p.db.exec('COMMIT');
+    };
+    // Exactly the cap: not truncated.
+    fill(10_000, wsA.id);
+    const exact = await call('GET', '/api/admin/audit.csv?action=x.bulk');
+    expect(exact.statusCode).toBe(200);
+    expect(exact.body.trimEnd().split('\r\n')).toHaveLength(10_001); // header + rows
+    expect(exact.headers['x-truncated']).toBeUndefined();
+    expect(audit.query({ action: 'audit.exported' }).entries[0]!.details).toEqual({ rows: 10_000 });
+    // One more: cut at the cap, and said so.
+    fill(1, wsA.id);
+    const cut = await call('GET', '/api/admin/audit.csv?action=x.bulk');
+    expect(cut.body.trimEnd().split('\r\n')).toHaveLength(10_001);
+    expect(cut.headers['x-truncated']).toBe('1');
+    expect(audit.query({ action: 'audit.exported' }).entries[0]!.details).toEqual({ rows: 10_000, truncated: true });
+    // The workspace export has the same cap.
+    const wcut = await call('GET', `/api/w/${wsA.id}/audit.csv?action=x.bulk`);
+    expect(wcut.headers['x-truncated']).toBe('1');
+    expect(wcut.body.trimEnd().split('\r\n')).toHaveLength(10_001);
+  });
+
+  it('an admin invite with a role but no workspace is refused 400', async () => {
+    const { admin } = await setup();
+    const call = await as(admin.email);
+    const res = await call('POST', '/api/admin/invites', { email: 'role-only@x.test', role: 'viewer' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe('invalid-request');
+    expect(audit.query({ action: 'admin.invite_created' }).entries).toEqual([]);
+    expect(p.db.prepare(`SELECT COUNT(*) AS n FROM invites WHERE email = 'role-only@x.test'`).get()).toEqual({ n: 0 });
   });
 
   it('signed-out requests are refused', async () => {

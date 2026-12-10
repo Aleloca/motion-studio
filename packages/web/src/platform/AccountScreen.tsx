@@ -85,17 +85,20 @@ function EnableTotp() {
   const errorText = useErrorText();
   const { refresh } = useSession();
   const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
+  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [note, setNote] = useState<Note>(null);
-  // `begin` issues a new secret each time: never twice at once.
+  // `begin` issues a new secret each time: never twice at once. It needs the current password again.
   const asking = useRef(false);
-  const begin = async () => {
+  const begin = async (e: FormEvent) => {
+    e.preventDefault();
     if (asking.current) return;
     asking.current = true;
-    try { setSetup(await beginTotp()); setNote(null); }
+    try { setSetup(await beginTotp(password)); setPassword(''); setNote(null); }
     catch (err) {
       // Already on (another tab): the session says so, and the screen shows the enabled state.
-      if (err instanceof PlatformError && err.code === 'totp-already-enabled') refresh(); else setNote({ ok: false, text: errorText(err) });
+      if (err instanceof PlatformError && err.code === 'totp-already-enabled') refresh();
+      else setNote({ ok: false, text: errorText(err, { 'bad-credentials': p.account.badPassword }) });
     }
     finally { asking.current = false; }
   };
@@ -104,7 +107,16 @@ function EnableTotp() {
     try { await confirmTotp(code.trim()); setSetup(null); setCode(''); refresh(); }
     catch (err) { setNote({ ok: false, text: errorText(err, err instanceof PlatformError && err.code === 'bad-totp' ? { 'bad-totp': p.account.badCode } : {}) }); }
   };
-  if (!setup) return <><Button variant="ink" onClick={() => void begin()}>{p.account.enable}</Button><Notice note={note} /></>;
+  if (!setup) {
+    return (
+      <form className="ms-pf-form" onSubmit={(e) => void begin(e)}>
+        <p className="ms-platform-note">{p.account.enableHelp}</p>
+        <label>{p.account.password}<Input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        <Button type="submit" variant="ink">{p.account.enable}</Button>
+        <Notice note={note} />
+      </form>
+    );
+  }
   return (
     <form className="ms-pf-form" onSubmit={(e) => void confirm(e)}>
       <QrCode text={setup.uri} label={p.account.qrLabel} />

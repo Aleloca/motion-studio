@@ -20,10 +20,22 @@ function inviteLink(origin: string | undefined, req: FastifyRequest, token: stri
   return `${base}/invite/${token}`;
 }
 
-function auditFilter(req: FastifyRequest): AuditFilter {
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const invalid = () => new PlatformError(400, 'invalid-request', t().platform.invalidRequest);
+
+/**
+ * The audit query's filter; `workspaceId` is a workspace's UUID, or `none` for the server-wide entries only. `fixed`: the
+ * workspace of the path (a workspace's own audit), which replaces whatever the query says.
+ */
+function auditFilter(req: FastifyRequest, fixed?: string): AuditFilter {
   const q = auditQuerySchema.safeParse(req.query ?? {});
-  if (!q.success) throw new PlatformError(400, 'invalid-request', t().platform.invalidRequest);
-  return q.data;
+  if (!q.success) throw invalid();
+  const { workspaceId, ...rest } = q.data;
+  if (fixed !== undefined) return { ...rest, workspaceId: fixed };
+  if (workspaceId === undefined) return rest;
+  if (workspaceId === 'none') return { ...rest, workspaceId: null };
+  if (!UUID.test(workspaceId)) throw invalid();
+  return { ...rest, workspaceId };
 }
 
 /** Sends a page of the audit log as JSON, or (`csv`) the filtered rows as a download, recording the export. */
@@ -36,10 +48,15 @@ function sendAudit(ctx: PlatformContext, req: FastifyRequest, reply: FastifyRepl
     page = ctx.audit.query({ ...filter, limit: 500, before: page.nextBefore });
     rows.push(...page.entries);
   }
+  // Cut at the cap exactly; older entries left out make the export `truncated` (said in its audit entry and a header).
+  const truncated = rows.length > CSV_MAX_ROWS || (rows.length === CSV_MAX_ROWS && page.nextBefore !== null);
+  rows.length = Math.min(rows.length, CSV_MAX_ROWS);
   ctx.audit.append({
-    ...userActor(user, req), action: 'audit.exported', workspaceId: filter.workspaceId ?? null, details: { rows: rows.length },
+    ...userActor(user, req), action: 'audit.exported', workspaceId: filter.workspaceId ?? null,
+    details: { rows: rows.length, ...(truncated ? { truncated: true } : {}) },
   });
   const day = new Date(ctx.now()).toISOString().slice(0, 10);
+  if (truncated) reply.header('X-Truncated', '1');
   return reply
     .header('Content-Type', 'text/csv; charset=utf-8')
     .header('Content-Disposition', `attachment; filename="audit-${day}.csv"`)
@@ -63,6 +80,8 @@ export function registerAdminRoutes(scope: FastifyInstance, ctx: PlatformContext
   scope.post('/invites', async (req): Promise<InviteLinkResponse> => {
     const s = requireServerAdmin(req);
     const body = parseBody(adminInviteRequestSchema, req.body);
+    // A role means a workspace: alone it would be silently dropped.
+    if (body.role !== undefined && !body.workspaceId) throw invalid();
     if (body.workspaceId) workspaces.get(body.workspaceId);
     const { token } = accounts.createInvite({ ...body, createdBy: s.userId });
     audit.append({
@@ -77,11 +96,9 @@ export function registerAdminRoutes(scope: FastifyInstance, ctx: PlatformContext
     const body = parseBody(userUpdateRequestSchema, req.body);
     const { id } = req.params;
     if (id === s.userId && (body.isAdmin === false || body.disabled === true)) throw new PlatformError(403, 'self-change', t().platform.selfChange);
-    if (body.disabled !== undefined) {
-      accounts.setDisabled(id, body.disabled);
-      if (body.disabled) afterUserDisabled(ctx, id);
-    }
-    if (body.isAdmin !== undefined) accounts.setAdmin(id, body.isAdmin);
+    // Both changes or neither (one transaction); the sockets are closed once it is committed.
+    accounts.updateUser(id, body);
+    if (body.disabled) afterUserDisabled(ctx, id);
     const user = accounts.listUsers().find((u) => u.id === id);
     audit.append({ ...userActor(s.user, req), action: 'admin.user_updated', target: user?.email ?? id, details: { ...body } });
     return user;
@@ -147,6 +164,8 @@ export function registerWorkspaceAdminRoutes(scope: FastifyInstance, ctx: Platfo
     const s = requireTotpIfNeeded(req);
     const role = workspaces.roleOf(s.user, id);
     if (role === null) throw new PlatformError(404, 'not-found', t().errors.notFound);
+    // A server admin's role holds for any id: an unknown workspace is 404 for them too (members, invites, audit).
+    try { workspaces.get(id); } catch { throw new PlatformError(404, 'not-found', t().errors.notFound); }
     if (role !== 'admin' && role !== 'server-admin') throw new PlatformError(403, 'role', t().platform.roleRequired);
     return { s, actor: { isServerAdmin: s.user.isAdmin } };
   };
@@ -170,6 +189,10 @@ export function registerWorkspaceAdminRoutes(scope: FastifyInstance, ctx: Platfo
 
   scope.delete<{ Params: { id: string; userId: string } }>('/:id/members/:userId', async (req) => {
     const { s, actor } = requireWorkspaceAdmin(req, req.params.id);
+    // Nobody to remove: 404 (as for an unknown user), nothing audited, no sockets closed.
+    if (!workspaces.members(req.params.id).some((m) => m.userId === req.params.userId)) {
+      throw new PlatformError(404, 'not-found', t().errors.notFound);
+    }
     workspaces.removeMember(req.params.id, req.params.userId, actor);
     afterMemberRemoved(ctx, req.params.id, req.params.userId);
     audit.append({ ...userActor(s.user, req), action: 'workspace.member_removed', workspaceId: req.params.id, target: req.params.userId });
@@ -190,10 +213,10 @@ export function registerWorkspaceAdminRoutes(scope: FastifyInstance, ctx: Platfo
   // The workspace is fixed by the path: a `workspaceId` in the query is ignored.
   scope.get<{ Params: { id: string } }>('/:id/audit', async (req, reply) => {
     const { s } = requireWorkspaceAdmin(req, req.params.id);
-    return sendAudit(ctx, req, reply, { ...auditFilter(req), workspaceId: req.params.id }, false, s.user);
+    return sendAudit(ctx, req, reply, auditFilter(req, req.params.id), false, s.user);
   });
   scope.get<{ Params: { id: string } }>('/:id/audit.csv', async (req, reply) => {
     const { s } = requireWorkspaceAdmin(req, req.params.id);
-    return sendAudit(ctx, req, reply, { ...auditFilter(req), workspaceId: req.params.id }, true, s.user);
+    return sendAudit(ctx, req, reply, auditFilter(req, req.params.id), true, s.user);
   });
 }

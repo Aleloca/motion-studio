@@ -66,6 +66,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const pathOf = (url: string) => url.split('?', 1)[0]!;
 
+/** The paths only the guarded scopes may serve (see the `onRoute` tripwire). */
+const GUARDED_PATH = /^\/api\/(?:w|admin)(?:\/|$)/;
+/** Set on the two guarded scope instances; their child plugins see it through the prototype Fastify gives them. */
+const GUARDED = Symbol('platform.guardedScope');
+const markGuarded = (scope: FastifyInstance) => { (scope as { [GUARDED]?: boolean })[GUARDED] = true; };
+
 /**
  * The web UI's own paths (client-side routes): a GET there that matches no file answers `index.html`. The agent bridge's
  * `/w/<id>/api/…` is never one of them, nor anything under `/api/`.
@@ -177,6 +183,15 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   app.setErrorHandler(onError);
   app.decorateRequest('platform', null as never);
 
+  // Tripwire: a route under `/api/w` or `/api/admin` registered anywhere but inside the two guarded scopes (or their child
+  // plugins, which inherit the mark) would skip the sign-in and role guards: registering it throws, so the build fails.
+  // Hooks of the root are inherited by every instance created after this line, which is all of them.
+  app.addHook('onRoute', function tripwire(this: FastifyInstance, route) {
+    if (GUARDED_PATH.test(route.url) && !(this as { [GUARDED]?: boolean })[GUARDED]) {
+      throw new Error(`${route.method} ${route.url}: a route under /api/w or /api/admin must be registered inside its guarded scope`);
+    }
+  });
+
   app.addHook('onRequest', originCheck(deps.origin));
   app.addHook('onRequest', async (req) => {
     const raw = readSessionCookie(req.headers.cookie);
@@ -215,6 +230,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // hooks of encapsulated scopes, so they follow the router's match (percent-encoded paths included), not a URL string test;
   // each scope's not-found handler keeps unmatched paths inside the scope, behind its hooks.
   await app.register(async (scope) => {
+    markGuarded(scope);
     scope.addHook('onRequest', async (req) => {
       // Any workspace id that is not a UUID: 404 before the guards.
       if (!UUID.test(workspaceIdOf(req))) throw notFound();
@@ -265,6 +281,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   }, { prefix: '/api/w' });
 
   await app.register(async (scope) => {
+    markGuarded(scope);
     scope.addHook('onRequest', async (req) => { requireTotpIfNeeded(req); });
     registerAdminRoutes(scope, ctx, deps.origin);
     registerWhisperRoutes(scope, whisper);

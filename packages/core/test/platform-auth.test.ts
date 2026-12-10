@@ -210,7 +210,7 @@ describe('platform auth', () => {
     expect(prof.json().code).toBe('2fa-required');
 
     // Enrolment works.
-    const begin = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie } });
+    const begin = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie }, payload: { password: PW } });
     expect(begin.statusCode).toBe(200);
     const { secret, uri } = begin.json();
     expect(uri).toMatch(/^otpauth:\/\/totp\//);
@@ -367,6 +367,26 @@ describe('guarded scopes and errors', () => {
     }
   });
 
+  it('tripwire: a route under /api/w or /api/admin registered outside the guarded scopes fails the build', async () => {
+    // On the root instance itself: refused as it is registered.
+    expect(() => app.get('/api/admin/x', async () => ({ ok: true }))).toThrow(/guarded scope/);
+    expect(() => app.post('/api/w/:id/x', async () => ({ ok: true }))).toThrow(/guarded scope/);
+    expect(() => app.get('/api/w', async () => ({ ok: true }))).toThrow(/guarded scope/);
+    // In a plugin of the root (not one of the scopes): the start-up fails.
+    const other = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, now: () => clock });
+    other.register(async (child) => { child.get('/api/admin/sneaky', async () => ({ ok: true })); });
+    await expect(other.ready()).rejects.toThrow(/guarded scope/);
+    await other.close().catch(() => undefined);
+    // Paths that only share the prefix's letters stay free; routes inside the scopes (nested plugins too) are fine.
+    expect(() => app.get('/api/workspaces-free', async () => ({ ok: true }))).not.toThrow();
+    const scoped = await buildPlatformApp({
+      dataDir: dir, secretKey: key, insecureCookies: true, now: () => clock,
+      routes: { admin: async (scope) => { await scope.register(async (nested) => { nested.get('/nested', async () => ({ ok: true })); }); } },
+    });
+    await expect(scoped.ready()).resolves.toBeDefined();
+    await scoped.close();
+  });
+
   it('a login "email" without @ is refused 400 and cannot lock anyone\'s second factor', async () => {
     const user = await makeUser();
     const secret = await enableTotp(user.id);
@@ -442,12 +462,12 @@ describe('account routes', () => {
 
   it('enables and disables TOTP; begin while on answers 409 totp-already-enabled', async () => {
     const { cookie } = await signedIn();
-    const { secret } = (await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie } })).json();
+    const { secret } = (await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie }, payload: { password: PW } })).json();
     const wrong = await app.inject({ method: 'POST', url: '/api/account/totp/confirm', headers: { cookie }, payload: { code: 'abcdef' } });
     expect(wrong.statusCode).toBe(400);
     expect(wrong.json().code).toBe('invalid-request');
     expect((await app.inject({ method: 'POST', url: '/api/account/totp/confirm', headers: { cookie }, payload: { code: totpCode(secret, Math.floor(clock / STEP)) } })).statusCode).toBe(200);
-    const again = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie } });
+    const again = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie }, payload: { password: PW } });
     expect(again.statusCode).toBe(409);
     expect(again.json().code).toBe('totp-already-enabled');
     // The session that enrolled stays verified.
@@ -458,6 +478,33 @@ describe('account routes', () => {
     expect(off.statusCode).toBe(200);
     expect(new AuditLog(p).query({ action: 'auth.totp_disabled' }).entries).toHaveLength(1);
     expect((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } })).json().user.totpEnabled).toBe(false);
+  });
+
+  it('starting 2FA enrolment needs the current password, counted by the per-user password limit', async () => {
+    const { user, cookie } = await signedIn();
+    const none = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie } });
+    expect(none.statusCode).toBe(400);
+    expect(none.json().code).toBe('invalid-request');
+    const wrong = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie }, payload: { password: 'not-the-password' } });
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.json().code).toBe('bad-credentials');
+    // Nothing pending was created by the refused attempt.
+    const row = p.db.prepare('SELECT totp_pending_enc FROM users WHERE id = ?').get(user.id) as { totp_pending_enc: string | null };
+    expect(row.totp_pending_enc).toBeNull();
+    // Ten attempts in all (the empty body counted too) ...
+    for (let i = 0; i < 8; i++) {
+      const r = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie }, payload: { password: `wrong-${i}` } });
+      expect(r.statusCode).toBe(401);
+    }
+    // The eleventh password attempt of this user in the minute: refused, whichever route.
+    const limited = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie }, payload: { password: PW } });
+    expect(limited.statusCode).toBe(429);
+    const pw = await app.inject({ method: 'PUT', url: '/api/account/password', headers: { cookie }, payload: { current: PW, next: 'a brand new password' } });
+    expect(pw.statusCode).toBe(429);
+    clock += 60_001;
+    const ok = await app.inject({ method: 'POST', url: '/api/account/totp/begin', headers: { cookie }, payload: { password: PW } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().uri).toMatch(/^otpauth:/);
   });
 
   it('TOTP cannot be turned off while the server requires it', async () => {

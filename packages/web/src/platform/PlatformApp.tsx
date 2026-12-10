@@ -46,18 +46,25 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
   if (me.totpPending) return frame(<SignIn startAtCode />);
   if (me.mustEnrollTotp) return frame(<EnrollTotp />);
   // The screens refuse a user who is not a server admin themselves (nothing is fetched then).
-  if (admin) return frame(<AdminPage hasWorkspaces={me.workspaces.length > 0}>{hash === '#/audit' ? <ServerAuditScreen /> : <ServerAdminScreen />}</AdminPage>);
+  if (admin) return frame(<AdminPage name={me.user.name || me.user.email} hasWorkspaces={me.workspaces.length > 0}>{hash === '#/audit' ? <ServerAuditScreen /> : <ServerAdminScreen />}</AdminPage>);
   if (!id) return frame(target || toAdmin ? <Boot /> : <Message kind="noWorkspaces" />);
   const mine = me.workspaces.find((w) => w.id === id);
   if (!mine) return frame(<Message kind="noAccess" />);
   return <RoleProvider role={mine.role} key={id}>{workspace(id)}</RoleProvider>;
 }
 
-/** The standalone administration: the screen, and a way to the workspaces once there are some. */
-function AdminPage({ hasWorkspaces, children }: { hasWorkspaces: boolean; children: ReactNode }) {
+/**
+ * The standalone administration: a top bar with who is signed in and Sign out (no workspace shell here), the screen, and a
+ * way to the workspaces once there are some.
+ */
+function AdminPage({ name, hasWorkspaces, children }: { name: string; hasWorkspaces: boolean; children: ReactNode }) {
   const p = useT().web.platform;
   return (
     <div className="ms-platform-admin">
+      <header className="ms-platform-adminbar" aria-label={p.adminBar}>
+        <span className="ms-platform-adminbar-name">{name}</span>
+        <Button variant="ghost" onClick={() => { void logout().catch(() => undefined); }}>{p.signOut}</Button>
+      </header>
       {hasWorkspaces ? <p className="ms-platform-note"><a href="/">{p.goBack}</a></p> : null}
       {children}
     </div>
@@ -120,6 +127,8 @@ export function ServerNotReady({ checks, loadError }: { checks: DoctorCheck[] | 
             </ul>
           </>
         ) : null}
+        {/* Where a server admin sets the server up (outside any workspace). */}
+        {me?.user.isAdmin ? <a href="/admin">{p.openAdmin}</a> : null}
         <Button variant="ghost" onClick={() => { void logout().catch(() => undefined); }}>{p.signOut}</Button>
       </section>
     </main>

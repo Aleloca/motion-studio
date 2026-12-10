@@ -207,6 +207,12 @@ export class Accounts {
     return this.dummyHash;
   }
 
+  /** Re-authentication of a signed-in user (e.g. before enabling 2FA): 401 `bad-credentials` when the password is wrong. */
+  async checkUserPassword(userId: string, password: string): Promise<void> {
+    const row = this.userRow(userId);
+    if (!(await verifyPassword(password, row.password_hash))) throw new AccountError('bad-credentials');
+  }
+
   /** `keepSessionId`: the raw id of the caller's own session, which survives the change. */
   async setPassword(userId: string, current: string, next: string, keepSessionId?: string): Promise<void> {
     const row = this.userRow(userId);
@@ -227,6 +233,19 @@ export class Accounts {
     this.userRow(userId);
     this.db.prepare('UPDATE users SET disabled = ? WHERE id = ?').run(disabled ? 1 : 0, userId);
     if (disabled) this.endAllSessions(userId);
+  }
+
+  /** An administrator's change of a user: `disabled` and `isAdmin` applied together in one transaction, or not at all. */
+  updateUser(userId: string, change: { disabled?: boolean; isAdmin?: boolean }): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (change.disabled !== undefined) this.setDisabled(userId, change.disabled);
+      if (change.isAdmin !== undefined) this.setAdmin(userId, change.isAdmin);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   setAdmin(userId: string, isAdmin: boolean): void {

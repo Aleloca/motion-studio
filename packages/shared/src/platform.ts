@@ -126,6 +126,10 @@ export type PasswordChangeRequest = z.infer<typeof passwordChangeRequestSchema>;
 export const totpBeginResponseSchema = z.object({ secret: z.string(), uri: z.string() });
 export type TotpBeginResponse = z.infer<typeof totpBeginResponseSchema>;
 
+/** `POST /api/account/totp/begin`: the current password, asked again before a second factor is bound to the account. */
+export const totpBeginRequestSchema = z.strictObject({ password: z.string().min(1).max(1024) });
+export type TotpBeginRequest = z.infer<typeof totpBeginRequestSchema>;
+
 export const totpDisableRequestSchema = z.strictObject({
   password: z.string().min(1).max(1024),
   code: z.string().regex(/^\d{6}$/),

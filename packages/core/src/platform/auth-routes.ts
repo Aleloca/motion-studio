@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { z } from 'zod';
 import {
-  inviteAcceptRequestSchema, loginRequestSchema, passwordChangeRequestSchema, profileRequestSchema, totpCodeRequestSchema,
+  inviteAcceptRequestSchema, loginRequestSchema, passwordChangeRequestSchema, profileRequestSchema, totpBeginRequestSchema, totpCodeRequestSchema,
   totpDisableRequestSchema, type AuditEntryInput, type InviteInfoResponse, type LoginResponse, type MeResponse, type TotpBeginResponse,
   type User,
 } from '@motion-studio/shared';
@@ -173,8 +173,12 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     return { ok: true };
   });
 
+  // Starting an enrolment needs the current password (a session left open must not bind a second factor of someone else's).
   app.post('/api/account/totp/begin', async (req): Promise<TotpBeginResponse> => {
     const s = enrolling(req);
+    passwordAttempt(s.userId);
+    const { password } = parseBody(totpBeginRequestSchema, req.body);
+    await accounts.checkUserPassword(s.userId, password);
     return accounts.beginTotp(s.userId);
   });
 

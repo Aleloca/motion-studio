@@ -28,7 +28,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   // ---- the core and the machine ----
   'GET /api/health': 'viewer',
   'GET /api/updates': 'blocked', // the desktop's updater
-  'GET /api/doctor': 'viewer', // the UI's start-up checks (every role loads it)
+  'GET /api/doctor': 'member', // the start-up checks name the server's folders and programs: not a viewer's (the UI skips them)
   'GET /api/agent/capabilities': 'viewer',
   'GET /api/workspace': 'viewer',
   'PUT /api/workspace': 'blocked', // would point the core at any folder of the server

@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { linkedCodebaseSchema, projectIconSchema, type ProjectIntegrity, type ServerMessage } from '@motion-studio/shared';
 import { z } from 'zod';
@@ -18,7 +19,11 @@ const integrityToken = (files: IntegrityChange[], snapshot: IntegritySnapshot) =
   createHash('sha256').update(JSON.stringify(files.map((f) => [f.path, f.change, snapshot[f.path] ?? null]))).digest('hex');
 const acceptBody = z.object({ token: z.string().regex(/^[0-9a-f]{64}$/) });
 
-export function registerProjectRoutes(app: FastifyInstance, ctx: { requireWorkspace: () => WorkspaceStore; jobKeyOf: (root: string, slug: string) => string; broadcast: (m: ServerMessage) => void }) {
+export function registerProjectRoutes(app: FastifyInstance, ctx: {
+  requireWorkspace: () => WorkspaceStore; jobKeyOf: (root: string, slug: string) => string; broadcast: (m: ServerMessage) => void;
+  /** True when the request's actor may see the linked folders' names only (their last segment), not the absolute paths. */
+  namesOnly?: (req: FastifyRequest) => boolean;
+}) {
   const integrityOf = async (slug: string) => {
     const ws = ctx.requireWorkspace();
     await ws.getProject(slug);
@@ -58,6 +63,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: { requireWorksp
   });
   app.get<{ Params: { slug: string } }>('/api/projects/:slug/codebases', async (req) => {
     const project = await ctx.requireWorkspace().getProject(req.params.slug);
-    return checkCodebases(project.linkedCodebases);
+    const checks = await checkCodebases(project.linkedCodebases);
+    return ctx.namesOnly?.(req) ? checks.map((c) => ({ ...c, path: basename(c.path) })) : checks;
   });
 }
