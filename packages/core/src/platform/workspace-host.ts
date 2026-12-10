@@ -6,7 +6,8 @@ import type { FastifyInstance } from 'fastify';
 import { PROVIDER_IDS, type PlatformActor, type ProviderId, type SecretStatus } from '@motion-studio/shared';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
-import { t } from '../i18n.ts';
+import { LanguageController, t } from '../i18n.ts';
+import { IntegrityStore } from '../project-integrity.ts';
 import type { SecretsVault } from '../secrets/vault.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { CodedError, WorkspaceStore } from '../workspace-store.ts';
@@ -26,7 +27,7 @@ export class DisabledVault implements SecretsVault {
 const keysNextPhase = () => new CodedError(503, t().platform.keysNextPhase, 'keys-next-phase');
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -65,11 +66,20 @@ export class WorkspaceHost {
   private readonly instances = new Map<string, Instance>();
   private readonly sockets = new Map<string, Set<LiveSocket>>();
   private readonly build: typeof buildServer;
+  /**
+   * Process-wide state every core shares: the integrity store Git and the routes read (the active one; records are keyed
+   * by the project's real path, so workspaces never collide) and the language (`t()` reads one locale for the process).
+   */
+  readonly integrity: IntegrityStore;
+  readonly language: LanguageController;
   private platformPort: number | null = null;
   private closed = false;
 
   constructor(private readonly opts: WorkspaceHostOptions) {
     this.build = opts.build ?? buildServer;
+    this.integrity = new IntegrityStore(opts.dataDir).activate();
+    // Not applied here: building the host (or a core) never changes the current locale.
+    this.language = opts.baseDeps.language ?? new LanguageController('system', []);
   }
 
   /** The port the platform listens on (Task 9 calls it right after `listen`): the agents' bridge goes through it. */
@@ -108,6 +118,7 @@ export class WorkspaceHost {
     if ((await appConfig.read()).workspacePath !== projects) await appConfig.setWorkspacePath(projects);
     const app = await this.build({
       ...this.opts.baseDeps,
+      language: this.language, integrity: this.integrity,
       appConfig, configDir, uiToken: null, bridge, vault: new DisabledVault(),
       trustedFront: { publicApiBase: `/api/w/${id}`, actor: (req) => this.actors.get(req.raw) ?? null },
     });

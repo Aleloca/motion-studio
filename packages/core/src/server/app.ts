@@ -157,8 +157,17 @@ export interface ServerDeps {
    * audit-producing services). Absent: today's single-user behaviour.
    */
   trustedFront?: { publicApiBase: string; actor: (req: FastifyRequest) => PlatformActor | null };
-  /** Language state shared with startServer; defaults to the saved setting with no system languages. */
+  /**
+   * Language state shared with startServer (or, behind the platform, by every workspace core: the locale is process-wide);
+   * when given, the language saved in `appConfig` is not applied. Defaults to the saved setting with no system languages.
+   */
   language?: LanguageController;
+  /**
+   * The integrity store (quarantine and last-good records) to use, already active. Behind the platform every workspace
+   * core shares one, because Git and the routes read the process-wide active store. Absent: one in `configDir`, activated
+   * by this core (single-user behaviour).
+   */
+  integrity?: IntegrityStore;
   /** How Claude Code is paid for (doctor's auth check); cached by the server. Defaults to 'unknown'. */
   billing?: () => Promise<UsageBilling>;
   /** The composition renderer and its Chromium (injected provider, system Chrome or Chrome for Testing); render jobs use it (Task 5). */
@@ -351,7 +360,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // (startServer always passes one): a buildServer without it (tests, tools) keeps the records in memory and never writes
   // into the user's real config folder.
   const configDir = deps.configDir ?? defaultConfigDir();
-  const integrity = new IntegrityStore(deps.configDir ?? null).activate();
+  const integrity = deps.integrity ?? new IntegrityStore(deps.configDir ?? null).activate();
   // Phase 13 (final review I1): each creative's queue and remembered session, in the config folder the agent is denied
   // (in memory without an explicit one, like the integrity records). Made before the workspace recovery, which uses it.
   const sideState = deps.sideState ?? new CreativeSideStateStore(deps.configDir ?? null);

@@ -6,7 +6,7 @@
  * loopback-only `/w/<id>/api/bridge/<tool>`.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +16,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PlatformActor, ServerMessage } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
-import { t } from '../src/i18n.ts';
+import { currentLocale, t } from '../src/i18n.ts';
+import { activeIntegrityStore, snapshotProtected } from '../src/project-integrity.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
@@ -332,5 +333,38 @@ describe('workspace host', () => {
     const vault = new DisabledVault();
     expect(await vault.get('openai')).toBeNull();
     await expect(vault.delete('openai')).rejects.toMatchObject({ status: 503, apiCode: 'keys-next-phase' });
+  });
+
+  it('every core shares one integrity store: a project quarantined in A stays quarantined after B is built', async () => {
+    await boot();
+    const { admin, wsA, wsB } = await setup();
+    const call = await as(admin.email);
+    expect((await call('POST', `/api/w/${wsA.id}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+    const projectDir = join(dir, 'workspaces', wsA.id, 'projects', 'acme');
+    // Quarantined the way the launcher does after a run, in the store A's core uses.
+    const before = await snapshotProtected(projectDir);
+    writeFileSync(join(projectDir, 'CLAUDE.md'), '# tampered\n');
+    await activeIntegrityStore().quarantine(projectDir, 'tampered', ['CLAUDE.md'], before);
+    await host.get(wsB.id);
+    expect((await call('GET', `/api/w/${wsA.id}/projects/acme/integrity`)).json()).toMatchObject({ quarantined: true });
+    await expect(new Git().commitAll(projectDir, 'c')).rejects.toThrow();
+  });
+
+  it('one language for every core: building one does not change it, and A\'s change is what B reports', async () => {
+    await boot();
+    const { admin, wsA, wsB } = await setup();
+    // A language saved in a core's own config folder is not applied when that core is built.
+    mkdirSync(join(dir, 'workspaces', wsA.id, '.config'), { recursive: true });
+    writeFileSync(join(dir, 'workspaces', wsA.id, '.config', 'config.json'), JSON.stringify({ schemaVersion: 1, workspacePath: null, language: 'en' }));
+    const call = await as(admin.email);
+    const locale = currentLocale();
+    expect(locale).toBe('it');
+    expect((await call('GET', `/api/w/${wsA.id}/projects`)).statusCode).toBe(200);
+    expect(currentLocale()).toBe(locale);
+    expect((await call('PUT', `/api/w/${wsA.id}/settings/language`, { language: 'en' })).statusCode).toBe(200);
+    const a = (await call('GET', `/api/w/${wsA.id}/settings/language`)).json();
+    const b = (await call('GET', `/api/w/${wsB.id}/settings/language`)).json();
+    expect(a).toMatchObject({ locale: 'en', languageSetting: 'en' });
+    expect(b).toEqual(a);
   });
 });
