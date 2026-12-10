@@ -103,6 +103,17 @@ describe('accounts', () => {
     expect(acc.bootstrapAdmin('other@x.test')).toBeNull();
   });
 
+  it('bootstrapAdmin mints one invite while it is pending, and always checks the email', async () => {
+    expect(() => acc.bootstrapAdmin('not-an-email')).toThrow(AccountError);
+    expect(acc.bootstrapAdmin('root@x.test')).not.toBeNull();
+    expect(acc.bootstrapAdmin('root@x.test')).toBeNull();
+    // Another ADMIN_EMAIL gets its own invite.
+    const b = acc.bootstrapAdmin('boss@x.test');
+    expect(b).not.toBeNull();
+    await acc.acceptInvite(b!.token, { name: 'Boss', password: PW });
+    expect(() => acc.bootstrapAdmin('still bad')).toThrow(AccountError);
+  });
+
   it('wrong password and unknown email give the same error', async () => {
     await makeUser();
     const a = await acc.checkPassword('a@x.test', 'nope-nope-nope').catch((e: AccountError) => e);

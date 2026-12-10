@@ -10,7 +10,7 @@ import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
 import { AuditLog, clientOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
-import { openPlatformDb } from './db.ts';
+import { openPlatformDb, type PlatformDb } from './db.ts';
 import {
   createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, readSessionCookie, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
@@ -35,11 +35,27 @@ export interface PlatformDeps {
   routes?: { workspace?: ScopeRoutes; admin?: ScopeRoutes };
   /** Where unexpected errors are reported (default `console.error`); clients only get `{ code: 'internal' }`. */
   logError?: (err: unknown) => void;
+  /** The platform database, already open (the entry point reads its settings first); absent, opened here. Closed with the app. */
+  store?: PlatformDb;
+  /**
+   * `PLATFORM_TRUST_PROXY`: Fastify's `trustProxy` as the reverse proxies' addresses and CIDRs (comma-separated), so
+   * `req.ip` (rate limits, audit, sessions) is the client's behind them. Default off: `X-Forwarded-For` is ignored.
+   */
+  trustProxy?: string | false;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const pathOf = (url: string) => url.split('?', 1)[0]!;
+
+/**
+ * The web UI's own paths (client-side routes): a GET there that matches no file answers `index.html`. The agent bridge's
+ * `/w/<id>/api/…` is never one of them, nor anything under `/api/`.
+ */
+const SPA_PATH = /^\/(?:|w\/[^/]+(?:\/.*)?|invite\/.*|account(?:\/.*)?|admin(?:\/.*)?)$/;
+export function isSpaPath(path: string): boolean {
+  return SPA_PATH.test(path) && !/^\/w\/[^/]+\/api(?:\/|$)/.test(path);
+}
 
 /**
  * The workspace id of a `/api/w/...` request as the router binds it: the raw third path segment (up to the next raw `/`),
@@ -113,7 +129,7 @@ export function platformErrorReply(logError: (err: unknown) => void) {
 
 export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInstance> {
   const now = deps.now ?? Date.now;
-  const store = openPlatformDb(deps.dataDir);
+  const store = deps.store ?? openPlatformDb(deps.dataDir);
   const ctx: PlatformContext = {
     store,
     accounts: new Accounts(store, deps.secretKey, now),
@@ -129,7 +145,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
   const onError = platformErrorReply(logError);
   // `frameworkErrors`: a URL that does not decode is answered by the router itself; it gets the same `{ code, error }` shape.
-  const app = Fastify({ logger: false, frameworkErrors: (err, req, reply) => { onError(err, req, reply); } });
+  const app = Fastify({ logger: false, ...(deps.trustProxy ? { trustProxy: deps.trustProxy } : {}), frameworkErrors: (err, req, reply) => { onError(err, req, reply); } });
   app.addHook('onClose', async () => store.close());
   // The cores first (they cancel their jobs and close their sockets), so the platform's server is not held open by them.
   if (host) app.addHook('preClose', async () => host.close());
@@ -279,7 +295,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // `wildcard: false`: one route per built file, so no catch-all GET route shadows the guarded scopes' not-found handlers.
   if (serveWeb) await app.register(fastifyStatic, { root: deps.webDir!, wildcard: false });
   app.setNotFoundHandler((req, reply) => {
-    if (!serveWeb || pathOf(req.url).startsWith('/api/')) return reply.status(404).send({ code: 'not-found', error: t().errors.notFound });
+    const spa = serveWeb && (req.method === 'GET' || req.method === 'HEAD') && isSpaPath(pathOf(req.url));
+    if (!spa) return reply.status(404).send({ code: 'not-found', error: t().errors.notFound });
     return reply.sendFile('index.html');
   });
 

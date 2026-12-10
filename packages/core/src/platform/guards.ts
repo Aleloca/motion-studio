@@ -137,17 +137,30 @@ export function originAllowed(origin: string | undefined, given: string | undefi
  */
 export type RateLimit = (key: string, max: number, windowMs: number) => void;
 
-export function createRateLimit(now: () => number = Date.now): RateLimit {
+/** Default cap of the limiter's windows: enough for every live client of a server, small enough to stay a few MB. */
+export const RATE_LIMIT_MAX_ENTRIES = 10_000;
+
+/**
+ * The limiter keeps at most `maxEntries` windows (one per key): past the cap the oldest one (least recently started) is
+ * dropped, in O(1) per request, so a flood of distinct keys (spoofed addresses, many emails) cannot grow it without bound.
+ */
+export function createRateLimit(
+  now: () => number = Date.now, opts: { maxEntries?: number } = {},
+): RateLimit & { size(): number } {
+  const maxEntries = Math.max(1, opts.maxEntries ?? RATE_LIMIT_MAX_ENTRIES);
+  // Insertion order = window start order: a new window is (re)inserted at the end, the first key is the oldest.
   const windows = new Map<string, { count: number; resetAt: number }>();
-  return (key, max, windowMs) => {
+  const limit = (key: string, max: number, windowMs: number) => {
     const at = now();
-    if (windows.size > 10_000) for (const [k, w] of windows) if (w.resetAt <= at) windows.delete(k);
     let w = windows.get(key);
     if (!w || w.resetAt <= at) {
+      windows.delete(key);
       w = { count: 0, resetAt: at + windowMs };
       windows.set(key, w);
+      while (windows.size > maxEntries) windows.delete(windows.keys().next().value as string);
     }
     w.count++;
     if (w.count > max) throw new PlatformError(429, 'rate-limited', t().platform.rateLimited, Math.max(1, Math.ceil((w.resetAt - at) / 1000)));
   };
+  return Object.assign(limit, { size: () => windows.size });
 }

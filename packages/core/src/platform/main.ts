@@ -1,0 +1,198 @@
+import { isIP } from 'node:net';
+import type { LanguageSetting } from '@motion-studio/shared';
+import { isLocale } from '@motion-studio/shared';
+import { claudeCommandFromEnv } from '../agent/claude-code-runner.ts';
+import { detectSystemLocales, LanguageController } from '../i18n.ts';
+import { sweepRenderTempDirs } from '../render/render-sweep.ts';
+import type { buildServer } from '../server/app.ts';
+import { createSharedCoreDeps } from '../server/main.ts';
+import { defaultChromeInstaller } from '../server/render-engine-routes.ts';
+import { AccountError, Accounts } from './accounts.ts';
+import { buildPlatformApp } from './app.ts';
+import { AuditLog, retentionDays } from './audit.ts';
+import { loadSecretKey } from './crypto.ts';
+import { openPlatformDb, type PlatformDb } from './db.ts';
+import { WorkspaceHost } from './workspace-host.ts';
+
+const DAY = 24 * 60 * 60 * 1000;
+const LANGUAGE_KEY = 'language';
+
+export interface PlatformServerOptions {
+  /** `DATA_DIR`: the platform database, the workspaces, the shared Chrome for Testing. */
+  dataDir: string;
+  /** `SECRET_KEY`: 32 bytes, as 64 hex characters or base64. */
+  secretKey: string;
+  /** `PORT`, default 4400. */
+  port?: number;
+  /** Default `0.0.0.0`. */
+  host?: string;
+  /** `PLATFORM_ORIGIN`, e.g. `https://studio.example.com`: required unless cookies are insecure. */
+  origin?: string;
+  /** `ADMIN_EMAIL`: while the server has no admin, an admin invite for it is created and its link logged. */
+  adminEmail?: string;
+  /** The web build to serve (with the SPA fallback for the UI's paths). */
+  webDir?: string;
+  /** `PLATFORM_INSECURE_COOKIES=1`: session cookie without `Secure` (local HTTP only). */
+  insecureCookies?: boolean;
+  /** `PLATFORM_TRUST_PROXY` (see parseTrustProxy). Default off. */
+  trustProxy?: string | false;
+  /** Default: `MOTION_STUDIO_CLAUDE_COMMAND`, else `claude`. */
+  claudeCommand?: string[];
+  /** Path of the `studio` MCP server (default: the source tree's). */
+  mcpServerPath?: string;
+  /** The languages the 'system' setting resolves against. Default: detectSystemLocales(). */
+  systemLocales?: string[];
+  /** Where start-up lines go (the first admin invite). Default `console.log`. */
+  log?: (line: string) => void;
+  /** Test seam: how each workspace core is built (default `buildServer`). */
+  buildCore?: typeof buildServer;
+}
+
+const PROXY_PRESETS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+/**
+ * `PLATFORM_TRUST_PROXY` for Fastify's `trustProxy`: unset, empty, `0` or `false` → off; otherwise a comma-separated list
+ * of the reverse proxies' addresses or CIDRs (`127.0.0.1,10.0.0.0/8`; also `loopback`, `linklocal`, `uniquelocal`).
+ * `X-Forwarded-For` is then read only from a peer in that list. `true` (anyone) and hop counts are refused: Fastify does not
+ * check the peer for a hop count (it ignores it), and trusting anyone would let a direct client forge its address.
+ */
+export function parseTrustProxy(raw: string | undefined): string | false {
+  const v = (raw ?? '').trim();
+  if (v === '' || v === '0' || v.toLowerCase() === 'false') return false;
+  const items = v.split(',').map((x) => x.trim()).filter(Boolean);
+  const valid = items.length > 0 && items.every((item) => {
+    if (PROXY_PRESETS.has(item)) return true;
+    const [addr, bits, extra] = item.split('/');
+    if (extra !== undefined || !addr || !isIP(addr)) return false;
+    if (bits === undefined) return true;
+    return /^\d+$/.test(bits) && Number(bits) <= (isIP(addr) === 4 ? 32 : 128);
+  });
+  if (!valid) {
+    throw new Error(`PLATFORM_TRUST_PROXY must be a comma-separated list of the reverse proxies' addresses or CIDRs (e.g. 127.0.0.1 or 10.0.0.0/8), or loopback; got "${raw}"`);
+  }
+  return items.join(',');
+}
+
+function readSetting(store: PlatformDb, key: string): unknown {
+  const r = store.db.prepare('SELECT value_json FROM server_settings WHERE key = ?').get(key) as { value_json: string } | undefined;
+  return r ? JSON.parse(r.value_json) : undefined;
+}
+
+function writeSetting(store: PlatformDb, key: string, value: unknown): void {
+  store.db.prepare(
+    `INSERT INTO server_settings (key, value_json) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json`,
+  ).run(key, JSON.stringify(value));
+}
+
+function checkOrigin(opts: PlatformServerOptions): string | undefined {
+  if (opts.origin !== undefined && opts.origin !== '') {
+    let u: URL | null = null;
+    try { u = new URL(opts.origin); } catch { /* refused below */ }
+    if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:') || u.origin === 'null') {
+      throw new Error(`PLATFORM_ORIGIN must be the server's public origin, e.g. https://studio.example.com; got "${opts.origin}"`);
+    }
+    return u.origin;
+  }
+  if (!opts.insecureCookies) {
+    throw new Error(
+      'PLATFORM_ORIGIN is required: set it to the public origin the browser uses (e.g. https://studio.example.com). Without it '
+      + 'the origin check falls back to the Host header, which a reverse proxy rewrites, so every sign-in and change would be refused. '
+      + '(For local HTTP development only: PLATFORM_INSECURE_COOKIES=1.)',
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Server phase 1: the multi-user platform as a real server. The machine's programs (Git, Claude Code, renderer, FFmpeg,
+ * Doctor, the shared Chrome for Testing download, the `studio` MCP command) are built once and shared by every workspace
+ * core; the server language is one setting, kept in `server_settings`.
+ */
+export async function startPlatformServer(opts: PlatformServerOptions): Promise<{ url: string; port: number; close(): Promise<void> }> {
+  const secretKey = loadSecretKey(opts.secretKey);
+  const origin = checkOrigin(opts);
+  const log = opts.log ?? ((line: string) => console.log(line));
+  const store = openPlatformDb(opts.dataDir);
+  let host: WorkspaceHost | null = null;
+  let purgeTimer: NodeJS.Timeout | null = null;
+  let unsubscribeLanguage: (() => void) | null = null;
+  let app: Awaited<ReturnType<typeof buildPlatformApp>> | null = null;
+  try {
+    // While no admin exists: an admin invite for ADMIN_EMAIL (its link is logged once the port is known).
+    let invite: { token: string } | null = null;
+    let invitePending = false;
+    if (opts.adminEmail) {
+      const accounts = new Accounts(store, secretKey);
+      try {
+        invite = accounts.bootstrapAdmin(opts.adminEmail);
+        invitePending = !invite && !accounts.listUsers().some((u) => u.isAdmin);
+      } catch (err) {
+        if (err instanceof AccountError && err.accountCode === 'email-invalid') {
+          throw new Error(`ADMIN_EMAIL is not a valid email address: "${opts.adminEmail}"`);
+        }
+        throw err;
+      }
+    }
+
+    // One language for the whole server (the locale is process-wide): saved in server_settings, applied now, saved again
+    // whenever a server admin changes it through a workspace's language route.
+    const saved = readSetting(store, LANGUAGE_KEY);
+    const setting: LanguageSetting = saved === 'system' || isLocale(saved) ? saved : 'system';
+    const language = new LanguageController(setting, opts.systemLocales ?? detectSystemLocales());
+    language.apply();
+    unsubscribeLanguage = language.onChange((_locale, next) => { writeSetting(store, LANGUAGE_KEY, next); });
+
+    // Retention purge of the audit log: once now, then daily.
+    const audit = new AuditLog(store);
+    const purge = () => { try { audit.purge(retentionDays(store)); } catch (err) { console.error(err); } };
+    purge();
+    purgeTimer = setInterval(purge, DAY);
+    purgeTimer.unref();
+
+    // Render work folders a killed render left in the OS temp folder.
+    void sweepRenderTempDirs().catch(() => {});
+    const shared = await createSharedCoreDeps({
+      configDir: opts.dataDir,
+      claudeCommand: opts.claudeCommand ?? claudeCommandFromEnv(),
+      ...(opts.mcpServerPath ? { mcpServerPath: opts.mcpServerPath } : {}),
+    });
+    host = new WorkspaceHost({
+      dataDir: opts.dataDir,
+      baseDeps: {
+        ...shared.deps,
+        language,
+        // One Chrome for Testing for the server, in `<dataDir>/chromium/` (where the shared renderer looks for it).
+        chromeInstaller: defaultChromeInstaller(opts.dataDir),
+      },
+      ...(opts.buildCore ? { build: opts.buildCore } : {}),
+    });
+    app = await buildPlatformApp({
+      dataDir: opts.dataDir, secretKey, store, workspaceHost: host,
+      ...(origin ? { origin } : {}),
+      ...(opts.insecureCookies ? { insecureCookies: true } : {}),
+      ...(opts.webDir ? { webDir: opts.webDir } : {}),
+      ...(opts.trustProxy ? { trustProxy: opts.trustProxy } : {}),
+    });
+    const url = await app.listen({ port: opts.port ?? 4400, host: opts.host ?? '0.0.0.0' });
+    const port = Number(new URL(url).port);
+    host.setPlatformPort(port);
+    if (invite) log(`First admin invite: ${origin ?? url}/invite/${invite.token}`);
+    else if (invitePending) log(`An admin invite for ${opts.adminEmail} is still pending: its link was printed at an earlier start (a new one is printed once it expires).`);
+    const running = app;
+    const stop = () => {
+      if (purgeTimer) clearInterval(purgeTimer);
+      unsubscribeLanguage?.();
+    };
+    return { url, port, close: async () => { stop(); await running.close(); } };
+  } catch (err) {
+    if (purgeTimer) clearInterval(purgeTimer);
+    unsubscribeLanguage?.();
+    // The app closes the store and the host with it; before it exists, they are closed here.
+    if (app) await app.close().catch(() => {});
+    else {
+      await host?.close().catch(() => {});
+      store.close();
+    }
+    throw err;
+  }
+}

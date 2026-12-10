@@ -25,7 +25,7 @@ import { ffmpegBuildFor } from '../setup/ffmpeg-download.ts';
 import { hostArch } from '../render/arch.ts';
 import { KeyringVault, type SecretsVault } from '../secrets/vault.ts';
 import { WorkspaceError } from '../workspace-store.ts';
-import { buildServer } from './app.ts';
+import { buildServer, type ServerDeps } from './app.ts';
 import { revealTarget } from './reveal.ts';
 import { moveToTrash, type TrashFn } from '../trash.ts';
 import { acquireBootLock, type BootLock } from './boot-lock.ts';
@@ -167,29 +167,79 @@ export function isLoopbackHost(host: string): boolean {
   return h === 'localhost' || h === '::1' || /^127(?:\.\d{1,3}){3}$/.test(h);
 }
 
-async function startLocked(configDir: string, opts: StartServerOptions) {
-  const claudeCommand = opts.claudeCommand ?? claudeCommandFromEnv();
-  const host = opts.host ?? '127.0.0.1';
+export interface SharedCoreDepsOptions {
+  /** The app data folder: Doctor checks, the setup's tool folders and the Chrome for Testing the renderer looks for. */
+  configDir: string;
+  claudeCommand: string[];
+  mcpServerPath?: string;
+  mcpEnv?: Record<string, string>;
+  renderProvider?: ChromiumProviderFactory;
+  shellPath?: ShellPathOrigin;
+  updatesState?: () => UpdatesState;
+}
+
+/** The core deps that are the machine's, not a workspace's: built once per process, shared by every core it runs. */
+export type SharedCoreDeps = Required<Pick<ServerDeps, 'git' | 'runner' | 'doctor' | 'claudeVersion' | 'billing' | 'media' | 'render' | 'sandbox'>>
+  & Pick<ServerDeps, 'mcpCommand' | 'mcpEnv'>;
+
+/**
+ * The machine's programs as the cores see them (Git, Claude Code, the Doctor, FFmpeg, the renderer, the sandbox, the
+ * `studio` MCP server command), shared by the single-user `startServer` and the platform's `startPlatformServer`.
+ * `toolPath` re-reads the PATH additions (setup's folders); `refreshMedia` re-detects FFmpeg.
+ */
+export async function createSharedCoreDeps(opts: SharedCoreDepsOptions): Promise<{ deps: SharedCoreDeps; toolPath: () => Promise<string>; refreshMedia: () => Promise<void> }> {
+  const { configDir, claudeCommand } = opts;
   // User report 91: the folders where the setup installs Claude Code (~/.local/bin) and FFmpeg, and on Windows the PATH
   // the registry holds now, appended to this process's PATH, at start and before every check.
   const toolPath = () => refreshToolPath({ env: process.env, home: homedir(), configDir, exec: execCommand }).catch(() => process.env.PATH ?? '');
   await toolPath();
   const media = reloadableMediaTools(await createFfmpegTools());
+  const mcpServerPath = opts.mcpServerPath ?? DEV_MCP_SERVER;
+  // Without the server file the agent runs as in phase 3 (anything that would prompt is denied) instead of failing to start.
+  const mcpCommand = existsSync(mcpServerPath) ? [process.execPath, mcpServerPath] : null;
+  // One detection shared by the agent launcher and the Doctor.
+  const sandbox = cachedSandboxDetection();
+  const deps: SharedCoreDeps = {
+    git: new Git(),
+    runner: new ClaudeCodeRunner(claudeCommand),
+    mcpCommand, sandbox, ...(opts.mcpEnv ? { mcpEnv: opts.mcpEnv } : {}),
+    doctor: async (extra) => { await toolPath(); await media.refresh(); return runDoctor({ updatesOff: opts.updatesState?.() === 'off', exec: execCommand, claudeCommand, sandbox: extra.sandbox, workspacePath: extra.workspacePath ?? null, configDir, home: homedir(), ...(opts.shellPath ? { shellPath: opts.shellPath } : {}), ffmpegInfo: () => findFfmpeg(), ...(extra.agentOptIn ? { agentOptIn: extra.agentOptIn } : {}) }); },
+    // Phase 13: `claude --version` for the capability table (cached by the server).
+    claudeVersion: async () => {
+      const [bin, ...prefix] = claudeCommand;
+      if (!bin) return null;
+      const r = await execCommand(bin, [...prefix, '--version']);
+      return r.code === 0 ? parseClaudeVersion(r.stdout) : null;
+    },
+    billing: () => readBilling({ exec: execCommand, claudeCommand }),
+    media: media.tools,
+    render: createRenderEngine({ ...(opts.renderProvider ? { provider: opts.renderProvider } : {}), appDataDir: configDir }),
+  };
+  return { deps, toolPath, refreshMedia: () => media.refresh() };
+}
+
+async function startLocked(configDir: string, opts: StartServerOptions) {
+  const claudeCommand = opts.claudeCommand ?? claudeCommandFromEnv();
+  const host = opts.host ?? '127.0.0.1';
+  const shared = await createSharedCoreDeps({
+    configDir, claudeCommand,
+    ...(opts.mcpServerPath !== undefined ? { mcpServerPath: opts.mcpServerPath } : {}),
+    ...(opts.mcpEnv ? { mcpEnv: opts.mcpEnv } : {}),
+    ...(opts.renderProvider ? { renderProvider: opts.renderProvider } : {}),
+    ...(opts.shellPath ? { shellPath: opts.shellPath } : {}),
+    ...(opts.updatesState ? { updatesState: opts.updatesState } : {}),
+  });
+  const { toolPath } = shared;
   const setup = new SetupService({
     claudeCommand: () => claudeCommand, exec: execCommand, configDir, allowed: isLoopbackHost(host),
     ffmpegBuild: ffmpegBuildFor(process.platform, await hostArch()),
-    onChanged: async () => { await toolPath(); await media.refresh(); },
+    onChanged: async () => { await toolPath(); await shared.refreshMedia(); },
   });
   // Leftovers (config and token files) of a run that was killed with the app; no other instance is alive here.
   await sweepRunDir(configDir).catch(() => {});
   // Render work folders and browser profiles a killed render left in the OS temp folder (only unused, old `ms-render-*`).
   void sweepRenderTempDirs().catch(() => {});
   const bridge = new AgentBridge();
-  const mcpServerPath = opts.mcpServerPath ?? DEV_MCP_SERVER;
-  // Without the server file the agent runs as in phase 3 (anything that would prompt is denied) instead of failing to start.
-  const mcpCommand = existsSync(mcpServerPath) ? [process.execPath, mcpServerPath] : null;
-  // One detection shared by the agent launcher and the Doctor.
-  const sandbox = cachedSandboxDetection();
   const uiToken = await loadOrCreateUiToken(configDir);
   const appConfig = new AppConfigStore(configDir);
   const language = new LanguageController((await appConfig.read()).language, opts.systemLocales ?? detectSystemLocales());
@@ -201,24 +251,12 @@ async function startLocked(configDir: string, opts: StartServerOptions) {
     uiToken,
     appConfig, language,
     configDir,
-    git: new Git(),
-    runner: new ClaudeCodeRunner(claudeCommand),
-    bridge, mcpCommand, sandbox, ...(opts.mcpEnv ? { mcpEnv: opts.mcpEnv } : {}),
+    ...shared.deps,
+    bridge,
     ...(opts.updatesState ? { updatesState: opts.updatesState } : {}),
     setup,
-    doctor: async (extra) => { await toolPath(); await media.refresh(); return runDoctor({ updatesOff: opts.updatesState?.() === 'off', exec: execCommand, claudeCommand, sandbox: extra.sandbox, workspacePath: extra.workspacePath ?? null, configDir, home: homedir(), ...(opts.shellPath ? { shellPath: opts.shellPath } : {}), ffmpegInfo: () => findFfmpeg(), ...(extra.agentOptIn ? { agentOptIn: extra.agentOptIn } : {}) }); },
-    // Phase 13: `claude --version` for the capability table (cached by the server).
-    claudeVersion: async () => {
-      const [bin, ...prefix] = claudeCommand;
-      if (!bin) return null;
-      const r = await execCommand(bin, [...prefix, '--version']);
-      return r.code === 0 ? parseClaudeVersion(r.stdout) : null;
-    },
-    billing: () => readBilling({ exec: execCommand, claudeCommand }),
     webDir: opts.webDir,
     vault: opts.vault ?? new KeyringVault(),
-    media: media.tools,
-    render: createRenderEngine({ ...(opts.renderProvider ? { provider: opts.renderProvider } : {}), appDataDir: configDir }),
     ...(opts.renderOptions ? { renderOptions: { ...opts.renderOptions } } : {}),
     onCompositionOrigin: (o) => { compositionOrigin = o; },
     openPath: revealFolder,

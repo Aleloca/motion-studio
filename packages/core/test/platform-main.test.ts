@@ -1,0 +1,218 @@
+// @vitest-environment node
+/**
+ * Server phase 1, Task 9: the platform's real entry point (`startPlatformServer`): the shared core deps built once, the
+ * first admin invite, the audit purge, the server language kept in `server_settings`, the start-up refusals (secret key,
+ * origin, admin email), `trustProxy`, and the web build's SPA fallback.
+ */
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { currentLocale, setLocale } from '../src/i18n.ts';
+import { Accounts } from '../src/platform/accounts.ts';
+import { openPlatformDb } from '../src/platform/db.ts';
+import { createRateLimit } from '../src/platform/guards.ts';
+import { parseTrustProxy, startPlatformServer, type PlatformServerOptions } from '../src/platform/main.ts';
+import { Workspaces } from '../src/platform/workspaces.ts';
+import { buildServer, type ServerDeps } from '../src/server/app.ts';
+
+const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
+const PW = 'correct horse battery';
+
+let dir: string;
+let secretKey: string;
+let logs: string[];
+let running: Array<{ close(): Promise<void> }>;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'ms-platform-main-'));
+  secretKey = randomBytes(32).toString('hex');
+  logs = [];
+  running = [];
+});
+afterEach(async () => {
+  for (const s of running) await s.close().catch(() => {});
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function start(extra: Partial<PlatformServerOptions> = {}) {
+  const s = await startPlatformServer({
+    dataDir: dir, secretKey, port: 0, host: '127.0.0.1', insecureCookies: true, adminEmail: 'admin@example.test',
+    claudeCommand: [process.execPath, FAKE], systemLocales: [], log: (line) => logs.push(line),
+    ...extra,
+  });
+  running.push(s);
+  return s;
+}
+
+/** A server admin who is a member of a new workspace, signed in: returns the cookie and the workspace id. */
+async function adminWithWorkspace(url: string) {
+  const store = openPlatformDb(dir);
+  try {
+    const acc = new Accounts(store, Buffer.from(secretKey, 'hex'));
+    const { token } = acc.createInvite({ email: 'boss@example.test', isAdmin: true, createdBy: null });
+    const { user } = await acc.acceptInvite(token, { name: 'Boss', password: PW });
+    const ws = new Workspaces(store, dir).create('A', user.id);
+    const res = await fetch(`${url}/api/auth/login`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: user.email, password: PW }),
+    });
+    expect(res.status).toBe(200);
+    return { cookie: String(res.headers.get('set-cookie')).split(';')[0]!, workspaceId: ws.id };
+  } finally {
+    store.close();
+  }
+}
+
+describe('startPlatformServer', () => {
+  it('starts on a free port with a temp data dir, logs the first admin invite once (not on the second start), /api/auth/me answers 401, and close() stops it', async () => {
+    const s = await start();
+    const invites = logs.filter((l) => l.startsWith('First admin invite: '));
+    expect(invites).toHaveLength(1);
+    expect(invites[0]).toMatch(new RegExp(`^First admin invite: ${s.url}/invite/[A-Za-z0-9_-]{43}$`));
+    expect((await fetch(`${s.url}/api/auth/me`)).status).toBe(401);
+    await s.close();
+    await expect(fetch(`${s.url}/api/auth/me`)).rejects.toThrow();
+
+    logs = [];
+    const again = await start();
+    expect(logs.filter((l) => l.startsWith('First admin invite: '))).toEqual([]);
+    expect((await fetch(`${again.url}/api/auth/me`)).status).toBe(401);
+  });
+
+  it('logs the invite with PLATFORM_ORIGIN when one is configured', async () => {
+    await start({ origin: 'https://studio.example.test' });
+    expect(logs.find((l) => l.startsWith('First admin invite: '))).toMatch(/^First admin invite: https:\/\/studio\.example\.test\/invite\//);
+  });
+
+  it('refuses to start with a SECRET_KEY that is not 32 bytes', async () => {
+    await expect(start({ secretKey: 'abcd' })).rejects.toThrow(/SECRET_KEY/);
+  });
+
+  it('refuses to start with Secure cookies and no PLATFORM_ORIGIN', async () => {
+    await expect(start({ insecureCookies: false })).rejects.toThrow(/PLATFORM_ORIGIN/);
+    // With an origin, Secure cookies are fine.
+    const s = await start({ insecureCookies: false, origin: 'https://studio.example.test' });
+    expect((await fetch(`${s.url}/api/auth/me`)).status).toBe(401);
+  });
+
+  it('refuses a malformed PLATFORM_ORIGIN', async () => {
+    await expect(start({ origin: 'not a url' })).rejects.toThrow(/PLATFORM_ORIGIN/);
+  });
+
+  it('refuses to start with a malformed ADMIN_EMAIL, with a clear error', async () => {
+    await expect(start({ adminEmail: 'not-an-email' })).rejects.toThrow(/ADMIN_EMAIL.*not-an-email/);
+  });
+
+  it('passes the shared deps once to every workspace core: one runner, git, render, media, sandbox, Chrome installer and language', async () => {
+    const seen: ServerDeps[] = [];
+    const s = await start({ buildCore: async (deps) => { seen.push(deps); return buildServer(deps); } });
+    const { cookie, workspaceId } = await adminWithWorkspace(s.url);
+    const store = openPlatformDb(dir);
+    const ws2 = new Workspaces(store, dir).create('B', (new Accounts(store, Buffer.from(secretKey, 'hex'))).listUsers()[0]!.id);
+    store.close();
+    for (const id of [workspaceId, ws2.id]) {
+      const res = await fetch(`${s.url}/api/w/${id}/settings/language`, { headers: { cookie } });
+      expect(res.status, await res.text()).toBe(200);
+    }
+    expect(seen).toHaveLength(2);
+    const [a, b] = seen as [ServerDeps, ServerDeps];
+    for (const k of ['git', 'runner', 'doctor', 'render', 'media', 'sandbox', 'chromeInstaller', 'language', 'mcpCommand'] as const) {
+      expect(a[k], k).toBeDefined();
+      expect(a[k], k).toBe(b[k]);
+    }
+    expect(a.chromeInstaller).not.toBeNull();
+    expect(a.setup).toBeUndefined(); // the desktop's one-click installs: never on a server
+  });
+
+  it('keeps the server language in server_settings: a change through the forwarded route survives a restart', async () => {
+    setLocale('it');
+    const s = await start();
+    const { cookie, workspaceId } = await adminWithWorkspace(s.url);
+    const res = await fetch(`${s.url}/api/w/${workspaceId}/settings/language`, {
+      method: 'PUT', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ language: 'en' }),
+    });
+    expect(res.status, await res.text()).toBe(200);
+    expect(currentLocale()).toBe('en');
+    await s.close();
+
+    setLocale('it');
+    await start();
+    expect(currentLocale()).toBe('en');
+    const store = openPlatformDb(dir);
+    const row = store.db.prepare(`SELECT value_json FROM server_settings WHERE key = 'language'`).get() as { value_json: string };
+    store.close();
+    expect(JSON.parse(row.value_json)).toBe('en');
+  });
+
+  it('trusts X-Forwarded-For only with PLATFORM_TRUST_PROXY', async () => {
+    const loginFrom = async (url: string) => {
+      await fetch(`${url}/api/auth/login`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
+        body: JSON.stringify({ email: 'nobody@example.test', password: 'wrong password' }),
+      });
+      const store = openPlatformDb(dir);
+      const row = store.db.prepare(`SELECT ip FROM audit_log WHERE action = 'auth.login_failed' ORDER BY id DESC LIMIT 1`).get() as { ip: string };
+      store.close();
+      return row.ip;
+    };
+    const plain = await start();
+    expect(await loginFrom(plain.url)).toBe('127.0.0.1');
+    await plain.close();
+    const proxied = await start({ trustProxy: '127.0.0.1' });
+    expect(await loginFrom(proxied.url)).toBe('203.0.113.9');
+  });
+
+  it('serves the web build with an SPA fallback for the UI paths only', async () => {
+    const web = join(dir, 'web');
+    mkdirSync(web);
+    writeFileSync(join(web, 'index.html'), '<!doctype html><title>ms</title>');
+    writeFileSync(join(web, 'app.js'), 'console.log(1)');
+    const s = await start({ webDir: web });
+    const id = '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f';
+    for (const path of ['/', `/w/${id}`, `/w/${id}/projects/acme`, '/invite/abc', '/account', '/admin', '/admin/users']) {
+      const res = await fetch(`${s.url}${path}`);
+      expect(res.status, path).toBe(200);
+      expect(await res.text(), path).toContain('<title>ms</title>');
+    }
+    expect(await (await fetch(`${s.url}/app.js`)).text()).toBe('console.log(1)');
+    for (const path of [`/w/${id}/api/bridge/x`, `/w/${id}/api/anything`, '/api/nope', '/elsewhere']) {
+      const res = await fetch(`${s.url}${path}`);
+      expect(res.status, path).toBe(404);
+      expect(res.headers.get('content-type'), path).toMatch(/json/);
+    }
+    // Not a GET: no index.html either.
+    const post = await fetch(`${s.url}/account`, { method: 'POST' });
+    expect(post.status).toBe(404);
+  });
+});
+
+describe('parseTrustProxy', () => {
+  it('maps PLATFORM_TRUST_PROXY: unset/0/false off, else a list of proxy addresses and CIDRs', () => {
+    expect(parseTrustProxy(undefined)).toBe(false);
+    expect(parseTrustProxy('')).toBe(false);
+    expect(parseTrustProxy('0')).toBe(false);
+    expect(parseTrustProxy('false')).toBe(false);
+    expect(parseTrustProxy('127.0.0.1, 10.0.0.0/8')).toBe('127.0.0.1,10.0.0.0/8');
+    expect(parseTrustProxy('loopback,::1,fd00::/8')).toBe('loopback,::1,fd00::/8');
+    // Refused: trusting anyone, and hop counts (Fastify cannot check the peer for one, so it ignores it).
+    for (const bad of ['true', '1', '2', 'not an address', '10.0.0.0/33', '10.0.0.1/8/2']) {
+      expect(() => parseTrustProxy(bad), bad).toThrow(/PLATFORM_TRUST_PROXY/);
+    }
+  });
+});
+
+describe('rate limiter memory', () => {
+  it('keeps at most maxEntries windows, evicting the oldest', () => {
+    const rl = createRateLimit(() => 1000, { maxEntries: 3 });
+    rl('a', 1, 60_000);
+    expect(() => rl('a', 1, 60_000)).toThrow();
+    for (const k of ['b', 'c', 'd']) rl(k, 1, 60_000);
+    expect(rl.size()).toBe(3);
+    // 'a' was the oldest: evicted, so it starts a new window.
+    expect(() => rl('a', 1, 60_000)).not.toThrow();
+    for (let i = 0; i < 10_000; i++) rl(`k${i}`, 5, 60_000);
+    expect(rl.size()).toBe(3);
+  });
+});

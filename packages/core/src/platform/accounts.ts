@@ -146,9 +146,19 @@ export class Accounts {
     }
   }
 
+  /**
+   * The first admin's invite (`ADMIN_EMAIL` at start): created only while the server has no admin and no live admin invite
+   * for that email is pending (so each start does not mint and print another link). The email is checked every time.
+   */
   bootstrapAdmin(email: string): { token: string } | null {
+    const addr = emailSchema.safeParse(email);
+    if (!addr.success) throw new AccountError('email-invalid');
     const admin = this.db.prepare('SELECT 1 AS x FROM users WHERE is_admin = 1 LIMIT 1').get();
     if (admin) return null;
+    const pending = this.db.prepare(
+      'SELECT 1 AS x FROM invites WHERE is_admin = 1 AND email = ? AND accepted_at IS NULL AND expires_at > ? LIMIT 1',
+    ).get(addr.data.toLowerCase(), this.now());
+    if (pending) return null;
     const { token } = this.createInvite({ email, isAdmin: true, createdBy: null });
     return { token };
   }

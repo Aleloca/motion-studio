@@ -1,0 +1,37 @@
+import { fileURLToPath } from 'node:url';
+import { parseTrustProxy, startPlatformServer } from './main.ts';
+
+/**
+ * The platform server from the source tree (`pnpm platform:dev`). Run with node's `--disable-warning=ExperimentalWarning`
+ * (node:sqlite). Environment: DATA_DIR, SECRET_KEY, PORT, PLATFORM_ORIGIN, ADMIN_EMAIL, PLATFORM_INSECURE_COOKIES,
+ * PLATFORM_TRUST_PROXY (see CONTRIBUTING.md). The web build is served from `packages/web/dist` when it exists.
+ */
+const env = process.env;
+const WEB_DIR = fileURLToPath(new URL('../../../web/dist', import.meta.url));
+
+async function main() {
+  if (!env.DATA_DIR) throw new Error('DATA_DIR is required: the folder of the platform database and the workspaces');
+  if (!env.SECRET_KEY) throw new Error('SECRET_KEY is required: 32 random bytes as 64 hex characters (e.g. `openssl rand -hex 32`)');
+  const port = env.PORT ? Number(env.PORT) : undefined;
+  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) throw new Error(`PORT must be a port number; got "${env.PORT}"`);
+  const trustProxy = parseTrustProxy(env.PLATFORM_TRUST_PROXY);
+  const server = await startPlatformServer({
+    dataDir: env.DATA_DIR,
+    secretKey: env.SECRET_KEY,
+    ...(port !== undefined ? { port } : {}),
+    ...(env.PLATFORM_ORIGIN ? { origin: env.PLATFORM_ORIGIN } : {}),
+    ...(env.ADMIN_EMAIL ? { adminEmail: env.ADMIN_EMAIL } : {}),
+    insecureCookies: env.PLATFORM_INSECURE_COOKIES === '1',
+    ...(trustProxy ? { trustProxy } : {}),
+    webDir: WEB_DIR,
+  });
+  console.log(`Motion Studio platform at ${server.url}`);
+  const stop = () => { void server.close().finally(() => process.exit(0)); };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+}
+
+main().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
+});
