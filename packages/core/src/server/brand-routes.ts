@@ -16,6 +16,8 @@ import { t } from '../i18n.ts';
 export interface BrandRoutesContext { requireWorkspace: () => WorkspaceStore; brand: BrandService; media: MediaTools; git: Git; broadcast: (m: ServerMessage) => void;
   /** Motion Studio's config folder: never inside or around a codebase source (Phase 14). */
   configDir?: string;
+  /** Server phase 2: the only folders a codebase source may be (400 `codebase-not-allowed` otherwise); absent: any. */
+  codebaseRoots?: readonly string[];
 }
 
 const sourceBody = z.union([
@@ -71,7 +73,7 @@ export function registerBrandRoutes(app: FastifyInstance, ctx: BrandRoutesContex
     if (body.kind === 'codebase') {
       // Validated, normalised and resolved before anything else (spec §2.1): the same checks as a creative's codebases, plus
       // the real path (a link to the home or around the project is refused too). Duplicates and the limit: in the store.
-      const cb = await resolveBrandCodebase(body.path, [projectDir, ws.root], { ...(ctx.configDir ? { configDir: ctx.configDir } : {}) });
+      const cb = await resolveBrandCodebase(body.path, [projectDir, ws.root], { ...(ctx.configDir ? { configDir: ctx.configDir } : {}), roots: ctx.codebaseRoots });
       if ('problem' in cb) throw codebaseProblemError(cb.problem, body.path);
       const source = await store.addSource({ kind: 'codebase', path: cb.path, real: cb.real, ...(body.note !== undefined ? { note: body.note } : {}) });
       await done(projectDir, req.params.slug, t().jobs.addSourceCommit);

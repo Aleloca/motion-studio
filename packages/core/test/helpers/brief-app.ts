@@ -24,7 +24,7 @@ export interface BriefApp {
   app: FastifyInstance; runner: ControlledRunner; base: string; code: string; projectDir: string; sent: ServerMessage[];
 }
 
-export async function briefApp(o: { live?: boolean; settings?: Record<string, unknown>; runner?: ControlledRunner; media?: MediaTools } = {}): Promise<BriefApp> {
+export async function briefApp(o: { live?: boolean; settings?: Record<string, unknown>; runner?: ControlledRunner; media?: MediaTools; codebaseRoots?: (base: string) => string[] } = {}): Promise<BriefApp> {
   // The real path (macOS: /var → /private/var), so a folder has one spelling unless a test makes a link on purpose.
   const base = await realpath(await mkdtemp(join(tmpdir(), 'ms-brief-')));
   const runner = o.runner ?? new ControlledRunner();
@@ -40,6 +40,7 @@ export async function briefApp(o: { live?: boolean; settings?: Record<string, un
     onBroadcast: (m) => sent.push(m),
     mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')], vault: new MemoryVault({}), agentContract: 'media',
     ...(o.media ? { media: o.media } : {}),
+    ...(o.codebaseRoots ? { codebaseRoots: o.codebaseRoots(base) } : {}),
   });
   await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });

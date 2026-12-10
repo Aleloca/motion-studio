@@ -10,7 +10,7 @@ import type { AgentLauncher } from '../agent/launcher.ts';
 import { detachLinksUnder } from '../agent/protected-links.ts';
 import { noteCoreChange } from '../core-changes.ts';
 import { BrandStore } from '../brand/brand-store.ts';
-import { assertCodebasesOutside, assertLocalCodebasesAllowed, checkCodebases, localCodebasesRefused, codebaseGlobCharsMessage, codebaseHasGlobChars, codebaseOverlaps, codebaseOverlapMessage, codebaseSnapshot, normalizeCodebaseList } from '../codebases.ts';
+import { assertCodebasesAllowed, assertCodebasesOutside, checkCodebases, codebaseAllowed, codebaseGlobCharsMessage, codebaseOutsideRootsNote, codebaseHasGlobChars, codebaseOverlaps, codebaseOverlapMessage, codebaseSnapshot, normalizeCodebaseList } from '../codebases.ts';
 import { readJsonFile, writeJsonFileAtomic } from '../json-file.ts';
 import { findPreset } from '../formats/format-catalog.ts';
 import { LibraryStore } from '../library/library-store.ts';
@@ -47,6 +47,11 @@ import { subtitlesDir } from '../subtitles/store.ts';
 
 export interface CreativeTurnDeps {
   queue: JobQueue; launcher: AgentLauncher; git: Git; media: MediaTools; vault: SecretsVault;
+  /**
+   * Server phase 2: the only folders a creative (and its variant group) may link and an agent may read (`codebaseAllowed`);
+   * absent: any local folder (single-user).
+   */
+  codebaseRoots?: readonly string[];
   /** What is known about the keys (F5: a capability checked `missing` is listed as unavailable in the prompt). */
   keyChecks?: KeyCheckCache;
   presets: () => Promise<FormatPreset[]>;
@@ -354,6 +359,9 @@ export class CreativeTurnService {
     this.side = deps.sideState ?? new CreativeSideStateStore(null);
   }
 
+  /** The folders a creative may link in this core (`CreativeTurnDeps.codebaseRoots`): read by the routes and variant groups. */
+  get codebaseRoots(): readonly string[] | undefined { return this.deps.codebaseRoots; }
+
   /**
    * Starts a turn. `opts.formats`: the formats the request applies to (spec §2.5); formats outside the brief are dropped, a
    * follower stands for its primary, and none (or absent) means every primary. The other formats are carried unchanged.
@@ -426,7 +434,7 @@ export class CreativeTurnService {
       // edit builds on it and is never overwritten by it afterwards.
       await this.applyPendingBriefLocked(ref);
       const stored = await store.get(ref.creativeSlug);
-      assertLocalCodebasesAllowed(patch.linkedCodebases?.length ?? 0, [ref.projectDir, ref.root]);
+      if (patch.linkedCodebases) await assertCodebasesAllowed(patch.linkedCodebases, this.deps.codebaseRoots);
       const linkedCodebases = patch.linkedCodebases ? normalizeCodebaseList(patch.linkedCodebases) : null;
       // Decision 788: only new or changed paths get the glob check; a legacy one already stored passes (skipped at run time).
       if (linkedCodebases) await assertCodebasesOutside(linkedCodebases, [ref.projectDir, ref.root], stored.linkedCodebases ?? []);
@@ -2019,13 +2027,14 @@ export class CreativeTurnService {
     try { references = (await library.listReferences()).length; } catch (e) { await note(t().jobs.referenceListUnreadable({ detail: (e as Error).message })); }
     const project = await readJsonFile(join(ref.projectDir, 'project.json'), projectFileSchema);
     const normalized: LinkedCodebase[] = [];
-    // Behind the platform (local codebases refused): no folder of the server reaches the agent, whatever is stored.
-    const linked = localCodebasesRefused([ref.projectDir, ref.root]) ? [] : [...project.linkedCodebases, ...creativeCodebases];
-    for (const c of linked) {
+    for (const c of [...project.linkedCodebases, ...creativeCodebases]) {
       try {
         const [n] = normalizeCodebaseList([c]);
+        // Server phase 2: behind the platform only the workspace's own codebases reach the agent; any other stored folder
+        // is left out, said in the chat.
         // Decision 781: a stored folder whose path (or real path) has glob characters is left out, said in the chat.
-        if (n && await codebaseHasGlobChars(n.path)) await note(t().jobs.codebaseIgnored({ path: n.path, reason: codebaseGlobCharsMessage(n.path) }));
+        if (n && !(await codebaseAllowed(n.path, this.deps.codebaseRoots))) await note(codebaseOutsideRootsNote(n.path));
+        else if (n && await codebaseHasGlobChars(n.path)) await note(t().jobs.codebaseIgnored({ path: n.path, reason: codebaseGlobCharsMessage(n.path) }));
         else if (n && await codebaseOverlaps(n.path, [ref.projectDir, ref.root])) await note(t().jobs.codebaseIgnored({ path: n.path, reason: codebaseOverlapMessage() }));
         else if (n) normalized.push(n);
       } catch (e) { await note(t().jobs.codebaseIgnored({ path: c.path, reason: (e as Error).message })); }

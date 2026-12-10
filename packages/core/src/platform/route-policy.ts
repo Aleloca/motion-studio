@@ -7,8 +7,9 @@ import type { WorkspaceRole } from '@motion-studio/shared';
  * - `member`: everything that creates, edits, generates, renders, imports, deletes, talks to the agent or answers an approval.
  * - `workspace-admin`: the workspace's settings and provider keys.
  * - `server-admin`: the machine's own setup (render engine, Whisper, its programs and models), the one process-wide
- *   language, and whatever points the core at a program of the server (a custom Whisper). Linked codebases (folders of
- *   the server) are refused inside the core behind the platform (`localCodebases: false`), whatever the route.
+ *   language, and whatever points the core at a program of the server (a custom Whisper). Linked codebases are, inside
+ *   the core behind the platform, only the workspace's own codebase store (`codebaseRoots`, phase 2), whatever the route:
+ *   any other folder of the server answers 400 `codebase-not-allowed`.
  * - `blocked`: meaningless or unsafe on a server, for everyone: choosing the workspace folder, writing exports to a server
  *   folder, revealing in the Finder, the desktop's setup and updater, and the agent's bridge (the agent reaches it only
  *   through the loopback-only `/w/<id>/api/bridge/<tool>`).
@@ -90,7 +91,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   'GET /api/projects': 'viewer',
   'POST /api/projects': 'member',
   [`GET ${P}`]: 'viewer',
-  [`PUT ${P}`]: 'member', // name, description, icon; `linkedCodebases` are refused behind the platform (codebases-next-phase)
+  [`PUT ${P}`]: 'member', // name, description, icon, `linkedCodebases` (only the workspace store's: codebase-not-allowed)
   [`GET ${P}/codebases`]: 'viewer',
   [`POST ${P}/turns`]: 'member',
   [`GET ${P}/integrity`]: 'viewer',

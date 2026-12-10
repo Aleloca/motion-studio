@@ -26,6 +26,8 @@ export const brandJobKey = (root: string, slug: string) => `brand:${root}:${slug
 export interface BrandServiceDeps { queue: JobQueue; launcher: AgentLauncher; git: Git; media: MediaTools; model: () => Promise<string | null>; broadcast: (m: ServerMessage) => void;
   /** Motion Studio's config folder: never inside or around a codebase source (Phase 14). */
   configDir?: string;
+  /** Server phase 2: the only folders a codebase source may be; one stored elsewhere is left out with a note. */
+  codebaseRoots?: readonly string[];
 }
 
 const listedAsset = z.object({ file: relativeFileSchema, sourceUrl: webUrlSchema.nullish(), description: z.string().max(2000).optional(), tags: z.array(z.string().min(1).max(40)).max(30).optional() });
@@ -133,7 +135,7 @@ export class BrandService {
     const sources: typeof allSources = [];
     for (const s of allSources) {
       if (s.kind !== 'codebase') { sources.push(s); continue; }
-      const cb = await resolveBrandCodebase(s.path ?? '', [ref.projectDir, ref.root], { ...(this.deps.configDir ? { configDir: this.deps.configDir } : {}), others: codebases.map((c) => c.cb.real) });
+      const cb = await resolveBrandCodebase(s.path ?? '', [ref.projectDir, ref.root], { ...(this.deps.configDir ? { configDir: this.deps.configDir } : {}), others: codebases.map((c) => c.cb.real), roots: this.deps.codebaseRoots });
       if ('problem' in cb) { note(m.jobs.brandCodebaseSkipped({ path: s.path ?? '', reason: codebaseProblemText(cb.problem, s.path ?? '', locale) })); continue; }
       codebases.push({ source: s.id, cb });
       sources.push(s);

@@ -11,7 +11,7 @@ import type { AgentLauncher } from '../agent/launcher.ts';
 import type { AgentRun } from '../agent/runner.ts';
 import { probeConfinedFile } from '../brand/agent-guard.ts';
 import type { BridgeHandler } from '../bridge/bridge-routes.ts';
-import { agentCodebases, codebaseProblemText, codebaseSpellings, resolveBrandCodebase } from '../codebases.ts';
+import { agentCodebases, codebaseOutsideRootsNote, codebaseProblemText, codebaseSpellings, resolveBrandCodebase } from '../codebases.ts';
 import type { CreativeSideStateStore } from '../creatives/creative-side-state.ts';
 import { CreativeStore } from '../creatives/creative-store.ts';
 import { resumeErrorOf } from '../creatives/creative-turns.ts';
@@ -19,7 +19,7 @@ import type { CreativeRef } from '../creatives/creative-turns.ts';
 import { currentLocale, t } from '../i18n.ts';
 import type { JobQueue } from '../jobs/job-queue.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
-import { assertLocalCodebasesAllowed, CodedError, localCodebasesRefused, WorkspaceError } from '../workspace-store.ts';
+import { assertCodebasesAllowed, codebaseAllowed, CodedError, WorkspaceError } from '../workspace-store.ts';
 import { briefDigest, briefFollowUp, buildBriefPrompt, type AssetFacts } from './brief-prompt.ts';
 import { readJsonFile } from '../json-file.ts';
 import { isUnreadable, type BriefSessionFile, type BriefSessionStore } from './brief-session-store.ts';
@@ -54,6 +54,11 @@ export interface BriefSessionDeps {
    * applied it; null when it cannot be read (the library's size is used).
    */
   probeSize?(projectDir: string, path: string, o?: { cachedOnly?: boolean }): Promise<{ width: number; height: number } | null>;
+  /**
+   * Server phase 2: the only folders the form and the context may link and the agent may read (`codebaseAllowed`); a stored
+   * one elsewhere is left out of the turn with a line in the chat. Absent: any local folder (single-user).
+   */
+  codebaseRoots?: readonly string[];
 }
 
 /** Report 70: `source_format`'s argument, an attached asset's library path. */
@@ -174,7 +179,7 @@ export class BriefSessionService {
 
   /** Opens the project's session with the form as the user has it (the open one when there is one). */
   async start(ref: BriefProjectRef, init: { form: BriefForm; userEdited: BriefField[] }): Promise<BriefSessionView> {
-    assertLocalCodebasesAllowed(init.form.linkedCodebases.length, [ref.projectDir, ref.root]);
+    await assertCodebasesAllowed(init.form.linkedCodebases, this.deps.codebaseRoots);
     const s = await this.deps.store.create(ref.projectDir, init);
     this.changed(ref, s);
     return this.toView(ref, s);
@@ -189,8 +194,8 @@ export class BriefSessionService {
     const codebases: LinkedCodebase[] = [];
     for (const cb of c.codebases) {
       if (had.codebases.some((h) => h.path === cb.path)) { codebases.push(cb); continue; }
-      const r = await resolveBrandCodebase(cb.path, [ref.projectDir, ref.root], { configDir: ref.configDir, others: codebases.map((x) => x.path) });
-      if ('problem' in r) throw new CodedError(400, codebaseProblemText(r.problem, cb.path), 'brief-codebase-invalid');
+      const r = await resolveBrandCodebase(cb.path, [ref.projectDir, ref.root], { configDir: ref.configDir, others: codebases.map((x) => x.path), roots: this.deps.codebaseRoots });
+      if ('problem' in r) throw new CodedError(400, codebaseProblemText(r.problem, cb.path), r.problem === 'not-allowed' ? 'codebase-not-allowed' : 'brief-codebase-invalid');
       codebases.push({ path: r.path, ...(cb.note ? { note: cb.note } : {}) });
     }
     const unique = [...new Map(codebases.map((x) => [x.path, x])).values()];
@@ -218,7 +223,7 @@ export class BriefSessionService {
    * user's fields come from the client, the others keep the server's value. Returns the revision after the merge.
    */
   async saveForm(ref: BriefProjectRef, id: string, f: { form: BriefForm; userEdited: BriefField[]; baseRevision: number }): Promise<BriefFormSaved> {
-    assertLocalCodebasesAllowed(f.form.linkedCodebases.length, [ref.projectDir, ref.root]);
+    await assertCodebasesAllowed(f.form.linkedCodebases, this.deps.codebaseRoots);
     let changed = false;
     const presets = f.userEdited.includes('formats') ? await this.deps.presets() : null;
     const s = await this.deps.store.update(ref.projectDir, id, (cur) => {
@@ -269,7 +274,8 @@ export class BriefSessionService {
           const analyses = await this.videoAnalyses?.analysisRefs(ref, s.context.assets).catch(() => ({})) ?? {};
           // Round 2 (N2): a live message is never held for ffprobe: only the sizes already read.
           const assetFacts = await libraryFacts(ref.projectDir, s.context.assets, this.deps.probeSize, { cachedOnly: true });
-          const text = briefFollowUp({ locale: currentLocale(), form: s.form, userEdited: s.userEdited, ...(await this.readable(ref, s)), assets: s.context.assets, analyses, assetFacts, request: m.text });
+          const { codebases, missingCodebases } = await this.readable(s);
+          const text = briefFollowUp({ locale: currentLocale(), form: s.form, userEdited: s.userEdited, codebases, missingCodebases, assets: s.context.assets, analyses, assetFacts, request: m.text });
           if (await act.run.send?.({ text, clientId: m.clientId }) === 'written') {
             await this.deps.store.append(ref.projectDir, id, { type: 'user', at: new Date().toISOString(), text: m.text, pins: [], attachments: [], jobId: act.jobId, mode: 'live', clientId: m.clientId, deliveredAt: new Date().toISOString() });
             this.changed(ref, s);
@@ -291,16 +297,17 @@ export class BriefSessionService {
   }
 
   /** The session's folders that exist now, and those gone since they were linked. */
-  private async readable(ref: BriefProjectRef, s: BriefSessionFile): Promise<{ codebases: LinkedCodebase[]; missingCodebases: string[] }> {
-    // Behind the platform (local codebases refused): no folder of the server reaches the agent, whatever is stored.
-    if (localCodebasesRefused([ref.projectDir, ref.root])) return { codebases: [], missingCodebases: [] };
+  /** `outside` (server phase 2): one line per stored folder left out because it is not one of the workspace's codebases. */
+  private async readable(s: BriefSessionFile): Promise<{ codebases: LinkedCodebase[]; missingCodebases: string[]; outside: string[] }> {
     const codebases: LinkedCodebase[] = [];
     const missingCodebases: string[] = [];
+    const outside: string[] = [];
     for (const c of s.context.codebases) {
-      if (await isDir(c.path)) codebases.push(c);
+      if (!(await codebaseAllowed(c.path, this.deps.codebaseRoots))) outside.push(codebaseOutsideRootsNote(c.path));
+      else if (await isDir(c.path)) codebases.push(c);
       else missingCodebases.push(c.path);
     }
-    return { codebases, missingCodebases };
+    return { codebases, missingCodebases, outside };
   }
 
   /** Starts a turn with `messages` (their user entries are written now, with the job's id). Called under the project lock. */
@@ -356,10 +363,12 @@ export class BriefSessionService {
       for (;;) {
         const s = await this.deps.store.open(ref.projectDir);
         if (!s || s.id !== sessionId || signal.aborted) return 'cancelled';
-        const { codebases, missingCodebases } = await this.readable(ref, s);
+        const { codebases, missingCodebases, outside } = await this.readable(s);
         // The project's own folders: never one around the config folder either (the agent's tokens live there).
-        const project = await agentCodebases(ref.projectCodebases, [ref.projectDir, ref.root, ref.configDir]);
+        const project = await agentCodebases(ref.projectCodebases, [ref.projectDir, ref.root, ref.configDir], this.deps.codebaseRoots);
         for (const line of project.ignored) this.deps.broadcast({ type: 'agent', jobId, event: { kind: 'progress', text: line } });
+        // Server phase 2: a stored folder that is not one of the workspace's codebases is left out, said in the chat.
+        for (const text of [...outside, ...project.outside]) append({ type: 'system', at: new Date().toISOString(), level: 'info', text });
         // Every spelling of each folder (the linked one and its real path): the read-only, secret and allow rules hold
         // whichever path the agent uses (as brand analysis does, `codebaseSpellings`).
         const paths = [...new Set(await Promise.all([...codebases.map((c) => c.path), ...project.paths].map(async (p) => codebaseSpellings({ path: p, real: await realpath(p).catch(() => p) }))).then((x) => x.flat()))];

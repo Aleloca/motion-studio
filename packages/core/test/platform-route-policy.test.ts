@@ -289,12 +289,12 @@ describe('route policy', () => {
   });
 });
 
-describe('local codebases behind the platform', () => {
+describe('local codebases behind the platform (only the workspace store, Task 6 of phase 2)', () => {
   const brief = { goal: 'Lancio app', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' };
   const refused = (res: { statusCode: number; json(): { code?: string; error?: string } }, what: string) => {
     expect(res.statusCode, what).toBe(400);
-    expect(res.json().code, `${what}: ${JSON.stringify(res.json())}`).toBe('codebases-next-phase');
-    expect(res.json().error, what).toBe(t().errors.codebasesNextPhase);
+    expect(res.json().code, `${what}: ${JSON.stringify(res.json())}`).toBe('codebase-not-allowed');
+    expect(res.json().error, what).toBe(t().errors.codebaseNotAllowed);
   };
 
   it('a member can create and edit creatives and use the brief without folders, and every way to link one answers 400', async () => {

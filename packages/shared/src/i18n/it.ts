@@ -11,7 +11,7 @@ export const it: Messages = {
   errors: {
     toolUnavailable: 'Strumento non disponibile in questo lavoro',
     notFound: 'Non trovato',
-    codebasesNextPhase: 'Il collegamento di cartelle arriva con il supporto ai codebase del server: per ora creatività, brief e progetti non possono collegare cartelle.',
+    codebaseNotAllowed: 'Scegli una delle codebase del workspace',
     fileNotFoundShort: 'File non trovato',
     nonLocalOrigin: 'Richiesta non consentita: origine non locale',
     kitUnreadable: 'Brand kit non leggibile',
@@ -1101,6 +1101,7 @@ export const it: Messages = {
     assetListUnreadable: (p) => `Elenco asset non leggibile: ${p.detail}`,
     referenceListUnreadable: (p) => `Elenco riferimenti non leggibile: ${p.detail}`,
     codebaseIgnored: (p) => `Codebase ignorata (${p.path}): ${p.reason}`,
+    codebaseOutsideStore: 'non è una delle codebase del workspace',
     codebaseMissing: (p) => `Codebase non trovata, ignorata in questo turno: ${p.path}`,
     codebaseSecretScanTruncated: 'La codebase è molto grande: i file segreti oltre le prime 50.000 voci sono esclusi solo dai modelli dei nomi',
     brandCodebaseSkipped: (p) => `Codebase lasciata fuori dall'analisi (${p.path}): ${p.reason}`,

@@ -28,7 +28,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'localCodebases' | 'agentSecurityServerAdminOnly' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -156,7 +156,10 @@ export class WorkspaceHost {
     const folder = join(this.opts.dataDir, 'workspaces', id);
     const configDir = join(folder, '.config');
     const projects = join(folder, 'projects');
+    // The workspace's codebase store (the platform's one CodebaseStore writes there): the only folders its core links.
+    const codebases = join(folder, 'codebases');
     await mkdir(configDir, { recursive: true });
+    await mkdir(codebases, { recursive: true });
     // The projects folder is the core's workspace from the first build on (the core never recreates a missing one itself).
     await WorkspaceStore.open(projects, this.opts.baseDeps.git);
     const appConfig = new AppConfigStore(configDir);
@@ -165,8 +168,8 @@ export class WorkspaceHost {
       ...this.opts.baseDeps,
       language: this.language, integrity: this.integrity,
       appConfig, configDir, uiToken: null, bridge, vault: this.vaultFor(id),
-      // No folder of the server is linked nor read by an agent (per-workspace codebases arrive with a later phase).
-      localCodebases: false,
+      // Only the workspace's own codebases are linked and read by an agent: no other folder of the server (spec §4).
+      codebaseRoots: [codebases],
       // The settings that loosen the agent's containment (sandbox, auto-approval, extra domains): a server admin's alone.
       agentSecurityServerAdminOnly: true,
       // Whisper models are the server's: one folder, `<dataDir>/whisper/`, for every workspace; method and model are the

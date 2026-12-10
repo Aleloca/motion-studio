@@ -8,7 +8,7 @@ import { PreviewService } from '../creatives/previews.ts';
 import { UrlSigner } from './signed-urls.ts';
 import { DEFAULT_API_BASE } from './api-base.ts';
 import type { AgentContract } from '../creatives/prompt.ts';
-import { realpath, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import fastifyMultipart from '@fastify/multipart';
@@ -40,7 +40,7 @@ import { VariantFanout } from '../creatives/variant-fanout.ts';
 import { COORDINATOR_LANE, GroupTurnService } from '../creatives/group-turn.ts';
 import { LocalizeService, ProjectActivity } from '../localization/localize-turn.ts';
 import type { LookupFn, Transport } from '../providers/safe-fetch.ts';
-import { agentCodebases, refuseLocalCodebasesIn } from '../codebases.ts';
+import { agentCodebases } from '../codebases.ts';
 import type { Git } from '../git.ts';
 import { JobConflictError, JobQueue } from '../jobs/job-queue.ts';
 import { JsonFileError } from '../json-file.ts';
@@ -166,11 +166,13 @@ export interface ServerDeps {
     authorize: (req: FastifyRequest, reply: FastifyReply) => FastifyReply | void | Promise<FastifyReply | void>;
   };
   /**
-   * Server phase 1: `false` refuses every local codebase in this core's workspace (behind the platform no client may point
-   * an agent at a folder of the server): linking one answers 400 `codebases-next-phase`, and none stored reaches an agent.
-   * Default (absent or true): today's single-user behaviour.
+   * Server phase 2: the only folders this core links as codebases (behind the platform, the workspace's codebase store
+   * `<dataDir>/workspaces/<id>/codebases`): a folder strictly inside one of them, compared on real paths. Linking any other
+   * folder (creative, variant group, project, brief form and context, brand source) answers 400 `codebase-not-allowed`, and
+   * a stored one elsewhere is left out of every agent's context with a line in its chat. Per instance: handed to each
+   * service, never kept in module state. Absent: any local folder (single-user).
    */
-  localCodebases?: boolean;
+  codebaseRoots?: readonly string[];
   /**
    * Server phase 1: `true` (set by the platform's WorkspaceHost, with `trustedFront`) lets only a server admin change the
    * settings that loosen the agent's containment (AGENT_SECURITY_SETTINGS: sandbox mode, Bash auto-approval in the
@@ -463,20 +465,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // restarts (config folder; in memory without an explicit one).
   const settingsHold = new SettingsHoldStore(deps.configDir ?? null);
   const configured = appConfig.workspacePath;
-  /** `localCodebases: false`: the workspace in use (its path and real path) refuses local codebases until the core closes. */
-  let forgetCodebaseRoots: Array<() => void> = [];
-  const refuseCodebasesIn = async (path: string) => {
-    if (deps.localCodebases !== false) return;
-    for (const forget of forgetCodebaseRoots) forget();
-    const real = await realpath(path).catch(() => path);
-    forgetCodebaseRoots = [...new Set([path, real])].map((p) => refuseLocalCodebasesIn(p));
-  };
-  app.addHook('onClose', async () => { for (const forget of forgetCodebaseRoots) forget(); forgetCodebaseRoots = []; });
-  if (configured) await refuseCodebasesIn(configured);
+  /** Server phase 2: the workspace store opened with this core's codebase roots (absent: any local folder). */
+  const codebaseRoots = deps.codebaseRoots ? { codebaseRoots: deps.codebaseRoots } : {};
   if (configured) {
     try {
       // Never recreate a vanished workspace folder nor rewrite corrupt settings: report them instead.
-      const ws = await WorkspaceStore.open(configured, deps.git, { create: false });
+      const ws = await WorkspaceStore.open(configured, deps.git, { create: false, ...codebaseRoots });
       await ws.attachSettingsHold(settingsHold);
       queue.setConcurrency((await ws.readSettings()).maxConcurrentJobs);
       workspace = ws;
@@ -545,6 +539,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
     model: async () => (await requireWorkspace().readSettings()).model,
     broadcast: (msg) => hub.broadcast(msg),
+    ...codebaseRoots,
     ...(deps.agentContract ? { agentContract: deps.agentContract } : {}),
     ...(deps.previewFramesPerTurn !== undefined ? { previewFramesPerTurn: deps.previewFramesPerTurn } : {}),
   });
@@ -560,6 +555,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // Rounds 1–2 (I1, N2): the size a library file is shown at (an older entry may hold the coded size of a rotated clip),
     // read once per file version.
     probeSize: shownSizeReader(media),
+    ...codebaseRoots,
   });
 
   // Spec §6–§7: the transcription of the analyses (settings app-wide in config.json, decision 1503).
@@ -667,7 +663,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const brandService = new BrandService({
     queue, launcher, git: deps.git, media,
     model: async () => (await requireWorkspace().readSettings()).model,
-    broadcast: (msg) => hub.broadcast(msg), configDir,
+    broadcast: (msg) => hub.broadcast(msg), configDir, ...codebaseRoots,
   });
 
   const apiBase = deps.trustedFront?.publicApiBase ?? DEFAULT_API_BASE;
@@ -757,8 +753,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // Decision 790: a workspace whose path (or real path, also of a folder not made yet) has glob characters is refused
     // before anything is created in it: the agent's protected-file rules would not match under it.
     await assertAgentFolders(null, path);
-    const ws = await WorkspaceStore.open(path, deps.git);
-    await refuseCodebasesIn(path);
+    const ws = await WorkspaceStore.open(path, deps.git, codebaseRoots);
     await ws.attachSettingsHold(settingsHold);
     const settings = await ws.readSettings(); // corrupt settings → 422 before the choice is persisted
     await deps.appConfig.setWorkspacePath(path);
@@ -884,7 +879,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
               let sawSession = false;
               let run: Awaited<ReturnType<typeof launcher.start>>;
               try {
-                const codebases = await agentCodebases(project.linkedCodebases, [projectDir, ws.root]);
+                const codebases = await agentCodebases(project.linkedCodebases, [projectDir, ws.root], deps.codebaseRoots);
                 // Decision 781: a folder left out is said in the console, once per turn.
                 for (const line of codebases.ignored) {
                   if (ignoredSaid.has(line)) continue;
@@ -1031,7 +1026,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   registerCreativeRoutes(app, { apiBase, requireWorkspace, turns, edits, renders, exports: new ExportJobService({ queue }), previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, openPath: deps.openPath ?? (async () => {}), isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
   registerStorePackRoutes(app, { requireWorkspace, turns, renders, media });
 
-  const routeCtx = { requireWorkspace, brand: brandService, media, git: deps.git, broadcast: (m: ServerMessage) => hub.broadcast(m), configDir };
+  const routeCtx = { requireWorkspace, brand: brandService, media, git: deps.git, broadcast: (m: ServerMessage) => hub.broadcast(m), configDir, ...codebaseRoots };
   registerBrandRoutes(app, routeCtx);
   registerLibraryRoutes(app, { ...routeCtx, analyses });
   const fontsHttp = deps.fontsHttp ?? { fetch: globalThis.fetch };

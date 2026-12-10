@@ -5,7 +5,7 @@ import { HELD_FIELDS, heldOf, SettingsHoldError, tightenHeld, type HeldSettings,
 import { homedir } from 'node:os';
 import * as platformPath from 'node:path';
 import { posix, win32 } from 'node:path';
-import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import {
   type WorkspaceProblemCode,
   projectFileSchema,
@@ -214,39 +214,37 @@ export async function assertCodebasesLiteral(list: LinkedCodebase[], stored: Lin
 }
 
 /**
- * Server phase 1: the workspace roots whose cores run behind the platform with `localCodebases: false`. In them no folder
- * of the server is ever linked, nor read by an agent: a client could otherwise point an agent at another workspace or at
- * the platform's own data. Keyed by root because every check that turns a client's path into a folder an agent reads
- * already receives the workspace root (or a folder inside it) among its protected folders.
+ * Server phase 2: the folders a core behind the platform may link (`codebaseRoots`, the workspace's codebase store). Absent:
+ * any local folder, as in single-user mode. Set: only a folder strictly inside one of them (the root itself is not a
+ * codebase), compared on real paths (a link inside the store that points outside is outside), never a dot folder at the
+ * top of a root (the store's staging and swap folders). Per core instance: each service receives the roots in its deps.
  */
-const rootsWithoutLocalCodebases = new Map<string, number>();
+export type CodebaseRoots = readonly string[] | undefined;
 
-/** Registers a root (a core built with `localCodebases: false`); the returned function forgets it (the core's close). */
-export function refuseLocalCodebasesIn(root: string): () => void {
-  const r = resolve(root);
-  rootsWithoutLocalCodebases.set(r, (rootsWithoutLocalCodebases.get(r) ?? 0) + 1);
-  let done = false;
-  return () => {
-    if (done) return;
-    done = true;
-    const n = (rootsWithoutLocalCodebases.get(r) ?? 1) - 1;
-    if (n > 0) rootsWithoutLocalCodebases.set(r, n); else rootsWithoutLocalCodebases.delete(r);
-  };
+/** Whether `path` (absolute or `~`) may be linked under `roots` (always true without roots). */
+export async function codebaseAllowed(path: string, roots: CodebaseRoots): Promise<boolean> {
+  if (!roots) return true;
+  const expanded = expandHome(path.trim());
+  if (!isAbsolute(expanded)) return false;
+  const real = await realpath(expanded).catch(() => null);
+  if (real === null) return false;
+  for (const root of roots) {
+    const r = await realpath(root).catch(() => resolve(root));
+    const rel = relative(r, real);
+    if (rel === '' || isAbsolute(rel)) continue;
+    const first = rel.split(sep)[0]!;
+    if (first.startsWith('.')) continue; // '..' (outside), or the store's own dot folders
+    return true;
+  }
+  return false;
 }
 
-/** Whether any of `dirs` is, or is inside, a root registered by `refuseLocalCodebasesIn`. */
-export function localCodebasesRefused(dirs: readonly string[]): boolean {
-  if (rootsWithoutLocalCodebases.size === 0) return false;
-  return dirs.some((d) => {
-    const abs = resolve(d);
-    for (const root of rootsWithoutLocalCodebases.keys()) if (abs === root || abs.startsWith(root.endsWith(sep) ? root : root + sep)) return true;
-    return false;
-  });
-}
-
-/** 400 `codebases-next-phase` when folders are being linked where local codebases are refused (an empty list passes). */
-export function assertLocalCodebasesAllowed(count: number, dirs: readonly string[]): void {
-  if (count > 0 && localCodebasesRefused(dirs)) throw new CodedError(400, t().errors.codebasesNextPhase, 'codebases-next-phase');
+/** 400 `codebase-not-allowed` unless every folder of `list` may be linked under `roots` (no roots: nothing is checked). */
+export async function assertCodebasesAllowed(list: readonly { path: string }[], roots: CodebaseRoots): Promise<void> {
+  if (!roots) return;
+  for (const c of list) {
+    if (!(await codebaseAllowed(c.path, roots))) throw new CodedError(400, t().errors.codebaseNotAllowed, 'codebase-not-allowed');
+  }
 }
 
 /**
@@ -255,7 +253,6 @@ export function assertLocalCodebasesAllowed(count: number, dirs: readonly string
  * creative or project codebase goes through here.
  */
 export async function assertCodebasesOutside(list: LinkedCodebase[], protectedDirs: string[], stored: LinkedCodebase[] = []): Promise<void> {
-  assertLocalCodebasesAllowed(list.length, protectedDirs);
   await assertCodebasesLiteral(list, stored);
   // Decision 792: like the glob check, only paths new or changed (normalised) are tested; a stored overlapping one stays and is skipped at run time with a note.
   const known = storedKnown(stored);
@@ -324,10 +321,13 @@ export class WorkspaceStore {
   /** Where a hold that must survive a restart is kept (the core's config folder); absent: memory only. */
   private hold: SettingsHoldStore | null = null;
   private readonly settingsLock = new KeyedMutex();
-  private constructor(public readonly root: string, private readonly git: Git) {}
+  private constructor(public readonly root: string, private readonly git: Git, public readonly codebaseRoots: CodebaseRoots = undefined) {}
 
-  /** `create: false` (used at startup) refuses to recreate a workspace folder that disappeared. */
-  static async open(root: string, git: Git, opts: { create?: boolean } = {}): Promise<WorkspaceStore> {
+  /**
+   * `create: false` (used at startup) refuses to recreate a workspace folder that disappeared. `codebaseRoots`: the only
+   * folders a project may link (server phase 2, `codebaseAllowed`); absent: any local folder.
+   */
+  static async open(root: string, git: Git, opts: { create?: boolean; codebaseRoots?: readonly string[] } = {}): Promise<WorkspaceStore> {
     assertNotRealUserData(root);
     const info = await stat(root).catch(() => null);
     if (info && !info.isDirectory()) throw new WorkspaceError(400, t().errors.pathIsFile({ path: root }), 'not-found');
@@ -338,7 +338,7 @@ export class WorkspaceStore {
     } catch {
       throw new WorkspaceError(400, t().errors.notWritable({ path: root }), 'not-writable');
     }
-    const store = new WorkspaceStore(root, git);
+    const store = new WorkspaceStore(root, git, opts.codebaseRoots);
     const settingsPath = store.settingsPath();
     if (!(await stat(settingsPath).catch(() => null))) {
       await writeJsonFileAtomic(settingsPath, workspaceSettingsSchema.parse({ schemaVersion: 1, agentLiveDefaults: 804 }));
@@ -602,7 +602,7 @@ export class WorkspaceStore {
   updateProject(slug: string, patch: { name?: string; description?: string; linkedCodebases?: LinkedCodebase[]; icon?: ProjectIcon | null }): Promise<ProjectFile> {
     return this.projectLock.run(slug, async () => {
       const current = await this.getProject(slug);
-      assertLocalCodebasesAllowed(patch.linkedCodebases?.length ?? 0, [this.projectDir(slug), this.root]);
+      if (patch.linkedCodebases) await assertCodebasesAllowed(patch.linkedCodebases, this.codebaseRoots);
       const linkedCodebases = patch.linkedCodebases
         ? normalizeCodebaseList(patch.linkedCodebases)
         : current.linkedCodebases;

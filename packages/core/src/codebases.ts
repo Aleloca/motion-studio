@@ -6,12 +6,12 @@ import * as platformPath from 'node:path';
 import { basename, isAbsolute, join, normalize, parse, relative } from 'node:path';
 import { isSecretPath, SECRET_PATTERNS, type LinkedCodebase } from '@motion-studio/shared';
 import { messages, type Locale } from '@motion-studio/shared';
-import { assertLocalCodebasesAllowed, localCodebasesRefused, codebaseGlobCharsMessage, codebaseHasGlobChars, codebaseOverlapMessage, codebaseOverlaps, expandHome, normalizeCodebaseList, normalizeCodebasePath, pathHasGlobChars, samePathName, trimTrailingSeparators } from './workspace-store.ts';
+import { codebaseAllowed, type CodebaseRoots, codebaseGlobCharsMessage, codebaseHasGlobChars, codebaseOverlapMessage, codebaseOverlaps, expandHome, normalizeCodebaseList, normalizeCodebasePath, pathHasGlobChars, samePathName, trimTrailingSeparators } from './workspace-store.ts';
 import { currentLocale } from './i18n.ts';
 import { sensitiveHomeEntries } from './agent/sandbox.ts';
 
 // Defined next to WorkspaceStore (which needs it) to avoid an import cycle.
-export { assertCodebasesLiteral, assertCodebasesOutside, assertLocalCodebasesAllowed, localCodebasesRefused, refuseLocalCodebasesIn, codebaseGlobCharsMessage, codebaseHasGlobChars, codebaseOverlapMessage, codebaseOverlaps, GLOB_PATH_CHARS, normalizeCodebasePath, normalizeCodebaseList, pathHasGlobChars } from './workspace-store.ts';
+export { assertCodebasesAllowed, assertCodebasesLiteral, assertCodebasesOutside, codebaseAllowed, type CodebaseRoots, codebaseGlobCharsMessage, codebaseHasGlobChars, codebaseOverlapMessage, codebaseOverlaps, GLOB_PATH_CHARS, normalizeCodebasePath, normalizeCodebaseList, pathHasGlobChars } from './workspace-store.ts';
 
 export interface CodebaseCheck { path: string; note?: string; exists: boolean }
 
@@ -27,26 +27,33 @@ export async function checkCodebases(list: LinkedCodebase[]): Promise<CodebaseCh
   return out;
 }
 
+/** Server phase 2: the line said when a stored folder is left out because it is not one of the workspace's codebases. */
+export const codebaseOutsideRootsNote = (path: string, locale: Locale = currentLocale()): string => {
+  const said = messages(locale).jobs;
+  return said.codebaseIgnored({ path, reason: said.codebaseOutsideStore });
+};
+
 /**
  * The project's linked codebases an agent job may read (the console's and, decision 1421, a brief session's): existing
  * folders that do not overlap the project or the workspace and whose path has no glob characters (decision 781). `ignored`:
- * one line per folder left out for a reason the user can fix.
+ * one line per folder left out for a reason the user can fix. `roots` (server phase 2): a folder outside them is left out
+ * too, its line in `ignored` and in `outside`.
  */
-export async function agentCodebases(list: LinkedCodebase[], forbidden: string[]): Promise<{ paths: string[]; ignored: string[] }> {
-  // Behind the platform (local codebases refused): no folder of the server reaches the agent, whatever is stored.
-  if (localCodebasesRefused(forbidden)) return { paths: [], ignored: [] };
+export async function agentCodebases(list: LinkedCodebase[], forbidden: string[], roots?: CodebaseRoots): Promise<{ paths: string[]; ignored: string[]; outside: string[] }> {
   const kept: LinkedCodebase[] = [];
   const ignored: string[] = [];
+  const outside: string[] = [];
   const said = messages(currentLocale()).jobs;
   for (const c of list) {
     try {
       const [n] = normalizeCodebaseList([c]);
-      if (n && await codebaseHasGlobChars(n.path)) ignored.push(said.codebaseIgnored({ path: n.path, reason: codebaseGlobCharsMessage(n.path) }));
+      if (n && !(await codebaseAllowed(n.path, roots))) { const line = codebaseOutsideRootsNote(n.path); ignored.push(line); outside.push(line); }
+      else if (n && await codebaseHasGlobChars(n.path)) ignored.push(said.codebaseIgnored({ path: n.path, reason: codebaseGlobCharsMessage(n.path) }));
       else if (n && await codebaseOverlaps(n.path, forbidden)) ignored.push(said.codebaseIgnored({ path: n.path, reason: codebaseOverlapMessage() }));
       else if (n) kept.push(n);
     } catch { /* an invalid entry is skipped */ }
   }
-  return { paths: (await checkCodebases(normalizeCodebaseList(kept))).filter((c) => c.exists).map((c) => c.path), ignored };
+  return { paths: (await checkCodebases(normalizeCodebaseList(kept))).filter((c) => c.exists).map((c) => c.path), ignored, outside };
 }
 
 /** Claude Code permission rule syntax: an absolute path is written with a leading '//'. */
@@ -270,7 +277,7 @@ export async function findCodebaseSecrets(root: string): Promise<CodebaseSecrets
   return out;
 }
 
-export type BrandCodebaseProblem = 'unsafe-path' | 'glob-chars' | 'not-absolute' | 'disk-root' | 'home' | 'missing' | 'overlap' | 'nested' | 'config' | 'sensitive';
+export type BrandCodebaseProblem = 'unsafe-path' | 'glob-chars' | 'not-absolute' | 'disk-root' | 'home' | 'missing' | 'overlap' | 'nested' | 'config' | 'sensitive' | 'not-allowed';
 /** Why a codebase folder is refused, in `locale` (the route's error, the analysis's note). */
 export function codebaseProblemText(problem: BrandCodebaseProblem, path: string, locale: Locale = currentLocale()): string {
   const e = messages(locale).errors;
@@ -285,6 +292,7 @@ export function codebaseProblemText(problem: BrandCodebaseProblem, path: string,
     case 'nested': return e.codebaseNestedBrand;
     case 'config': return e.codebaseConfigBrand;
     case 'sensitive': return e.codebaseSensitiveBrand;
+    case 'not-allowed': return e.codebaseNotAllowed;
   }
 }
 /** A brand codebase source ready for use: the normalised spelling and its real path (equal when no link is involved). */
@@ -303,10 +311,12 @@ export interface BrandCodebaseChecks {
   configDir?: string;
   /** The analysis's other codebases (already accepted): a codebase inside or around one of them is refused (`nested`). */
   others?: string[];
+  /** Server phase 2: the only folders allowed (`codebaseAllowed`); a folder elsewhere is refused first (`not-allowed`). */
+  roots?: CodebaseRoots;
 }
 
 export async function resolveBrandCodebase(raw: string, protectedDirs: string[], checks: BrandCodebaseChecks = {}): Promise<BrandCodebase | { problem: BrandCodebaseProblem }> {
-  assertLocalCodebasesAllowed(1, protectedDirs);
+  if (!(await codebaseAllowed(raw, checks.roots))) return { problem: 'not-allowed' };
   if (hasUnsafePathChars(raw)) return { problem: 'unsafe-path' };
   const home = trimTrailingSeparators(homedir());
   const expanded = normalize(expandHome(raw.trim()));

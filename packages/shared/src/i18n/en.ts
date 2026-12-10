@@ -13,7 +13,7 @@ export const en = {
   errors: {
     toolUnavailable: 'Tool not available in this job',
     notFound: 'Not found',
-    codebasesNextPhase: "Linking folders arrives with the server's codebase support: for now a creative, a brief or a project cannot link a folder.",
+    codebaseNotAllowed: "Choose one of the workspace's codebases",
     fileNotFoundShort: 'File not found',
     nonLocalOrigin: 'Request not allowed: non-local origin',
     kitUnreadable: 'Brand kit unreadable',
@@ -1114,6 +1114,7 @@ export const en = {
     assetListUnreadable: (p: { detail: string }) => `Asset list unreadable: ${p.detail}`,
     referenceListUnreadable: (p: { detail: string }) => `Reference list unreadable: ${p.detail}`,
     codebaseIgnored: (p: { path: string; reason: string }) => `Codebase ignored (${p.path}): ${p.reason}`,
+    codebaseOutsideStore: "it is not one of the workspace's codebases",
     codebaseMissing: (p: { path: string }) => `Codebase not found, ignored in this turn: ${p.path}`,
     codebaseSecretScanTruncated: 'The codebase is very large: secret files past the first 50,000 entries are excluded by name patterns only',
     brandCodebaseSkipped: (p: { path: string; reason: string }) => `Codebase left out of the analysis (${p.path}): ${p.reason}`,
