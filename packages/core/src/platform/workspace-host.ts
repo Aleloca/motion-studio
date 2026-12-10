@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { PlatformActor, WorkspaceRole } from '@motion-studio/shared';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
+import type { Git } from '../git.ts';
 import { LanguageController, t } from '../i18n.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
@@ -123,6 +124,9 @@ export class WorkspaceHost {
 
   /** The bridge origin the agents of a running workspace core call back to, or null (not built, or no port yet). */
   bridgeOrigin(id: string): string | null { return this.instances.get(id)?.bridge.origin ?? null; }
+
+  /** The cores' one hardened Git (its per-dir lock and change listeners are shared): the platform's project import uses it. */
+  get git(): Git { return this.opts.baseDeps.git; }
 
   /** The workspace's core, built once: concurrent callers share one build; a failed build is forgotten, so the next call retries. */
   get(workspaceId: string): Promise<FastifyInstance> {

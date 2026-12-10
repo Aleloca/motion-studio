@@ -17,6 +17,7 @@ import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
+import { registerImportRoutes } from './import-routes.ts';
 import {
   createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, readSessionCookie, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
@@ -274,6 +275,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     registerBudgetRoutes(scope, ctx, budgets);
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
+    // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.
+    if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
     await deps.routes?.workspace?.(scope, ctx);
     // Everything else of a workspace goes to its own core, behind the guards above. The platform's specific routes win
     // (static path segments beat the wildcard). A child context, so its body pass-through leaves the platform's JSON

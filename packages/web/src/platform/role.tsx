@@ -15,3 +15,8 @@ export function RoleProvider({ role, children }: { role: WorkspaceRole | null; c
 export function useReadOnly(): boolean {
   return useContext(RoleContext) === 'viewer';
 }
+
+/** The role itself (`null` outside the platform): for what exists only on the platform, such as importing a project. */
+export function useWorkspaceRole(): WorkspaceRole | null {
+  return useContext(RoleContext);
+}

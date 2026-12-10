@@ -197,11 +197,30 @@ export class StorageService {
     await Promise.all([...all].map((u) => this.run(u)));
   }
 
-  /** Snapshots the unit `dir` belongs to now (after any snapshot of it already running). Never throws. */
-  async syncUnitNow(dir: string): Promise<void> {
-    if (!this.store) return;
+  /**
+   * Snapshots the unit `dir` belongs to now (after any snapshot of it already running). Never throws. True when the unit
+   * is in the bucket afterwards (the snapshot ended without error); false with storage off, while writes are held, or
+   * when it failed (it is then retried with backoff).
+   */
+  async syncUnitNow(dir: string): Promise<boolean> {
+    if (!this.store) return false;
     const u = this.unitOf(dir);
-    if (u) await this.run(u);
+    if (!u) return false;
+    await this.run(u);
+    return this.hold === null && u.error === null;
+  }
+
+  /**
+   * Whether the bucket holds a manifest for the project `slug` of workspace `ws` (a project this disk may lack). Null when
+   * storage is off or the bucket cannot be asked (unreachable, credentials refused).
+   */
+  async remoteProjectExists(ws: string, slug: string): Promise<boolean | null> {
+    if (!this.store || !UUID.test(ws) || !SLUG_RE.test(slug)) return null;
+    try {
+      return (await this.store.head(`workspaces/${ws}/projects/${slug}/manifest.json`)) !== null;
+    } catch {
+      return null;
+    }
   }
 
   /**

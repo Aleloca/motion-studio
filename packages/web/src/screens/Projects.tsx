@@ -8,7 +8,8 @@ import { enter, flash, useEnter } from '../motion/index.ts';
 import { href } from '../routes.ts';
 import { useNewProjectIntent } from '../shell/intents.ts';
 import { go, ShellContext } from '../shell/ShellContext.tsx';
-import { useReadOnly } from '../platform/role.tsx';
+import { ImportProject } from '../platform/ImportProject.tsx';
+import { useReadOnly, useWorkspaceRole } from '../platform/role.tsx';
 import { Button, Icon, Input, Pill, Select, cx, initials, toast } from '../ui/index.ts';
 import { liveCreative } from './creativeState.ts';
 import './projects.css';
@@ -63,6 +64,9 @@ function paletteFace(all: BrandOverview['kit']['colors']): { bg: string; fg: str
 export function Projects({ live }: { live: EventsState }) {
   const t = useT();
   const readOnly = useReadOnly();
+  // Importing a project of the local app exists on the platform only, for members and administrators.
+  const role = useWorkspaceRole();
+  const canImport = role !== null && role !== 'viewer';
   const p = t.web.projects;
   const shell = useContext(ShellContext);
   const [items, setItems] = useState<ProjectListItem[] | null>(null);
@@ -172,6 +176,9 @@ export function Projects({ live }: { live: EventsState }) {
             <Select<Sort> className="ms-projects-sort" label={p.sort} value={sort} onChange={setSort} options={[{ value: 'recent', label: p.sortRecent }, { value: 'name', label: p.sortName }]} />
           ) : null}
           {readOnly ? null : <Button variant="ink" onClick={focusNew}><Icon name="plus" size={13} strokeWidth={1.8} />{p.newProject}</Button>}
+          {canImport ? (
+            <ImportProject onImported={(r) => { setFresh((f) => new Set(f).add(r.slug)); setNonce((n) => n + 1); shell?.catalog.refresh(); }} />
+          ) : null}
         </div>
 
         {error ? (

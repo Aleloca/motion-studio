@@ -294,3 +294,18 @@ export const storageStatusSchema = z.object({
   backupError: z.string().nullable(),
 });
 export type StorageStatus = z.infer<typeof storageStatusSchema>;
+
+/**
+ * Server phase 3: the answer of `POST /api/w/:id/projects/import` (a project of the local app, uploaded as a zip).
+ * `renamed`: the slug was taken (here or in the bucket), so the project came in as a copy (`<slug>-2`, `<name> (2)`).
+ * `droppedCodebases`: linked codebases that were folders of the user's computer, cleared. `stored`: the project reached
+ * the bucket before the answer (false with storage off or the bucket unreachable: it syncs once the bucket is back).
+ */
+export const importResultSchema = z.object({
+  slug: z.string(),
+  name: z.string(),
+  renamed: z.boolean(),
+  droppedCodebases: z.number(),
+  stored: z.boolean(),
+});
+export type ImportResult = z.infer<typeof importResultSchema>;
