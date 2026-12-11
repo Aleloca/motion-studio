@@ -238,7 +238,16 @@ export class AgentLauncher {
 
   /** True when a job started now runs in the sandbox: what prompts may claim about the environment. */
   async sandboxed(): Promise<boolean> {
-    return (await this.deps.settings()).sandboxMode === 'auto' && (await this.deps.sandbox()).available;
+    return this.sandboxOn(await this.deps.settings()) && (await this.deps.sandbox()).available;
+  }
+
+  /**
+   * The workspace's sandbox mode as the launcher applies it. Task 6, fix round 1: with `requireSandbox` a stored `off` (saved
+   * before the server refused it) counts as `auto`: stricter only, so such a workspace's runs start sandboxed instead of
+   * being refused.
+   */
+  private sandboxOn(settings: WorkspaceSettings): boolean {
+    return this.deps.requireSandbox === true || settings.sandboxMode === 'auto';
   }
 
   /**
@@ -262,7 +271,7 @@ export class AgentLauncher {
     // the protected files match the recorded state again.
     await this.integrity.assertUsable(i.projectDir);
     const settings = await this.deps.settings();
-    const detected = settings.sandboxMode === 'auto' && (await this.deps.sandbox()).available;
+    const detected = this.sandboxOn(settings) && (await this.deps.sandbox()).available;
     const sandbox = i.sandboxed === false ? false : detected;
     if (this.deps.requireSandbox && !sandbox) throw new IsolationUnavailableError();
     const autoApproveAtStart = settings.autoApproveSandboxed === true;

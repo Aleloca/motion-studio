@@ -142,7 +142,11 @@ function parseStamp(s: string): number {
 }
 
 export interface DbBackupsOptions {
-  /** Where the plaintext `VACUUM INTO` copy is written before it is sealed (default: the database's own folder). */
+  /**
+   * Where the plaintext `VACUUM INTO` copy is written before it is sealed (default: `tmp/` beside the database, i.e.
+   * `<dataDir>/tmp`, 0700). Never the database's own folder: an entry that appears in `dataDir` while an agent runs is not
+   * on that run's deny list (Task 6, platform/agent-isolation.ts), and `<dataDir>/tmp` always is.
+   */
   tempDir?: string;
   /** Failed backups go here (default `console.error`). */
   logError?: (err: unknown) => void;
@@ -165,7 +169,7 @@ export class DbBackups {
     opts: DbBackupsOptions = {},
   ) {
     const location = db.db.location();
-    this.tempDir = opts.tempDir ?? (location ? dirname(location) : tmpdir());
+    this.tempDir = opts.tempDir ?? (location ? join(dirname(location), 'tmp') : tmpdir());
     this.logError = opts.logError ?? ((err: unknown) => console.error(err));
   }
 
@@ -183,7 +187,7 @@ export class DbBackups {
     try {
       let sealed: Buffer;
       try {
-        await mkdir(this.tempDir, { recursive: true });
+        await mkdir(this.tempDir, { recursive: true, mode: 0o700 });
         this.db.db.prepare('VACUUM INTO ?').run(tmp);
         sealed = sealBytes(this.key, await readFile(tmp));
       } finally {

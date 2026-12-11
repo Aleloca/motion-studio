@@ -129,10 +129,22 @@ describe('launcher with requireSandbox', () => {
       .rejects.toMatchObject({ status: 409, apiCode: 'isolation-unavailable', message: t().jobs.isolationUnavailable });
     await expect(isolatedLauncher(runner, AVAILABLE).start(startInput(project, { sandboxed: false })))
       .rejects.toMatchObject({ status: 409, apiCode: 'isolation-unavailable' });
-    // The workspace's sandbox mode off is no isolation either.
-    await expect(isolatedLauncher(runner, AVAILABLE, { settings: { sandboxMode: 'off' } }).start(startInput(project)))
-      .rejects.toMatchObject({ status: 409, apiCode: 'isolation-unavailable' });
     expect(runner.calls).toHaveLength(0);
+  });
+
+  it('fix round 1: a stored sandboxMode off with requireSandbox counts as auto: the run starts sandboxed', async () => {
+    const { project } = layout();
+    const runner = new FakeRunner();
+    const launcher = isolatedLauncher(runner, AVAILABLE, { settings: { sandboxMode: 'off' } });
+    expect(await launcher.sandboxed()).toBe(true);
+    const events: AgentEvent[] = [];
+    await (await launcher.start({ ...startInput(project), onEvent: (e) => events.push(e) })).done;
+    expect(runner.calls).toHaveLength(1);
+    expect((runner.calls[0]!.settings as { sandbox: { enabled: boolean } }).sandbox.enabled).toBe(true);
+    expect(events.find((e) => e.kind === 'session')).toMatchObject({ sandboxed: true });
+    // Without the sandbox on the machine the same workspace is still refused.
+    await expect(isolatedLauncher(runner, MISSING, { settings: { sandboxMode: 'off' } }).start(startInput(project)))
+      .rejects.toMatchObject({ status: 409, apiCode: 'isolation-unavailable' });
   });
 
   it('the run\'s policy denies the server\'s data to Bash and to Read', async () => {

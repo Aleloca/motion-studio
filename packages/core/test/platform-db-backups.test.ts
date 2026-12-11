@@ -5,10 +5,10 @@
  * and restored from the bucket when the disk has none. Blobs no manifest names are deleted once a week old.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Git } from '../src/git.ts';
@@ -273,6 +273,28 @@ describe('DbBackups', () => {
       expect(b.lastBackup).toEqual({ at: r.at, size: r.size });
       // No plaintext copy left beside the database.
       expect(readdirSync(dir).filter((f) => f.includes('backup'))).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('Task 6: a backup leaves no new entry in the data folder\'s root; its plaintext copy is written under <dataDir>/tmp', async () => {
+    const dir = join(root, 'iso');
+    const db = openPlatformDb(dir);
+    try {
+      const before = readdirSync(dir).sort();
+      const seen: string[] = [];
+      const real = db.db.prepare.bind(db.db);
+      // Records where VACUUM INTO writes the plaintext copy (the file itself is removed once sealed).
+      (db.db as { prepare: typeof db.db.prepare }).prepare = ((sql: string) => {
+        const st = real(sql);
+        if (!sql.startsWith('VACUUM INTO')) return st;
+        return { run: (target: string) => { seen.push(target); return st.run(target); } } as unknown as ReturnType<typeof real>;
+      }) as typeof db.db.prepare;
+      await new DbBackups(bucket, db, key).backupNow();
+      expect(seen).toHaveLength(1);
+      expect(dirname(seen[0]!)).toBe(join(realpathSync(dir), 'tmp'));
+      // Only `tmp/` itself is new (the platform makes it at start), and nothing is left in it.
+      expect(readdirSync(dir).sort()).toEqual([...new Set([...before, 'tmp'])].sort());
+      expect(readdirSync(join(dir, 'tmp'))).toEqual([]);
     } finally { db.close(); }
   });
 

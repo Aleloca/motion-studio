@@ -19,6 +19,8 @@ const api = {
   updateSettings: vi.fn(async (patch: Partial<WorkspaceSettings>) => ({ ...settings, ...patch })),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error {} }));
+let platformOn = false;
+vi.mock('../src/platform/session.ts', async (orig) => ({ ...(await orig<typeof import('../src/platform/session.ts')>()), isPlatformMode: () => platformOn }));
 const { ProjectSettings } = await import('../src/screens/ProjectSettings.tsx');
 
 const settings = workspaceSettingsSchema.parse({ schemaVersion: 1, extraAllowedDomains: ['cdn.acme.example'] });
@@ -159,6 +161,19 @@ describe('Project settings · agent, internet and code', () => {
     expect(api.updateSettings).toHaveBeenCalledTimes(1);
     await act(async () => { finish({ ...settings, maxConcurrentJobs: 3 }); });
     expect(more.disabled).toBe(false);
+  });
+
+  it('Task 6: on the platform the isolation is not offered off, and a stored off shows as on', async () => {
+    platformOn = true;
+    try {
+      en(<ProjectSettings slug="acme" live={live()} settings={{ ...settings, sandboxMode: 'off' }} onSettings={onSettings}
+        checks={[{ id: 'sandbox', label: 'Sandbox', ok: true, required: false, message: 'ok' }]} />);
+      expect(await screen.findByText('Sandbox on: the agent works isolated in the project folder.')).toBeTruthy();
+      expect(screen.queryByText('Without isolation, the agent can write anywhere with the commands you allow.')).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: /^Agent isolation/ }));
+      expect(screen.queryByRole('option', { name: 'Off' })).toBeNull();
+      expect(screen.getByRole('option', { name: 'Automatic (recommended)' })).toBeTruthy();
+    } finally { platformOn = false; }
   });
 
   it('changes the isolation and the model, and shows the sandbox check', async () => {

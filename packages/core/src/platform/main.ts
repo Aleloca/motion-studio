@@ -24,6 +24,8 @@ import { StorageService } from './storage/storage-service.ts';
 import { WorkspaceHost } from './workspace-host.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
+/** The folders of `dataDir` the server fills while it runs (besides `tmp/`), made at start (Task 6, fix round 1). */
+const SERVER_FOLDERS = ['storage', 'integrity', 'claude-accounts', 'whisper', 'chromium', 'workspaces'];
 const LANGUAGE_KEY = 'language';
 
 export interface PlatformServerOptions {
@@ -183,6 +185,9 @@ export async function startPlatformServer(
     mkdirSync(tmp, { recursive: true, mode: 0o700 });
     chmodSync(tmp, 0o700);
     process.env.TMPDIR = tmp;
+    // Task 6, fix round 1: while it runs the server creates no entry in `dataDir` (an agent run's deny list is taken when
+    // it starts): the folders it fills later exist from the start. Only new workspaces and projects appear afterwards.
+    for (const d of SERVER_FOLDERS) mkdirSync(join(opts.dataDir, d), { recursive: true, mode: 0o700 });
     // Checked before anything starts; the invite itself is minted only once the server listens (a failed start leaves none).
     if (opts.adminEmail !== undefined && !emailSchema.safeParse(opts.adminEmail).success) throw adminEmailError(opts.adminEmail);
 
@@ -216,7 +221,8 @@ export async function startPlatformServer(
     if (objectStore) {
       // Sealed backups of the database: one now (a bucket never holds workspaces with no backup), then hourly, and one
       // on close after the units' flush. During a start-up outage: from the moment the marker verifies.
-      const backups = new DbBackups(objectStore, store, secretKey);
+      // The plaintext copy before sealing goes in `<dataDir>/tmp`, which every agent run is denied (Task 6, fix round 1).
+      const backups = new DbBackups(objectStore, store, secretKey, Date.now, { tempDir: tmp });
       storage.attachBackups(backups);
       const begin = () => { backups.start(); void backups.backupNow().catch(() => {}); };
       if (unverified === null) begin();

@@ -538,7 +538,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   };
   // What the Doctor reports is what the agent gets: the workspace setting wins over the system support.
   const effectiveSandbox = async (): Promise<SandboxSupport> => {
-    const mode = await currentSettings().then((s) => s.sandboxMode, () => 'auto' as const);
+    // Task 6, fix round 1: with `requireSandbox` a stored `off` is applied as `auto` (LauncherDeps.requireSandbox).
+    const mode = deps.requireSandbox ? 'auto' : await currentSettings().then((s) => s.sandboxMode, () => 'auto' as const);
     return mode === 'off' ? { available: false, disabled: true, reason: t().doctor.sandboxOff } : sandbox();
   };
   const actorOfJob = (jobId: string): PlatformActor | null => queue.actorOf(jobId) ?? null;
