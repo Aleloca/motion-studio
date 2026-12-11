@@ -47,6 +47,7 @@ It also closes decision 2066. The phase 1–3 plans and decisions 1992–2066 de
 ## Execution model
 - Worktree + branch `feat/server-claude-code` from `main`; tasks in order; the orchestrator merges.
 - Stubwise: same ticket MOST-1; attach a short pointer to this plan with `set_plan` when execution starts (decision 2047).
+- **Claude accounts are managed only from the browser (decision: user, 2026-12-11).** The server admin adds, renames, replaces the token of, assigns and deletes accounts in Amministrazione. No environment variable or file configures an account, in development or in production. The `.env` token below exists only for the automated probe and live test; the live check of Task 10 adds its account through the same admin route the UI uses.
 - **Task 1 needs a real long-lived token.** The user runs `claude setup-token` and puts the token in the repo's `.env` as `CLAUDE_TEST_OAUTH_TOKEN=…`, never in chat. A second token, `CLAUDE_TEST_OAUTH_TOKEN_2`, is optional; with it the probe also tests resuming a session on another account. Without any token, Task 1 records "probe pending" and the later tasks use the fallbacks written in each ruling below. The phase then closes with the live check of Task 10 marked pending.
 
 ## Global Constraints
@@ -60,7 +61,7 @@ It also closes decision 2066. The phase 1–3 plans and decisions 1992–2066 de
   Its only places are the vault (sealed with `seal` from `platform/crypto.ts`) and the environment of the `claude` process. Audit entries name the account by label, never by value.
 - On the server, an agent never starts without its isolation active: no "unsandboxed" fallback (spec §10).
 - Audit entries go through `AuditLog.append` (append-only). Actions in this phase:
-  - accounts: `claude.account.added`, `claude.account.removed`, `claude.account.assigned`, `claude.account.limited`;
+  - accounts: `claude.account.added`, `claude.account.changed`, `claude.account.removed`, `claude.account.assigned`, `claude.account.limited`;
   - agent runs: `agent.run.started`, `agent.run.finished`, `agent.tool`, `agent.permission`;
   - locks: `lock.taken`, `lock.released`, `lock.takeover.requested`, `lock.takeover.answered`, `lock.transferred`;
   - queue limits: `queue.limits.changed`.
@@ -207,12 +208,14 @@ The probe answers six questions. It uses the `.env` token (`process.loadEnvFile`
   - The constructor takes `(store: PlatformDb, secretKey: Buffer, dataDir: string, opts: { verify?: VerifyClaudeToken; now?: () => number; audit: AuditLog })`.
   - `type VerifyClaudeToken = (kind: ClaudeAccountKind, secret: string) => Promise<{ ok: true } | { ok: false; reason: string }>`. The default runs `claude auth status` with an empty temporary `CLAUDE_CONFIG_DIR` and the secret in `CLAUDE_CODE_OAUTH_TOKEN` (for `oauth-token`) or `ANTHROPIC_API_KEY` (for `api-key`). It tells ok from invalid by the probe's answer 1; if the probe is pending, by exit code 0.
   - `add(label, kind, secret, actor): Promise<ClaudeAccountView>` verifies first, then seals the secret and creates `<dataDir>/claude-accounts/<id>/` with mode 0700. A failed verification answers 422 `claude-token-invalid` with the reason.
+  - `update(id, { label?: string; secret?: string }, actor): Promise<ClaudeAccountView>` renames the account and/or replaces its token. A new token is verified first, like in `add`, and the account goes back to `active` (no limit, no error); audit `claude.account.changed` (which fields, never the value).
   - `list(): ClaudeAccountView[]`; `remove(id, actor): void` also deletes the account folder; `assign(workspaceId, accountIds: string[], actor): void` replaces the list in the given order; `forWorkspace(workspaceId): WorkspaceClaudeAccount[]`.
   - `secretOf(id): { kind, secret }` is internal, used only by Task 5's lease. `configDirOf(id): string`.
   - `markLimited(id, until: number)`, `markError(id, reason)` and `markOk(id)`. A status is `limited` while `limited_until > now`.
 - Routes, with the server-admin guard from `guards.ts` for `/api/admin/*`:
   - `GET /api/admin/claude-accounts`;
   - `POST /api/admin/claude-accounts {label, kind, secret}`;
+  - `PATCH /api/admin/claude-accounts/:id {label?, secret?}`;
   - `DELETE /api/admin/claude-accounts/:id`;
   - `PUT /api/admin/workspaces/:id/claude-accounts {accountIds}`;
   - `GET /api/w/:id/claude-accounts` for workspace admins and up, read-only.
@@ -225,7 +228,10 @@ The probe answers six questions. It uses the `.env` token (`process.loadEnvFile`
   - `assign keeps order; forWorkspace returns it; removing an account drops it from every workspace`;
   - `markLimited shows status limited until the time passes, then active` (fake clock);
   - `member and workspace admin cannot call /api/admin/claude-accounts (403)`; `workspace admin reads /api/w/:id/claude-accounts`;
-  - web: `Server admin adds an account (label, kind, token field type=password), sees it listed with status, assigns it to a workspace`; `workspace admin sees assigned accounts read-only`.
+  - `update replaces the token after verifying it (invalid → 422, old token kept), renames, clears limited/error`;
+  - `no environment variable or file creates or changes an account: accounts exist only through the routes`;
+  - web: `Server admin adds an account (label, kind, token field type=password), sees it listed with status, assigns it to a workspace`;
+  - web: `Server admin renames an account, replaces its token (the old one is never shown), and deletes it after a confirmation`; `workspace admin sees assigned accounts read-only`.
 - [ ] **Step 2:** Run the new tests. Expected: FAIL.
 - [ ] **Step 3: Implement as specified.**
   - UI copy (it): section "Account Claude".
