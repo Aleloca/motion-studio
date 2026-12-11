@@ -7,6 +7,7 @@ export class MemoryObjectStore implements ObjectStore {
   private readonly objects = new Map<string, { body: Buffer; lastModified: number }>();
   private fault: StorageErrorCode | null = null;
   private failingPut = 0;
+  private landingPut = 0;
   /** Number of `put` calls made (failed ones included). */
   puts = 0;
   /** Keys per listing page (only to mirror S3's paging; the listing is the same). */
@@ -15,6 +16,8 @@ export class MemoryObjectStore implements ObjectStore {
   failWith(code: StorageErrorCode | null): void { this.fault = code; }
   /** The n-th `put` from now (1-based) throws 'unreachable', once. */
   failNthPut(n: number): void { this.failingPut = this.puts + n; }
+  /** The n-th `put` from now (1-based) stores its object, then throws 'unreachable' (a reply lost after the write landed), once. */
+  landThenFailNthPut(n: number): void { this.landingPut = this.puts + n; }
   keys(): string[] { return [...this.objects.keys()].sort(); }
 
   private check(): void {
@@ -27,6 +30,7 @@ export class MemoryObjectStore implements ObjectStore {
     this.check();
     const buf = Buffer.isBuffer(body) ? Buffer.from(body) : await readFile(body.file);
     this.objects.set(key, { body: buf, lastModified: Date.now() });
+    if (this.puts === this.landingPut) throw new StorageError('unreachable', 'injected fault after the put landed');
   }
   async get(key: string): Promise<Buffer | null> {
     this.check();

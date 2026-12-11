@@ -163,10 +163,12 @@ export function platformErrorReply(logError: (err: unknown) => void) {
 export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInstance> {
   const now = deps.now ?? Date.now;
   const store = deps.store ?? openPlatformDb(deps.dataDir);
+  // Workspaces and memberships live only in the database: a change asks for a backup soon (no-op with storage off or held).
+  const backupSoon = () => deps.storage?.scheduleBackup();
   const ctx: PlatformContext = {
     store,
-    accounts: new Accounts(store, deps.secretKey, now),
-    workspaces: new Workspaces(store, deps.dataDir, now),
+    accounts: new Accounts(store, deps.secretKey, now, backupSoon),
+    workspaces: new Workspaces(store, deps.dataDir, now, backupSoon),
     audit: new AuditLog(store, now),
     rateLimit: createRateLimit(now),
     now,

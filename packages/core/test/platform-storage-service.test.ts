@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Git } from '../src/git.ts';
 import { forgetRemoteState, hydrateUnit } from '../src/platform/storage/folder-mirror.ts';
+import type { DbBackups } from '../src/platform/storage/db-backups.ts';
 import { StorageError, type ObjectStore } from '../src/platform/storage/object-store.ts';
 import { StorageService } from '../src/platform/storage/storage-service.ts';
 import { MemoryObjectStore } from './helpers/memory-object-store.ts';
@@ -547,6 +548,29 @@ describe('storage service', () => {
       expect(await manifestFiles(manifestKey())).toEqual(expect.arrayContaining(['b.txt', 'c.txt']));
     });
 
+    it('a manifest PUT that lands but throws, then one that fails without landing, in the same process: not diverged after a restart', async () => {
+      const s1 = service();
+      const dir = await newProject();
+      await s1.syncUnitNow(dir);
+      await writeFile(join(dir, 'b.txt'), 'b');
+      // Only the manifest is new (b.txt's blob is its first put): put 1 = the blob, put 2 = the manifest.
+      store.landThenFailNthPut(2);
+      await s1.syncUnitNow(dir); // S1 is in the bucket, but this process saw the PUT fail
+      expect(await manifestFiles(manifestKey())).toContain('b.txt');
+      await writeFile(join(dir, 'c.txt'), 'c');
+      store.failNthPut(2);
+      await s1.syncUnitNow(dir); // S2's PUT never lands; the bucket still holds S1
+      expect(await manifestFiles(manifestKey())).not.toContain('c.txt');
+      s1.close();
+      await s1.idle();
+      forgetRemoteState(`workspaces/${ws}/projects/acme`); // a new process
+
+      const s2 = service();
+      await s2.syncUnitNow(dir);
+      expect(s2.status()).toMatchObject({ failing: 0, lastError: null });
+      expect(await manifestFiles(manifestKey())).toEqual(expect.arrayContaining(['b.txt', 'c.txt']));
+    });
+
     async function workspaceWithCodebase() {
       const s0 = service();
       await mkdir(join(wsDir(), '.config'), { recursive: true });
@@ -582,6 +606,66 @@ describe('storage service', () => {
       await s.hydrateWorkspace(ws);
       expect(await readFile(join(wsDir(), '.config', 'c.json'), 'utf8')).toBe('{}');
       await expectSealed(join(wsDir(), 'codebases', 'cb1'));
+    });
+  });
+
+  describe('a database backup soon after a workspace or membership change', () => {
+    const fakeBackups = () => {
+      const backupNow = vi.fn(async () => ({ key: 'k', at: 0, size: 1 }));
+      return { backups: { backupNow, stop: () => {}, lastBackup: null, backupError: null } as unknown as DbBackups, backupNow };
+    };
+
+    it('several changes within the delay give one backup, 30 s after the first', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const s = service();
+      const { backups, backupNow } = fakeBackups();
+      s.attachBackups(backups);
+      s.scheduleBackup();
+      await vi.advanceTimersByTimeAsync(10_000);
+      s.scheduleBackup();
+      s.scheduleBackup();
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(backupNow).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(backupNow).toHaveBeenCalledTimes(1);
+      s.scheduleBackup();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(backupNow).toHaveBeenCalledTimes(2);
+    });
+
+    it('storage off, held, or closed: no backup', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const off = service({ store: null });
+      const a = fakeBackups();
+      off.attachBackups(a.backups);
+      off.scheduleBackup();
+
+      const held = service();
+      const b = fakeBackups();
+      held.attachBackups(b.backups);
+      held.holdUntilVerified(() => new Promise(() => {}), new Error('down'), () => {});
+      held.scheduleBackup();
+
+      const closing = service();
+      const c = fakeBackups();
+      closing.attachBackups(c.backups);
+      closing.scheduleBackup();
+      closing.close();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(a.backupNow).not.toHaveBeenCalled();
+      expect(b.backupNow).not.toHaveBeenCalled();
+      expect(c.backupNow).not.toHaveBeenCalled();
+    });
+
+    it('a failed backup is not thrown (it is recorded by DbBackups)', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const s = service();
+      const backupNow = vi.fn(async () => { throw new Error('bucket down'); });
+      s.attachBackups({ backupNow, stop: () => {}, lastBackup: null, backupError: null } as unknown as DbBackups);
+      s.scheduleBackup();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(backupNow).toHaveBeenCalledTimes(1);
     });
   });
 });

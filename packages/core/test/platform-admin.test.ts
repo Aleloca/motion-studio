@@ -415,6 +415,25 @@ describe('storage status and backup (server phase 3)', () => {
     expect((await (await as(wa.email))('POST', '/api/admin/storage/backup')).statusCode).toBe(403);
   });
 
+  it('a workspace created, a member set or removed, an invite to a workspace accepted: each asks for a database backup soon', async () => {
+    const { admin, wsA, member } = await setup();
+    await storageApp();
+    const asked = vi.spyOn(storage!, 'scheduleBackup');
+    const call = await as(admin.email);
+    expect((await call('POST', '/api/admin/workspaces', { name: 'New' })).statusCode).toBe(200);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect((await call('PUT', `/api/w/${wsA.id}/members/${member.id}`, { role: 'viewer' })).statusCode).toBe(200);
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect((await call('DELETE', `/api/w/${wsA.id}/members/${member.id}`)).statusCode).toBe(200);
+    expect(asked).toHaveBeenCalledTimes(3);
+    const { token } = acc.createInvite({ email: 'joins@x.test', isAdmin: false, createdBy: admin.id, workspaceId: wsA.id, role: 'member' });
+    expect((await app.inject({ method: 'POST', url: `/api/auth/invite/${token}`, payload: { name: 'Joins', password: PW } })).statusCode).toBe(200);
+    expect(asked).toHaveBeenCalledTimes(4);
+    // A rename changes no membership: no backup asked for.
+    await call('PUT', `/api/admin/workspaces/${wsA.id}`, { name: 'A2' });
+    expect(asked).toHaveBeenCalledTimes(4);
+  });
+
   it('storage off (no service): configured false', async () => {
     const { admin } = await setup();
     const res = await (await as(admin.email))('GET', '/api/admin/storage');

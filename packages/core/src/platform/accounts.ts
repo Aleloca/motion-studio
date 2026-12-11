@@ -73,7 +73,11 @@ const ROLE_RANK_SQL = (col: string) => `(CASE ${col} WHEN 'admin' THEN 3 WHEN 'm
 export class Accounts {
   private dummyHash: Promise<string> | null = null;
 
-  constructor(private readonly store: PlatformDb, private readonly key: Buffer, private readonly now: () => number = Date.now) {}
+  /** `onMembershipChanged`: after an accepted invite (an account or a membership added; see `Workspaces`' `onChanged`). */
+  constructor(
+    private readonly store: PlatformDb, private readonly key: Buffer, private readonly now: () => number = Date.now,
+    private readonly onMembershipChanged?: () => void,
+  ) {}
 
   private get db() { return this.store.db; }
 
@@ -146,6 +150,7 @@ export class Accounts {
       }
       this.db.prepare('UPDATE invites SET accepted_at = ? WHERE token_hash = ?').run(at, inv.token_hash);
       this.db.exec('COMMIT');
+      try { this.onMembershipChanged?.(); } catch { /* the listener's failure is its own */ }
       return { user: toUser(row), created };
     } catch (err) {
       this.db.exec('ROLLBACK');

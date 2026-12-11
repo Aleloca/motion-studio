@@ -311,7 +311,15 @@ export async function snapshotUnit(
   const manifest: Manifest = { schema: MANIFEST_SCHEMA, createdAt: new Date().toISOString(), files, links: tree.links, dirs: tree.dirs };
   const bytesOut = Buffer.from(JSON.stringify(manifest));
   await opts.beforeManifest?.(sha256(bytesOut));
-  await store.put(`${unit.prefix}/manifest.json`, bytesOut);
+  try {
+    await store.put(`${unit.prefix}/manifest.json`, bytesOut);
+  } catch (err) {
+    // The PUT may have landed before the error (a lost reply): what this process knows of the manifest is no longer
+    // sure. Forgotten, so the next snapshot reads the bucket again and promotes a landed pending write to the basis
+    // instead of overwriting its record with a new pending sha (decisions log 2063).
+    forgetRemoteState(unit.prefix);
+    throw err;
+  }
   state.lastManifest = body;
   state.lastFiles = new Map(files.map((f) => [f.path, f]));
   state.manifestSha = sha256(bytesOut);

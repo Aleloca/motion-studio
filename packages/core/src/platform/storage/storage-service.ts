@@ -45,6 +45,8 @@ export interface StorageServiceOptions {
   maxConcurrent?: number;
   /** Period of the blob clean-up of every unit in the bucket (default daily; the first one runs 10 minutes after start). */
   gcIntervalMs?: number;
+  /** Wait after a workspace or membership change before the database backup it asks for (default 30 s). */
+  backupDebounceMs?: number;
   /** Shown in `status()` (never the credentials). */
   endpoint?: string;
   bucket?: string;
@@ -107,6 +109,7 @@ export class StorageService {
   private gcTimer: NodeJS.Timeout | null = null;
   private gcRunning = false;
   private backups: DbBackups | null = null;
+  private backupTimer: NodeJS.Timeout | null = null;
   /**
    * The bucket marker could not be checked at start (bucket down, credentials refused): nothing is written to the bucket
    * (no snapshot, no clean-up, no backup) until a retry verifies it. Changes stay pending meanwhile.
@@ -462,6 +465,21 @@ export class StorageService {
   /** The database backups (storage on): shown in `status()`, and run once more by `backupOnClose`. */
   attachBackups(backups: DbBackups): void { this.backups = backups; }
 
+  /**
+   * A database backup soon (`backupDebounceMs`, default 30 s; the changes meanwhile share it): called after a workspace
+   * is created and after a membership is added, changed or removed, so a lost disk does not take an hour of them with it
+   * (decisions log 2065). No-op while storage is off, held or closed; a failure is recorded by DbBackups, never thrown.
+   */
+  scheduleBackup(): void {
+    if (!this.store || !this.backups || this.hold || this.closed || this.backupTimer) return;
+    this.backupTimer = setTimeout(() => {
+      this.backupTimer = null;
+      if (!this.backups || this.hold || this.closed) return;
+      void this.backups.backupNow().catch(() => {});
+    }, this.opts.backupDebounceMs ?? 30_000);
+    this.backupTimer.unref?.();
+  }
+
   /** On close, after `flush`: stops the hourly backups and takes a last one. Never throws (a failure is logged). */
   async backupOnClose(): Promise<void> {
     const b = this.backups;
@@ -577,6 +595,8 @@ export class StorageService {
     if (this.gcTimer) clearTimeout(this.gcTimer);
     this.gcTimer = null;
     if (this.hold?.timer) clearTimeout(this.hold.timer);
+    if (this.backupTimer) clearTimeout(this.backupTimer);
+    this.backupTimer = null;
     this.backups?.stop();
     for (const u of this.units.values()) {
       if (u.debounce) clearTimeout(u.debounce);

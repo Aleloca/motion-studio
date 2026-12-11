@@ -20,7 +20,18 @@ interface WorkspaceRow { id: string; name: string; created_at: number; created_b
 const toView = (r: WorkspaceRow): WorkspaceView => ({ id: r.id, name: r.name, createdAt: r.created_at, createdBy: r.created_by });
 
 export class Workspaces {
-  constructor(private readonly store: PlatformDb, private readonly dataDir: string, private readonly now: () => number = Date.now) {}
+  /**
+   * `onChanged` runs after a workspace is created and after a membership is set or removed (server phase 3: the platform
+   * asks for a database backup soon, decisions log 2065). A throwing listener never fails the change.
+   */
+  constructor(
+    private readonly store: PlatformDb, private readonly dataDir: string, private readonly now: () => number = Date.now,
+    private readonly onChanged?: () => void,
+  ) {}
+
+  private changed(): void {
+    try { this.onChanged?.(); } catch { /* the listener's failure is its own */ }
+  }
 
   private get db() { return this.store.db; }
 
@@ -32,6 +43,7 @@ export class Workspaces {
     const id = randomUUID();
     this.db.prepare('INSERT INTO workspaces (id, name, created_at, created_by) VALUES (?, ?, ?, ?)').run(id, name.trim(), this.now(), createdBy);
     mkdirSync(this.folderOf(id), { recursive: true });
+    this.changed();
     return this.get(id);
   }
 
@@ -96,11 +108,13 @@ export class Workspaces {
       `INSERT INTO workspace_members (workspace_id, user_id, role, added_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = excluded.role`,
     ).run(id, userId, role, this.now());
+    this.changed();
   }
 
   removeMember(id: string, userId: string, actor: { isServerAdmin: boolean }): void {
     this.get(id);
     this.guardLastAdmin(id, userId, null, actor);
     this.db.prepare('DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?').run(id, userId);
+    this.changed();
   }
 }
