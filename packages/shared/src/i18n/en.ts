@@ -964,6 +964,20 @@ export const en = {
     unsupported: (p: { list: string }) => `These files cannot be shown to the client: ${p.list}`,
     /** The audit's actor for a client who has not typed a name yet. */
     clientLabel: 'Client',
+    /** The agent's `share_with_client` asks the run's starter first (an approval card). */
+    shareTitle: 'Publish for the client?',
+    shareDetail: (p: { version: string; files: string; changelog: string }) => `${p.version} · ${p.files}\n\nWhat changed, for the client:\n${p.changelog}`,
+    noChangelog: '(no notes on what changed)',
+    turnVersion: (p: { n: number }) => `the version this turn makes (v${p.n})`,
+    shareOnce: 'This turn already asked to publish for the client.',
+    shareQueued: 'The agent will publish for the client when this turn ends.',
+    sharedRound: (p: { round: number; version: number }) => `Published for the client: round ${p.round}, version ${p.version}.`,
+    shareFailed: (p: { reason: string }) => `Not published for the client: ${p.reason}`,
+    notSharedTurn: 'Not published for the client: the turn did not end well.',
+    noVersion: 'there is no version to publish yet',
+    /** The client sees the agent's replies under this name (the link's language, never the team's). */
+    agentLabel: (p: { name: string }) => `${p.name} (agent)`,
+    agentAlone: 'Agent',
   },
   export: {
     jobLabel: (p: { title: string }) => `Export · ${p.title}`,

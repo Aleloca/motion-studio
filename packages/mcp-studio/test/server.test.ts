@@ -38,6 +38,11 @@ beforeEach(async () => {
         res.end(JSON.stringify({ ok: true, frames: [{ t: 0, width: 2, height: 2 }], images: [{ mimeType: 'image/png', data: 'iVBORw0K' }, { mimeType: 'text/html', data: 'PGI+' }] }));
         return;
       }
+      if (req.url === '/api/bridge/check_feedback') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ text: 'Round 2 (v3): sent.\n- note n1 — 9x16 at 00:12.5' }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(req.url === '/api/bridge/approve' ? { behavior: 'deny', message: 'no' } : { ok: true }));
       }
@@ -200,6 +205,37 @@ describe('mcp-studio server', () => {
     expect(a.description).toContain('not add_language');
     await rpc(4, 'tools/call', { name: 'add_subtitle_language', arguments: { lang: 'en' } });
     expect(calls.at(-1)).toMatchObject({ url: '/api/bridge/add_subtitle_language', body: { lang: 'en' } });
+  });
+  it('tools/list includes the three tools when listed in MOTION_STUDIO_TOOLS and posts to /api/bridge/<name>', async () => {
+    child.kill();
+    startChild({ MOTION_STUDIO_BRIDGE_TOKEN: 'tok', MOTION_STUDIO_TOOLS: 'report_progress,check_feedback,share_with_client,reply' });
+    const tools = (await rpc(3, 'tools/list')).result.tools as Array<{ name: string; description: string; inputSchema: { additionalProperties?: boolean; required?: string[]; properties: Record<string, any> } }>;
+    expect(tools.map((t) => t.name)).toEqual(['approve', 'report_progress', 'check_feedback', 'share_with_client', 'reply']);
+    const check = tools.find((t) => t.name === 'check_feedback')!;
+    expect(check.inputSchema).toMatchObject({ additionalProperties: false });
+    expect(Object.keys(check.inputSchema.properties)).toEqual([]);
+    const share = tools.find((t) => t.name === 'share_with_client')!;
+    expect(share.inputSchema).toMatchObject({ additionalProperties: false, required: ['changelog'] });
+    expect(Object.keys(share.inputSchema.properties)).toEqual(['version', 'formats', 'locales', 'changelog']);
+    expect(share.inputSchema.properties.changelog).toMatchObject({ maxLength: 20000 });
+    expect(share.description).toContain('asks the user');
+    const reply = tools.find((t) => t.name === 'reply')!;
+    expect(reply.inputSchema).toMatchObject({ additionalProperties: false, required: ['replies'] });
+    expect(reply.inputSchema.properties.replies).toMatchObject({ minItems: 1, maxItems: 300, items: { required: ['note', 'status', 'text'], additionalProperties: false } });
+    expect(reply.inputSchema.properties.replies.items.properties.status).toEqual({ enum: ['resolved', 'answered'], description: expect.any(String) });
+    // check_feedback's text reaches the model as it is (not as a JSON string).
+    const fb = await rpc(4, 'tools/call', { name: 'check_feedback', arguments: {} });
+    expect(fb.result).toEqual({ content: [{ type: 'text', text: 'Round 2 (v3): sent.\n- note n1 — 9x16 at 00:12.5' }] });
+    expect(calls.at(-1)).toMatchObject({ url: '/api/bridge/check_feedback', token: 'tok', body: {} });
+    await rpc(5, 'tools/call', { name: 'share_with_client', arguments: { changelog: 'Logo più grande' } });
+    expect(calls.at(-1)).toMatchObject({ url: '/api/bridge/share_with_client', body: { changelog: 'Logo più grande' } });
+    await rpc(6, 'tools/call', { name: 'reply', arguments: { replies: [{ note: 'n1', status: 'resolved', text: 'Fatto' }] } });
+    expect(calls.at(-1)).toMatchObject({ url: '/api/bridge/reply', body: { replies: [{ note: 'n1', status: 'resolved', text: 'Fatto' }] } });
+    child.kill();
+    startChild({ MOTION_STUDIO_BRIDGE_TOKEN: 'tok', MOTION_STUDIO_TOOLS: 'report_progress,update_brief' });
+    const names = ((await rpc(7, 'tools/list')).result.tools as Array<{ name: string }>).map((t) => t.name);
+    expect(names).not.toContain('check_feedback');
+    expect((await rpc(8, 'tools/call', { name: 'reply', arguments: { replies: [] } })).result.isError).toBe(true);
   });
   it('describes every tool in English', async () => {
     child.kill();

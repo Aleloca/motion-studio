@@ -68,6 +68,11 @@ export interface PromptInput {
    * iteration prompts list them; a repair of a duration problem offers `update_brief` instead of another loop.
    */
   appActions?: boolean;
+  /**
+   * Server phase 5: the agent also has the review tools (`check_feedback`, `share_with_client`, `reply`): the core has the
+   * platform's review seam. First and iteration prompts of a creative's own turn (never a helper's) explain the review loop.
+   */
+  reviewTools?: boolean;
   /** Fix turns (user note 6): a video composition far from the brief's duration (the first one found), in seconds. */
   durationOff?: { duration: number; target: number };
   /**
@@ -569,6 +574,21 @@ export function appActionsSection(brief: CreativeFile['brief'], helper = false, 
   ];
 }
 
+/**
+ * Server phase 5 (spec §14): the client review loop, when the agent has the review tools. The client has no account: they
+ * watch the published files on a link, leave notes on a moment and a point, then approve or ask for changes.
+ */
+export function reviewSection(): string[] {
+  return [
+    '## Client review (Motion Studio tools)',
+    'The team can share this creative with their client on a review link (created by the user in the creative\'s Cliente tab). The client watches the published files and leaves notes on a moment and a point of the frame, then approves or asks for changes.',
+    '- check_feedback: reads the client\'s notes now (the link\'s language, the newest round, its notes with time, point and author, the replies of the round before). Call it when the user asks about the client\'s feedback, before you change anything for the client.',
+    '- share_with_client: publishes a version for the client on the same link, with a changelog the client reads: write it in the link\'s language (check_feedback names it), short and concrete. It asks the user first; if they decline, do not publish and do not ask again unless they tell you to. Without a version it publishes what this turn makes, when the turn ends; give a version number only to share one already saved.',
+    '- reply: answers the client\'s notes, one reply per note, in the link\'s language: resolved when you made the change, answered when you explain why not or ask something. Reply to every note of the round the client sent, in the same turn and before a saved version is published: once a new round is out, the earlier notes are closed to replies.',
+    'The loop: check_feedback, apply the changes, share_with_client with the changelog, then reply to every note. Use these tools only when the user asks you to work on the client\'s feedback or to share with the client.',
+  ];
+}
+
 /** The instances of each preset that has more than one, in brief order (report 58). */
 const copiesOf = (formats: readonly string[]): string[][] => {
   const by = new Map<string, string[]>();
@@ -740,6 +760,7 @@ export function buildCreativePrompt(i: PromptInput): string {
   if (i.context && i.kind !== 'fix' && i.kind !== 'redirect') parts.push(...contextSections(i.context, contract, brief.services));
   if (i.appActions && (i.kind === 'first' || i.kind === 'iteration')) parts.push('', ...appActionsSection(brief, Boolean(i.helper), i.creative.subtitlesDrawn));
   if (i.appActions && !i.helper && (i.kind === 'first' || i.kind === 'iteration')) parts.push('', ...formatNamesSection(brief, locale, Boolean(i.variant)));
+  if (i.appActions && i.reviewTools && !i.helper && (i.kind === 'first' || i.kind === 'iteration')) parts.push('', ...reviewSection());
   if (contract === 'compositions') {
     // Agent-facing: the format's own facts only (Motion Studio renders, so no extensions, bitrates or encoding flags).
     const compositionLines = known.map(([id, p]) => p

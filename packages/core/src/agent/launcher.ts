@@ -40,8 +40,15 @@ export const APP_ACTION_TOOLS = ['update_brief', 'add_format', 'duplicate_format
 export const SUBTITLE_TOOLS = ['start_subtitles', 'edit_subtitles', 'add_subtitle_language'] as const;
 /** Decision 1421: a brief session's own tools (`brief-session.ts`); no other job has them. */
 export const BRIEF_TOOLS = ['list_formats', 'source_format', 'fill_brief'] as const;
+/**
+ * Server phase 5: the review loop of a creative turn (`review-tools.ts`): read the client's notes, publish a version on the
+ * review link, answer the notes. Listed for `creative` turns, but a run gets them only when its core has the platform's
+ * review seam (`LauncherDeps.reviewTools`), and never a helper of a group turn (`agentToolsFor`). Not for `creative-group`:
+ * the coordinator works on several variants, and which one to publish is not its call to guess (Task 4 ruling).
+ */
+export const REVIEW_TOOLS = ['check_feedback', 'share_with_client', 'reply'] as const;
 export const MCP_TOOLS: Record<AgentJobKind, string[]> = {
-  creative: ['report_progress', 'validate_composition', 'preview_frames', 'read_brand_kit', 'generate_image', 'tts', 'sound_effect', 'music', 'list_voices', 'stock_search', 'stock_download', 'fonts_fetch', ...APP_ACTION_TOOLS, ...SUBTITLE_TOOLS],
+  creative: ['report_progress', 'validate_composition', 'preview_frames', 'read_brand_kit', 'generate_image', 'tts', 'sound_effect', 'music', 'list_voices', 'stock_search', 'stock_download', 'fonts_fetch', ...APP_ACTION_TOOLS, ...SUBTITLE_TOOLS, ...REVIEW_TOOLS],
   console: ['report_progress', 'read_brand_kit', 'generate_image', 'tts', 'sound_effect', 'music', 'list_voices', 'stock_search', 'stock_download', 'fonts_fetch'],
   'brand-analysis': ['report_progress', 'read_brand_kit', 'fonts_fetch', 'download_file', 'inspect_site_fonts', 'import_codebase_file'],
   describe: ['report_progress'],
@@ -60,6 +67,16 @@ export const MCP_TOOLS: Record<AgentJobKind, string[]> = {
   // Task 23: a subtitle translation hands its lines over, nothing else.
   'subtitles-translate': ['report_progress', 'submit_subtitle_translation'],
 };
+
+const REVIEW_TOOL_SET: ReadonlySet<string> = new Set(REVIEW_TOOLS);
+/**
+ * The `studio` tools a run of `kind` gets (its allowlist and MOTION_STUDIO_TOOLS): `MCP_TOOLS[kind]` without the review tools
+ * when the core has no review seam (`reviewTools` false) or the run is a helper of a group turn.
+ */
+export function agentToolsFor(kind: AgentJobKind, o: { reviewTools: boolean; helper?: boolean }): string[] {
+  const all = MCP_TOOLS[kind];
+  return o.reviewTools && !o.helper ? [...all] : all.filter((x) => !REVIEW_TOOL_SET.has(x));
+}
 
 /** Characters that make Claude Code's sandbox read a path as a glob. */
 export const GLOB_CHARS = /[[\]*?]/;
@@ -154,6 +171,11 @@ export interface LauncherDeps {
   requireSandbox?: boolean;
   /** Task 6: the server's data a run of `projectDir` must never read (PolicyInput.serverDeny), computed per run. */
   isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[] }>;
+  /**
+   * Server phase 5: the core has the platform's review seam (`ServerDeps.review`), so creative turns get REVIEW_TOOLS. Absent
+   * or false: they are left out of every run's tools (the single-user core has no review links).
+   */
+  reviewTools?: boolean;
 }
 
 /** Phase 13: the jobs whose turns can take messages or an interrupt while they run (spec §2; never brand analysis, describe, localize). */
@@ -240,6 +262,8 @@ export class AgentLauncher {
 
   /** True when agents get the `studio` MCP server (bridge listening and a command to start it). */
   mcpActive(): boolean { return Boolean(this.deps.bridge.origin && this.deps.mcpCommand?.length); }
+  /** Server phase 5: creative turns have the review tools (the `studio` server is active and the core has the review seam). */
+  reviewToolsActive(): boolean { return this.mcpActive() && this.deps.reviewTools === true; }
 
   /** True when a job started now runs in the sandbox: what prompts may claim about the environment. */
   async sandboxed(): Promise<boolean> {
@@ -367,6 +391,7 @@ export class AgentLauncher {
     // Measured live (decision 2127): Claude Code 2.1.341 still gives its sandboxed Bash `/tmp/claude-<uid>`, shared by
     // every run of the server (accepted by the user, spec §5).
     const runTmp = this.deps.requireSandbox ? await makeRunTmp(i.projectDir, realDir) : null;
+    const studioTools = agentToolsFor(i.kind, { reviewTools: this.deps.reviewTools === true, helper: i.appScope?.helper === true });
     const policyFor = (deny: typeof serverDeny) => buildAgentPolicy({
       kind: i.kind, sandbox, projectDir: i.projectDir, home, configDir,
       codebases, protectedFiles, protectedDirs, protectedGlobs: logGlobs, sandboxGlobs,
@@ -375,7 +400,7 @@ export class AgentLauncher {
       ...(i.kind === 'video-analysis' ? { readDirs: i.readDirs ?? [] } : {}),
       ...(deny ? { serverDeny: deny } : {}),
       extraDomains: settings.extraAllowedDomains, projectAllowRules: rules,
-      mcpTools: mcpOn ? MCP_TOOLS[i.kind].map((t) => `mcp__${MCP_SERVER}__${t}`) : [],
+      mcpTools: mcpOn ? studioTools.map((t) => `mcp__${MCP_SERVER}__${t}`) : [],
       autoApproveSandboxed: autoApproveAtStart,
     });
     let policy = policyFor(serverDeny);
@@ -467,7 +492,7 @@ export class AgentLauncher {
           mcpServers: {
             [MCP_SERVER]: {
               type: 'stdio', command: mcpCommand[0], args: mcpCommand.slice(1),
-              env: { ...this.deps.mcpEnv, MOTION_STUDIO_BRIDGE_URL: bridge.origin!, MOTION_STUDIO_BRIDGE_TOKEN_FILE: files.token, MOTION_STUDIO_TOOLS: MCP_TOOLS[i.kind].join(',') },
+              env: { ...this.deps.mcpEnv, MOTION_STUDIO_BRIDGE_URL: bridge.origin!, MOTION_STUDIO_BRIDGE_TOKEN_FILE: files.token, MOTION_STUDIO_TOOLS: studioTools.join(',') },
             },
           },
         };

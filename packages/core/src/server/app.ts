@@ -5,6 +5,7 @@ import { MediaNormalizer } from '../render/media-normalize.ts';
 import { RenderJobService } from '../creatives/render-jobs.ts';
 import { ExportJobService } from '../creatives/export-jobs.ts';
 import { prepareExportRenders } from '../creatives/export-prepare.ts';
+import { reviewTools } from '../creatives/review-tools.ts';
 import { ReviewPublishService, type ReviewHooks } from '../creatives/review-publish.ts';
 import { PreviewService } from '../creatives/previews.ts';
 import { UrlSigner } from './signed-urls.ts';
@@ -596,6 +597,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     ...(deps.runHooks ? { runHooks: deps.runHooks } : {}),
     ...(deps.requireSandbox ? { requireSandbox: true } : {}),
     ...(deps.isolation ? { isolation: deps.isolation } : {}),
+    // Server phase 5: creative turns get the review tools only behind the platform's review seam.
+    ...(deps.review ? { reviewTools: true } : {}),
     currentActor: () => queue.currentActor(),
     // Final wave P9: the workspace settings are held while an agent runs without the sandbox.
     guardSettings: async () => (workspace ? workspace.guardSettings() : null),
@@ -1182,6 +1185,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       ...videoAnalysisTools(),
       ...subtitleTranslateTools(),
       ...subtitlesTools({ subtitles, translate: subtitleTranslate, turns, commits: subtitleCommits, broadcast: (m) => hub.broadcast(m) }),
+      // Server phase 5: the review loop (check_feedback, share_with_client, reply), only with the platform's review seam.
+      ...(deps.review && reviewPublish ? reviewTools({ review: deps.review, publish: reviewPublish, approvals, turns, actorOf: actorOfJob, presets: presetsNow }) : {}),
     },
   });
   registerBriefRoutes(app, { requireWorkspace, briefs, configDir });

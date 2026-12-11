@@ -192,6 +192,12 @@ export class ReviewStore {
 
   // ---- lookups for the routes (Task 3: every id is checked against the link it is reached through) ----
 
+  /** Task 4: a team member's display name (the agent's replies are signed with it), or null. */
+  userName(userId: string): string | null {
+    const row = this.db.prepare('SELECT name FROM users WHERE id = ?').get(userId) as { name: string } | undefined;
+    return row?.name.trim() || null;
+  }
+
   /** A round of the link, or null (no such round, or another link's). */
   roundOfLink(linkId: string, roundId: string): ReviewRoundView | null {
     const row = this.roundRow(roundId);

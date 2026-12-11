@@ -1401,6 +1401,8 @@ export class CreativeTurnService {
             ...(this.helpers.get(jobId) ? { helper: { request: this.helpers.get(jobId)!.request } } : {}),
             // Decision 917: the agent's app actions (the `studio` server's tools), and a duration problem's way out (user note 6).
             appActions: this.deps.launcher.mcpActive(),
+            // Server phase 5: the review loop's tools, only behind the platform's review seam.
+            ...(this.deps.launcher.reviewToolsActive?.() ? { reviewTools: true } : {}),
             ...(kind === 'fix' && durationOff ? { durationOff } : {}),
           });
           const snapshotsBefore = await Promise.all(existing.map((p) => codebaseSnapshot(p)));

@@ -141,7 +141,24 @@ const TOOLS = [
   { name: 'add_subtitle_language', description: 'Adds subtitles in another language to this creative: from that language\'s own voices when its localized video has them (transcribed when your turn ends), else translated now from the subtitles made from the video\'s speech (start_subtitles first when there are none). Never together with start_subtitles for the same language. It runs on its own; the chat tells the user when they are ready. Subtitles only: the video is not translated and the brief\'s languages do not change: for subtitles use this tool, not add_language (which translates the video itself). Refused when the language already has subtitles.', inputSchema: { type: 'object', properties: {
     lang: str('Language tag of the new subtitles, e.g. "en"'),
   }, required: ['lang'], additionalProperties: false } },
+  // Server phase 5: the client review loop of this creative (its review link). The core checks the input again.
+  { name: 'check_feedback', description: 'Reads the client\'s feedback on this creative\'s review link: the language the client reads, the newest round (version, status, the client\'s decision and message), every note with its id, file, time (mm:ss.s), point of the frame and author, the replies of the round before, and what to do next. Without a link it says how the user creates one.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'share_with_client', description: 'Publishes a version of this creative for the client on its review link, with a changelog the client reads (write it in the link\'s language). It asks the user first (a card with the changelog and the files); if they decline, do not publish. Without version: the version this turn makes, published when your turn ends (the chat tells the user). With a saved version number: published now; the answer is the new round. Formats and languages default to those of the newest round, else every format in the primary language.', inputSchema: { type: 'object', properties: {
+    version: { type: 'integer', minimum: 1, description: 'A saved version number (optional: default the version this turn makes)' },
+    formats: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Format ids of the brief (optional)' },
+    locales: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Language tags of the brief (optional)' },
+    changelog: str('What changed, for the client, in the link\'s language', { maxLength: 20000 }),
+  }, required: ['changelog'], additionalProperties: false } },
+  { name: 'reply', description: 'Answers the client\'s notes of the round they sent, in the link\'s language: one reply per note, resolved (you made the change) or answered (you explain or ask). Notes of an older round are closed once a newer round is out. Returns the round\'s status and how many notes are still open.', inputSchema: { type: 'object', properties: {
+    replies: { type: 'array', minItems: 1, maxItems: 300, items: { type: 'object', properties: {
+      note: str('Note id (from check_feedback)', { minLength: 1, maxLength: 64 }),
+      status: { enum: ['resolved', 'answered'], description: 'resolved: the change is made; answered: an explanation or a question' },
+      text: str('The reply the client reads', { minLength: 1, maxLength: 5000 }),
+    }, required: ['note', 'status', 'text'], additionalProperties: false } },
+  }, required: ['replies'], additionalProperties: false } },
 ];
+/** Tools whose answer `{ text }` is text for the model, passed on as it is (not as a JSON string). */
+const TEXT_RESULTS = new Set(['check_feedback']);
 
 const send = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
 const listed = () => TOOLS.filter((t) => t.name === 'approve' || ENABLED.has(t.name));
@@ -179,6 +196,7 @@ async function call(name, args) {
       const pictures = images.filter((i) => i && typeof i.data === 'string' && /^image\/(png|jpeg)$/.test(i.mimeType ?? '')).slice(0, 6);
       return { content: [{ type: 'text', text: JSON.stringify(rest) }, ...pictures.map((i) => ({ type: 'image', data: i.data, mimeType: i.mimeType }))] };
     }
+    if (TEXT_RESULTS.has(name) && body && typeof body.text === 'string') return { content: [{ type: 'text', text: body.text }] };
     return { content: [{ type: 'text', text: JSON.stringify(body) }] };
   } catch (err) {
     return fail(`Motion Studio is unreachable: ${err.message}`);

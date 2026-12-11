@@ -62,6 +62,10 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       return { link: { status: link.status, locale: link.locale }, round, previous: reviews.previousRound(link.id) };
     },
 
+    userName: (userId) => reviews.userName(userId),
+
+    linkLocale: (project, creative) => linkOf(project, creative)?.locale ?? null,
+
     reply: (project, creative, actor, replies) => {
       const link = linkOf(project, creative);
       if (!link) throw noLink();

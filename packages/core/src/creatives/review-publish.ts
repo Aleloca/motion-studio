@@ -48,6 +48,13 @@ export interface ReviewHooks {
    */
   reply(project: string, creative: string, actor: { type: 'user' | 'agent'; label: string; userId?: string },
     replies: Array<{ note: string; status: 'resolved' | 'answered'; text: string }>): ReviewRoundView;
+  /**
+   * Task 4: the display name of a team member (the agent's replies are signed with its starter's name, never the e-mail the
+   * core's actor carries); null when unknown. Absent: no name is known.
+   */
+  userName?(userId: string): string | null;
+  /** Task 4: the language the client reads the group's link in (null without a link), also before any round. */
+  linkLocale?(project: string, creative: string): 'it' | 'en' | null;
 }
 export interface ReviewFeedback { link: { status: ReviewLinkStatus; locale: 'it' | 'en' }; round: ReviewRoundView; previous: ReviewRoundView | null }
 
