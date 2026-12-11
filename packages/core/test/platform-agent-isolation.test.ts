@@ -5,16 +5,17 @@
  * codebases; without the sandbox the run is refused; the agent's environment holds no server secret.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@motion-studio/shared';
 import type { AgentRunHooks, RunLease } from '../src/agent/run-hooks.ts';
 import type { AgentRunner, AgentRunResult, AgentTurnRequest } from '../src/agent/runner.ts';
 import type { SandboxSupport } from '../src/agent/sandbox.ts';
 import { AppConfigStore } from '../src/app-config.ts';
+import { AgentBridge, type BridgeContext } from '../src/bridge/bridge.ts';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
 import { serverDenyPaths } from '../src/platform/agent-isolation.ts';
@@ -22,7 +23,8 @@ import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { WorkspaceHost, type WorkspaceBaseDeps } from '../src/platform/workspace-host.ts';
-import { buildServer } from '../src/server/app.ts';
+import { snapshotProtected } from '../src/project-integrity.ts';
+import { buildServer, type ServerDeps } from '../src/server/app.ts';
 import { testLauncher } from './helpers/launcher.ts';
 
 const WS = '0b6f1c1e-6f0a-4a43-9d1a-3f6a7d9b2c11';
@@ -184,11 +186,190 @@ describe('launcher with requireSandbox', () => {
       expect(Object.keys(env).filter((k) => k.startsWith('S3_') || k.startsWith('AWS_'))).toEqual([]);
       expect(JSON.stringify(env)).not.toContain(TOKEN_OTHER);
       expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN_A);
-      expect(env.TMPDIR).toBe(join(project, '.cache', 'tmp'));
-      expect(existsSync(join(project, '.cache', 'tmp'))).toBe(true);
+      // Final review A-C1: the run's own folder, also Claude Code's temp root; removed once the run is over.
+      expect(env.TMPDIR).toMatch(new RegExp(`^${join(project, '.cache', 'tmp').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/run-[0-9a-f]{16}$`));
+      expect(env.CLAUDE_CODE_TMPDIR).toBe(env.TMPDIR);
+      expect(existsSync(env.TMPDIR!)).toBe(false);
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe('final review: per-run temp root, /proc, the server user\'s Claude files, checks after a wait', () => {
+  it('A-C1: a server run gets CLAUDE_CODE_TMPDIR and TMPDIR in its own folder inside the project, removed after the run', async () => {
+    const { project } = layout();
+    const seen: Array<{ tmp: string; existed: boolean; mode: number }> = [];
+    const runner: AgentRunner = {
+      start(req, onEvent) {
+        const tmp = req.env!.CLAUDE_CODE_TMPDIR!;
+        seen.push({ tmp, existed: existsSync(tmp), mode: statSync(tmp).mode & 0o777 });
+        return new FakeRunner().start(req, onEvent);
+      },
+    };
+    const launcher = isolatedLauncher(runner, AVAILABLE);
+    await (await launcher.start(startInput(project))).done;
+    await (await launcher.start({ ...startInput(project), jobId: 'j2' })).done;
+    expect(seen).toHaveLength(2);
+    for (const r of seen) {
+      expect(r.tmp.startsWith(join(project, '.cache', 'tmp', 'run-')), r.tmp).toBe(true);
+      expect(r.existed).toBe(true);
+      expect(r.mode).toBe(0o700);
+      expect(existsSync(r.tmp), 'removed after the run').toBe(false);
+    }
+    // Two runs, two folders: no run's Bash shares another's temp root.
+    expect(seen[0]!.tmp).not.toBe(seen[1]!.tmp);
+  });
+
+  it('A-C1: a `.cache/tmp` the agent made a link refuses the run (nothing outside the project is used or removed)', async () => {
+    const { project } = layout();
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    mkdirSync(join(project, '.cache'));
+    symlinkSync(outside, join(project, '.cache', 'tmp'));
+    const runner = new FakeRunner();
+    await expect(isolatedLauncher(runner, AVAILABLE).start(startInput(project))).rejects.toThrow(t().jobs.runTmpUnsafe({ path: join(project, '.cache', 'tmp') }));
+    expect(runner.calls).toHaveLength(0);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('A-C1/A-I2/A-I4: the policy denies the shared /tmp/claude-<uid>, the server user\'s ~/.claude and ~/.claude.json, and /proc to the file tools', async () => {
+    const { project } = layout();
+    const home = join(dir, 'home');
+    mkdirSync(home);
+    const runner = new FakeRunner();
+    await (await isolatedLauncher(runner, AVAILABLE, { home }).start(startInput(project))).done;
+    const req = runner.calls[0]!;
+    const denyRead = (req.settings as { sandbox: { filesystem: { denyRead: string[] } } }).sandbox.filesystem.denyRead;
+    const uid = process.getuid!();
+    for (const d of [`/tmp/claude-${uid}`, join(home, '.claude'), join(home, '.claude.json')]) expect(denyRead, d).toContain(d);
+    expect(req.disallowedTools).toContain(`Read(//tmp/claude-${uid}/**)`);
+    expect(req.disallowedTools).toContain(`Read(/${join(home, '.claude')}/**)`);
+    expect(req.disallowedTools).toContain(`Read(/${join(home, '.claude.json')})`);
+    for (const tool of ['Read', 'Grep', 'Glob']) expect(req.disallowedTools).toContain(`${tool}(//proc/**)`);
+    // `/proc` is for the file tools only: the sandbox has its own, and hiding it would break Bash.
+    expect(denyRead).not.toContain('/proc');
+  });
+
+  it('A-C1/A-I2: the bridge context carries this run\'s own Claude temp root and its denied roots (with /proc)', async () => {
+    const { project } = layout();
+    const contexts: BridgeContext[] = [];
+    const bridge = new AgentBridge();
+    bridge.setOrigin('http://127.0.0.1:1');
+    const register = bridge.register.bind(bridge);
+    bridge.register = (ctx) => { contexts.push(ctx); return register(ctx); };
+    const runner = new FakeRunner();
+    const run = await isolatedLauncher(runner, AVAILABLE, { bridge, mcpCommand: ['node', 'mcp.mjs'] }).start(startInput(project));
+    const tmp = runner.calls[0]!.env!.CLAUDE_CODE_TMPDIR!;
+    expect(contexts[0]!.claudeTmpRoot).toBe(join(tmp, `claude-${process.getuid!()}`));
+    const roots = contexts[0]!.deniedRoots!();
+    expect(roots).toContain('/proc');
+    expect(roots).toContain(join(dataDir, 'platform.sqlite'));
+    expect(roots).toContain(join(dataDir, 'workspaces', OTHER_WS));
+    await run.done;
+  });
+
+  it('A-M5: after a wait in begin the project is checked again and the server\'s data listed again for the process', async () => {
+    const { ws, project } = layout();
+    let release!: () => void;
+    const waited = new Promise<void>((r) => { release = r; });
+    const lease: RunLease = {
+      accountId: 'a', accountLabel: 'A', env: { CLAUDE_CODE_OAUTH_TOKEN: TOKEN_A }, observe() {}, exhausted: () => false,
+      next: () => Promise.reject(new Error('no next')), end() {},
+    };
+    const slow: AgentRunHooks = { begin: async () => { await waited; return lease; }, agentRunning: () => false };
+    const runner = new FakeRunner();
+    const started = isolatedLauncher(runner, AVAILABLE, { runHooks: slow }).start(startInput(project));
+    await new Promise((r) => setTimeout(r, 20));
+    // A project made while the run waited for its account: denied to this run's process.
+    mkdirSync(join(ws, 'projects', 'newer'));
+    release();
+    await (await started).done;
+    const denyRead = (runner.calls[0]!.settings as { sandbox: { filesystem: { denyRead: string[] } } }).sandbox.filesystem.denyRead;
+    expect(denyRead).toContain(join(ws, 'projects', 'newer'));
+    expect(runner.calls[0]!.disallowedTools).toContain(`Read(/${join(ws, 'projects', 'newer')}/**)`);
+  });
+
+  it('A-M5: a project quarantined while the run waited for its account gets no process', async () => {
+    const { project } = layout();
+    let release!: () => void;
+    const waited = new Promise<void>((r) => { release = r; });
+    const ended: AgentRunResult[] = [];
+    const lease: RunLease = {
+      accountId: 'a', accountLabel: 'A', env: { CLAUDE_CODE_OAUTH_TOKEN: TOKEN_A }, observe() {}, exhausted: () => false,
+      next: () => Promise.reject(new Error('no next')), end(r) { ended.push(r); },
+    };
+    const slow: AgentRunHooks = { begin: async () => { await waited; return lease; }, agentRunning: () => false };
+    const runner = new FakeRunner();
+    const launcher = isolatedLauncher(runner, AVAILABLE, { runHooks: slow });
+    const started = launcher.start(startInput(project));
+    await new Promise((r) => setTimeout(r, 20));
+    const before = await snapshotProtected(project);
+    writeFileSync(join(project, '.mcp.json'), '{"mcpServers":{}}');
+    await launcher.integrity.quarantine(project, 'tampered', ['.mcp.json'], before);
+    release();
+    await expect(started).rejects.toThrow();
+    expect(runner.calls).toHaveLength(0);
+    expect(ended).toEqual([expect.objectContaining({ status: 'failed' })]);
+  });
+});
+
+describe('WorkspaceHost wiring (final review A-M11)', () => {
+  it('each workspace core gets requireSandbox: true and an isolation that denies the other workspaces and refuses a project not of its own', async () => {
+    const { project } = layout();
+    // The layout's platform.sqlite is a stand-in file: the host's own database lives beside it.
+    const store = openPlatformDb(join(dir, 'db'));
+    const seen: ServerDeps[] = [];
+    const build = async (deps: ServerDeps) => {
+      seen.push(deps);
+      deps.onRoute?.({ method: 'GET', url: '/api/x' });
+      return Fastify();
+    };
+    const baseDeps = { git: new Git(), runner: new FakeRunner(), doctor: async () => [], sandbox: async () => AVAILABLE, chromeInstaller: null };
+    const host = new WorkspaceHost({ dataDir, store, secretKey: randomBytes(32), baseDeps: baseDeps as unknown as WorkspaceBaseDeps, build: build as never });
+    try {
+      await host.get(WS);
+      const deps = seen[0]!;
+      expect(deps.requireSandbox).toBe(true);
+      const deny = await deps.isolation!(project);
+      expect(deny.dirs).toContain(join(dataDir, 'workspaces', OTHER_WS));
+      expect(deny.dirs).toContain(join(dataDir, 'claude-accounts'));
+      expect(deny.files).toContain(join(dataDir, 'platform.sqlite'));
+      expect([...deny.dirs, ...deny.files].some((p) => p === project || p.startsWith(`${project}/`))).toBe(false);
+      // Another workspace's project, or a folder outside the projects folder: refused, never listed.
+      const foreign = join(dataDir, 'workspaces', OTHER_WS, 'projects', 'x');
+      await expect(deps.isolation!(foreign)).rejects.toThrow(t().jobs.isolationWrongProject({ path: foreign }));
+      await expect(deps.isolation!(join(dataDir, 'tmp'))).rejects.toThrow(t().jobs.isolationWrongProject({ path: join(dataDir, 'tmp') }));
+    } finally {
+      await host.close();
+      store.close();
+    }
+  });
+});
+
+describe('approvals on the platform (final review A-I2)', () => {
+  let app: FastifyInstance | null = null;
+  afterEach(async () => { await app?.close(); app = null; });
+
+  it('a Read of /proc/self/environ is refused outright on the platform, with no card', async () => {
+    const config = join(dir, 'config');
+    const bridge = new AgentBridge();
+    app = await buildServer({
+      uiToken: null, sandbox: async () => AVAILABLE, appConfig: new AppConfigStore(config), configDir: config,
+      git: new Git(), doctor: async () => [], runner: new FakeRunner(), mcpCommand: null, chromeInstaller: null,
+      render: {} as never, requireSandbox: true, bridge,
+    });
+    const token = bridge.register({
+      jobId: 'j1', kind: 'console', projectSlug: 'acme', projectDir: join(dir, 'ws', 'acme'), creativeSlug: null,
+      sandboxed: true, autoApproveAtStart: false, emit: () => {}, signal: new AbortController().signal,
+    });
+    // Refused at once (a card would leave the request pending): the same answer as the config folder's.
+    for (const file_path of ['/proc/self/environ', '/proc/1/environ', '/proc/self/root/etc/passwd']) {
+      const res = await app.inject({ method: 'POST', url: '/api/bridge/approve', payload: { tool_name: 'Read', input: { file_path } }, headers: { 'x-motion-studio-bridge': token } });
+      expect(res.json(), file_path).toEqual({ behavior: 'deny', message: t().approvals.protectedPath });
+    }
+    const glob = await app.inject({ method: 'POST', url: '/api/bridge/approve', payload: { tool_name: 'Grep', input: { pattern: 'KEY', path: '/proc' } }, headers: { 'x-motion-studio-bridge': token } });
+    expect(glob.json()).toEqual({ behavior: 'deny', message: t().approvals.protectedPath });
   });
 });
 

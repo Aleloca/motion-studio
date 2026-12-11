@@ -23,7 +23,7 @@ import { DirectEditService } from '../creatives/direct-edit.ts';
 import { FormatCatalog } from '../formats/format-catalog.ts';
 import { NoMediaTools, type MediaTools } from '../media/media-tools.ts';
 import { shownSizeReader } from '../library/shown-size.ts';
-import { AgentLauncher } from '../agent/launcher.ts';
+import { AgentLauncher, PROC_DIR } from '../agent/launcher.ts';
 import type { AgentRunHooks } from '../agent/run-hooks.ts';
 import { resolveProjectIcon } from '../project-icon.ts';
 import { IntegrityStore } from '../project-integrity.ts';
@@ -1154,8 +1154,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     bridge, approvals,
     // Server phase 2: a bridge call runs as its job's actor (the run's starter): its paid calls and the jobs it queues keep it.
     ...(actorScope ? { inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn) } : {}),
-    // The config folder holds the UI token and the bridge tokens: no permission prompt may open it.
-    protectedRoots: [configDir],
+    // The config folder holds the UI token and the bridge tokens: no permission prompt may open it. Final review A-I2: on
+    // the server `/proc` neither (another process's environment); each run's denied server data comes with its context.
+    protectedRoots: [configDir, ...(deps.requireSandbox ? [PROC_DIR] : [])],
     // Read on every permission prompt: a setting changed mid-job applies to the next one.
     settings: () => requireWorkspace().readSettings(),
     extraTools: {

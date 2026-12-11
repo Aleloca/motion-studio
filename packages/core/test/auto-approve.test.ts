@@ -557,6 +557,31 @@ describe('automatic approval of Read under Claude Code\'s own temp root', () => 
   });
 });
 
+describe('final review A-C1: a server run\'s own temp root (BridgeContext.claudeTmpRoot)', () => {
+  const read = (file_path: unknown) => ({ tool_name: 'Read', input: { file_path }, tool_use_id: 't' });
+  it('auto-allows a Read in the job\'s own root only: never another job\'s, nor the shared per-user root', async () => {
+    const rootA = await mkdtemp(join(tmpdir(), 'ms-run-a-'));
+    const rootB = await mkdtemp(join(tmpdir(), 'ms-run-b-'));
+    try {
+      for (const r of [rootA, rootB]) { await chmod(r, 0o700); await writeFile(join(r, 'f.png'), 'png'); }
+      await writeFile(join(claudeRoot, 'shared.png'), 'png');
+      const a = bridge.register(ctxBase({ jobId: 'ja', claudeTmpRoot: rootA }));
+      const b = bridge.register(ctxBase({ jobId: 'jb', claudeTmpRoot: rootB }));
+      expect(await outcome(a, read(join(rootA, 'f.png')))).toBe('auto');
+      expect(await outcome(b, read(join(rootB, 'f.png')))).toBe('auto');
+      expect(await outcome(a, read(join(rootB, 'f.png')))).toBe('asked');
+      expect(await outcome(b, read(join(rootA, 'f.png')))).toBe('asked');
+      // The routes' default root (the per-user one) is not this job's.
+      expect(await outcome(a, read(join(claudeRoot, 'shared.png')))).toBe('asked');
+      // null: nothing is auto-allowed.
+      expect(await outcome(bridge.register(ctxBase({ jobId: 'jn', claudeTmpRoot: null })), read(join(claudeRoot, 'shared.png')))).toBe('asked');
+    } finally {
+      await rm(rootA, { recursive: true, force: true });
+      await rm(rootB, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('claudeTmpRootFor (Claude Code 2.1.x: join(CLAUDE_CODE_TMPDIR || "/tmp", "claude-<uid>"))', () => {
   it('defaults to /tmp/claude-<uid>', () => {
     expect(claudeTmpRootFor({}, 501)).toBe('/tmp/claude-501');

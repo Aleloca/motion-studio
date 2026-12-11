@@ -55,9 +55,10 @@ export interface PolicyInput {
   /**
    * Server phase 4, Task 6 (spec §10): the server's data the run must never read (platform/agent-isolation.ts,
    * `serverDenyPaths`): folders and other entries, absolute, every spelling. Denied to Bash through the sandbox's denyRead
-   * and to Read/Grep/Glob (and the editing tools) through deny rules.
+   * and to Read/Grep/Glob (and the editing tools) through deny rules. `toolDirs` (final review A-I2): folders denied to those
+   * tools only, never put in the sandbox's denyRead (`/proc`: the sandbox mounts its own, and hiding it would break Bash).
    */
-  serverDeny?: { dirs: string[]; files: string[] };
+  serverDeny?: { dirs: string[]; files: string[]; toolDirs?: string[] };
 }
 
 /**
@@ -146,7 +147,7 @@ export function buildAgentPolicy(i: PolicyInput): AgentPolicy {
     ...dirDenyRules(['Grep', 'Glob'], [i.configDir]),
     ...fileDenyRules(['Read'], sensitive.files),
     ...(i.serverDeny ? [
-      ...dirDenyRules(SERVER_DENY_TOOLS, i.serverDeny.dirs),
+      ...dirDenyRules(SERVER_DENY_TOOLS, [...i.serverDeny.dirs, ...(i.serverDeny.toolDirs ?? [])]),
       ...fileDenyRules(SERVER_DENY_TOOLS, i.serverDeny.files),
     ] : []),
     ...(i.protectedFiles.length ? fileDenyRules(EDIT_TOOLS, i.protectedFiles) : []),

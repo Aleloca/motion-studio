@@ -70,7 +70,8 @@ async function sameConditions(ctx: BridgeRoutesContext, c: BridgeContext, input:
 async function autoApprovableRead(ctx: BridgeRoutesContext, c: BridgeContext, toolName: unknown, input: Record<string, unknown>): Promise<boolean> {
   if (toolName !== 'Read' || typeof input.file_path !== 'string') return false;
   if (!(await sameConditions(ctx, c, input))) return false;
-  const root = ctx.claudeTmpRoot === undefined ? defaultClaudeTmpRoot() : ctx.claudeTmpRoot;
+  // Final review A-C1: on the server each run has its own root (BridgeContext.claudeTmpRoot), never another run's.
+  const root = c.claudeTmpRoot !== undefined ? c.claudeTmpRoot : ctx.claudeTmpRoot === undefined ? defaultClaudeTmpRoot() : ctx.claudeTmpRoot;
   return isInsideClaudeTmp(input.file_path, root);
 }
 
@@ -166,7 +167,9 @@ export function registerBridgeRoutes(app: FastifyInstance, ctx: BridgeRoutesCont
       if (c.kind === 'brand-analysis' && (c.codebases?.length ?? 0) > 0 && BRAND_CODEBASE_DENIED_TOOLS.includes(toolName)) return { behavior: 'deny', message: t().approvals.brandCodebaseToolDenied };
       // Motion Studio's config folder (tokens) is never opened, whatever the tool, whoever would answer: denied before any
       // auto-approval or card. Bash is not parsed here: its pre-allowed commands never reach this prompt (see the README).
-      if (await namesProtectedPath(toolName, input, ctx.protectedRoots ?? [], c.projectDir).catch(() => true)) {
+      // Final review A-I2: on the server, also the run's denied server data and `/proc` (BridgeContext.deniedRoots).
+      const roots = [...(ctx.protectedRoots ?? []), ...(c.deniedRoots?.() ?? [])];
+      if (await namesProtectedPath(toolName, input, roots, c.projectDir).catch(() => true)) {
         return { behavior: 'deny', message: t().approvals.protectedPath };
       }
       // Never auto-approved, never "Always": a question card (user note 8).

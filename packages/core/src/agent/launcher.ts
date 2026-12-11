@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { isStrictlyInside, relativeInside, type InsidePathModule } from '../path-inside.ts';
 import type { AgentEvent, PlatformActor, WorkspaceSettings } from '@motion-studio/shared';
@@ -9,6 +9,7 @@ import { SECRET_ENV } from '../secrets/vault.ts';
 import type { ApprovalBroker } from '../approvals/broker.ts';
 import { isAllowedRule, PermissionsStore } from '../approvals/permissions-store.ts';
 import type { AgentBridge, BridgeContext } from '../bridge/bridge.ts';
+import { claudeTmpRootFor } from '../bridge/claude-tmp.ts';
 import { codebaseHasGlobChars, findCodebaseSecrets, hasUnsafePathChars, ruleGlob } from '../codebases.ts';
 import { assertAgentFolders, CodedError } from '../workspace-store.ts';
 import { currentLocale, t } from '../i18n.ts';
@@ -18,7 +19,7 @@ import { armTripwire, isEmptyCcWrites } from './run-tripwire.ts';
 import { findNestedAgentConfig, NESTED_AGENT_NAMES, NESTED_SCAN_LIMIT, neutralizeNestedAgentConfig } from './nested-config.ts';
 import { IntegrityStore, ProjectQuarantinedError, snapshotDiff } from '../project-integrity.ts';
 import type { AgentRun, AgentRunner, AgentRunResult, AgentTurnRequest } from './runner.ts';
-import { CLAUDE_AUTH_ENV, claudeRoutingEnv, type AgentRunHooks, type RunLease } from './run-hooks.ts';
+import { CLAUDE_AUTH_ENV, claudeRoutingEnv, RunLockedError, type AgentRunHooks, type RunLease } from './run-hooks.ts';
 import { capabilitiesFor } from './agent-capabilities.ts';
 import type { SandboxSupport } from './sandbox.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
@@ -78,8 +79,13 @@ export const RENAME_JOURNAL_FILE = '.studio/rename-journal.json';
 const AGENT_UNSET_ENV = [...SECRET_ENV];
 /** Task 6: on the server, every variable with these prefixes is also left out (the platform's settings, cloud credentials). */
 const SERVER_ENV_PREFIXES = ['S3_', 'PLATFORM_', 'AWS_'];
-/** Task 6: an isolated run's temporary folder, inside the project's cache (writable, git-ignored, never mirrored). */
+/**
+ * Task 6: an isolated run's temporary folders, inside the project's cache (writable, git-ignored, never mirrored). Final
+ * review A-C1: each run has its own `<project>/.cache/tmp/run-<random>` (TMPDIR and CLAUDE_CODE_TMPDIR), removed after it.
+ */
 export const RUN_TMP_DIR = 'tmp';
+/** Final review A-I2: denied to the agent's file tools on the server, never put in the sandbox's denyRead (it has its own). */
+export const PROC_DIR = '/proc';
 
 /** The run is refused: the server runs agents only isolated, and the isolation is not active (409 `isolation-unavailable`). */
 export class IsolationUnavailableError extends CodedError {
@@ -346,27 +352,36 @@ export class AgentLauncher {
     // this never fires; a codebase whose path or real path has glob characters would void its Edit/Write/Read rules.
     for (const c of codebases) if (await codebaseHasGlobChars(c)) throw new Error(t().errors.codebaseGlobChars({ path: c }));
     const secretsScan = (i.kind === 'brand-analysis' || i.kind === 'brief') && codebases.length > 0 ? await codebaseSecrets(codebases) : null;
-    // Task 6: the server's data, listed now (an entry created later is on the next run's list).
-    const serverDeny = this.deps.isolation ? await this.deps.isolation(i.projectDir) : null;
+    // Task 6: the server's data, listed now (an entry created later is on the next run's list). Final review A-M5: listed
+    // again before each `claude` process (a run may wait for a Claude account's reset meanwhile).
+    const computeServerDeny = async (): Promise<NonNullable<Parameters<typeof buildAgentPolicy>[0]['serverDeny']> | null> => {
+      const base = this.deps.isolation ? await this.deps.isolation(i.projectDir) : null;
+      if (!this.deps.requireSandbox) return base;
+      // Final review A-C1/A-I4: Claude Code's shared per-user temp roots and the server user's own Claude Code files, and
+      // (A-I2) `/proc` for the file tools.
+      const own = await serverOwnDeny(home);
+      return { dirs: [...(base?.dirs ?? []), ...own.dirs], files: [...(base?.files ?? []), ...own.files], toolDirs: [PROC_DIR] };
+    };
+    let serverDeny = await computeServerDeny();
     // Task 6: the platform's own TMPDIR is `<dataDir>/tmp`, which the run may not read: the run gets one in its project.
-    let runTmp: string | null = null;
-    if (this.deps.requireSandbox) {
-      runTmp = join(i.projectDir, CACHE_DIR, RUN_TMP_DIR);
-      await mkdir(runTmp, { recursive: true });
-      // A `.cache` (or `.cache/tmp`) the agent made a link would put the folder elsewhere.
-      if (!isStrictlyInside(await realpath(runTmp), realDir)) throw new Error(`the run's temporary folder is not inside the project: ${runTmp}`);
-    }
-    const policy = buildAgentPolicy({
+    // Final review A-C1: its own folder (also Claude Code's CLAUDE_CODE_TMPDIR, so its sandboxed Bash never shares
+    // `/tmp/claude-<uid>` with another workspace's runs), removed when the run is over.
+    const runTmp = this.deps.requireSandbox ? await makeRunTmp(i.projectDir, realDir) : null;
+    const uid = process.getuid?.();
+    const runClaudeRoot = runTmp ? claudeTmpRootFor({ CLAUDE_CODE_TMPDIR: runTmp }, uid) : undefined;
+    const policyFor = (deny: typeof serverDeny) => buildAgentPolicy({
       kind: i.kind, sandbox, projectDir: i.projectDir, home, configDir,
       codebases, protectedFiles, protectedDirs, protectedGlobs: logGlobs, sandboxGlobs,
       ...(secretsScan ? { codebaseSecrets: { files: secretsScan.files, dirs: secretsScan.dirs } } : {}),
       brandWebsite: i.brandWebsite === true,
       ...(i.kind === 'video-analysis' ? { readDirs: i.readDirs ?? [] } : {}),
-      ...(serverDeny ? { serverDeny } : {}),
+      ...(deny ? { serverDeny: deny } : {}),
       extraDomains: settings.extraAllowedDomains, projectAllowRules: rules,
       mcpTools: mcpOn ? MCP_TOOLS[i.kind].map((t) => `mcp__${MCP_SERVER}__${t}`) : [],
       autoApproveSandboxed: autoApproveAtStart,
     });
+    let policy = policyFor(serverDeny);
+    const deniedRoots = (): string[] => (serverDeny ? [...serverDeny.dirs, ...serverDeny.files, ...(serverDeny.toolDirs ?? [])] : []);
 
     let token: string | null = null;
     let configFile: string | null = null;
@@ -380,6 +395,8 @@ export class AgentLauncher {
       if (first && token) bridge.unregister(token);
       approvals.cancelJob(i.jobId);
       if (first) await Promise.all([configFile, tokenFile].map((f) => (f ? rm(f, { force: true }).catch(() => {}) : undefined)));
+      // Final review A-C1: on every call (a cancelled process may still write there before it exits).
+      if (runTmp) await removeRunTmp(runTmp, i.projectDir, realDir).catch(() => {});
     };
     let mcp: Pick<AgentTurnRequest, 'mcpConfigPath' | 'permissionPromptTool'> = {};
     // Final wave P9: without the sandbox the agent can write the workspace settings: they are held for the run and any
@@ -429,6 +446,8 @@ export class AgentLauncher {
           sandboxed: sandbox,
           // The same value as the policy's autoAllowBashIfSandboxed: a setting turned on later never reaches this job.
           autoApproveAtStart,
+          // Final review A-C1/A-I2: on the server, this run's own temp root and its denied server data.
+          ...(runTmp ? { claudeTmpRoot: runClaudeRoot ?? null, deniedRoots } : {}),
           emit: this.deps.runHooks ? observed : i.onEvent, signal: abort.signal, ...(live ? { toolSignal: () => toolSignal } : {}), ...(i.validateComposition ? { validateComposition: i.validateComposition } : {}), ...(i.previewFrames ? { previewFrames: i.previewFrames } : {}),
           ...(i.submitLocalization ? { submitLocalization: i.submitLocalization } : {}),
           ...(i.kind === 'variant-directions' && i.submitVariantDirections ? { submitVariantDirections: i.submitVariantDirections } : {}),
@@ -537,11 +556,24 @@ export class AgentLauncher {
       const framesCwd = i.kind === 'video-analysis' ? (i.readDirs ?? []).find((d) => isStrictlyInside(d, i.projectDir, this.deps.pathModule)) : undefined;
       if (i.kind === 'video-analysis' && !framesCwd) throw new Error('a video analysis needs its frames folder inside the project');
       // A leased run gets its account's variables and none of the server's own Claude credentials.
-      const startProcess = (request: LaunchInput['request']) => this.deps.runner.start({
+      // Final review A-M5: every process (the first after a wait for an account, each one after a switch) is checked again:
+      // the project must still be usable (not quarantined meanwhile) and the server's data is listed again for its policy.
+      let started = false;
+      const startProcess = async (request: LaunchInput['request']) => {
+        if (started || lease) {
+          await this.integrity.assertUsable(i.projectDir);
+          serverDeny = await computeServerDeny();
+          policy = policyFor(serverDeny);
+        }
+        started = true;
+        if (runSignal.aborted) throw cancelledError();
+        return spawn(request);
+      };
+      const spawn = (request: LaunchInput['request']) => this.deps.runner.start({
         cwd: framesCwd ?? i.projectDir, ...request,
         addDirs: policy.addDirs, allowedTools: policy.allowedTools, disallowedTools: policy.disallowedTools,
         ...(policy.settings ? { settings: policy.settings } : {}), ...mcp,
-        env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env, ...(runTmp ? { TMPDIR: runTmp } : {}), ...lease?.env },
+        env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env, ...(runTmp ? { TMPDIR: runTmp, CLAUDE_CODE_TMPDIR: runTmp } : {}), ...lease?.env },
         unsetEnv: [
           ...AGENT_UNSET_ENV,
           ...(this.deps.requireSandbox ? Object.keys(process.env).filter((k) => SERVER_ENV_PREFIXES.some((p) => k.startsWith(p))) : []),
@@ -553,7 +585,7 @@ export class AgentLauncher {
       }, forward);
       // Cancelled while the run waited (or got ready): no `claude` is spawned for it.
       if (runSignal.aborted) throw cancelledError();
-      let run = startProcess(firstRequest);
+      let run = await startProcess(firstRequest);
       /**
        * Server phase 4, Task 5: a process that failed on its account's limit (or a refused token) is started again on the
        * next account, before the post-run checks: resumed there when its session could be copied, else a new session with
@@ -573,6 +605,9 @@ export class AgentLauncher {
           } catch (err) {
             old.end({ ...r, usage: record });
             if (heldResult) { try { i.onEvent(heldResult); } catch { /* as above */ } heldResult = null; }
+            // Ruling F-B: someone else took the run's lock while it waited for an account: the job ends cancelled, with
+            // the message (as a run refused at its start, ruling T8-B).
+            if (err instanceof RunLockedError) throw err;
             return runSignal.aborted
               ? { status: 'cancelled', ...(sessionId ? { sessionId } : {}) }
               : { status: 'failed', error: err instanceof Error ? err.message : String(err), ...(sessionId ? { sessionId } : {}) };
@@ -590,7 +625,7 @@ export class AgentLauncher {
             request = { prompt: i.request.prompt, ...(model ? { model } : {}) };
           }
           tracker = newTracker(request.resumeSessionId);
-          run = startProcess(request);
+          run = await startProcess(request);
           r = await run.done;
         }
         if (heldResult) { try { i.onEvent(heldResult); } catch { /* a faulty listener must not lose the outcome */ } heldResult = null; }
@@ -656,7 +691,10 @@ export class AgentLauncher {
       // The last process's record: once, whatever the checks said (`end` ignores a second call).
       const done = checked.then(
         (res) => { lease?.end(res); return res; },
-        (err: unknown) => { lease?.end({ status: 'failed', error: err instanceof Error ? err.message : String(err) }); throw err; },
+        (err: unknown) => {
+          lease?.end(runSignal.aborted || err instanceof RunLockedError ? { status: 'cancelled' } : { status: 'failed', error: err instanceof Error ? err.message : String(err) });
+          throw err;
+        },
       );
       return {
         done: done.finally(async () => { await releaseSettings(); await release(); }),
@@ -714,6 +752,71 @@ async function dropCcWrites(paths: string[]): Promise<string[]> {
     else keep.push(p);
   }
   return keep;
+}
+
+/**
+ * Final review A-C1/A-I4: what a server run is denied besides the server's data: Claude Code's per-user temp roots outside
+ * the run (`/tmp/claude-<uid>`, the one the server's own environment and its os temp folder would give), where another
+ * workspace's run (or the server's own `claude`) may have written, and the server user's own Claude Code files (`~/.claude`,
+ * `~/.claude.json`). Listed whether they exist or not (as the sensitive home folders are), each also under its real path.
+ */
+async function serverOwnDeny(home: string): Promise<{ dirs: string[]; files: string[] }> {
+  const uid = process.getuid?.();
+  const roots = uid === undefined ? [] : [
+    claudeTmpRootFor({}, uid), claudeTmpRootFor(process.env, uid), claudeTmpRootFor({ CLAUDE_CODE_TMPDIR: tmpdir() }, uid),
+  ].filter((r): r is string => r !== null);
+  const spell = async (ps: string[]) => {
+    const out = new Set<string>();
+    for (const p of ps) {
+      out.add(p);
+      const real = await realpath(p).catch(() => null);
+      if (real) out.add(real);
+    }
+    return [...out];
+  };
+  return { dirs: await spell([...roots, join(home, '.claude')]), files: await spell([join(home, '.claude.json')]) };
+}
+
+/** `p` is a real folder (made when missing), never a link: anything else refuses the run (final review A-C1). */
+async function ensurePlainDir(p: string): Promise<void> {
+  let st = await lstat(p).catch(() => null);
+  if (!st) {
+    await mkdir(p).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'EEXIST') throw err; });
+    st = await lstat(p);
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(t().jobs.runTmpUnsafe({ path: p }));
+}
+
+/**
+ * Final review A-C1: a new private folder for one run, `<project>/.cache/tmp/run-<random>` (0700). `.cache` and `.cache/tmp`
+ * must be real folders (the agent may have made one a link), and the folder must really be inside the project.
+ */
+export async function makeRunTmp(projectDir: string, realDir: string): Promise<string> {
+  const cache = join(projectDir, CACHE_DIR);
+  const parent = join(cache, RUN_TMP_DIR);
+  await ensurePlainDir(cache);
+  await ensurePlainDir(parent);
+  const dir = join(parent, `run-${randomBytes(8).toString('hex')}`);
+  await mkdir(dir, { mode: 0o700 });
+  if (!isStrictlyInside(await realpath(dir), realDir)) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw new Error(t().jobs.runTmpUnsafe({ path: dir }));
+  }
+  return dir;
+}
+
+/** Removes a run's folder, only while `.cache` and `.cache/tmp` are still real folders inside the project (no link followed). */
+export async function removeRunTmp(dir: string, projectDir: string, realDir: string): Promise<void> {
+  const cache = join(projectDir, CACHE_DIR);
+  for (const p of [cache, join(cache, RUN_TMP_DIR)]) {
+    const st = await lstat(p).catch(() => null);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
+  }
+  const st = await lstat(dir).catch(() => null);
+  if (!st) return;
+  if (st.isSymbolicLink()) { await rm(dir, { force: true }); return; }
+  if (!isStrictlyInside(await realpath(dir), realDir)) return;
+  await rm(dir, { recursive: true, force: true });
 }
 
 /** Private paths for one job's MCP config and token file (same base name; the folder is 0700). */

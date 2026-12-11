@@ -1,6 +1,7 @@
 import type { Dirent } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
+import { t } from '../i18n.ts';
 
 /** The workspace's codebase store: readable by its runs (the launcher already scopes what they may do there). */
 const CODEBASES = 'codebases';
@@ -33,7 +34,7 @@ export async function serverDenyPaths(dataDir: string, workspaceId: string, proj
       out.add(join(parent, e.name));
       out.add(join(real, e.name));
     }
-    if (!next || !next.isDirectory()) throw new Error(`agent isolation: ${join(parent, keep)} is not a folder`);
+    if (!next || !next.isDirectory()) throw new Error(t().jobs.isolationChainBroken({ path: join(parent, keep) }));
     parent = join(parent, keep);
   }
   return { dirs: [...dirs], files: [...files] };

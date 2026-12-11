@@ -288,7 +288,7 @@ export class WorkspaceHost {
       // but its own project and the workspace's codebases, listed when the run starts.
       requireSandbox: true,
       isolation: async (projectDir) => {
-        if (dirname(projectDir) !== projects) throw new Error(`agent isolation: ${projectDir} is not a project of workspace ${id}`);
+        if (dirname(projectDir) !== projects) throw new Error(t().jobs.isolationWrongProject({ path: projectDir }));
         return serverDenyPaths(this.opts.dataDir, id, basename(projectDir));
       },
       // Whisper models are the server's: one folder, `<dataDir>/whisper/`, for every workspace; method and model are the

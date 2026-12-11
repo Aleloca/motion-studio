@@ -60,8 +60,16 @@ export function runLockScope(kind: AgentJobKind, creativeSlug: string | null): s
  * cancelled before any `claude` process starts, and the job says who edits now.
  */
 export class RunLockedError extends JobCancelledError {
-  constructor(readonly holder: string) {
-    super(t().jobs.runLockedBy({ name: holder }));
+  /**
+   * Final review B1-M1: `scope` words the message for the project lock (a brand analysis) or a creative's; ruling F-B:
+   * `whileWaiting` for a run that lost its lock while it waited for a Claude account (it had started).
+   */
+  constructor(readonly holder: string, opts: { scope?: string; whileWaiting?: boolean } = {}) {
+    const project = opts.scope === PROJECT_LOCK_SCOPE;
+    const j = t().jobs;
+    super(opts.whileWaiting
+      ? (project ? j.runLockLostProjectBy : j.runLockLostBy)({ name: holder })
+      : (project ? j.runLockedProjectBy : j.runLockedBy)({ name: holder }));
     this.name = 'RunLockedError';
   }
 }

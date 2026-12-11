@@ -15,6 +15,17 @@ export interface BridgeContext {
    * it was on at start AND is on now: turning it on mid-job never changes a running job, turning it off applies at once.
    */
   readonly autoApproveAtStart: boolean;
+  /**
+   * Final review A-C1: this run's own Claude Code temp root (`<project>/.cache/tmp/<run>/claude-<uid>`, set by the launcher
+   * when the server requires the sandbox): the only folder whose files `approve` may let the agent Read without a card.
+   * null: none. Absent: the bridge routes' default (Claude Code's per-user root, the desktop behaviour).
+   */
+  readonly claudeTmpRoot?: string | null;
+  /**
+   * Final review A-I2: the server's data this run is denied (the policy's `serverDeny`, `/proc` included), as computed for
+   * the run's current process. A permission prompt naming a path inside one is refused without a card. Absent: none.
+   */
+  deniedRoots?: () => readonly string[];
   /** Same sink as the turn's onEvent. */
   emit(e: AgentEvent): void;
   /** Aborted when the job is cancelled or ends: in-flight provider calls must stop. */

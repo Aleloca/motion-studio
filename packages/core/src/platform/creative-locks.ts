@@ -149,14 +149,15 @@ export class CreativeLocks {
   /**
    * Ruling T8-B: an agent run is about to start on the scope. Free: taken for the run's actor (the run holds it from now
    * on). The actor's own: refreshed. Someone else's: RunLockedError (the run is cancelled before any process starts).
-   * A run with no actor (none in this phase) is not checked.
+   * A run with no actor (none in this phase) is not checked. `whileWaiting` (ruling F-B): the claim of a run that resumes
+   * after waiting for a Claude account (only the refusal's wording differs).
    */
-  claimForRun(ws: string, project: string, rawScope: string, actor: PlatformActor | null): void {
+  claimForRun(ws: string, project: string, rawScope: string, actor: PlatformActor | null, opts: { whileWaiting?: boolean } = {}): void {
     if (!actor) return;
     const scope = lockScopeOf(rawScope);
     const row = this.current(ws, project, scope);
     if (!row) { this.take(ws, project, scope, actor, true); return; }
-    if (row.holder_id !== actor.userId) throw new RunLockedError(this.nameOf(row.holder_id));
+    if (row.holder_id !== actor.userId) throw new RunLockedError(this.nameOf(row.holder_id), { scope, ...opts });
     this.touch(row, true);
   }
 
