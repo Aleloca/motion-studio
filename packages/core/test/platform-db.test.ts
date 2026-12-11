@@ -1,6 +1,7 @@
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SCHEMA_VERSION, openPlatformDb } from '../src/platform/db.ts';
 
@@ -34,6 +35,17 @@ describe('platform db', () => {
     const rows = p.db.prepare('SELECT version FROM schema_version').all() as { version: number }[];
     expect(rows.map((r) => r.version)).toEqual(Array.from({ length: SCHEMA_VERSION }, (_, i) => i + 1));
     p.close();
+  });
+
+  it('final review A-M8: a database from a newer server (schema_version above ours) is refused with a clear error, unchanged', () => {
+    const p = openPlatformDb(dir);
+    p.db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(SCHEMA_VERSION + 1);
+    p.close();
+    expect(() => openPlatformDb(dir)).toThrow(new RegExp(`newer Motion Studio server \\(schema version ${SCHEMA_VERSION + 1}; this server knows up to ${SCHEMA_VERSION}\\)`));
+    // Nothing was migrated or removed: the newer version is still recorded.
+    const raw = new DatabaseSync(join(dir, 'platform.sqlite'));
+    expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(SCHEMA_VERSION + 1);
+    raw.close();
   });
 
   it('deleting a user cascades to sessions and memberships', () => {

@@ -216,6 +216,11 @@ function migrate(db: DatabaseSync): void {
   db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
   const row = db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number | null };
   const current = row.v ?? 0;
+  // Final review A-M8: a database written by a newer server (a downgrade, or a backup restored from one) is never opened:
+  // this version does not know its tables and could damage them.
+  if (current > SCHEMA_VERSION) {
+    throw new Error(`The platform database is from a newer Motion Studio server (schema version ${current}; this server knows up to ${SCHEMA_VERSION}). Start the newer server again, or restore a backup made by this version.`);
+  }
   for (let v = current + 1; v <= SCHEMA_VERSION; v++) {
     const sql = MIGRATIONS[v];
     if (!sql) throw new Error(`Missing platform migration v${v}`);
@@ -236,6 +241,6 @@ export function openPlatformDb(dataDir: string): PlatformDb {
   const db = new DatabaseSync(join(dataDir, 'platform.sqlite'));
   db.exec('PRAGMA foreign_keys = ON');
   db.exec('PRAGMA journal_mode = WAL');
-  migrate(db);
+  try { migrate(db); } catch (err) { db.close(); throw err; }
   return { db, close: () => db.close() };
 }
