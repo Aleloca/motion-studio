@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -150,6 +150,65 @@ const MIGRATIONS: Record<number, string> = {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX workspace_codebases_workspace ON workspace_codebases (workspace_id);
+  `,
+  // Server phase 4 (integrated Claude Code), every table of the phase in one step: the Claude accounts (token sealed under
+  // SECRET_KEY, created only from the admin screen) and their order of use per workspace, the agent runs, the queue limits of
+  // a workspace (server limits live in `server_settings`: `queue.server.agent|render`, `queue.workspace.agent|render`) and
+  // the creative locks.
+  7: `
+    CREATE TABLE claude_accounts (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('oauth-token','api-key')),
+      secret_enc TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','error')),
+      limited_until INTEGER,
+      last_error TEXT,
+      last_used_at INTEGER,
+      created_at INTEGER NOT NULL,
+      created_by TEXT NOT NULL
+    );
+    CREATE TABLE workspace_claude_accounts (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      account_id TEXT NOT NULL REFERENCES claude_accounts(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      PRIMARY KEY (workspace_id, account_id)
+    );
+    CREATE TABLE agent_runs (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      project TEXT NOT NULL,
+      creative TEXT,
+      kind TEXT NOT NULL,
+      started_by TEXT,
+      account_id TEXT,
+      session_id TEXT,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      outcome TEXT,
+      cost_usd REAL,
+      error TEXT
+    );
+    CREATE INDEX agent_runs_session ON agent_runs (session_id);
+    CREATE INDEX agent_runs_workspace_started ON agent_runs (workspace_id, started_at);
+    CREATE TABLE workspace_limits (
+      workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+      agent INTEGER,
+      render INTEGER
+    );
+    CREATE TABLE creative_locks (
+      workspace_id TEXT NOT NULL,
+      project TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      holder_id TEXT NOT NULL,
+      since INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      last_active_at INTEGER NOT NULL,
+      takeover_by TEXT,
+      takeover_at INTEGER,
+      PRIMARY KEY (workspace_id, project, scope)
+    );
   `,
 };
 

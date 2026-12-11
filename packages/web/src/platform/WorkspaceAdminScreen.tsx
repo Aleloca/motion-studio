@@ -1,9 +1,9 @@
-import type { MemberView, WorkspaceRole } from '@motion-studio/shared';
+import type { MemberView, WorkspaceClaudeAccount, WorkspaceRole } from '@motion-studio/shared';
 import { useCallback, useEffect, useState } from 'react';
 import { useT } from '../i18n.tsx';
 import { Button, Select, Spinner } from '../ui/index.ts';
 import { AuditTable } from './AuditTable.tsx';
-import { Denied, InviteForm, Page, Section, useCanManage, useConfirm, useErrorText, useRoleOptions } from './common.tsx';
+import { ClaudeStatus, Denied, InviteForm, Page, Section, useCanManage, useConfirm, useErrorText, useRoleOptions } from './common.tsx';
 import { apiBase } from './base.ts';
 import { call } from './session.ts';
 
@@ -62,7 +62,29 @@ function Members() {
       <Section title={p.members.invite}>
         <InviteForm url={`${base}/invites`} withRole />
       </Section>
+      <ClaudeAccountsSection />
     </Page>
+  );
+}
+
+/** The workspace's Claude accounts in their order of use, read-only: only a server administrator changes them. */
+function ClaudeAccountsSection() {
+  const p = useT().web.platform.admin.claude;
+  const errorText = useErrorText();
+  const [list, setList] = useState<WorkspaceClaudeAccount[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => { call<WorkspaceClaudeAccount[]>('GET', `${apiBase()}/claude-accounts`).then(setList).catch(setError); }, []);
+  return (
+    <Section title={p.title}>
+      {error ? <p role="alert" className="ms-platform-error">{errorText(error)}</p> : list === null ? <Spinner size={16} /> : list.length === 0 ? (
+        <p className="ms-platform-note">{p.workspaceEmpty}</p>
+      ) : (
+        <ol className="ms-pf-list">
+          {list.map((a) => <li key={a.id}><strong>{a.label}</strong> <ClaudeStatus status={a.status} limitedUntil={a.limitedUntil} /></li>)}
+        </ol>
+      )}
+      <p className="ms-platform-note">{p.readOnly}</p>
+    </Section>
   );
 }
 

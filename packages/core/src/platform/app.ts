@@ -13,6 +13,8 @@ import { AuditLog, clientOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
+import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
+import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts';
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
@@ -66,6 +68,11 @@ export interface PlatformDeps {
   storage?: StorageService;
   /** Where operational lines go (what the storage flush left pending). Default `console.log`. */
   log?: (line: string) => void;
+  /**
+   * The server's Claude accounts (server phase 4): the one instance the entry point made (shared with the agent runs), or
+   * the options of one built here (tests inject `verify`: no test calls the real CLI).
+   */
+  claudeAccounts?: ClaudeAccounts | Omit<ClaudeAccountsOptions, 'audit'>;
 }
 
 /** How long closing waits for the bucket (the dev entry point cuts a close that hangs after 60 s). */
@@ -190,6 +197,14 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       },
     });
 
+  // The accounts live only in the database: a change asks for a backup soon, like workspaces and members.
+  const claudeOpts = deps.claudeAccounts instanceof ClaudeAccounts ? null : deps.claudeAccounts;
+  const claudeAccounts = deps.claudeAccounts instanceof ClaudeAccounts
+    ? deps.claudeAccounts
+    : new ClaudeAccounts(store, deps.secretKey, deps.dataDir, {
+      now, ...claudeOpts, audit: ctx.audit, onChanged: () => { claudeOpts?.onChanged?.(); backupSoon(); },
+    });
+
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
   const onError = platformErrorReply(logError);
   // `frameworkErrors`: a URL that does not decode is answered by the router itself; it gets the same `{ code, error }` shape.
@@ -276,6 +291,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     });
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     registerBudgetRoutes(scope, ctx, budgets);
+    registerClaudeAccountWorkspaceRoutes(scope, ctx, claudeAccounts);
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.
     if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
@@ -320,6 +336,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     scope.addHook('onRequest', async (req) => { requireTotpIfNeeded(req); });
     registerAdminRoutes(scope, ctx, deps.origin, deps.storage);
     registerWhisperRoutes(scope, whisper);
+    registerClaudeAccountAdminRoutes(scope, claudeAccounts);
     await deps.routes?.admin?.(scope, ctx);
     scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));
   }, { prefix: '/api/admin' });

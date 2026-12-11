@@ -12,6 +12,7 @@ import { scrubPlatformEnv } from '../secrets/vault.ts';
 import { defaultChromeInstaller } from '../server/render-engine-routes.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { buildPlatformApp } from './app.ts';
+import { ClaudeAccounts } from './claude-accounts.ts';
 import { AuditLog, retentionDays } from './audit.ts';
 import { loadSecretKey } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
@@ -188,9 +189,10 @@ export async function startPlatformServer(
 
     // Render work folders a killed render left in the OS temp folder.
     void sweepRenderTempDirs().catch(() => {});
+    const claudeCommand = opts.claudeCommand ?? claudeCommandFromEnv();
     const shared = await createSharedCoreDeps({
       configDir: opts.dataDir,
-      claudeCommand: opts.claudeCommand ?? claudeCommandFromEnv(),
+      claudeCommand,
       ...(opts.mcpServerPath ? { mcpServerPath: opts.mcpServerPath } : {}),
     });
     storage = new StorageService({
@@ -218,8 +220,14 @@ export async function startPlatformServer(
       },
       ...(opts.buildCore ? { build: opts.buildCore } : {}),
     });
+    // The server's Claude accounts, made once (the agent runs of every workspace lease from the same instance). Only the
+    // admin screen creates or changes one: no environment variable or file does.
+    const mirror = storage;
+    const claudeAccounts = new ClaudeAccounts(store, secretKey, opts.dataDir, {
+      audit, claudeCommand, onChanged: () => mirror.scheduleBackup(),
+    });
     app = await buildPlatformApp({
-      dataDir: opts.dataDir, secretKey, store, workspaceHost: host, storage, log,
+      dataDir: opts.dataDir, secretKey, store, workspaceHost: host, storage, log, claudeAccounts,
       ...(origin ? { origin } : {}),
       ...(opts.insecureCookies ? { insecureCookies: true } : {}),
       ...(opts.webDir ? { webDir: opts.webDir } : {}),

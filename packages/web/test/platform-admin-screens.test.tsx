@@ -281,6 +281,7 @@ describe('admin', () => {
     'GET /api/admin/workspaces': () => reply(200, [{ id: WS1, name: 'Acme', createdAt: 1, createdBy: 'u1' }]),
     'GET /api/admin/settings': () => reply(200, { requireTotp: false, auditRetentionDays: 365 }),
     'GET /api/admin/whisper': () => reply(200, { program: null, models: [], install: null }),
+    'GET /api/admin/claude-accounts': () => reply(200, []),
     'GET /api/admin/storage': () => reply(200, storageOf()),
     ...extra,
   });

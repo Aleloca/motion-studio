@@ -1,7 +1,7 @@
 import type { WorkspaceRole } from '@motion-studio/shared';
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { useT } from '../i18n.tsx';
-import { Button, Input, Modal, Select, type SelectOption } from '../ui/index.ts';
+import { useLocale, useT } from '../i18n.tsx';
+import { Button, Input, Modal, Pill, Select, type SelectOption } from '../ui/index.ts';
 import { PlatformError, call, usePathname, useSession, workspaceIdOfPath } from './session.ts';
 
 /** Whether the user may open the workspace's Members and Audit screens: admin of the open workspace, or server admin. */
@@ -127,4 +127,21 @@ export function InviteForm({ url, withRole, extra }: {
       {link ? <InviteLink link={link} /> : null}
     </form>
   );
+}
+
+/** A Claude account's state as a pill: active, at its limit until a time, or in error with the reason. */
+export function ClaudeStatus({ status, limitedUntil, lastError }: { status: 'active' | 'limited' | 'error'; limitedUntil: number | null; lastError?: string | null }) {
+  const p = useT().web.platform.admin.claude;
+  const locale = useLocale();
+  if (status === 'active') return <Pill tone="ok">{p.active}</Pill>;
+  if (status === 'error') return <Pill tone="warn">{p.error({ reason: lastError ?? '' })}</Pill>;
+  const at = limitedUntil ?? Date.now();
+  const sameDay = new Date(at).toDateString() === new Date().toDateString();
+  const time = new Intl.DateTimeFormat(locale, sameDay ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' }).format(at);
+  return <Pill tone="warn">{p.limited({ time })}</Pill>;
+}
+
+/** A text with `code` spans in backticks, shown as <code>. */
+export function WithCode({ text }: { text: string }) {
+  return <>{text.split('`').map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part))}</>;
 }

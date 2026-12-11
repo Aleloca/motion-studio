@@ -315,3 +315,39 @@ export const importResultSchema = z.object({
   stored: z.boolean(),
 });
 export type ImportResult = z.infer<typeof importResultSchema>;
+
+// ---- Claude accounts (server phase 4): managed only from the server admin screen, the token never sent back ----
+
+export const claudeAccountKindSchema = z.enum(['oauth-token', 'api-key']);
+export type ClaudeAccountKind = z.infer<typeof claudeAccountKindSchema>;
+
+/** A Claude account as a server admin sees it: never its token. `running`: turns in flight on it now. */
+export interface ClaudeAccountView {
+  id: string;
+  label: string;
+  kind: ClaudeAccountKind;
+  status: 'active' | 'limited' | 'error';
+  limitedUntil: number | null;
+  lastError: string | null;
+  lastUsedAt: number | null;
+  running: number;
+  workspaceIds: string[];
+}
+
+/** A Claude account of a workspace, in its order of use, as a workspace admin reads it. */
+export interface WorkspaceClaudeAccount { id: string; label: string; status: ClaudeAccountView['status']; limitedUntil: number | null }
+
+const claudeLabel = z.string().trim().min(1).max(100);
+const claudeSecret = z.string().trim().min(1).max(4096);
+
+/** `POST /api/admin/claude-accounts`. */
+export const claudeAccountCreateSchema = z.strictObject({ label: claudeLabel, kind: claudeAccountKindSchema, secret: claudeSecret });
+export type ClaudeAccountCreate = z.infer<typeof claudeAccountCreateSchema>;
+
+/** `PATCH /api/admin/claude-accounts/:id`: a new name, a new token, or both (at least one). */
+export const claudeAccountUpdateSchema = z.strictObject({ label: claudeLabel.optional(), secret: claudeSecret.optional() })
+  .refine((b) => b.label !== undefined || b.secret !== undefined);
+export type ClaudeAccountUpdate = z.infer<typeof claudeAccountUpdateSchema>;
+
+/** `PUT /api/admin/workspaces/:id/claude-accounts`: the workspace's accounts, in their order of use. */
+export const claudeAccountAssignSchema = z.strictObject({ accountIds: z.array(z.string().min(1).max(100)).max(50) });
