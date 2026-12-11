@@ -15,7 +15,7 @@ import { t } from '../i18n.ts';
 import { buildAgentPolicy, sandboxPath, type AgentJobKind } from './policy.ts';
 import { CREATIVE_CORE_COPY_GLOB, CREATIVE_CORE_FILES, creativeCoreFiles, detachProtectedLinks, PROPOSAL_LOG } from './protected-links.ts';
 import { armTripwire, isEmptyCcWrites } from './run-tripwire.ts';
-import { findNestedAgentConfig, NESTED_AGENT_NAMES, neutralizeNestedAgentConfig } from './nested-config.ts';
+import { findNestedAgentConfig, NESTED_AGENT_NAMES, NESTED_SCAN_LIMIT, neutralizeNestedAgentConfig } from './nested-config.ts';
 import { IntegrityStore, ProjectQuarantinedError, snapshotDiff } from '../project-integrity.ts';
 import type { AgentRun, AgentRunner, AgentTurnRequest } from './runner.ts';
 import { capabilitiesFor } from './agent-capabilities.ts';
@@ -111,6 +111,8 @@ export interface LauncherDeps {
    * the single-user desktop behaviour.
    */
   userSettingsOnly?: boolean;
+  /** Test seam: the entry budget of the nested agent configuration scan (default NESTED_SCAN_LIMIT, 200,000). */
+  nestedScanLimit?: number;
 }
 
 /** Phase 13: the jobs whose turns can take messages or an interrupt while they run (spec §2; never brand analysis, describe, localize). */
@@ -399,13 +401,15 @@ export class AgentLauncher {
       // Decision 2066, point 3: agent configuration below the root (a `CLAUDE.md` in an asset folder, a `.claude` in the
       // frames a video analysis runs in) is renamed before the run, with one warning; never read as the agent's own.
       const nestedRel = (ps: string[]) => ps.map((p) => relative(i.projectDir, p).split(sep).join('/')).sort();
-      const nested = await findNestedAgentConfig(i.projectDir);
+      const scanLimit = this.deps.nestedScanLimit ?? NESTED_SCAN_LIMIT;
+      const nested = await findNestedAgentConfig(i.projectDir, { limit: scanLimit });
+      // Fix round 1: an incomplete scan fails closed; the run does not start.
+      if (nested.truncated) throw new Error(t().jobs.nestedAgentConfigScanIncomplete({ limit: scanLimit }));
       const toDisable = await dropCcWrites(nested);
       if (toDisable.length > 0) {
         await neutralizeNestedAgentConfig(toDisable);
         await warn(t().jobs.nestedAgentConfigDisabled({ list: list(nestedRel(toDisable)) }));
       }
-      if (nested.truncated) await warn(t().jobs.nestedAgentConfigScanTruncated);
       if (secretsScan?.truncated) await warn(t().jobs.codebaseSecretScanTruncated);
       // Under a path with `[ ] * ?` the sandbox cannot pin the record folders (decisions log 141): said once per job,
       // and the logs' history is checked too. Since decision 790 such a root is refused above (GLOB_PATH_CHARS holds these
@@ -451,7 +455,17 @@ export class AgentLauncher {
         await detachLinks();
         // Decision 2066, point 3: agent configuration that appeared below the root during the run is a tamper. The project is
         // quarantined against the pre-run state and stays so while any nested configuration is there (`nested-config`).
-        const added = await dropCcWrites(await findNestedAgentConfig(i.projectDir));
+        const after = await findNestedAgentConfig(i.projectDir, { limit: scanLimit });
+        // Fix round 1: an incomplete scan fails closed, like the tripwire's own check failure (an agent could hide a file
+        // behind many throwaway entries or an unreadable folder).
+        if (after.truncated) {
+          await this.integrity.quarantine(i.projectDir, 'check-failed', [], tripwire.armed);
+          const detail = t().jobs.nestedAgentConfigScanIncomplete({ limit: scanLimit });
+          await warn(detail);
+          await tracker.finish(r.status).catch(() => {});
+          throw new Error(detail);
+        }
+        const added = await dropCcWrites(after);
         if (added.length > 0) {
           const files = nestedRel(added);
           await this.integrity.quarantine(i.projectDir, 'nested-config', files, tripwire.armed);

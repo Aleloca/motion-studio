@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildClaudeArgs } from '../src/agent/claude-code-runner.ts';
-import { findNestedAgentConfig, isAgentConfigName, NESTED_AGENT_NAMES, neutralizeNestedAgentConfig } from '../src/agent/nested-config.ts';
+import { findNestedAgentConfig, isAgentConfigName, NESTED_AGENT_NAMES, NESTED_SCAN_LIMIT, neutralizeNestedAgentConfig } from '../src/agent/nested-config.ts';
 
 const cleanup: string[] = [];
 afterEach(async () => { for (const d of cleanup.splice(0)) await rm(d, { recursive: true, force: true }); });
@@ -41,32 +41,44 @@ describe('findNestedAgentConfig (decision 2066, point 3)', () => {
     expect(found.truncated).toBe(false);
   });
 
-  it('skips node_modules and does not follow a linked folder', async () => {
+  it('skips only the root .git; finds config under node_modules, .cache and a nested .git; does not follow a linked folder', async () => {
     const dir = await project();
     const outside = await project();
     await writeFile(join(outside, 'CLAUDE.md'), 'outside');
-    await mkdir(join(dir, 'node_modules', 'pkg'), { recursive: true });
-    await writeFile(join(dir, 'node_modules', 'pkg', 'CLAUDE.md'), 'x');
     await mkdir(join(dir, '.git', 'x'), { recursive: true });
-    await writeFile(join(dir, '.git', 'x', 'CLAUDE.md'), 'x');
-    await mkdir(join(dir, '.cache', 'npm'), { recursive: true });
-    await writeFile(join(dir, '.cache', 'npm', '.mcp.json'), 'x');
+    await writeFile(join(dir, '.git', 'x', 'CLAUDE.md'), 'root .git: the protected-file snapshot owns it');
     await symlink(outside, join(dir, 'linked'));
     expect([...await findNestedAgentConfig(dir)]).toEqual([]);
+    for (const sub of [['assets', 'node_modules', 'x'], ['a', '.cache'], ['a', '.git']]) {
+      await mkdir(join(dir, ...sub), { recursive: true });
+      await writeFile(join(dir, ...sub, 'CLAUDE.md'), 'x');
+    }
     // A link whose own name is a config name is a match itself (it would be loaded through), never followed.
-    await mkdir(join(dir, 'a'));
     await symlink(outside, join(dir, 'a', '.claude'));
-    expect([...await findNestedAgentConfig(dir)]).toEqual([join(dir, 'a', '.claude')]);
+    expect([...await findNestedAgentConfig(dir)].sort()).toEqual([
+      join(dir, 'a', '.cache', 'CLAUDE.md'), join(dir, 'a', '.claude'), join(dir, 'a', '.git', 'CLAUDE.md'), join(dir, 'assets', 'node_modules', 'x', 'CLAUDE.md'),
+    ].sort());
   });
 
-  it('stops at the entry limit and says so', async () => {
+  it('stops at the entry limit (200,000 by default) and says so', async () => {
+    expect(NESTED_SCAN_LIMIT).toBe(200_000);
     const dir = await project();
     await mkdir(join(dir, 'many'));
     for (let i = 0; i < 20; i++) await writeFile(join(dir, 'many', `f${i}`), '');
     await mkdir(join(dir, 'z'));
     await writeFile(join(dir, 'z', 'CLAUDE.md'), '');
-    const found = await findNestedAgentConfig(dir, { limit: 5 });
-    expect(found.truncated).toBe(true);
+    expect((await findNestedAgentConfig(dir, { limit: 5 })).truncated).toBe(true);
+    expect((await findNestedAgentConfig(dir)).truncated).toBe(false);
+  });
+
+  it('an unreadable folder makes the scan incomplete (fail closed)', async () => {
+    const dir = await project();
+    const locked = join(dir, 'locked');
+    await mkdir(locked);
+    await writeFile(join(locked, 'CLAUDE.md'), 'hidden');
+    await chmod(locked, 0o000);
+    try { expect((await findNestedAgentConfig(dir)).truncated).toBe(process.getuid?.() === 0 ? false : true); }
+    finally { await chmod(locked, 0o700); }
   });
 });
 

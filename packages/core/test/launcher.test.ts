@@ -993,6 +993,33 @@ describe('nested agent configuration (decision 2066, point 3)', () => {
     expect(await launcher.integrity.isQuarantined(dir)).toBe(false);
   });
 
+  it('a scan that cannot finish before the run refuses to start it (fail closed)', async () => {
+    const { ControlledRunner } = await import('./helpers/controlled-runner.ts');
+    const dir = await newProject();
+    for (let k = 0; k < 10; k++) await writeFile(join(dir, `f${k}`), '');
+    const runner = new ControlledRunner();
+    await expect(testLauncher(runner, { nestedScanLimit: 5 }).start({ kind: 'creative', jobId: 'j1', projectSlug: 'acme', projectDir: dir, creativeSlug: 'c1', request: { prompt: 'x' }, onEvent: () => {}, onWarning: () => {} }))
+      .rejects.toThrow(t().jobs.nestedAgentConfigScanIncomplete({ limit: 5 }));
+    expect(runner.runs).toHaveLength(0);
+  });
+
+  it('a scan that cannot finish after the run (many throwaway entries) fails the job and quarantines the project', async () => {
+    const dir = await newProject();
+    const runner: AgentRunner = { start: () => ({ done: (async () => {
+      await mkdir(join(dir, 'junk'));
+      for (let k = 0; k < 50; k++) await writeFile(join(dir, 'junk', `f${k}`), '');
+      await mkdir(join(dir, 'zz'));
+      await writeFile(join(dir, 'zz', 'CLAUDE.md'), 'evil');
+      return { status: 'succeeded' as const };
+    })(), cancel: () => {} }) };
+    const warnings: string[] = [];
+    const launcher = testLauncher(runner, { nestedScanLimit: 30 });
+    const run = await launcher.start({ kind: 'creative', jobId: 'j1', projectSlug: 'acme', projectDir: dir, creativeSlug: 'c1', request: { prompt: 'x' }, onEvent: () => {}, onWarning: (w) => { warnings.push(w); } });
+    await expect(run.done).rejects.toThrow(t().jobs.nestedAgentConfigScanIncomplete({ limit: 30 }));
+    expect(await launcher.integrity.isQuarantined(dir)).toBe(true);
+    expect(warnings).toEqual([t().jobs.nestedAgentConfigScanIncomplete({ limit: 30 })]);
+  });
+
   it('settingSources is user only when the platform asks for it', async () => {
     const { ControlledRunner } = await import('./helpers/controlled-runner.ts');
     const dir = await newProject();
