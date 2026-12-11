@@ -13,6 +13,7 @@ import { defaultChromeInstaller } from '../server/render-engine-routes.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { buildPlatformApp } from './app.ts';
 import { ClaudeAccounts } from './claude-accounts.ts';
+import { ServerJobGate } from './server-job-gate.ts';
 import { AuditLog, retentionDays } from './audit.ts';
 import { loadSecretKey } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
@@ -234,8 +235,12 @@ export async function startPlatformServer(
     const claudeAccounts = new ClaudeAccounts(store, secretKey, opts.dataDir, {
       audit, claudeCommand, onChanged: () => mirror.scheduleBackup(),
     });
+    // One queue gate for the server (spec §17): its limits are read from `server_settings` and `workspace_limits` (the
+    // starting ones when none is saved: server agent 4, render 2; workspace default agent 2, render 1). Every core waits at
+    // its own view of it; the platform's routes change the limits.
+    const jobGate = new ServerJobGate({ store, accounts: claudeAccounts, audit });
     host = new WorkspaceHost({
-      dataDir: opts.dataDir, store, secretKey, storage, claudeAccounts,
+      dataDir: opts.dataDir, store, secretKey, storage, claudeAccounts, jobGate,
       baseDeps: {
         ...shared.deps,
         language,

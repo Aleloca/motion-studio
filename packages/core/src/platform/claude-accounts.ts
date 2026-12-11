@@ -105,6 +105,14 @@ interface Row {
   last_error: string | null; last_used_at: number | null; created_at: number; created_by: string;
 }
 
+/**
+ * Whether a workspace's agent run could get an account now (server phase 4, Task 7, ruling P1): `none`, no account is
+ * assigned (the run is admitted and the lease fails it clearly); `available`, at least one assigned account is active and
+ * not limited, or every one is in error (decision 2073: the run fails clearly through the lease, nothing to wait for);
+ * `{ limitedUntil }`, every assigned account is limited or in error, and the earliest reset among the limited ones.
+ */
+export type ClaudeAvailability = 'none' | 'available' | { limitedUntil: number };
+
 const notFound = () => new CodedError(404, t().errors.notFound, 'not-found');
 const invalid = () => new CodedError(400, t().platform.invalidRequest, 'invalid-request');
 
@@ -119,6 +127,8 @@ export class ClaudeAccounts {
   private readonly verify: VerifyClaudeToken;
   /** Turns in flight per account (the lease of Task 5 counts them). */
   protected readonly inFlight = new Map<string, number>();
+  /** Told when an account may have become usable or unusable (the queue gate looks again). */
+  private readonly listeners = new Set<() => void>();
 
   constructor(
     private readonly store: PlatformDb,
@@ -236,6 +246,25 @@ export class ClaudeAccounts {
     });
   }
 
+  /** See `ClaudeAvailability`. */
+  availability(workspaceId: string): ClaudeAvailability {
+    const accounts = this.forWorkspace(workspaceId);
+    if (accounts.length === 0) return 'none';
+    if (accounts.some((a) => a.status === 'active')) return 'available';
+    const limited = accounts.filter((a) => a.status === 'limited').map((a) => a.limitedUntil!);
+    return limited.length === 0 ? 'available' : { limitedUntil: Math.min(...limited) };
+  }
+
+  /** Calls `fn` after any change of an account or of an assignment; returns the unsubscribe. */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+
+  private changed(): void {
+    for (const fn of [...this.listeners]) { try { fn(); } catch { /* a faulty listener must not stop the others */ } }
+  }
+
   /** The account's token, for the `claude` process only (Task 5's lease). Never returned by a route nor logged. */
   secretOf(id: string): { kind: ClaudeAccountKind; secret: string } {
     const r = this.row(id);
@@ -253,6 +282,7 @@ export class ClaudeAccounts {
     this.store.db.prepare('UPDATE claude_accounts SET limited_until = ? WHERE id = ?').run(until, id);
     this.opts.audit.append({ actorType: 'system', actorLabel: 'system', action: 'claude.account.limited', target: r.label, details: { until } });
     this.opts.onChanged?.();
+    this.changed();
   }
 
   /** A run failed on the account itself (a revoked token...): `error` until a new token or a good run. */
@@ -261,6 +291,7 @@ export class ClaudeAccounts {
     const text = clip(redact(reason, [unseal(this.secretKey, r.secret_enc)]));
     this.store.db.prepare("UPDATE claude_accounts SET status = 'error', last_error = ? WHERE id = ?").run(text, id);
     this.opts.onChanged?.();
+    this.changed();
   }
 
   /** A run on the account went well: back to `active`, used now. */
@@ -269,6 +300,7 @@ export class ClaudeAccounts {
     this.store.db.prepare(
       "UPDATE claude_accounts SET status = 'active', last_error = NULL, limited_until = NULL, last_used_at = ? WHERE id = ?",
     ).run(this.now(), id);
+    this.changed();
   }
 
   /** A run used the account now (the rotation picks the least recently used first); its status is left alone. */
@@ -357,6 +389,7 @@ export class ClaudeAccounts {
       workspaceId: workspaceId ?? null, ...(details ? { details } : {}),
     });
     this.opts.onChanged?.();
+    this.changed();
   }
 }
 

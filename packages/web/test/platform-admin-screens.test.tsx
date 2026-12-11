@@ -59,6 +59,29 @@ describe('members', () => {
     expect(writeText).toHaveBeenCalledWith('https://ms.test/invite/tok-secret');
   });
 
+  it('server phase 4: a workspace admin lowers the queue limits; above the server\'s is refused', async () => {
+    open('#/settings/members');
+    const view = { agent: null, render: null, server: { agent: 4, render: 2 }, workspaceDefault: { agent: 2, render: 1 } };
+    const seen = server({
+      'GET /api/auth/me': () => reply(200, meOf('admin')),
+      [`GET /api/w/${WS1}/members`]: () => reply(200, members),
+      [`GET /api/w/${WS1}/claude-accounts`]: () => reply(200, []),
+      [`GET /api/w/${WS1}/queue-limits`]: () => reply(200, view),
+      [`PUT /api/w/${WS1}/queue-limits`]: (r) => reply(200, { ...view, ...(r.body as object) }),
+    });
+    render(<App />);
+    const agent = await screen.findByLabelText('Agent runs');
+    expect((agent as HTMLInputElement).placeholder).toBe('Default: 2');
+    await userEvent.type(agent, '5');
+    await userEvent.click(screen.getByRole('button', { name: 'Save limits' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('from 1 to 16');
+    expect(seen.some((r) => r.method === 'PUT')).toBe(false);
+    await userEvent.clear(agent);
+    await userEvent.type(agent, '1');
+    await userEvent.click(screen.getByRole('button', { name: 'Save limits' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ agent: 1, render: null }));
+  });
+
   it('a wrong email is explained', async () => {
     open('#/settings/members');
     server({
@@ -284,7 +307,21 @@ describe('admin', () => {
     'GET /api/admin/claude-accounts': () => reply(200, []),
     'GET /api/admin/storage': () => reply(200, storageOf()),
     'GET /api/admin/agents': () => reply(200, { claudeVersion: '2.1.301', isolation: { available: true, reason: 'Available' } }),
+    'GET /api/admin/queue-limits': () => reply(200, { server: { agent: 4, render: 2 }, workspaceDefault: { agent: 2, render: 1 } }),
     ...extra,
+  });
+
+  it('server phase 4: saves the queue limits of the server and of the workspaces', async () => {
+    open('#/admin');
+    const seen = adminServer({ 'PUT /api/admin/queue-limits': (r) => reply(200, r.body) });
+    render(<App />);
+    const agent = (await screen.findAllByLabelText('Agent runs'))[0]!;
+    await userEvent.clear(agent);
+    await userEvent.type(agent, '6');
+    await userEvent.click(screen.getByRole('button', { name: 'Save limits' }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'PUT' && r.url === '/api/admin/queue-limits')?.body)
+      .toEqual({ server: { agent: 6, render: 2 }, workspaceDefault: { agent: 2, render: 1 } }));
+    expect(await screen.findByText('Saved.')).toBeTruthy();
   });
 
   it('require-2FA toggle saves', async () => {

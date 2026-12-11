@@ -13,6 +13,8 @@ import { AuditLog, clientOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
+import { registerQueueLimitAdminRoutes, registerQueueLimitWorkspaceRoutes } from './queue-limit-routes.ts';
+import { ServerJobGate } from './server-job-gate.ts';
 import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
 import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts';
 import { Budgets } from './budgets.ts';
@@ -73,6 +75,11 @@ export interface PlatformDeps {
    * the options of one built here (tests inject `verify`: no test calls the real CLI).
    */
   claudeAccounts?: ClaudeAccounts | Omit<ClaudeAccountsOptions, 'audit'>;
+  /**
+   * Server phase 4, Task 7: the server's one queue gate (its limits are what the queue-limit routes change). Default: the
+   * workspace host's, else one made here on the store. Closed with the platform.
+   */
+  jobGate?: ServerJobGate;
 }
 
 /** How long closing waits for the bucket (the dev entry point cuts a close that hangs after 60 s). */
@@ -205,6 +212,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       now, ...claudeOpts, audit: ctx.audit, onChanged: () => { claudeOpts?.onChanged?.(); backupSoon(); },
     });
 
+  // The queue limits (spec §17): the gate the cores wait at, the one the routes change.
+  const jobGate = deps.jobGate ?? host?.jobGate ?? new ServerJobGate({ store, accounts: claudeAccounts, audit: ctx.audit });
+
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
   const onError = platformErrorReply(logError);
   // `frameworkErrors`: a URL that does not decode is answered by the router itself; it gets the same `{ code, error }` shape.
@@ -226,6 +236,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   }
   // The cores first (they cancel their jobs and close their sockets), so the platform's server is not held open by them.
   if (host) app.addHook('preClose', async () => host.close());
+  // After the cores (their queues have let go of it): the reset timer stops.
+  app.addHook('preClose', async () => jobGate.close());
   // Syncs in progress are stopped (their staging folders removed) before the database closes.
   app.addHook('preClose', async () => codebases.close());
   app.setErrorHandler(onError);
@@ -292,6 +304,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     registerBudgetRoutes(scope, ctx, budgets);
     registerClaudeAccountWorkspaceRoutes(scope, ctx, claudeAccounts);
+    registerQueueLimitWorkspaceRoutes(scope, ctx, jobGate);
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.
     if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
@@ -337,6 +350,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerAdminRoutes(scope, ctx, deps.origin, deps.storage, host ? () => host.agentStatus() : undefined);
     registerWhisperRoutes(scope, whisper);
     registerClaudeAccountAdminRoutes(scope, claudeAccounts);
+    registerQueueLimitAdminRoutes(scope, jobGate);
     await deps.routes?.admin?.(scope, ctx);
     scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));
   }, { prefix: '/api/admin' });

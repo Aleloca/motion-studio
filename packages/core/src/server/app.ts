@@ -44,6 +44,7 @@ import type { LookupFn, Transport } from '../providers/safe-fetch.ts';
 import { agentCodebases } from '../codebases.ts';
 import type { Git } from '../git.ts';
 import { JobConflictError, JobQueue } from '../jobs/job-queue.ts';
+import type { JobGate } from '../jobs/job-gate.ts';
 import { JsonFileError } from '../json-file.ts';
 import { MemoryVault, type SecretsVault } from '../secrets/vault.ts';
 import { ApprovalBroker } from '../approvals/broker.ts';
@@ -193,6 +194,11 @@ export interface ServerDeps {
    * queue. Set by the platform's WorkspaceHost. Absent: the server's own Claude login, today's behaviour.
    */
   runHooks?: AgentRunHooks;
+  /**
+   * Server phase 4, Task 7 (spec §17): the server's limits for agent runs and renders, above this core's lanes (`JobQueue`
+   * option `gate`). Set by the platform's WorkspaceHost (its view of the one ServerJobGate). Absent: the lanes alone.
+   */
+  jobGate?: JobGate;
   /**
    * Server phase 4, Task 6 (spec §10): agents run only in the sandbox (LauncherDeps.requireSandbox), and `PUT /api/settings`
    * refuses `sandboxMode: 'off'` (400 `sandbox-required`), whoever asks. Set by the platform's WorkspaceHost. Default: the
@@ -451,6 +457,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // a creative's first turn waits for them. `subtitles` (decision 1640): one subtitles job at a time, app-wide.
     concurrency: 2, lanes: { render: 1, generate: 2, export: 2, [COORDINATOR_LANE]: 2, [ANALYSIS_LANE]: 2, [SUBTITLES_LANE]: 1 },
     ...(actorScope ? { actorScope } : {}),
+    ...(deps.jobGate ? { gate: deps.jobGate } : {}),
     onUpdate: (job) => {
       hub.broadcast({ type: 'job', job });
       if (job.kind === 'localize' && job.state !== 'queued' && job.state !== 'running') afterOtherJob?.(job.key, job.state);
@@ -753,6 +760,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     await previews.close();
     await normalizer.close();
     await queue.whenIdle();
+    queue.close();
     // The subtitle edits still waiting for their quiet time are committed now.
     await subtitleCommits.flush();
   });

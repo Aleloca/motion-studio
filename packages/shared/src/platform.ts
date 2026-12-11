@@ -183,6 +183,33 @@ export const auditQuerySchema = z.object({
 });
 export type AuditQuery = z.infer<typeof auditQuerySchema>;
 
+// ---- queue limits (server phase 4, spec §17) ----
+
+/** One queue limit: how many agent runs (or renders) may run at once. */
+export const QUEUE_LIMIT_MIN = 1;
+export const QUEUE_LIMIT_MAX = 16;
+const queueLimitSchema = z.number().int().min(QUEUE_LIMIT_MIN).max(QUEUE_LIMIT_MAX);
+
+export const queueResourceLimitsSchema = z.strictObject({ agent: queueLimitSchema, render: queueLimitSchema });
+export type QueueResourceLimits = z.infer<typeof queueResourceLimitsSchema>;
+
+/** `GET/PUT /api/admin/queue-limits` (server admins): the server's limits, and the default of every workspace. */
+export const queueLimitsSchema = z.strictObject({ server: queueResourceLimitsSchema, workspaceDefault: queueResourceLimitsSchema });
+export type QueueLimits = z.infer<typeof queueLimitsSchema>;
+
+/** The limits a new server starts with. */
+export const DEFAULT_QUEUE_LIMITS: QueueLimits = { server: { agent: 4, render: 2 }, workspaceDefault: { agent: 2, render: 1 } };
+
+/** `PUT /api/w/:id/queue-limits` (workspace admins): the workspace's own limits; null = the server's default for workspaces. */
+export const workspaceQueueLimitsSchema = z.strictObject({ agent: queueLimitSchema.nullable(), render: queueLimitSchema.nullable() });
+export type WorkspaceQueueLimits = z.infer<typeof workspaceQueueLimitsSchema>;
+
+/** `GET /api/w/:id/queue-limits`: the workspace's own limits, with the server's (the most it may set) and the default. */
+export interface WorkspaceQueueLimitsView extends WorkspaceQueueLimits {
+  server: QueueResourceLimits;
+  workspaceDefault: QueueResourceLimits;
+}
+
 // ---- budgets (server phase 2, spec §2.7 and §16) ----
 
 /** A monthly cap in USD: null = no cap; 0 refuses every paid call of its scope. */

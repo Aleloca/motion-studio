@@ -10,6 +10,7 @@ import { StopMenu } from '../components/StopMenu.tsx';
 import { useApprovalPresence } from '../components/approvalPresence.ts';
 import type { EventsState } from '../eventsReducer.ts';
 import { formatDate, formatNumber, TIME_OF_DAY, useLocale, useT } from '../i18n.tsx';
+import { isLimitWait, jobWaitText } from '../jobWait.ts';
 import { href } from '../routes.ts';
 import { Button, Empty, Icon, Popover, ProgressBar, Spinner, Tabs, cx, toast } from '../ui/index.ts';
 import { renderPct } from '../screens/renderModel.ts';
@@ -296,7 +297,8 @@ function RenderRow({ job }: { job: JobSummary }) {
   const label = useFormatLabel(job);
   const queued = job.state === 'queued';
   const p = job.progress;
-  const sub = queued ? (job.queuePosition ? r.queuedAhead({ count: job.queuePosition }) : r.queued)
+  // A render waiting for the server's queue limits says so with its place (server phase 4); otherwise the renders ahead.
+  const sub = queued ? (isLimitWait(job) ? jobWaitText(t, locale, job) ?? r.queued : job.queuePosition ? r.queuedAhead({ count: job.queuePosition }) : r.queued)
     : !p ? r.starting
       : p.phase === 'media' ? r.mediaProgress({ format: label(p.format), done: p.done, total: p.total })
         : p.phase === 'finishing' ? r.finishing({ format: label(p.format) })
@@ -381,6 +383,7 @@ function useVariantTag(job: JobSummary): string {
 
 function RunningRow({ job, step, tokens, partial, events, helpers, child }: { job: JobSummary; step: string | null; tokens: number | null; partial: boolean; events?: AgentEvent[]; helpers?: ReactNode[]; /** A helper's row under its group turn: its variant names it. */ child?: boolean }) {
   const t = useT();
+  const locale = useLocale();
   const tag = useVariantTag(job);
   const queued = job.state === 'queued';
   const phase = job.kind === 'creative-group' && job.groupPhase && !queued ? t.web.shell.activity.groupPhases[job.groupPhase] : null;
@@ -395,7 +398,7 @@ function RunningRow({ job, step, tokens, partial, events, helpers, child }: { jo
       <span className={cx('ms-activity-glyph', queued && 'ms-muted')}>{queued ? <Icon name="clock" size={14} /> : <Spinner decorative />}</span>
       <span className="ms-activity-text">
         <b>{child ? tag.replace(/^ /, '') : `${job.label}${tag}`}</b>
-        <span className="ms-activity-sub">{queued ? (job.waitReason ? t.web.variantGroup.waitReasons[job.waitReason] : t.web.shell.activity.queued) : step ?? phase ?? t.web.jobState.running}</span>
+        <span className="ms-activity-sub">{queued ? (jobWaitText(t, locale, job) ?? t.web.shell.activity.queued) : step ?? phase ?? t.web.jobState.running}</span>
       </span>
       <TokenCount tokens={tokens} live partial={partial} className="ms-activity-tokens" />
     </Row>

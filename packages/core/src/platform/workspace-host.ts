@@ -19,6 +19,7 @@ import { AuditLog } from './audit.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
 import { Budgets } from './budgets.ts';
 import type { PlatformDb } from './db.ts';
+import type { ServerJobGate } from './server-job-gate.ts';
 import { allows, needFor } from './route-policy.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import { WorkspaceVault } from './workspace-vault.ts';
@@ -34,7 +35,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -56,6 +57,11 @@ export interface WorkspaceHostOptions {
    * assigned to it (PlatformAgentRuns, one for the server). Absent: the server's own Claude login.
    */
   claudeAccounts?: ClaudeAccounts;
+  /**
+   * Server phase 4, Task 7 (spec §17): the server's one queue gate; each core's queue waits at its view of it
+   * (`forWorkspace`). Absent: each core's lanes alone.
+   */
+  jobGate?: ServerJobGate;
 }
 
 interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge; routes: CoreRoute[] }
@@ -113,6 +119,8 @@ export class WorkspaceHost {
   readonly language: LanguageController;
   /** Server phase 4, Task 5: the agent runs' accounts, records and audit (null without `claudeAccounts`). */
   readonly agentRuns: PlatformAgentRuns | null;
+  /** Server phase 4, Task 7: the queue limits every core waits at (null without one). */
+  readonly jobGate: ServerJobGate | null;
   private platformPort: number | null = null;
   private closed = false;
   /** One sandbox detection for every core and the admin's agents card (Task 6). */
@@ -128,6 +136,7 @@ export class WorkspaceHost {
     this.language = opts.baseDeps.language ?? new LanguageController('system', []);
     this.agentRuns = opts.claudeAccounts ? new PlatformAgentRuns({ store: opts.store, accounts: opts.claudeAccounts, audit: this.audit }) : null;
     this.sandbox = opts.baseDeps.sandbox ?? cachedSandboxDetection();
+    this.jobGate = opts.jobGate ?? null;
   }
 
   /**
@@ -221,6 +230,8 @@ export class WorkspaceHost {
       userSettingsOnly: true,
       // Task 5: each run uses one of the workspace's Claude accounts (rotation, fallback, run records and audit).
       ...(this.agentRuns ? { runHooks: this.agentRuns.forWorkspace(id) } : {}),
+      // Task 7 (spec §17): agent runs and renders wait for the server's and the workspace's limits.
+      ...(this.jobGate ? { jobGate: this.jobGate.forWorkspace(id) } : {}),
       // Task 6 (spec §10): no run without the sandbox, and each run is denied the server's data: everything in `DATA_DIR`
       // but its own project and the workspace's codebases, listed when the run starts.
       requireSandbox: true,

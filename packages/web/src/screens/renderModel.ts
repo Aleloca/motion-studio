@@ -49,7 +49,9 @@ export function boardRender(version: VersionEntry | null | undefined, format: st
     return problems.length ? { kind: 'problem', problems } : { kind: 'rendered' };
   };
   if (live) {
-    if (live.state === 'queued') return { kind: 'queued', ahead: live.queuePosition ?? null };
+    // A render waiting for the server's queue limits (server phase 4) has a place there, not a count of renders ahead.
+    const limited = live.waitReason === 'server-queue' || live.waitReason === 'workspace-queue';
+    if (live.state === 'queued') return { kind: 'queued', ahead: limited ? null : live.queuePosition ?? null };
     // A running job renders its formats one after the other: only the one it is on shows "Rendering"; one it has done
     // shows its record, one it has not reached is queued behind it (D2).
     const p = live.progress;

@@ -2,6 +2,7 @@ import type { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { JobKind, JobSummary, JobWaitReason, PlatformActor } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
+import type { Admission, JobGate } from './job-gate.ts';
 
 /**
  * A job with the same key is queued or running. The message is localized and never names the key (final review I3: a key
@@ -61,7 +62,11 @@ export interface JobSpec {
 }
 
 /** `actor`: who the job acts for (server phase 2), captured at `enqueue`; never part of the summary (not broadcast). */
-interface Entry { summary: JobSummary; spec: JobSpec; controller: AbortController; hold: JobWaitReason | null; actor: PlatformActor | null }
+/** `release`: the gate's admission of a running job (server phase 4), given back when it ends. */
+interface Entry { summary: JobSummary; spec: JobSpec; controller: AbortController; hold: JobWaitReason | null; actor: PlatformActor | null; release?: () => void }
+
+/** The wait reasons only the gate gives (server phase 4): the queue's own pass clears them when the gate is not asked. */
+const GATE_REASONS = new Set<JobWaitReason>(['server-queue', 'workspace-queue', 'claude-limit']);
 
 const MAX_KEPT = 100;
 const ACTIVE = new Set(['queued', 'running']);
@@ -82,17 +87,37 @@ export class JobQueue {
 
   private readonly lanes: Record<string, number>;
   private readonly actorScope?: AsyncLocalStorage<PlatformActor | null>;
+  private readonly gate?: JobGate;
+  private unsubscribeGate: (() => void) | null = null;
 
   /**
    * `actorScope` (server phase 2, behind the platform): the scope that names who the current code acts for. A job keeps the
    * actor of the scope it is queued in (the request that started it; inside another job's run, that job's actor) and its
    * `run` executes inside a scope of that actor, whatever context happened to free its slot. Absent: no actors (single-user).
+   *
+   * `gate` (server phase 4, spec §17): the server's limits above the lanes. A job its lane would start asks the gate first;
+   * refused, it stays queued with the gate's reason (`waitReason`, `queuePosition`, `waitUntil`, `estimateSec`) and leaves
+   * the lane's slot to the jobs after it. A job that ends gives its admission back; the gate's `onChange` pumps the queue.
+   * Absent: the lanes alone (single-user).
    */
-  constructor(opts: { concurrency: number; onUpdate?: (job: JobSummary) => void; lanes?: Record<string, number>; actorScope?: AsyncLocalStorage<PlatformActor | null> }) {
+  constructor(opts: {
+    concurrency: number; onUpdate?: (job: JobSummary) => void; lanes?: Record<string, number>; actorScope?: AsyncLocalStorage<PlatformActor | null>;
+    gate?: JobGate;
+  }) {
     this.concurrency = clampConcurrency(opts.concurrency, 1);
     this.onUpdate = opts.onUpdate;
     this.actorScope = opts.actorScope;
     this.lanes = Object.fromEntries(Object.entries(opts.lanes ?? {}).map(([k, v]) => [k, clampConcurrency(v, 1)]));
+    if (opts.gate) {
+      this.gate = opts.gate;
+      this.unsubscribeGate = opts.gate.onChange(() => this.pump());
+    }
+  }
+
+  /** Stops listening to the gate (the core's close, once its jobs have settled). */
+  close(): void {
+    this.unsubscribeGate?.();
+    this.unsubscribeGate = null;
   }
 
   enqueue(spec: JobSpec): JobSummary {
@@ -207,25 +232,39 @@ export class JobQueue {
         const slot = entry.spec.slot;
         const blocked = slot !== undefined && (groups.get(slot.group) ?? 0) >= slot.limit;
         if (entry.hold) {
-          if (entry.summary.waitReason !== entry.hold) { entry.summary.waitReason = entry.hold; this.update(entry); }
+          // A held job is not offered to the gate: it must not keep a place there (it would hold up other workspaces).
+          this.gate?.forget(entry.summary.id);
+          if (entry.summary.waitReason !== entry.hold) { this.clearGateFields(entry); entry.summary.waitReason = entry.hold; this.update(entry); }
           continue;
         }
         if (!blocked && free > 0) {
-          free--;
-          if (slot) groups.set(slot.group, (groups.get(slot.group) ?? 0) + 1);
-          this.start(entry);
+          const admission: Admission = this.gate ? this.gate.admit({ id: entry.summary.id, kind: entry.spec.kind }) : { ok: true, release: () => {} };
+          if (admission.ok) {
+            free--;
+            if (slot) groups.set(slot.group, (groups.get(slot.group) ?? 0) + 1);
+            entry.release = admission.release;
+            this.start(entry);
+          } else {
+            // Refused by the gate: queued with its reason, and the lane's slot stays free for the jobs after it.
+            this.applyRefusal(entry, admission);
+          }
           continue;
         }
+        // Not offered (its group or its lane is full): it keeps no place at the gate.
+        this.gate?.forget(entry.summary.id);
         const reason = blocked ? slot!.reason : undefined;
-        if (entry.summary.waitReason === reason) continue;
+        if (entry.summary.waitReason === reason && !this.hasGateFields(entry)) continue;
         if (reason) entry.summary.waitReason = reason;
         else delete entry.summary.waitReason;
+        this.clearGateFields(entry);
         this.update(entry);
       }
       if (lane === null) continue;
-      // Queued jobs of a lane: how many of its jobs are ahead (running, or queued earlier).
+      // Queued jobs of a lane: how many of its jobs are ahead (running, or queued earlier). A job the gate refused shows the
+      // gate's place instead.
       const ahead = mine.filter((e) => e.summary.state === 'running').length;
       waiting.filter((e) => e.summary.state === 'queued').forEach((e, i) => {
+        if (e.summary.waitReason && GATE_REASONS.has(e.summary.waitReason)) return;
         if (e.summary.queuePosition === ahead + i) return;
         e.summary.queuePosition = ahead + i;
         this.update(e);
@@ -238,10 +277,37 @@ export class JobQueue {
     }
   }
 
+  /** A job the gate refused: its reason and the gate's details, broadcast only when they changed. */
+  private applyRefusal(entry: Entry, r: Admission & { ok: false }): void {
+    const s = entry.summary;
+    const until = r.until !== undefined ? new Date(r.until).toISOString() : undefined;
+    if (s.waitReason === r.reason && s.queuePosition === r.position && s.waitUntil === until && s.estimateSec === r.estimateSec) return;
+    s.waitReason = r.reason;
+    if (r.position !== undefined) s.queuePosition = r.position; else delete s.queuePosition;
+    if (until !== undefined) s.waitUntil = until; else delete s.waitUntil;
+    if (r.estimateSec !== undefined) s.estimateSec = r.estimateSec; else delete s.estimateSec;
+    this.update(entry);
+  }
+
+  private hasGateFields(entry: Entry): boolean {
+    const s = entry.summary;
+    return s.waitUntil !== undefined || s.estimateSec !== undefined || (s.waitReason !== undefined && GATE_REASONS.has(s.waitReason));
+  }
+
+  /** Drops what only the gate sets (its place, reset time and estimate); the lane's own position is set again after. */
+  private clearGateFields(entry: Entry): void {
+    const s = entry.summary;
+    if (s.waitReason !== undefined && GATE_REASONS.has(s.waitReason)) { delete s.waitReason; delete s.queuePosition; }
+    delete s.waitUntil;
+    delete s.estimateSec;
+  }
+
   private start(entry: Entry): void {
     entry.summary.state = 'running';
     delete entry.summary.queuePosition;
     delete entry.summary.waitReason;
+    delete entry.summary.waitUntil;
+    delete entry.summary.estimateSec;
     entry.summary.startedAt = new Date().toISOString();
     this.update(entry);
     const run = () => entry.spec.run(entry.controller.signal, entry.summary.id);
@@ -252,9 +318,16 @@ export class JobQueue {
   }
 
   private finish(entry: Entry, state: 'succeeded' | 'failed' | 'cancelled', error?: string): void {
+    // The gate's admission goes back (a running job), or its place in the gate's queue (a queued one).
+    const release = entry.release;
+    delete entry.release;
+    if (release) { try { release(); } catch { /* a faulty gate must not strand the queue */ } }
+    else if (entry.summary.state === 'queued') this.gate?.forget(entry.summary.id);
     entry.summary.state = state;
     delete entry.summary.queuePosition;
     delete entry.summary.waitReason;
+    delete entry.summary.waitUntil;
+    delete entry.summary.estimateSec;
     entry.summary.finishedAt = new Date().toISOString();
     if (error && state === 'failed') entry.summary.error = error;
     this.update(entry);

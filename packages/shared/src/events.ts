@@ -127,9 +127,16 @@ export interface ExportJobInfo {
  * `video-queue`, another analysis of the same project runs (one at a time per project); `transcription-choice`, the video
  * has speech and waits for the user's transcription choice (spec §6); `transcription-check`, the video's audio is being checked
  * for speech before the choice is asked (a first turn waits for it, decision 1547).
+ *
+ * Server phase 4, Task 7 (spec §17), the platform's queue limits: `server-queue`, the server already runs as many agent runs
+ * (or renders) as its limit allows, or a job queued earlier on the server goes first (`queuePosition`, `estimateSec`);
+ * `workspace-queue`, the workspace already runs as many as its own limit allows (`queuePosition`); `claude-limit`, every
+ * Claude account of the workspace is at its usage limit (`waitUntil`: the first reset; the job starts by itself then).
  */
-export type JobWaitReason = 'variant-directions' | 'variant-confirm' | 'variant-slot' | 'video-long' | 'video-queue' | 'transcription-choice' | 'transcription-check';
-export const JOB_WAIT_REASONS: readonly JobWaitReason[] = ['variant-directions', 'variant-confirm', 'variant-slot', 'video-long', 'video-queue', 'transcription-choice', 'transcription-check'];
+export type JobWaitReason = 'variant-directions' | 'variant-confirm' | 'variant-slot' | 'video-long' | 'video-queue' | 'transcription-choice' | 'transcription-check'
+  | 'server-queue' | 'workspace-queue' | 'claude-limit';
+export const JOB_WAIT_REASONS: readonly JobWaitReason[] = ['variant-directions', 'variant-confirm', 'variant-slot', 'video-long', 'video-queue', 'transcription-choice', 'transcription-check',
+  'server-queue', 'workspace-queue', 'claude-limit'];
 
 /**
  * Progress of a render job (Task 5), per format: `media` while the video sources are normalised ("Preparing media…",
@@ -160,8 +167,15 @@ export interface JobSummary {
   formats?: string[];
   /** Render jobs: where the current format is (see `JobProgress`); absent before the first format starts and once done. */
   progress?: JobProgress;
-  /** Queued render jobs: how many render jobs are ahead of this one in the render lane (running or queued earlier). */
+  /**
+   * Queued render jobs: how many render jobs are ahead of this one in the render lane (running or queued earlier). With the
+   * `server-queue` or `workspace-queue` wait reason (server phase 4): the job's place in that queue, from 1.
+   */
   queuePosition?: number;
+  /** Server phase 4 (`claude-limit`): when the workspace's first Claude account comes back (ISO); absent otherwise. */
+  waitUntil?: string;
+  /** Server phase 4 (`server-queue`): the expected wait in seconds, from the server's recent jobs; absent with too few of them. */
+  estimateSec?: number;
   /** Phase 13: messages the user sent to this running turn (live and redirect); absent: none. */
   liveMessages?: number;
   /** Phase 15: why this queued job waits (see `JobWaitReason`); absent once it runs. */

@@ -54,7 +54,7 @@ export function discardBlock(group: VariantGroup, letter: VariantId, running: bo
 
 export type RowState =
   | { kind: 'discarded' } | { kind: 'missing' } | { kind: 'needs' }
-  | { kind: 'waiting'; reason: NonNullable<JobSummary['waitReason']> | null } | { kind: 'working' }
+  | { kind: 'waiting'; reason: NonNullable<JobSummary['waitReason']> | null; job?: Pick<JobSummary, 'waitReason' | 'queuePosition' | 'waitUntil' | 'estimateSec'> } | { kind: 'working' }
   | { kind: 'failed' } | { kind: 'stopped' } | { kind: 'ready' } | { kind: 'draft' } | { kind: 'incomplete' };
 
 /** The state a variant's row header shows, in order of importance. `status`: the member's stored `creative.status`. */
@@ -62,7 +62,7 @@ export function rowState(m: VariantMember, missing: boolean, live: MemberLive, s
   if (missing) return { kind: 'missing' };
   if (m.status === 'discarded') return { kind: 'discarded' };
   if (live.needs) return { kind: 'needs' };
-  if (live.job?.state === 'queued') return { kind: 'waiting', reason: live.job.waitReason ?? null };
+  if (live.job?.state === 'queued') return { kind: 'waiting', reason: live.job.waitReason ?? null, job: live.job };
   if (live.job) return { kind: 'working' };
   switch (status) {
     case 'error': return { kind: 'failed' };

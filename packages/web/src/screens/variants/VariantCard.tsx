@@ -5,6 +5,7 @@
 import type { VariantMember } from '@motion-studio/shared';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useT } from '../../i18n.tsx';
+import { useJobWaitText } from '../../jobWait.ts';
 import { Button, Icon, NavItem, Pill, Popover, cx } from '../../ui/index.ts';
 import { rovingIndex } from '../../ui/roving.ts';
 import { shortName, type RowState } from './variantModel.ts';
@@ -47,12 +48,13 @@ export function useStateText(): (s: RowState) => string {
   const t = useT();
   const vg = t.web.variantGroup;
   const c = t.web.canvas.state;
+  const waitText = useJobWaitText();
   return (s) => {
     switch (s.kind) {
       case 'discarded': return vg.discarded;
       case 'missing': return vg.missing;
       case 'needs': return c.needs;
-      case 'waiting': return s.reason ? vg.waitReasons[s.reason] : t.web.creatives.queued;
+      case 'waiting': return (s.job ? waitText(s.job) : s.reason ? vg.waitReasons[s.reason] : null) ?? t.web.creatives.queued;
       case 'working': return c.working;
       case 'failed': return t.web.status.error;
       case 'stopped': return t.web.status.interrupted;
