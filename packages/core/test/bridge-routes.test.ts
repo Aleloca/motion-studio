@@ -204,6 +204,17 @@ describe('bridge', () => {
     await call('report_progress', { message: 'Rendering', phase: 'fonts' });
     expect(events.at(-1)).toEqual({ kind: 'progress', text: 'Rendering' });
   });
+  it('final review A-M4: an unexpected error in a tool is logged before the 500 (a known error is not)', async () => {
+    const logged: unknown[] = [];
+    const boom = new Error('SQLITE_BUSY: database is locked');
+    await app.close();
+    app = Fastify();
+    registerBridgeRoutes(app, { bridge, approvals, logError: (e) => logged.push(e), extraTools: { report_progress: async () => { throw boom; } } });
+    const res = await call('report_progress', { message: 'x' });
+    expect(res.statusCode).toBe(500);
+    expect(res.body).not.toContain('SQLITE_BUSY');
+    expect(logged).toEqual([boom]);
+  });
   it('inspect_site_fonts is reachable only from brand-analysis jobs', async () => {
     let called = 0;
     await app.close();

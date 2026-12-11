@@ -48,6 +48,11 @@ let p: PlatformDb;
 let wss: Workspaces;
 let logged: unknown[];
 let clock: number;
+/** Final review A-I1: how many times a client write asked for a database backup soon (a stand-in for the mirror). */
+let backups: number;
+const fakeStorage = () => ({
+  scheduleBackup: () => { backups += 1; }, markDirty: () => {}, status: () => ({ configured: false }), close: () => {},
+}) as unknown as StorageService;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'ms-review-public-'));
@@ -59,8 +64,9 @@ beforeEach(async () => {
   wss = new Workspaces(p, dir);
   logged = [];
   clock = Date.now();
+  backups = 0;
   host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: key, baseDeps: baseDeps() });
-  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, webDir: web, now: () => clock, logError: (e) => logged.push(e) });
+  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, webDir: web, now: () => clock, storage: fakeStorage(), logError: (e) => logged.push(e) });
 });
 afterEach(async () => {
   await app?.close();
@@ -265,6 +271,24 @@ describe('public review state', () => {
     expect(sentAudit[0]).toMatchObject({ actor_type: 'client', actor_label: 'Carla' });
     expect(JSON.parse(sentAudit[0]!.details_json as string)).toEqual({ link: s.link.id, round: 2, decision: 'approved' });
     expect(s.sent).toContainEqual({ type: 'review', project: s.project, scope: s.slug, event: 'sent' });
+  });
+
+  it('A-I1: a note added, changed, removed and a decision sent each ask for a database backup soon; a refused write does not', async () => {
+    const s = await seed();
+    const t = s.token;
+    const id = (await note(t, s.round!.id, CARLA)).json().id as string;
+    expect(backups).toBe(1);
+    expect((await write('PATCH', `/api/review/${t}/notes/${id}`, CARLA, { text: 'Much bigger' })).statusCode).toBe(200);
+    expect(backups).toBe(2);
+    expect((await write('PATCH', `/api/review/${t}/notes/${id}`, DARIO, { text: 'Mine' })).statusCode).toBe(403);
+    expect(backups).toBe(2);
+    expect((await write('DELETE', `/api/review/${t}/notes/${id}`, CARLA)).statusCode).toBe(200);
+    expect(backups).toBe(3);
+    expect((await write('POST', `/api/review/${t}/send`, CARLA, { round: s.round!.id, decision: 'approved', message: '', author: 'Carla' })).statusCode).toBe(200);
+    expect(backups).toBe(4);
+    // Reading the state is not a change worth a backup.
+    await state(t, CARLA);
+    expect(backups).toBe(4);
   });
 
   it('the 31st write in a minute is 429 with Retry-After', async () => {

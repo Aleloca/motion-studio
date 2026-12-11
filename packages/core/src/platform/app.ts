@@ -268,7 +268,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
 
   registerAuthRoutes(app, ctx);
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
-  if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir });
+  if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
 
   /**
    * `core.request` (spec §13): a state-changing request a workspace core served, written once it is answered (or the
@@ -320,7 +320,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     // The creative and project locks (Task 8) live with the cores' route policy, which enforces them.
     if (host) registerLockRoutes(scope, ctx, host.locks);
     // Phase 5: the team's side of the client review links (the platform's review store; the cores only publish).
-    if (host) registerReviewRoutes(scope, ctx, { host, dataDir: deps.dataDir, origin: deps.origin, logError });
+    if (host) registerReviewRoutes(scope, ctx, { host, dataDir: deps.dataDir, origin: deps.origin, logError, onChanged: backupSoon });
     await deps.routes?.workspace?.(scope, ctx);
     // Everything else of a workspace goes to its own core, behind the guards above. The platform's specific routes win
     // (static path segments beat the wildcard). A child context, so its body pass-through leaves the platform's JSON

@@ -28,6 +28,8 @@ export interface BridgeRoutesContext {
   protectedRoots?: string[];
   /** Server phase 2: runs a tool call inside its job's scope (who the job acts for). Absent: the call runs as it is. */
   inJob?: <T>(jobId: string, fn: () => Promise<T>) => Promise<T>;
+  /** Final review A-M4: where an unexpected tool error goes before the 500 (the core's `logError`). Default: console.error. */
+  logError?: (err: unknown) => void;
 }
 
 /** The analysis phases the agent reports; `queued` and `done` are the core's own markers. */
@@ -272,6 +274,8 @@ export function registerBridgeRoutes(app: FastifyInstance, ctx: BridgeRoutesCont
       return await (ctx.inJob ? ctx.inJob(c.jobId, () => handler(call, args)) : handler(call, args));
     } catch (err) {
       if (err instanceof WorkspaceError || err instanceof ProviderError) return reply.status(err.status).send({ error: err.message });
+      // Not one of ours (a database or a file error): logged, then the agent gets the plain internal error.
+      try { (ctx.logError ?? console.error)(err); } catch { /* the answer still goes out */ }
       return reply.status(500).send({ error: t().errors.internalError });
     }
   });

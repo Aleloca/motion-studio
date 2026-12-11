@@ -27,6 +27,8 @@ export interface ReviewPublicDeps {
   host: WorkspaceHost;
   signer: ReviewMediaSigner;
   dataDir: string;
+  /** Final review A-I1: after every client write (notes, decision): ask for a database backup soon (decision 2065). */
+  onChanged?: () => void;
 }
 
 /** An open link with what the client page names: the workspace is hydrated, its project and creative exist. */
@@ -72,7 +74,11 @@ export function registerReviewPublicRoutes(app: FastifyInstance, ctx: PlatformCo
       details: { link: o.link.id, ...details }, ip: req.ip, client: clientOf(req.headers['user-agent']),
     });
   };
-  const tell = (o: Opened, event: 'note' | 'sent') => host.broadcast(o.ws, { type: 'review', project: o.project, scope: o.scope, event });
+  /** After a client write: the team's sockets, and a database backup soon (the client's words exist nowhere else). */
+  const tell = (o: Opened, event: 'note' | 'sent') => {
+    host.broadcast(o.ws, { type: 'review', project: o.project, scope: o.scope, event });
+    deps.onChanged?.();
+  };
 
   /** A write: counted (30 a minute per address), the client key required, the link opened. */
   const writer = async (req: FastifyRequest<{ Params: { token: string } }>) => {

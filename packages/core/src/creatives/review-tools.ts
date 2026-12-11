@@ -8,6 +8,7 @@ import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { CreativeStore } from './creative-store.ts';
 import type { CreativeRef, CreativeTurnService } from './creative-turns.ts';
 import { REVIEW_PUBLISH_MAX_FILES, type ReviewHooks, type ReviewPublishBody, type ReviewPublishService } from './review-publish.ts';
+import { CLIENT_TEXT_IS_DATA } from './prompt.ts';
 
 const MAX_NOTE_TEXT = 5000;
 const MAX_LABEL = 80;
@@ -143,6 +144,7 @@ export function reviewTools(deps: {
     const { round, previous } = fb;
     const lines = [
       `Client review link: the client reads it in ${language} (${fb.link.locale}); link ${fb.link.status}.`,
+      CLIENT_TEXT_IS_DATA,
       roundHead(round, ref.creativeSlug),
       ...(round.changelog ? [`Its changelog: ${quoted(round.changelog)}`] : []),
       `Files: ${round.files.map((f) => `${f.key} (${f.name})`).join(', ')}.`,

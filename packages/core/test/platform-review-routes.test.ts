@@ -17,6 +17,7 @@ import { Git } from '../src/git.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
+import type { StorageService } from '../src/platform/storage/storage-service.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 
@@ -33,6 +34,11 @@ let p: PlatformDb;
 let acc: Accounts;
 let wss: Workspaces;
 let logged: unknown[];
+/** Final review A-I1: how many times a review write asked for a database backup soon (a stand-in for the mirror). */
+let backups: number;
+const fakeStorage = () => ({
+  scheduleBackup: () => { backups += 1; }, markDirty: () => {}, status: () => ({ configured: false }), close: () => {},
+}) as unknown as StorageService;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'ms-review-routes-'));
@@ -41,6 +47,7 @@ beforeEach(async () => {
   acc = new Accounts(p, key);
   wss = new Workspaces(p, dir);
   logged = [];
+  backups = 0;
   host = new WorkspaceHost({
     dataDir: dir, store: p, secretKey: key,
     baseDeps: {
@@ -48,7 +55,7 @@ beforeEach(async () => {
       sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null,
     },
   });
-  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, origin: ORIGIN, workspaceHost: host, logError: (e) => logged.push(e) });
+  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, origin: ORIGIN, workspaceHost: host, storage: fakeStorage(), logError: (e) => logged.push(e) });
 });
 afterEach(async () => {
   await app?.close();
@@ -190,5 +197,46 @@ describe('team review routes', () => {
     expect(seen.rounds[0]!.notes[0]!.replies).toHaveLength(1);
     expect(logged).toEqual([]);
     void ws;
+  });
+
+  it('A-I1: create, status, regenerate and a team reply each ask for a database backup soon; a refused one does not', async () => {
+    const { base, slug, callAnn, callVic } = await setup();
+    expect(backups).toBe(0);
+    const link = (await callAnn('POST', `${base}/link`, { locale: 'it' })).json() as ReviewLinkView;
+    expect(backups).toBe(1);
+    expect((await callAnn('PATCH', `${base}/link`, { status: 'read-only' })).statusCode).toBe(200);
+    expect(backups).toBe(2);
+    expect((await callAnn('POST', `${base}/link/regenerate`)).statusCode).toBe(200);
+    expect(backups).toBe(3);
+    expect((await callVic('PATCH', `${base}/link`, { status: 'open' })).statusCode).toBe(403);
+    expect(backups).toBe(3);
+    expect((await callAnn('PATCH', `${base}/link`, { status: 'open' })).statusCode).toBe(200);
+    expect(backups).toBe(4);
+    const by: PlatformActor = { userId: 'u', label: 'Ann', role: 'member' };
+    const round = host.reviews.addRound(link.id, { creative: slug, version: 1, files: [file('9x16')], changelog: '', by });
+    const note = host.reviews.addNote(round.id, { file: '9x16', t: null, x: null, y: null, text: 'x', author: 'Carla', clientKey: 'k'.repeat(32) });
+    host.reviews.send(round.id, { decision: 'changes', message: '', author: 'Carla' });
+    expect((await callAnn('POST', `${base}/notes/${note.id}/replies`, { status: 'resolved', text: 'Done' })).statusCode).toBe(200);
+    expect(backups).toBe(5);
+  });
+
+  it('A-M3: a team member with a name over 80 characters can reply; the label is cut to 80', async () => {
+    const admin = await makeUser('Boss', true);
+    const ws = wss.create('A', admin.id);
+    const long = await makeUser('L'.repeat(120));
+    wss.setMember(ws.id, long.id, 'member', { isServerAdmin: true });
+    const call = await as(long.email);
+    const w = `/api/w/${ws.id}`;
+    expect((await call('POST', `${w}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+    const slug = ((await call('POST', `${w}/projects/acme/creatives`, { title: 'Promo', brief, generate: false })).json() as { slug: string }).slug;
+    const base = `${w}/review/acme/${slug}`;
+    const link = (await call('POST', `${base}/link`, { locale: 'it' })).json() as ReviewLinkView;
+    const by: PlatformActor = { userId: 'u', label: 'Ann', role: 'member' };
+    const round = host.reviews.addRound(link.id, { creative: slug, version: 1, files: [file('9x16')], changelog: '', by });
+    const note = host.reviews.addNote(round.id, { file: '9x16', t: null, x: null, y: null, text: 'x', author: 'Carla', clientKey: 'k'.repeat(32) });
+    host.reviews.send(round.id, { decision: 'changes', message: '', author: 'Carla' });
+    const res = await call('POST', `${base}/notes/${note.id}/replies`, { status: 'resolved', text: 'Done' });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((res.json() as ReviewRoundView).notes[0]!.replies[0]!.author).toBe('L'.repeat(80));
   });
 });

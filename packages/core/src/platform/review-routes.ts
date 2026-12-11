@@ -10,7 +10,7 @@ import { clientOf } from './audit.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
 import { PlatformError, requireTotpIfNeeded } from './guards.ts';
 import { reviewHooksFor } from './review-hooks.ts';
-import type { LinkRow } from './review-store.ts';
+import { REVIEW_MAX_NAME, type LinkRow } from './review-store.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
 
 export interface ReviewRoutesDeps {
@@ -19,6 +19,8 @@ export interface ReviewRoutesDeps {
   /** `PLATFORM_ORIGIN`: the links' base; unset, the request's own scheme and `Host` (like the invite links). */
   origin?: string;
   logError: (err: unknown) => void;
+  /** Final review A-I1: after every change (link, reply): ask for a database backup soon (decision 2065). */
+  onChanged?: () => void;
 }
 
 const notFound = () => new PlatformError(404, 'not-found', t().errors.notFound);
@@ -64,6 +66,7 @@ export function registerReviewRoutes(scope: FastifyInstance, ctx: PlatformContex
       details, ip: req.ip, client: clientOf(req.headers['user-agent']),
     });
     host.broadcast(id, { type: 'review', project, scope: group, event: 'link' });
+    deps.onChanged?.();
   };
 
   type Params = { id: string; project: string; scope: string };
@@ -115,7 +118,10 @@ export function registerReviewRoutes(scope: FastifyInstance, ctx: PlatformContex
     if (!info || info.linkId !== link.id) throw notFound();
     const hooks = reviewHooksFor(req.params.id, {
       reviews, storage: null, audit: ctx.audit, broadcast: (ws, m) => host.broadcast(ws, m), logError: deps.logError,
+      ...(deps.onChanged ? { onChanged: deps.onChanged } : {}),
     });
-    return hooks.reply(req.params.project, req.params.scope, { type: 'user', label: user.name, userId: user.id }, [{ note: req.params.note, status, text }]);
+    // Final review A-M3: a name may be up to 200 characters, a reply's label 80: cut it (as the agent's label is).
+    const label = user.name.slice(0, REVIEW_MAX_NAME).trim() || user.email.slice(0, REVIEW_MAX_NAME);
+    return hooks.reply(req.params.project, req.params.scope, { type: 'user', label, userId: user.id }, [{ note: req.params.note, status, text }]);
   });
 }

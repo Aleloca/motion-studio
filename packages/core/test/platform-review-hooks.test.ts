@@ -46,11 +46,13 @@ beforeEach(() => {
   reviews = new ReviewStore(p, randomBytes(32));
   audit = new AuditLog(p);
   sent = [];
+  backups = 0;
 });
 afterEach(() => { try { p.close(); } catch { /* closed */ } rmSync(dir, { recursive: true, force: true }); });
 
+let backups: number;
 const hooks = (storage: { syncUnitNow(d: string): Promise<boolean> } | null = null) =>
-  reviewHooksFor(WS, { reviews, storage, audit, broadcast: (ws, m) => { sent.push({ ws, m }); } });
+  reviewHooksFor(WS, { reviews, storage, audit, broadcast: (ws, m) => { sent.push({ ws, m }); }, onChanged: () => { backups += 1; } });
 const fails = (fn: () => unknown, status: number, code: string) => {
   try { fn(); } catch (err) {
     expect(err).toBeInstanceOf(PlatformError);
@@ -161,6 +163,39 @@ describe('reviewHooksFor', () => {
     const on = reviews.addNote(o1.id, { file: '9x16', t: 1, x: null, y: null, text: 'x', author: 'Z', clientKey: 'z' });
     reviews.send(o1.id, { decision: 'changes', message: '', author: 'Z' });
     fails(() => h.reply('acme', 'promo', agent, [{ note: on.id, status: 'resolved', text: 'no' }]), 409, 'review-round-closed');
+  });
+});
+
+describe('the fix wave (final review)', () => {
+  it('A-I1: a publication and a reply each ask for a database backup soon; a refused write asks for none', async () => {
+    const h = hooks();
+    const agent = { type: 'agent' as const, label: 'Agent' };
+    await expect(h.publish(publishInput('promo'))).rejects.toMatchObject({ platformCode: 'review-no-link' });
+    expect(backups).toBe(0);
+    reviews.create(WS, 'acme', 'promo', 'it', ann);
+    const r1 = await h.publish(publishInput('promo'));
+    expect(backups).toBe(1);
+    const n1 = reviews.addNote(r1.id, { file: '9x16', t: 1, x: null, y: null, text: 'Logo bigger', author: 'Cleo', clientKey: 'k' });
+    fails(() => h.reply('acme', 'promo', agent, [{ note: n1.id, status: 'resolved', text: 'Done' }]), 409, 'review-round-closed');
+    expect(backups).toBe(1);
+    reviews.send(r1.id, { decision: 'changes', message: '', author: 'Cleo' });
+    h.reply('acme', 'promo', agent, [{ note: n1.id, status: 'resolved', text: 'Done' }]);
+    expect(backups).toBe(2);
+  });
+
+  it('B-I2 / A-M2: notes of an open round that is no longer the newest (never sent) can be answered; the newest open round still cannot', async () => {
+    const h = hooks();
+    const agent = { type: 'agent' as const, label: 'Agent' };
+    reviews.create(WS, 'acme', 'promo', 'it', ann);
+    const r1 = await h.publish(publishInput('promo'));
+    const n1 = reviews.addNote(r1.id, { file: '9x16', t: 1, x: null, y: null, text: 'Logo bigger', author: 'Cleo', clientKey: 'k' });
+    // The team published again without the client pressing anything (they said it by e-mail).
+    const r2 = await h.publish(publishInput('promo'));
+    const n2 = reviews.addNote(r2.id, { file: '9x16', t: 2, x: null, y: null, text: 'Ok', author: 'Cleo', clientKey: 'k' });
+    const view = h.reply('acme', 'promo', agent, [{ note: n1.id, status: 'resolved', text: 'Done in v2' }]);
+    // The superseded round stays as it was (never sent), its note is answered.
+    expect(view).toMatchObject({ id: r1.id, status: 'open', notes: [{ id: n1.id, status: 'resolved', replies: [{ text: 'Done in v2' }] }] });
+    fails(() => h.reply('acme', 'promo', agent, [{ note: n2.id, status: 'resolved', text: 'early' }]), 409, 'review-round-closed');
   });
 });
 

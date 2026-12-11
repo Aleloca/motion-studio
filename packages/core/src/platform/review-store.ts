@@ -10,7 +10,9 @@ import { PlatformError } from './guards.ts';
 export const REVIEW_MAX_NOTES = 300;
 export const REVIEW_MAX_FILES = 20;
 const MAX_TEXT = 5000;
-const MAX_NAME = 80;
+/** The longest name a note, a decision or a reply carries (the client's, a team member's, the agent's label). */
+export const REVIEW_MAX_NAME = 80;
+const MAX_NAME = REVIEW_MAX_NAME;
 const MAX_CHANGELOG = 20_000;
 
 /** A review link as the platform stores it (the token only as hash and sealed copy). */

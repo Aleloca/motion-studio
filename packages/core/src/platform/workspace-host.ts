@@ -68,9 +68,10 @@ export interface WorkspaceHostOptions {
   build?: typeof buildServer;
   /**
    * The bucket mirror (server phase 3): a workspace's folders are hydrated before its core is built, and every request
-   * that may change them marks them dirty once answered. Absent: nothing mirrored.
+   * that may change them marks them dirty once answered; a review write (phase 5) asks it for a database backup soon.
+   * Absent: nothing mirrored.
    */
-  storage?: Pick<StorageService, 'hydrateWorkspace' | 'markDirty'>;
+  storage?: Pick<StorageService, 'hydrateWorkspace' | 'markDirty'> & Partial<Pick<StorageService, 'scheduleBackup'>>;
   /**
    * Server phase 4, Task 5: the server's Claude accounts. Given: every agent run of a workspace leases one of the accounts
    * assigned to it (PlatformAgentRuns, one for the server). Absent: the server's own Claude login.
@@ -318,7 +319,11 @@ export class WorkspaceHost {
       // Task 8: the workspace's lock changes reach its sockets like the core's own events.
       externalEvents: { subscribe: (fn) => this.subscribe(id, fn) },
       // Phase 5: publishing for client review and the agent's review tools, on the platform's review store.
-      review: reviewHooksFor(id, { reviews: this.reviews, storage: this.opts.mirror ?? null, audit: this.audit, broadcast: (ws, m) => this.broadcast(ws, m) }),
+      // Final review A-I1: a recorded round or reply asks for a database backup soon (decision 2065).
+      review: reviewHooksFor(id, {
+        reviews: this.reviews, storage: this.opts.mirror ?? null, audit: this.audit, broadcast: (ws, m) => this.broadcast(ws, m),
+        onChanged: () => this.opts.storage?.scheduleBackup?.(),
+      }),
       trustedFront: {
         publicApiBase: `/api/w/${id}`,
         actor: (req) => this.actorOf(req.raw),

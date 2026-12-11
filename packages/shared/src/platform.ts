@@ -455,6 +455,27 @@ export interface ReviewLinkView {
   id: string; url: string; status: ReviewLinkStatus; locale: 'it' | 'en'; createdAt: number; rounds: ReviewRoundView[];
 }
 
+/**
+ * Final review A-M2/B-I2: whether the team or the agent may answer the notes of `round`. A round the client sent (`sent`,
+ * `imported`) takes replies, and so does an `open` round that is no longer the newest (`newestId`): a newer version came out
+ * before the client sent it. Only the newest `open` round is refused: the client is still writing there. The server and the
+ * Cliente tab use this same rule.
+ */
+export function reviewRoundTakesReplies(round: Pick<ReviewRoundView, 'id' | 'status'>, newestId: string | null): boolean {
+  return round.status !== 'open' || round.id !== newestId;
+}
+
+/**
+ * Final review B-I1: the one order of a round's notes, for their numbers on the client page and in the Cliente tab (and their
+ * markers): by the round's file order (`files`, when given), then whole-file notes (no time) first, then by time, then in
+ * the order they were written. Returns a new array.
+ */
+export function orderReviewNotes<N extends Pick<ReviewNoteView, 'file' | 't' | 'at'>>(notes: readonly N[], files: ReadonlyArray<Pick<ReviewFile, 'key'>> = []): N[] {
+  const rank = new Map(files.map((f, i) => [f.key, i]));
+  const fileRank = (n: N) => rank.get(n.file) ?? files.length;
+  return [...notes].sort((a, b) => fileRank(a) - fileRank(b) || (a.t ?? -1) - (b.t ?? -1) || a.at - b.at);
+}
+
 // ---- review link routes (phase 5, Task 3) ----
 
 /** `POST /api/w/:id/review/:project/:scope/link`: the link's language (the client page's, never the team's). */

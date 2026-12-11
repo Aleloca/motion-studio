@@ -1169,6 +1169,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   agentActions.setGroupPlan((jobId) => groups.planOf(jobId), (jobId, v) => groups.pointedIn(jobId, v));
   registerBridgeRoutes(app, {
     bridge, approvals,
+    ...(deps.logError ? { logError: deps.logError } : {}),
     // Server phase 2: a bridge call runs as its job's actor (the run's starter): its paid calls and the jobs it queues keep it.
     ...(actorScope ? { inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn) } : {}),
     // The config folder holds the UI token and the bridge tokens: no permission prompt may open it. Final review A-I2: on

@@ -1,4 +1,4 @@
-import { lockScopeOf, type ServerMessage } from '@motion-studio/shared';
+import { lockScopeOf, reviewRoundTakesReplies, type ServerMessage } from '@motion-studio/shared';
 import type { ReviewHooks } from '../creatives/review-publish.ts';
 import { t } from '../i18n.ts';
 import type { AuditLog } from './audit.ts';
@@ -14,6 +14,11 @@ export interface ReviewHooksDeps {
   broadcast(ws: string, m: ServerMessage): void;
   /** Where a failure after the round is recorded goes (the audit, the socket): the round stands. Default: console.error. */
   logError?: (err: unknown) => void;
+  /**
+   * Final review A-I1: called after every recorded change (a round, replies). Review data lives only in the platform
+   * database: the host asks for a database backup soon (decision 2065), like workspaces and members.
+   */
+  onChanged?: () => void;
 }
 
 const noLink = () => new PlatformError(409, 'review-no-link', t().platform.reviewNoLink);
@@ -30,6 +35,8 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
   const { reviews, audit } = deps;
   const linkOf = (project: string, creative: string) => reviews.linkOf(ws, project, lockScopeOf(creative));
   const tell = (project: string, scope: string, event: 'published' | 'replied') => deps.broadcast(ws, { type: 'review', project, scope, event });
+  /** After a recorded change: never fails the change (the backup is only asked for). */
+  const changed = () => { try { deps.onChanged?.(); } catch (err) { (deps.logError ?? console.error)(err); } };
   return {
     hasLink: (project, creative) => linkOf(project, creative) !== null,
 
@@ -37,6 +44,7 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       const link = linkOf(project, creative);
       if (!link) throw noLink();
       const round = reviews.addRound(link.id, { id, creative, version, files, changelog, by: actor });
+      changed();
       // Recorded: from here on nothing may fail the publication (its copies would be removed under a live round).
       try {
         audit.append({
@@ -71,14 +79,17 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       if (!link) throw noLink();
       if (replies.length === 0) throw bad();
       // Task 4 ruling: any round of this link the client sent (sent or imported), also after a newer round was published (the
-      // agent answers the notes once the new version is out). An open round is still being written; a note of another link
-      // is refused the same way. One round per call (its audit names it).
+      // agent answers the notes once the new version is out). Final review A-M2/B-I2: also an `open` round that is no longer
+      // the newest (superseded before the client sent it: they said it another way). Only the newest `open` round is refused:
+      // the client is still writing there. A note of another link is refused the same way. One round per call (its audit
+      // names it).
       const infos = replies.map((r) => reviews.noteInfo(r.note));
       const first = infos[0];
       if (!first || !infos.every((i) => i && i.linkId === link.id && i.roundId === first.roundId)) throw closed();
       const round = reviews.roundOfLink(link.id, first.roundId);
-      if (!round || round.status === 'open') throw closed();
+      if (!round || !reviewRoundTakesReplies(round, reviews.currentRound(link.id)?.id ?? null)) throw closed();
       reviews.replyAll(replies.map((r) => ({ noteId: r.note, input: { status: r.status, text: r.text, authorType: actor.type, authorLabel: actor.label } })));
+      changed();
       try {
         audit.append({
           actorType: actor.type, actorId: actor.userId ?? null, actorLabel: actor.label, workspaceId: ws, action: 'review.replied',
