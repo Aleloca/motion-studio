@@ -28,12 +28,17 @@ export interface PlatformAgentRunsOptions {
   now?: () => number;
   /** Test seam: waits `ms` or until `signal` aborts (then rejects). */
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /**
+   * Task 8: told when the first run on a scope starts and when its last run ends (`agentRunning` changed there), so the
+   * lock on it is reported again or may expire. Never stops a run.
+   */
+  onRunningChange?: (workspaceId: string, projectSlug: string, scope: string) => void;
 }
 
 interface Candidate { id: string; label: string; status: 'active' | 'error'; limited_until: number | null; last_used_at: number | null; position: number }
 
 /** One agent run (one launcher start): its leases share it, so `agentRunning` holds across an account switch. */
-interface RunState { key: string; refs: number }
+interface RunState { key: string; refs: number; workspaceId: string; projectSlug: string; scope: string }
 
 const defaultSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   if (signal.aborted) { reject(signal.reason ?? new Error('aborted')); return; }
@@ -105,12 +110,16 @@ export class PlatformAgentRuns {
     } else {
       account = await this.pick(workspaceId, req);
     }
-    const run: RunState = { key: runKey(workspaceId, req.projectSlug, scope), refs: 0 };
+    const run: RunState = { key: runKey(workspaceId, req.projectSlug, scope), refs: 0, workspaceId, projectSlug: req.projectSlug, scope };
     const lease = this.lease(workspaceId, req, run, account, resumed ? req.resumeSessionId ?? null : null);
     return resumed === undefined ? lease : { ...lease, resumed };
   }
 
   // ---- internals ----
+
+  private runningChanged(run: RunState): void {
+    try { this.opts.onRunningChange?.(run.workspaceId, run.projectSlug, run.scope); } catch { /* never stops a run */ }
+  }
 
   private candidates(workspaceId: string): Candidate[] {
     return this.opts.store.db.prepare(
@@ -160,7 +169,9 @@ export class PlatformAgentRuns {
     accounts.runStarted(account.id);
     accounts.markUsed(account.id);
     run.refs += 1;
-    this.running.set(run.key, (this.running.get(run.key) ?? 0) + 1);
+    const before = this.running.get(run.key) ?? 0;
+    this.running.set(run.key, before + 1);
+    if (before === 0) this.runningChanged(run);
     const target = `${req.projectSlug}/${req.creativeSlug ?? PROJECT_SCOPE}`;
     const log = (action: string, details: Record<string, unknown>, costUsd?: number | null) => {
       try {
@@ -247,7 +258,7 @@ export class PlatformAgentRuns {
         run.refs -= 1;
         const n = (self.running.get(run.key) ?? 1) - 1;
         if (n > 0) self.running.set(run.key, n);
-        else self.running.delete(run.key);
+        else { self.running.delete(run.key); self.runningChanged(run); }
       },
     };
     return lease;

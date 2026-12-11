@@ -129,6 +129,11 @@ export interface ServerDeps {
   configDir?: string;
   /** Test seam: also told every message the event hub broadcasts. */
   onBroadcast?: (m: ServerMessage) => void;
+  /**
+   * Server phase 4, Task 8: messages from outside the core (the platform's lock changes of this workspace), broadcast on
+   * the core's sockets like its own. Set by the platform's WorkspaceHost; unsubscribed when the core closes.
+   */
+  externalEvents?: { subscribe(fn: (m: ServerMessage) => void): () => void };
   /** Phase 13: the creatives' queue and remembered sessions (default: one in `configDir`, in memory without it). Test seam. */
   sideState?: CreativeSideStateStore;
   /** Network of the Google Fonts catalog, previews and add (tests inject a fake fetch; default: the real one through the safe transport). */
@@ -445,6 +450,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   }
   const hub = new EventHub();
   if (deps.onBroadcast) hub.listen(deps.onBroadcast);
+  if (deps.externalEvents) {
+    const unsubscribe = deps.externalEvents.subscribe((m) => hub.broadcast(m));
+    app.addHook('onClose', async () => unsubscribe());
+  }
   const approvals = deps.approvals ?? new ApprovalBroker({ broadcast: (m) => hub.broadcast(m) });
   // Render jobs have their own lane of one slot (Task 5 M3): a render never blocks an agent turn, nor waits for one.
   /** Phase 13: a creative's translation turn ended: the creative's queue may start (set once the turn service exists). */

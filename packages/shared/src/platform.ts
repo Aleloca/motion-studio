@@ -388,3 +388,36 @@ export type ClaudeAccountUpdate = z.infer<typeof claudeAccountUpdateSchema>;
 
 /** `PUT /api/admin/workspaces/:id/claude-accounts`: the workspace's accounts, in their order of use. */
 export const claudeAccountAssignSchema = z.strictObject({ accountIds: z.array(z.string().min(1).max(100)).max(50) });
+
+// ---- creative and project locks (server phase 4, spec §11) ----
+
+/** The scope of the project's own lock (brand kit writes, brand analyses); a creative's lock has the creative's slug. */
+export const PROJECT_LOCK_SCOPE = '@project';
+/** The client sends a heartbeat for each lock it holds this often (a lock with none for 2 min expires on the server). */
+export const LOCK_HEARTBEAT_MS = 30_000;
+
+/**
+ * A lock on a creative (`scope` = its slug) or on the whole project (`scope` = PROJECT_LOCK_SCOPE). `holder.name` and
+ * `takeover.name` are display names (never emails). `agentRunning`: an agent works there now; the lock cannot pass to
+ * anyone else until it ends. `takeover`: someone asked for the lock and the holder has not answered yet.
+ */
+export interface LockView {
+  project: string;
+  scope: string;
+  holder: { userId: string; name: string };
+  since: number;
+  lastActiveAt: number;
+  agentRunning: boolean;
+  takeover: { userId: string; name: string; askedAt: number } | null;
+}
+
+/** `POST /api/w/:id/locks`, `DELETE /api/w/:id/locks`, `POST /api/w/:id/locks/takeover`. */
+export const lockTargetSchema = z.strictObject({
+  project: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  scope: z.string().regex(/^(?:@project|[a-z0-9][a-z0-9~-]{0,99})$/),
+});
+export type LockTarget = z.infer<typeof lockTargetSchema>;
+/** `POST /api/w/:id/locks/heartbeat`: `active` when the person did something since the last one. */
+export const lockHeartbeatSchema = lockTargetSchema.extend({ active: z.boolean() });
+/** `POST /api/w/:id/locks/takeover/answer`: the holder gives the lock (`true`) or keeps it. */
+export const lockAnswerSchema = lockTargetSchema.extend({ give: z.boolean() });

@@ -1,4 +1,4 @@
-import type { AgentEvent, ApprovalRequest, BriefField, JobSummary, LanguageSetting, Locale, ServerMessage, VideoAnalysisView } from '@motion-studio/shared';
+import type { AgentEvent, ApprovalRequest, BriefField, JobSummary, LanguageSetting, Locale, LockView, ServerMessage, VideoAnalysisView } from '@motion-studio/shared';
 import { applyToday, applyUsage, keepJobUsage, partialAfterSnapshot, type JobUsage, type TodayUsage, type UsageTodayAction } from './usageLive.ts';
 
 /**
@@ -30,7 +30,9 @@ export interface EventsState { jobUsage?: Record<string, JobUsage>; /** Jobs who
   analyses?: Record<string, Record<string, { view: VideoAnalysisView; seq: number }>>;
   /** Decision 1478: per `project/creative`, the videos its first turn waits for (empty: the wait ended), with `seq`. */
   analysisWaits?: Record<string, { files: string[]; seq: number }>;
-  analysisSeq?: number }
+  analysisSeq?: number;
+  /** Server phase 4 (spec §11): the locks received live, per `project/scope` (a freed lock is removed). */
+  locks?: Record<string, LockView> }
 /** The fills kept per project (far more than can arrive between two renders). */
 export const BRIEF_FILLS_KEPT = 20;
 export const initialEventsState: EventsState = { approvals: {}, jobs: {}, events: {}, creativeTicks: {}, projectTicks: {} };
@@ -123,6 +125,10 @@ export function eventsReducer(state: EventsState, msg: EventsAction): EventsStat
       const seq = Math.max(0, ...Object.values(state.briefFills ?? {}).flat().map((f) => f.seq)) + 1;
       const list = [...(state.briefFills?.[msg.project] ?? []), { sessionId: msg.sessionId, seq, written: msg.fill.written, reclaimed: msg.fill.reclaimed ?? [] }];
       return { ...state, briefTicks, briefFills: { ...state.briefFills, [msg.project]: list.slice(-BRIEF_FILLS_KEPT) } };
+    }
+    case 'lock': {
+      const { [`${msg.project}/${msg.scope}`]: _old, ...rest } = state.locks ?? {};
+      return { ...state, locks: msg.lock ? { ...rest, [`${msg.project}/${msg.scope}`]: msg.lock } : rest };
     }
   }
 }

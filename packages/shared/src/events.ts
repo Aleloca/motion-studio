@@ -9,6 +9,7 @@ import type { ProjectFile, WorkspaceSettings, WorkspaceSettingsView } from './sc
 import type { BriefField } from './brief-session.ts';
 import type { VideoAnalysisView } from './video-analysis.ts';
 import type { LocaleTag } from './localization/locales.ts';
+import type { LockView } from './platform.ts';
 
 /** Agent-neutral event stream produced by any AgentRunner. */
 export type AgentEvent =
@@ -253,7 +254,12 @@ export type ServerMessage =
    */
   | { type: 'analysis-wait'; project: string; creative: string; files: string[] }
   /** A creative's subtitle sets changed (decision 1636): `lang` the one set, absent: any of them. Clients refetch them. */
-  | { type: 'subtitles'; project: string; creative: string; lang?: LocaleTag };
+  | { type: 'subtitles'; project: string; creative: string; lang?: LocaleTag }
+  /**
+   * Server phase 4 (spec §11): the lock on a creative (`scope` = its slug) or on the project (`scope` = '@project') changed;
+   * null: it is free. Sent on the workspace's sockets by the platform, never by a single-user core.
+   */
+  | { type: 'lock'; project: string; scope: string; lock: LockView | null };
 
 /** Whether the desktop app updates itself: 'off' in a development run or an unsigned build, 'unknown' where there is no updater (browser, CLI) or before it has settled. */
 export type UpdatesState = 'active' | 'off' | 'unknown';

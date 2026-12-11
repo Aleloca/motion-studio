@@ -77,12 +77,15 @@ function sendAudit(ctx: PlatformContext, req: FastifyRequest, reply: FastifyRepl
     .send(ctx.audit.toCsv(rows));
 }
 
-// One helper per action: a user who loses access loses their live sockets at once (their next request is refused anyway).
+// One helper per action: a user who loses access loses their live sockets at once (their next request is refused anyway),
+// and their locks (Task 8), so nobody waits 2 minutes for them to expire.
 function afterMemberRemoved(ctx: PlatformContext, workspaceId: string, userId: string): void {
   ctx.closeSocketsOf?.(userId, workspaceId);
+  ctx.releaseLocksOf?.(userId, workspaceId);
 }
 function afterUserDisabled(ctx: PlatformContext, userId: string): void {
   ctx.closeSocketsOf?.(userId);
+  ctx.releaseLocksOf?.(userId);
 }
 
 /** Routes of `/api/admin` (server administrators). `scope` already carries the prefix and the sign-in guards. */
@@ -227,6 +230,8 @@ export function registerWorkspaceAdminRoutes(scope: FastifyInstance, ctx: Platfo
       throw new PlatformError(404, 'not-found', t().errors.notFound);
     }
     workspaces.setMember(req.params.id, req.params.userId, role, actor);
+    // A viewer never holds a lock (Task 8).
+    if (role === 'viewer') ctx.releaseLocksOf?.(req.params.userId, req.params.id);
     audit.append({ ...userActor(s.user, req), action: 'workspace.member_set', workspaceId: req.params.id, target: req.params.userId, details: { role } });
     return { ok: true };
   });

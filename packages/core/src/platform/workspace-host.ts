@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { AgentServerStatus, PlatformActor, WorkspaceRole } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, type AgentServerStatus, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
 import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
@@ -18,6 +18,7 @@ import { PlatformAgentRuns } from './agent-runs.ts';
 import { AuditLog } from './audit.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
 import { Budgets } from './budgets.ts';
+import { CreativeLocks, LOCK_SWEEP_MS } from './creative-locks.ts';
 import type { PlatformDb } from './db.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
 import { allows, needFor } from './route-policy.ts';
@@ -27,6 +28,9 @@ import { WorkspaceVault } from './workspace-vault.ts';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The one route the loopback bridge path reaches (`/w/<id>/api/bridge/<tool>` → this pattern). */
 const BRIDGE_ROUTE = '/api/bridge/:tool';
+/** Task 8: the routes that change a creative (its lock, scope = the creative's slug) and the brand kit (the project lock). */
+const CREATIVE_ROUTE = /\/creatives\/:c(?:\/|$)/;
+const BRAND_ROUTE = /^\/api\/projects\/:slug\/brand(?:\/|$)/;
 
 /** A route a core registered: the method and the pattern, as Fastify's `onRoute` reports them. */
 export interface CoreRoute { method: string; url: string }
@@ -35,7 +39,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -62,6 +66,8 @@ export interface WorkspaceHostOptions {
    * (`forWorkspace`). Absent: each core's lanes alone.
    */
   jobGate?: ServerJobGate;
+  /** The clock of the creative locks (Task 8); default `Date.now`. Test seam. */
+  now?: () => number;
 }
 
 interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge; routes: CoreRoute[] }
@@ -121,6 +127,11 @@ export class WorkspaceHost {
   readonly agentRuns: PlatformAgentRuns | null;
   /** Server phase 4, Task 7: the queue limits every core waits at (null without one). */
   readonly jobGate: ServerJobGate | null;
+  /** Server phase 4, Task 8 (spec §11): the creative and project locks of every workspace; changes go to its sockets. */
+  readonly locks: CreativeLocks;
+  /** Who hears each workspace's platform events (its core's hub, through `externalEvents`). */
+  private readonly listeners = new Map<string, Set<(m: ServerMessage) => void>>();
+  private readonly sweepTimer: NodeJS.Timeout;
   private platformPort: number | null = null;
   private closed = false;
   /** One sandbox detection for every core and the admin's agents card (Task 6). */
@@ -134,7 +145,20 @@ export class WorkspaceHost {
     this.integrity = new IntegrityStore(opts.dataDir).activate();
     // Not applied here: building the host (or a core) never changes the current locale.
     this.language = opts.baseDeps.language ?? new LanguageController('system', []);
-    this.agentRuns = opts.claudeAccounts ? new PlatformAgentRuns({ store: opts.store, accounts: opts.claudeAccounts, audit: this.audit }) : null;
+    // An agent starting or ending on a scope changes its lock (reported again, or free to expire): the locks are told.
+    this.agentRuns = opts.claudeAccounts ? new PlatformAgentRuns({
+      store: opts.store, accounts: opts.claudeAccounts, audit: this.audit,
+      onRunningChange: (ws, project, scope) => this.locks.agentChanged(ws, project, scope),
+    }) : null;
+    this.locks = new CreativeLocks(opts.store, {
+      ...(opts.now ? { now: opts.now } : {}), audit: this.audit,
+      agentRunning: (ws, project, scope) => this.agentRuns?.agentRunning(ws, project, scope) ?? false,
+      onChange: (ws, project, scope, lock) => this.broadcast(ws, { type: 'lock', project, scope, lock }),
+    });
+    this.sweepTimer = setInterval(() => {
+      try { this.locks.sweep(); } catch { /* the database is closing: the next sweep (if any) tries again */ }
+    }, LOCK_SWEEP_MS);
+    this.sweepTimer.unref();
     this.sandbox = opts.baseDeps.sandbox ?? cachedSandboxDetection();
     this.jobGate = opts.jobGate ?? null;
   }
@@ -182,6 +206,24 @@ export class WorkspaceHost {
     this.instances.set(workspaceId, inst);
     inst.ready.catch(() => { if (this.instances.get(workspaceId) === inst) this.instances.delete(workspaceId); });
     return inst.ready;
+  }
+
+  /** Hears the workspace's platform events (lock changes); returns the unsubscribe. */
+  subscribe(workspaceId: string, fn: (m: ServerMessage) => void): () => void {
+    const set = this.listeners.get(workspaceId) ?? new Set();
+    this.listeners.set(workspaceId, set);
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+      if (set.size === 0 && this.listeners.get(workspaceId) === set) this.listeners.delete(workspaceId);
+    };
+  }
+
+  /** Sends a platform event to the workspace's sockets (through its core's hub, when it is running). */
+  broadcast(workspaceId: string, message: ServerMessage): void {
+    for (const fn of [...(this.listeners.get(workspaceId) ?? [])]) {
+      try { fn(message); } catch { /* a listener never stops the others */ }
+    }
   }
 
   /** Every route the workspace's core registered (empty until it is built): the route policy's test enumerates them. */
@@ -246,10 +288,12 @@ export class WorkspaceHost {
       // every paid call asks the workspace's caps first; the project is the folder's name (its slug).
       usageSink: ({ projectDir, record, actor }) => { this.budgets.record(id, record, actor, basename(projectDir)); },
       paidGate: ({ provider, estimatedUsd, jobId }) => this.budgets.check(id, provider, estimatedUsd, jobId !== undefined ? { jobId } : {}),
+      // Task 8: the workspace's lock changes reach its sockets like the core's own events.
+      externalEvents: { subscribe: (fn) => this.subscribe(id, fn) },
       trustedFront: {
         publicApiBase: `/api/w/${id}`,
         actor: (req) => this.actorOf(req.raw),
-        authorize: (req, reply) => this.authorize(req, reply),
+        authorize: (req, reply) => this.authorize(id, req, reply),
       },
       onRoute: (r) => { routes.push({ method: r.method, url: r.url }); },
     });
@@ -280,7 +324,7 @@ export class WorkspaceHost {
    * A path no route matches is answered 404 here, so the core's not-found handler (which may serve its web build) is
    * never reached either. Refusals are `{ code, error }` like the platform's own.
    */
-  private authorize(req: FastifyRequest, reply: FastifyReply): FastifyReply | undefined {
+  private authorize(workspaceId: string, req: FastifyRequest, reply: FastifyReply): FastifyReply | undefined {
     const raw = req.raw;
     const pattern = req.routeOptions.url;
     const refuse = (status: number, code: string, message: string) => {
@@ -297,6 +341,17 @@ export class WorkspaceHost {
     if (need === undefined) return refuse(403, 'route-unclassified', t().platform.routeUnclassified);
     if (!allows(this.policyRoles.get(raw) ?? actor.role, need)) {
       return refuse(403, 'role', need === 'blocked' ? t().platform.notOnServer : t().platform.roleTooLow);
+    }
+    // Task 8 (spec §11): a change to a creative, or to the brand kit, locked by someone else is refused; a free one is taken
+    // by this change. The creative lock and the project lock never block each other. Bridge calls never get here: the agent
+    // works under its starter's lock.
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const params = this.matched.get(raw)!.params;
+      const scope = CREATIVE_ROUTE.test(pattern) ? params.c : BRAND_ROUTE.test(pattern) ? PROJECT_LOCK_SCOPE : undefined;
+      if (scope !== undefined && params.slug !== undefined) {
+        const held = this.locks.check(workspaceId, params.slug, scope, actor);
+        if (held) return refuse(423, 'locked', t().platform.lockedBy({ name: held.holder.name }));
+      }
     }
     return undefined;
   }
@@ -361,6 +416,7 @@ export class WorkspaceHost {
   /** Closes every core (each cancels its jobs and closes its sockets); later `get` calls fail. */
   async close(): Promise<void> {
     this.closed = true;
+    clearInterval(this.sweepTimer);
     const all = [...this.instances.values()];
     this.instances.clear();
     await Promise.allSettled(all.map(async (i) => (await i.ready).close()));

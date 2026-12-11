@@ -1,4 +1,4 @@
-import type { AgentEvent, PlatformActor } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, type AgentEvent, type PlatformActor } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { CodedError } from '../workspace-store.ts';
 import type { AgentJobKind } from './policy.ts';
@@ -38,8 +38,8 @@ export interface AgentRunHooks {
   agentRunning(projectSlug: string, scope: string): boolean;
 }
 
-/** The scope `agentRunning` uses for the runs that belong to the whole project. */
-export const PROJECT_SCOPE = '@project';
+/** The scope `agentRunning` uses for the runs that belong to the whole project: the project lock's (Task 8). */
+export const PROJECT_SCOPE = PROJECT_LOCK_SCOPE;
 
 /** The workspace has no Claude account it can use (none assigned, or every one in error): 409 `no-claude-account`. */
 export class NoClaudeAccountError extends CodedError {

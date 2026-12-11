@@ -7,12 +7,12 @@ import type { PlatformDb } from './db.ts';
 export type PlatformErrorCode =
   | 'signed-out' | '2fa-required' | '2fa-pending' | 'not-admin' | 'cross-origin' | 'rate-limited'
   | 'invalid-request' | 'not-found' | 'role' | 'self-change' | 'workspaces-unavailable'
-  | 'storage-off' | 'storage-held' | 'limit-above-server';
+  | 'storage-off' | 'storage-held' | 'limit-above-server' | 'locked' | 'agent-running' | 'no-takeover';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {
   constructor(
-    status: 400 | 401 | 403 | 404 | 409 | 429 | 503, public readonly platformCode: PlatformErrorCode, message: string,
+    status: 400 | 401 | 403 | 404 | 409 | 423 | 429 | 503, public readonly platformCode: PlatformErrorCode, message: string,
     public readonly retryAfterSec?: number,
   ) {
     super(status, message);

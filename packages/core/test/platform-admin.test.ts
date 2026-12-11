@@ -253,7 +253,11 @@ describe('platform admin routes', () => {
 
   it('removing someone who is not a member answers 404: no audit entry, no socket hook', async () => {
     const closed: Array<[string, string | undefined]> = [];
-    const fakeHost = { closeSocketsOf: (u: string, w?: string) => { closed.push([u, w]); }, close: async () => {} };
+    const released: Array<[string, string | undefined]> = [];
+    const fakeHost = {
+      closeSocketsOf: (u: string, w?: string) => { closed.push([u, w]); }, close: async () => {},
+      locks: { releaseAllOf: (u: string, w?: string) => { released.push([u, w]); } },
+    };
     const other = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: fakeHost as unknown as WorkspaceHost });
     try {
       const { admin, wa, wsA, member } = await setup();
@@ -275,6 +279,8 @@ describe('platform admin routes', () => {
       expect((await other.inject({ method: 'DELETE', url: `/api/w/${wsA.id}/members/${member.id}`, headers: { cookie } })).statusCode).toBe(200);
       expect(audit.query({ action: 'workspace.member_removed' }).entries).toHaveLength(1);
       expect(closed).toEqual([[member.id, wsA.id]]);
+      // Task 8: and their locks of that workspace released.
+      expect(released).toEqual([[member.id, wsA.id]]);
     } finally {
       await other.close();
     }

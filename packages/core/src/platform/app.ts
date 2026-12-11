@@ -13,6 +13,7 @@ import { AuditLog, clientOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
+import { registerLockRoutes } from './lock-routes.ts';
 import { registerQueueLimitAdminRoutes, registerQueueLimitWorkspaceRoutes } from './queue-limit-routes.ts';
 import { ServerJobGate } from './server-job-gate.ts';
 import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
@@ -188,6 +189,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     now,
     secureCookies: !deps.insecureCookies,
     ...(deps.workspaceHost ? { closeSocketsOf: deps.workspaceHost.closeSocketsOf.bind(deps.workspaceHost) } : {}),
+    ...(deps.workspaceHost ? { releaseLocksOf: (userId: string, workspaceId?: string) => deps.workspaceHost?.locks.releaseAllOf(userId, workspaceId) } : {}),
   };
   const host = deps.workspaceHost;
   const whisper = new WhisperAdmin(deps.dataDir, ctx.audit, deps.whisper);
@@ -308,6 +310,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.
     if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
+    // The creative and project locks (Task 8) live with the cores' route policy, which enforces them.
+    if (host) registerLockRoutes(scope, ctx, host.locks);
     await deps.routes?.workspace?.(scope, ctx);
     // Everything else of a workspace goes to its own core, behind the guards above. The platform's specific routes win
     // (static path segments beat the wildcard). A child context, so its body pass-through leaves the platform's JSON

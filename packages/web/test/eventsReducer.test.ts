@@ -5,6 +5,14 @@ import { BRIEF_FILLS_KEPT, eventsReducer, initialEventsState, sessionIdOf } from
 const job = (id: string, state: JobSummary['state']): JobSummary => ({ id, key: 'k', kind: 'creative', label: 'l', state, createdAt: '2026-10-07T10:00:00.000Z' });
 
 describe('eventsReducer', () => {
+  it('keeps the locks received live per project/scope and drops a freed one (server phase 4)', () => {
+    const lock = { project: 'acme', scope: 'promo', holder: { userId: 'u', name: 'Ann' }, since: 1, lastActiveAt: 1, agentRunning: false, takeover: null };
+    let s = eventsReducer(initialEventsState, { type: 'lock', project: 'acme', scope: 'promo', lock });
+    s = eventsReducer(s, { type: 'lock', project: 'acme', scope: '@project', lock: { ...lock, scope: '@project' } });
+    expect(Object.keys(s.locks ?? {})).toEqual(['acme/promo', 'acme/@project']);
+    s = eventsReducer(s, { type: 'lock', project: 'acme', scope: 'promo', lock: null });
+    expect(Object.keys(s.locks ?? {})).toEqual(['acme/@project']);
+  });
   it('replaces jobs on snapshot and keeps events', () => {
     let s = eventsReducer(initialEventsState, { type: 'agent', jobId: 'a', event: { kind: 'text', text: 'hi' } });
     s = eventsReducer(s, { type: 'snapshot', jobs: [job('a', 'running')], approvals: [], locale: 'it', languageSetting: 'system', systemLocale: 'it' });
