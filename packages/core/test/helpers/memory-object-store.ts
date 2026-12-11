@@ -1,6 +1,14 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { StorageError, type ObjectInfo, type ObjectStore, type StorageErrorCode } from '../../src/platform/storage/object-store.ts';
+
+/** The first `size` bytes of the handle from offset 0, like S3ObjectStore streams them; the handle stays open. */
+async function readHandle(handle: FileHandle, size: number): Promise<Buffer> {
+  if (size === 0) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  for await (const chunk of handle.createReadStream({ start: 0, end: size - 1, autoClose: false })) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
 
 /** In-memory ObjectStore for tests, with fault injection: `failWith('unreachable')` makes every call throw until `failWith(null)`. */
 export class MemoryObjectStore implements ObjectStore {
@@ -24,11 +32,11 @@ export class MemoryObjectStore implements ObjectStore {
     if (this.fault) throw new StorageError(this.fault, `injected fault: ${this.fault}`);
   }
 
-  async put(key: string, body: Buffer | { file: string; size: number }): Promise<void> {
+  async put(key: string, body: Buffer | { handle: FileHandle; size: number }): Promise<void> {
     this.puts += 1;
     if (this.puts === this.failingPut) throw new StorageError('unreachable', 'injected fault on this put');
     this.check();
-    const buf = Buffer.isBuffer(body) ? Buffer.from(body) : await readFile(body.file);
+    const buf = Buffer.isBuffer(body) ? Buffer.from(body) : await readHandle(body.handle, body.size);
     this.objects.set(key, { body: buf, lastModified: Date.now() });
     if (this.puts === this.landingPut) throw new StorageError('unreachable', 'injected fault after the put landed');
   }

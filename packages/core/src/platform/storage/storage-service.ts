@@ -14,6 +14,7 @@ import type { StorageStatus } from '@motion-studio/shared';
 import type { Git } from '../../git.ts';
 import { SLUG_RE } from '../../workspace-store.ts';
 import { makeReadOnly } from '../codebases.ts';
+import { sanitizeProjectFolder } from '../project-sanitize.ts';
 import {
   hydrateMissing, hydrateUnit, MirrorError, projectExclude, remoteManifestSha, rootExclude, snapshotUnit, type MirrorUnit,
 } from './folder-mirror.ts';
@@ -294,17 +295,32 @@ export class StorageService {
     await Promise.all(missing.map((u) => this.run(u)));
   }
 
-  /** Rebuilds the unit's (absent or empty) folder from the bucket and records the basis. */
+  /**
+   * Rebuilds the unit's (absent or empty) folder from the bucket and records the basis. A project is sanitized in the
+   * staging folder before it is moved into place (decisions log 2067): the integrity records do not travel with the
+   * bucket, so its protected files are put back to the server's templates rather than trusted; an unsafe repository
+   * fails the restore (`MirrorError('unsafe')`) and the folder stays absent. The basis stays the bucket's manifest: what
+   * the sanitize changed is uploaded by the next snapshot, asked for at once.
+   */
   private async restore(u: UnitState): Promise<void> {
     let sha: string | null = null;
+    let sanitized = 0;
     const r = await hydrateUnit(this.store!, u.unit, this.staging(), {
       log: this.opts.log,
+      ...(u.isProject ? {
+        prepare: async (staging: string) => {
+          const { reset, hooksRemoved } = await sanitizeProjectFolder(staging, this.opts.git);
+          sanitized = reset;
+          if (reset > 0 || hooksRemoved > 0) this.opts.log(`storage: ${u.key}: ${reset} protected ${reset === 1 ? 'file' : 'files'} reset and ${hooksRemoved} git ${hooksRemoved === 1 ? 'hook' : 'hooks'} removed after the restore`);
+        },
+      } : {}),
       beforeCommit: (x) => this.writeShaFile(`${u.basisFile}.pending`, x),
       onManifest: (x) => { sha = x; },
     });
     if (r !== 'hydrated') return;
     if (!u.isProject) await this.sealCodebases(u.ws);
     if (sha) await this.writeBasis(u, sha);
+    if (sanitized > 0) this.markDirty(u.unit.dir);
     this.opts.log(`storage: ${u.key} restored from the bucket`);
   }
 

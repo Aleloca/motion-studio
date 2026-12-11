@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { mkdir, rename, rm, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -72,28 +72,26 @@ export class S3ObjectStore implements ObjectStore {
     await res.body?.cancel();
   }
 
-  async put(key: string, body: Buffer | { file: string; size: number }): Promise<void> {
+  async put(key: string, body: Buffer | { handle: FileHandle; size: number }): Promise<void> {
     const size = Buffer.isBuffer(body) ? body.length : body.size;
     if (size > MAX_OBJECT_BYTES) throw new StorageError('too-large', `"${key}" is ${size} bytes: one upload holds at most 5 GiB`);
-    if (Buffer.isBuffer(body)) {
-      const res = await this.send('PUT', this.url(key), { body, headers: { 'content-length': String(size) } });
+    if (Buffer.isBuffer(body) || size === 0) {
+      const bytes = Buffer.isBuffer(body) ? body : Buffer.alloc(0);
+      const res = await this.send('PUT', this.url(key), { body: bytes, headers: { 'content-length': String(size) } });
       if (!res.ok) await this.fail(res, `PUT ${key}`);
       await res.body?.cancel();
       return;
     }
-    // Opened here, before anything is sent: a missing or unreadable file surfaces as its own fs error, not as a bucket failure.
-    const handle = await open(body.file, 'r');
-    try {
-      const stream = handle.createReadStream({ autoClose: false });
-      const res = await this.send('PUT', this.url(key), {
-        body: Readable.toWeb(stream) as ReadableStream,
-        headers: { 'content-length': String(size), 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD' },
-      });
-      if (!res.ok) await this.fail(res, `PUT ${key}`);
-      await res.body?.cancel();
-    } finally {
-      await handle.close().catch(() => undefined);
-    }
+    // Streamed from the caller's handle (opened without following links; it hashed the same handle): from offset 0, at
+    // most `size` bytes, and the handle is left open for the caller to close.
+    // Never destroyed here: destroying a handle's stream closes the handle, even with `autoClose: false`.
+    const stream = body.handle.createReadStream({ start: 0, end: size - 1, autoClose: false });
+    const res = await this.send('PUT', this.url(key), {
+      body: Readable.toWeb(stream) as ReadableStream,
+      headers: { 'content-length': String(size), 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD' },
+    });
+    if (!res.ok) await this.fail(res, `PUT ${key}`);
+    await res.body?.cancel();
   }
 
   async get(key: string): Promise<Buffer | null> {

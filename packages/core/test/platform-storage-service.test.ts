@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Git } from '../src/git.ts';
+import { t } from '../src/i18n.ts';
+import { CLAUDE_MD, CONTEXT_MD, GITATTRIBUTES, GITIGNORE } from '../src/project-template.ts';
 import { forgetRemoteState, hydrateUnit } from '../src/platform/storage/folder-mirror.ts';
 import type { DbBackups } from '../src/platform/storage/db-backups.ts';
 import { StorageError, type ObjectStore } from '../src/platform/storage/object-store.ts';
@@ -59,6 +61,11 @@ async function newProject(slug = 'acme') {
   await mkdir(dir, { recursive: true });
   await git.init(dir);
   await writeFile(join(dir, 'project.json'), JSON.stringify({ name: slug }));
+  // The server's own files, as a created project has them: a restore then finds nothing to reset.
+  await mkdir(join(dir, '.studio'), { recursive: true });
+  for (const [rel, body] of [['CLAUDE.md', CLAUDE_MD], ['.studio/context.md', CONTEXT_MD], ['.gitattributes', GITATTRIBUTES], ['.gitignore', GITIGNORE]] as const) {
+    await writeFile(join(dir, rel), body);
+  }
   await git.commitAll(dir, 'create');
   return dir;
 }
@@ -349,6 +356,53 @@ describe('storage service', () => {
     store.failWith('unreachable');
     await expect(s.hydrateWorkspace(ws)).rejects.toThrow(/unreachable/);
     await expect(readdir(wsDir())).rejects.toThrow();
+  });
+
+  it('hydrating a project resets tampered protected files', async () => {
+    const s0 = service();
+    const dir = await newProject();
+    await writeFile(join(dir, 'CLAUDE.md'), '@/etc/passwd\n');
+    await mkdir(join(dir, '.claude'), { recursive: true });
+    await writeFile(join(dir, '.claude', 'settings.json'), '{"hooks":{}}');
+    await git.commitAll(dir, 'tampered');
+    const marker = join(dataDir, 'hook-ran');
+    await mkdir(join(dir, '.git', 'hooks'), { recursive: true });
+    await writeFile(join(dir, '.git', 'hooks', 'post-commit'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+    expect(await s0.syncUnitNow(dir)).toBe(true);
+    s0.close();
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(join(wsDir(), '.config'), { recursive: true });
+
+    const s = service();
+    await s.hydrateWorkspace(ws);
+    expect(s.status().failing).toBe(0);
+    expect(await readFile(join(dir, 'CLAUDE.md'), 'utf8')).toBe(CLAUDE_MD);
+    await expect(stat(join(dir, '.claude'))).rejects.toThrow();
+    expect(await readdir(join(dir, '.git', 'hooks'))).toEqual([]);
+    const log = (await run('git', ['log', '--format=%s'], { cwd: dir })).stdout.trim().split('\n');
+    expect(log).toEqual([t().platform.restoreResetCommit, 'tampered', 'create']);
+    expect((await run('git', ['status', '--porcelain'], { cwd: dir })).stdout.trim()).toBe('');
+    await expect(stat(marker)).rejects.toThrow();
+    // The sanitized state goes to the bucket by the next snapshot, over the hydrated basis (never 'diverged').
+    await vi.waitFor(async () => expect(await manifestFiles(manifestKey())).not.toContain('.claude/settings.json'), { timeout: 5_000, interval: 20 });
+    await s.idle();
+    expect(s.status().failing).toBe(0);
+  });
+
+  it('hydrate refuses an unsafe repository', async () => {
+    const s0 = service();
+    const dir = await newProject();
+    await run('git', ['config', 'core.fsmonitor', 'touch /tmp/never'], { cwd: dir });
+    expect(await s0.syncUnitNow(dir)).toBe(true);
+    s0.close();
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(join(wsDir(), '.config'), { recursive: true });
+
+    const s = service();
+    await s.hydrateWorkspace(ws);
+    expect(s.status().failingUnits).toEqual([expect.objectContaining({ unit: `workspaces/${ws}/projects/acme`, code: 'unsafe' })]);
+    await expect(stat(dir)).rejects.toThrow();
+    expect(await readdir(join(dataDir, 'storage', 'staging')).catch(() => [])).toEqual([]);
   });
 
   it('store: null → every method is a no-op and status says not configured', async () => {

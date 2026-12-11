@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -185,6 +185,43 @@ describe('folder mirror: snapshot and hydrate', () => {
     const target = join(base, 'restored');
     await hydrateUnit(store, { prefix: u.prefix, dir: target }, join(base, 'staging'));
     expect((await readFile(join(target, 'outputs/big.mp4'))).equals(big)).toBe(true);
+  });
+
+  it('a large file replaced by a link mid-snapshot is never followed', async () => {
+    // Every body the bucket ever received, even one deleted afterwards.
+    class Spy extends MemoryObjectStore {
+      readonly received: Buffer[] = [];
+      override async put(key: string, body: Parameters<MemoryObjectStore['put']>[1]): Promise<void> {
+        await super.put(key, body);
+        this.received.push((await this.get(key))!);
+      }
+    }
+    const store = new Spy();
+    const secret = join(base, 'outside-secret.bin');
+    const secretBody = Buffer.alloc(9 * 1024 * 1024 + 5, 9); // over the buffer limit, like the original
+    await writeFile(secret, secretBody);
+    const base0 = unit();
+    const big = Buffer.alloc(9 * 1024 * 1024, 7);
+    await put(base0.dir, 'outputs/big.mp4', big);
+    await put(base0.dir, 'a.txt', 'a');
+    // `exclude` runs right after the walk's lstat of the file: swap it for a link to a file outside the unit there.
+    const u: MirrorUnit = {
+      ...base0,
+      exclude: (rel, isDir) => {
+        if (rel === 'outputs/big.mp4') {
+          rmSync(join(base0.dir, rel));
+          symlinkSync(secret, join(base0.dir, rel));
+        }
+        return projectExclude(rel, isDir);
+      },
+    };
+    const outcome = await snapshotUnit(store, u).then(() => 'ok', (err: unknown) => err);
+    for (const body of store.received) expect(body.equals(secretBody), 'the link target reached the bucket').toBe(false);
+    if (outcome === 'ok') {
+      const m = (await manifestOf(store, u.prefix))!;
+      const entry = m.files.find((f) => f.path === 'outputs/big.mp4');
+      if (entry) expect(entry.sha256).toBe(sha(big));
+    }
   });
 
   it('manifest never names a missing blob: a failing upload leaves the old manifest as it was', async () => {

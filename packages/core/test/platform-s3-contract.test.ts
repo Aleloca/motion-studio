@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -54,7 +54,8 @@ describe.each(harnesses)('ObjectStore contract: $name', ({ make, wrongSecret }) 
     out.end();
     await once(out, 'finish');
     const size = 20 * 1024 * 1024;
-    await s.put(k('big.bin'), { file: src, size });
+    const fh = await open(src, 'r');
+    try { await s.put(k('big.bin'), { handle: fh, size }); } finally { await fh.close(); }
     expect((await s.head(k('big.bin')))?.size).toBe(size);
     const dst = join(dir, `big-out-${run}.bin`);
     expect(await s.getToFile(k('big.bin'), dst)).toBe(true);
@@ -116,7 +117,8 @@ describe('S3ObjectStore without a server', () => {
   it('a file over 5 GiB is too-large, without reading it', async () => {
     const f = join(dir, 'x');
     await writeFile(f, 'x');
-    const err = await new S3ObjectStore(cfg).put('k', { file: f, size: 6 * 1024 ** 3 }).then(() => null, (e: unknown) => e);
+    const fh = await open(f, 'r');
+    const err = await new S3ObjectStore(cfg).put('k', { handle: fh, size: 6 * 1024 ** 3 }).then(() => null, (e: unknown) => e).finally(() => fh.close());
     expect((err as StorageError).code).toBe('too-large');
   });
   it('maps statuses: 500 unreachable, 400 protocol, 404 without NoSuchKey is not-found', async () => {
@@ -170,10 +172,21 @@ describe('S3ObjectStore with a fake fetch', () => {
     expect((e as StorageError).code).toBe('protocol');
   });
 
+  it('put streams a handle from offset 0, at most size bytes, and leaves it open for the caller', async () => {
+    const f = join(dir, 'handle-src');
+    await writeFile(f, 'hello world');
+    const fh = await open(f, 'r');
+    try {
+      await fh.read(Buffer.alloc(4), 0, 4, null); // the handle's own position moved: the upload still starts at 0
+      let sent: Buffer | null = null;
+      await store(async (req) => { sent = Buffer.from(await req.arrayBuffer()); return new Response(''); }).put('k', { handle: fh, size: 5 });
+      expect(sent!.toString()).toBe('hello');
+      expect((await fh.stat()).size).toBe(11); // still open
+    } finally { await fh.close(); }
+  });
+
   it('local I/O errors are not bucket errors', async () => {
-    const e = await store(() => new Response('')).put('k', { file: join(dir, 'does-not-exist'), size: 1 }).catch((x: unknown) => x);
-    expect((e as NodeJS.ErrnoException).code).toBe('ENOENT');
-    expect(e).not.toBeInstanceOf(StorageError);
+    // (A file to upload is opened by the caller, without following links: its open errors never reach the store.)
     // The target's folder is a file: the write fails locally, and no .part is left.
     const blocker = join(dir, 'blocker');
     await writeFile(blocker, 'x');

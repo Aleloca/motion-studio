@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ImportResult } from '@motion-studio/shared';
 import { projectFileSchema } from '@motion-studio/shared';
@@ -11,10 +11,10 @@ import { t } from '../i18n.ts';
 import { writeJsonFileAtomic } from '../json-file.ts';
 import { readRegularFile } from '../safe-read.ts';
 import { snapshotProtected, type IntegrityStore } from '../project-integrity.ts';
-import { CLAUDE_MD, CONTEXT_MD, GITATTRIBUTES, GITIGNORE } from '../project-template.ts';
 import { CodedError, SLUG_RE, slugify } from '../workspace-store.ts';
 import type { AuditLog } from './audit.ts';
-import { projectExclude } from './storage/folder-mirror.ts';
+import { emptyHooks, sanitizeProjectFolder } from './project-sanitize.ts';
+import { MirrorError, projectExclude } from './storage/folder-mirror.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import { extractZip, readZipDirectory, ZipRefusal, type ZipCheckLimits } from './zip-reader.ts';
 
@@ -34,8 +34,6 @@ const MAX_SUFFIX = 1000;
 const ARCHIVER_LEFTOVERS = new Set(['__MACOSX', '.DS_Store']);
 /** Largest `project.json` read (a real one is a few KiB); a bigger one is refused as not a project, never read. */
 export const MAX_PROJECT_JSON_BYTES = 1024 * 1024;
-/** Largest zip `.gitignore` kept; a bigger one (or a link, or not a file) is replaced by the template. */
-const MAX_GITIGNORE_BYTES = 1024 * 1024;
 
 export interface ImportDeps {
   dataDir: string;
@@ -111,11 +109,7 @@ async function readProject(root: string): Promise<{ raw: Record<string, unknown>
  * safety check, and a HEAD git can read.
  */
 async function checkRepository(root: string, exec: CommandExec): Promise<void> {
-  const hooks = join(root, '.git', 'hooks');
-  const st = await lstatOrNull(hooks);
-  if (st?.isDirectory()) {
-    for (const name of await readdir(hooks)) await rm(join(hooks, name), { recursive: true, force: true });
-  } else if (st) await rm(hooks, { recursive: true, force: true });
+  await emptyHooks(root);
   for (const name of ['alternates', 'http-alternates']) {
     if ((await lstatOrNull(join(root, '.git', 'objects', 'info', name))) !== null) throw unsafeGit(t().platform.importAlternates);
   }
@@ -137,58 +131,6 @@ async function dropCaches(root: string): Promise<void> {
     }
   };
   await walk(root, '');
-}
-
-/** The agent's own configuration a project may carry: never trusted from a zip, removed. */
-const REMOVED_PROTECTED = ['.claude', '.mcp.json', 'CLAUDE.local.md', '.studio/permissions.json'];
-/** Files the core writes when it creates a project: put back to the server's own content. */
-const RESET_PROTECTED: Array<[string, string]> = [
-  ['CLAUDE.md', CLAUDE_MD], ['.studio/context.md', CONTEXT_MD], ['.gitattributes', GITATTRIBUTES],
-];
-
-/**
- * The zip's `.gitignore` is kept (it is not a protected file: it runs nothing, and replacing it would make the import's
- * commit take in what the user had ignored), with the template's lines it lacks appended (decisions log 2064). A link,
- * a non-file or one over MAX_GITIGNORE_BYTES is replaced by the template.
- */
-async function mergeGitignore(root: string): Promise<void> {
-  const p = join(root, '.gitignore');
-  const read = await readRegularFile(p, MAX_GITIGNORE_BYTES);
-  const text = read.kind === 'file' ? read.data.toString('utf8') : '';
-  const present = new Set(text.split(/\r?\n/).map((l) => l.trim()));
-  const missing = GITIGNORE.split('\n').filter((l) => l !== '' && !present.has(l));
-  if (read.kind === 'file' && missing.length === 0) return;
-  const sep = text === '' || text.endsWith('\n') ? '' : '\n';
-  const next = read.kind === 'file' ? `${text}${sep}${missing.join('\n')}\n` : GITIGNORE;
-  await rm(p, { recursive: true, force: true });
-  await writeFile(p, next, { flag: 'wx' });
-}
-
-/**
- * The files that configure the agent or git outside the sandbox (project-integrity.ts) come from the server, never from
- * the zip: Claude Code would load a project's `.claude/settings*.json` (hooks, helpers, env), `.mcp.json` and the
- * `CLAUDE.md` imports in its own process. Removed, or reset to the core's templates; links are never followed (`rm` of
- * the entry itself, and a `.studio` that is not a folder is replaced). The `.gitignore` is merged instead
- * (`mergeGitignore`). Returns how many protected paths were removed.
- */
-async function resetProtected(root: string): Promise<number> {
-  let removed = 0;
-  const studio = await lstatOrNull(join(root, '.studio'));
-  if (studio && !studio.isDirectory()) { await rm(join(root, '.studio'), { force: true }); removed++; }
-  for (const rel of REMOVED_PROTECTED) {
-    const p = join(root, ...rel.split('/'));
-    if ((await lstatOrNull(p)) === null) continue;
-    await rm(p, { recursive: true, force: true });
-    removed++;
-  }
-  await mkdir(join(root, '.studio'), { recursive: true });
-  for (const [rel, content] of RESET_PROTECTED) {
-    const p = join(root, ...rel.split('/'));
-    await rm(p, { recursive: true, force: true });
-    await writeFile(p, content, { flag: 'wx' });
-  }
-  await mergeGitignore(root);
-  return removed;
 }
 
 /**
@@ -233,7 +175,11 @@ export async function importProject(deps: ImportDeps, ws: string, input: ImportI
     const project = await readProject(root);
     await checkRepository(root, exec);
     await dropCaches(root);
-    const protectedRemoved = await resetProtected(root);
+    // The agent's protected files come from the server, never from the zip (project-sanitize.ts); the commit below
+    // takes them in with everything else the import changed.
+    const { removed: protectedRemoved } = await sanitizeProjectFolder(root, deps.git, { commitMessage: null, exec }).catch((e: unknown) => {
+      throw e instanceof MirrorError && e.code === 'unsafe' ? unsafeGit(e.message) : e;
+    });
 
     const base = slugify(folderName ?? project.name);
     if (!SLUG_RE.test(base)) throw notAProject();

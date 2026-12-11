@@ -426,7 +426,12 @@ describe('workspace host', () => {
       expect((list.json() as Array<{ slug: string }>).map((x) => x.slug)).toEqual(['acme']);
       expect((await run('git', ['log', '--format=%H %s'], { cwd: projectDir })).stdout).toBe(logBefore);
       await storage2.syncWorkspace(wsA.id);
-      expect((await bucket.get(key))!.equals(manifest!)).toBe(true);
+      // The restore empties `.git/hooks/` (decisions log 2067): git init's sample hooks are the only change uploaded.
+      type M = { files: Array<{ path: string }>; dirs: string[] };
+      const before = JSON.parse(manifest!.toString('utf8')) as M;
+      const after = JSON.parse((await bucket.get(key))!.toString('utf8')) as M;
+      expect(after.files).toEqual(before.files.filter((f) => !f.path.startsWith('.git/hooks/')));
+      expect(after.files.length).toBeLessThan(before.files.length);
       await app.close();
       storage2.close();
     });

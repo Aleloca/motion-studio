@@ -7,7 +7,7 @@
  * The disk is a cache: `snapshotUnit` uploads what changed, `hydrateUnit` rebuilds a folder from the bucket.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, rmdir, symlink, writeFile, type FileHandle } from 'node:fs/promises';
 import { constants, createReadStream, type Stats } from 'node:fs';
 import { dirname, join, posix, sep } from 'node:path';
 import { SLUG_RE } from '../../workspace-store.ts';
@@ -21,7 +21,8 @@ export type MirrorErrorCode =
   | 'bad-manifest' // the manifest is unreadable or names an unsafe path
   | 'missing-blob' // the manifest names a blob that is not in the bucket
   | 'corrupt' // a blob's content does not match its sha256
-  | 'diverged'; // the manifest in the bucket is not the one this disk last synced from: never overwritten
+  | 'diverged' // the manifest in the bucket is not the one this disk last synced from: never overwritten
+  | 'unsafe'; // a restored project's repository is not safe to run git on (decisions log 2067): never moved into place
 
 export class MirrorError extends Error {
   readonly code: MirrorErrorCode;
@@ -124,7 +125,10 @@ const contentOf = (m: Pick<Manifest, 'schema' | 'files' | 'links' | 'dirs'>) =>
 interface CacheEntry { size: number; mtimeMs: number; ino: number; sha256: string }
 interface Walked { files: { path: string; abs: string; st: Stats }[]; links: ManifestLink[]; dirs: string[] }
 
-/** Files read whole into memory (hash and upload from the same bytes); larger ones are streamed. */
+/**
+ * Files read whole into memory (hash and upload from the same bytes); larger ones are streamed, hashed and uploaded from
+ * one handle opened without following links (`openStable`).
+ */
 const BUFFER_LIMIT = 8 * 1024 * 1024;
 /** An mtime this recent may still change within the same tick: such a file is hashed but not cached. */
 const RACY_MS = 2000;
@@ -201,6 +205,30 @@ async function hashStream(file: string): Promise<string> {
   return h.digest('hex');
 }
 
+/** sha256 of the first `size` bytes of an open handle, from offset 0; the handle stays open. */
+async function hashHandle(fh: FileHandle, size: number): Promise<string> {
+  const h = createHash('sha256');
+  if (size > 0) for await (const chunk of fh.createReadStream({ start: 0, end: size - 1, autoClose: false })) h.update(chunk as Buffer);
+  return h.digest('hex');
+}
+
+/**
+ * Opens a large file once, never through a link (O_NOFOLLOW: a link swapped in after the walk fails with ELOOP), and
+ * checks the handle is the regular file the walk saw (same inode and size). Null (handle closed) when it is not.
+ */
+async function openStable(file: string, walked: Stats): Promise<FileHandle | null> {
+  const fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const st = await fh.stat();
+    if (st.isFile() && st.ino === walked.ino && st.size === walked.size) return fh;
+  } catch (err) {
+    await fh.close().catch(() => {});
+    throw err;
+  }
+  await fh.close().catch(() => {});
+  return null;
+}
+
 /** Reads a small file whole; null when it changed while being read. */
 async function readStable(file: string): Promise<{ body: Buffer; st: Stats } | null> {
   const fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -241,7 +269,7 @@ export async function snapshotUnit(
   const files: ManifestFile[] = [];
   let uploaded = 0;
   let bytes = 0;
-  const upload = async (sha: string, body: Buffer | { file: string; size: number }) => {
+  const upload = async (sha: string, body: Buffer | { handle: FileHandle; size: number }) => {
     if (state.blobs.has(sha)) return;
     await store.put(blobKey(sha), body);
     state.blobs.add(sha);
@@ -276,21 +304,36 @@ export async function snapshotUnit(
         remember(f.path, read.st, sha);
         files.push({ path: f.path, sha256: sha, size: read.body.length, exec });
       } else {
-        const sha = hit && hit.size === f.st.size && hit.mtimeMs === f.st.mtimeMs && hit.ino === f.st.ino ? hit.sha256 : await hashStream(f.abs);
-        const isNew = !state.blobs.has(sha);
-        await upload(sha, { file: f.abs, size: f.st.size });
-        const after = await lstat(f.abs).catch(() => null);
-        if (!after || !sameFile(f.st, after)) {
-          // Changed while hashed or uploaded: the blob may not match its sha. Drop it; the next snapshot retries.
-          if (isNew) {
-            await store.delete(blobKey(sha));
-            state.blobs.delete(sha);
+        // One handle, opened without following links, is both hashed and uploaded: a link put in the file's place after
+        // the walk is never read through (decisions log 2068).
+        const fh = await openStable(f.abs, f.st).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT' || err.code === 'ELOOP') return 'gone' as const; throw err; });
+        if (fh === 'gone') continue;
+        if (!fh) { keepPrevious(f.path, exec); continue; }
+        try {
+          const sha = hit && hit.size === f.st.size && hit.mtimeMs === f.st.mtimeMs && hit.ino === f.st.ino ? hit.sha256 : await hashHandle(fh, f.st.size);
+          const isNew = !state.blobs.has(sha);
+          await upload(sha, { handle: fh, size: f.st.size });
+          const after = await fh.stat();
+          if (!sameFile(f.st, after)) {
+            // Changed while hashed or uploaded: the blob may not match its sha. Drop it; the next snapshot retries.
+            if (isNew) {
+              await store.delete(blobKey(sha));
+              state.blobs.delete(sha);
+            }
+            keepPrevious(f.path, exec);
+            continue;
           }
-          if (after) keepPrevious(f.path, exec);
-          continue;
+          // The blob matches its sha; the path itself may meanwhile be removed or replaced (by a link too: only lstat).
+          const now = await lstat(f.abs).catch(() => null);
+          if (!now || !sameFile(f.st, now)) {
+            if (now) keepPrevious(f.path, exec);
+            continue;
+          }
+          remember(f.path, after, sha);
+          files.push({ path: f.path, sha256: sha, size: f.st.size, exec });
+        } finally {
+          await fh.close().catch(() => {});
         }
-        remember(f.path, after, sha);
-        files.push({ path: f.path, sha256: sha, size: f.st.size, exec });
       }
     }
   } finally {
@@ -416,6 +459,11 @@ export async function hydrateUnit(
   store: ObjectStore, unit: Pick<MirrorUnit, 'prefix' | 'dir'>, stagingRoot: string,
   opts: {
     log?: (line: string) => void;
+    /**
+     * Runs on the complete staging folder before anything else of the commit (a restored project is sanitized there:
+     * decisions log 2067). A throw fails the hydrate: the staging folder is removed and the target stays absent.
+     */
+    prepare?: (staging: string) => Promise<void>;
     /** Before the folder is renamed into place (crash safety: the caller records the sha as pending first). */
     beforeCommit?: (sha256: string) => Promise<void>;
     /** Once the folder is in place. */
@@ -472,6 +520,7 @@ export async function hydrateUnit(
       }
     }
 
+    await opts.prepare?.(staging);
     await assertHydratable(unit.dir);
     await mkdir(dirname(unit.dir), { recursive: true });
     await opts.beforeCommit?.(manifestSha);
