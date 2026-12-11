@@ -1,0 +1,98 @@
+/* The client review page (`/r/<token>`): the app's tokens (theme.css), a header, the player with the notes beside it, and
+   the decision at the foot. One column on narrow screens. */
+.ms-rv { min-height: 100vh; display: flex; flex-direction: column; font-size: 14px; }
+.ms-rv-center, .ms-rv-gone { align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
+.ms-rv-gone h1 { font-size: 20px; font-weight: 600; margin: 0; }
+
+.ms-rv-head {
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px;
+  padding: 20px 24px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.ms-rv-titles h1 { margin: 2px 0; font-size: 20px; font-weight: 700; line-height: 1.2; }
+.ms-rv-project, .ms-rv-version { margin: 0; color: var(--muted); font-size: 13px; }
+.ms-rv-version { color: var(--accentText); font-weight: 600; }
+.ms-rv-pickers { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.ms-rv-pick, .ms-rv-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.ms-rv-pick select, .ms-rv-field input, .ms-rv-field textarea, .ms-rv-form textarea {
+  font: inherit; font-size: 14px; color: var(--text); background: var(--field); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 10px;
+}
+.ms-rv-field textarea, .ms-rv-form textarea { resize: vertical; min-height: 72px; width: 100%; }
+.ms-rv-who { display: flex; align-items: center; gap: 8px; padding-bottom: 6px; font-weight: 600; }
+
+.ms-rv-main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; padding: 24px; align-items: start; }
+@media (max-width: 860px) { .ms-rv-main { grid-template-columns: minmax(0, 1fr); padding: 16px; } }
+.ms-rv-empty { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 48px 0; font-size: 15px; }
+
+.ms-rv-player { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; }
+.ms-rv-stage {
+  /* Width from the file's ratio (inline style), so the picture fills the box and a click's 0–1 point is on the picture. */
+  position: relative; max-width: 100%;
+  background: var(--logoOnDark); border-radius: 10px; overflow: hidden; box-shadow: 0 2px 16px var(--shadow);
+}
+.ms-rv-stage video, .ms-rv-stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
+/* The click layer over the paused frame leaves the native controls (bottom strip) reachable. */
+.ms-rv-place { position: absolute; inset: 0; border: 0; padding: 0; background: transparent; cursor: crosshair; }
+.ms-rv-place-video { bottom: 56px; }
+.ms-rv-pin {
+  position: absolute; transform: translate(-50%, -50%); min-width: 24px; height: 24px; padding: 0 6px;
+  display: grid; place-items: center; border-radius: 12px; background: var(--accent); color: var(--onAccentStrong);
+  font-size: 12px; font-weight: 700; border: 2px solid var(--onAccent); pointer-events: none; z-index: 1;
+}
+.ms-rv-pin-new { background: var(--panel); color: var(--text); border-color: var(--accent); }
+
+.ms-rv-marks { position: relative; width: 100%; max-width: 720px; height: 24px; border-top: 2px solid var(--line); }
+.ms-rv-mark {
+  position: absolute; top: 2px; transform: translateX(-50%); min-width: 20px; height: 20px; padding: 0 5px;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--panel); font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.ms-rv-mark.is-on, .ms-rv-mark:hover { background: var(--accent); color: var(--onAccentStrong); border-color: var(--accent); }
+
+.ms-rv-hint, .ms-rv-line, .ms-rv-muted { margin: 0; color: var(--muted); font-size: 13px; text-align: center; }
+.ms-rv-line { color: var(--text); font-weight: 600; }
+
+.ms-rv-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ms-rv-h2 { margin: 8px 0 0; font-size: 15px; font-weight: 600; }
+.ms-rv-notice { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--warnBg); border: 1px solid var(--warnLine); color: var(--warn); }
+.ms-rv-form { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.ms-rv-formhead { margin: 0; font-weight: 600; }
+.ms-rv-notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.ms-rv-note { padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.ms-rv-note.is-on { border-color: var(--accent); background: var(--sel); }
+.ms-rv-notehead {
+  display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 0; border: 0; background: none;
+  text-align: left; cursor: pointer; font-size: 12px; color: var(--muted);
+}
+.ms-rv-static { cursor: default; }
+.ms-rv-num { min-width: 20px; height: 20px; border-radius: 10px; display: grid; place-items: center; background: var(--field); color: var(--text); font-weight: 700; font-size: 11px; }
+.ms-rv-when { font-family: var(--mono); }
+.ms-rv-author { margin-left: auto; font-weight: 600; color: var(--text); }
+.ms-rv-notetext { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ms-rv-reply { margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--line); background: var(--field); border-radius: 6px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.ms-rv-reply p { flex-basis: 100%; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ms-rv-tag { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 10px; background: var(--warnBg); color: var(--warn); }
+.ms-rv-tag.is-ok { background: var(--okBg); color: var(--ok); }
+
+.ms-rv-row { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px; }
+.ms-rv-btn {
+  border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer;
+}
+.ms-rv-btn:hover:not(:disabled) { border-color: var(--text); }
+.ms-rv-primary { background: var(--ink); color: var(--inkText); border-color: var(--ink); }
+.ms-rv-link { border: 0; background: none; padding: 4px 6px; color: var(--accentText); font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+
+.ms-rv-foot { position: sticky; bottom: 0; padding: 14px 24px; background: var(--panel); border-top: 1px solid var(--line); }
+.ms-rv-foot .ms-rv-row { margin: 0; }
+.ms-rv-foot .ms-rv-line { text-align: right; }
+
+.ms-rv-scrim { position: fixed; inset: 0; background: var(--scrim); display: grid; place-items: center; padding: 16px; z-index: 10; }
+.ms-rv-dialog {
+  width: min(520px, 100%); max-height: calc(100vh - 32px); overflow: auto; background: var(--panel); color: var(--text);
+  border-radius: 12px; padding: 20px; box-shadow: 0 12px 40px var(--shadowLg); display: flex; flex-direction: column; gap: 12px;
+}
+.ms-rv-dialog h2 { margin: 0; font-size: 18px; }
+.ms-rv-dialog form { display: flex; flex-direction: column; gap: 12px; }
+.ms-rv-dialog .ms-rv-muted { text-align: left; }
+.ms-rv-news { display: flex; flex-direction: column; gap: 16px; }
+.ms-rv-news h3 { margin: 0 0 8px; font-size: 14px; }
+.ms-rv-changelog { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
