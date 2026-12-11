@@ -38,6 +38,10 @@ describe('gateResource', () => {
     expect(gateResource('creative-group')).toBeNull();
     expect(AGENT_GATED_KINDS).not.toContain('creative-group');
   });
+  it('ruling T7-A: a kind a running gated job awaits is never gated (video analysis, awaited by a first turn)', () => {
+    expect(gateResource('video-analysis')).toBeNull();
+    expect(AGENT_GATED_KINDS).not.toContain('video-analysis');
+  });
 });
 
 describe('JobQueue with a gate', () => {

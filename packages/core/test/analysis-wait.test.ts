@@ -7,6 +7,9 @@ import type { CommandExec, CommandResult } from '../src/exec.ts';
 import type { MediaInfo, MediaTools } from '../src/media/media-tools.ts';
 import { analysisApp, analysisHelpers, wholeWrite, type AnalysisApp } from './helpers/analysis-app.ts';
 import { hasFfmpeg, twoScenes } from './helpers/analysis-fixtures.ts';
+import { openPlatformDb } from '../src/platform/db.ts';
+import { ServerJobGate } from '../src/platform/server-job-gate.ts';
+import { Workspaces } from '../src/platform/workspaces.ts';
 
 const it_ = messages('it');
 const brief = { goal: 'Lancio app', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [] as string[], notes: '' };
@@ -93,6 +96,38 @@ describe.skipIf(!hasFfmpeg)('the first turn and the analyses of its videos (deci
     await vi.waitFor(() => expect(t.runner.runs.length).toBe(before + 1), { timeout: 10_000 });
     expect(isAnalysis(t.runner.runs.at(-1)!.req.prompt)).toBe(false);
     await settle(t, h);
+  }, 60_000);
+});
+
+describe.skipIf(!hasFfmpeg)('server phase 4: the queue limits never hold a first turn behind its own analysis (ruling T7-A)', () => {
+  it('workspace agent limit 1: the analysis of the brief\'s video is admitted while the turn waits for it, and the turn completes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ms-aw-gate-'));
+    const store = openPlatformDb(dir);
+    const ws = new Workspaces(store, dir).create('Acme', 'u-admin').id;
+    const gate = new ServerJobGate({ store });
+    gate.setWorkspaceLimits(ws, { agent: 1, render: null });
+    try {
+      const t = await analysisApp({ jobGate: gate.forWorkspace(ws) });
+      const h = analysisHelpers(t);
+      await copyFile(silent, join(t.projectDir, 'assets', 'clip.mp4'));
+      const slug = await create(t, ['assets/clip.mp4']);
+      // The turn takes the workspace's one agent place and waits for the analysis, which must still run.
+      await vi.waitFor(async () => expect((await conversation(t, slug)).some((e) => e.type === 'system' && e.analysisWait)).toBe(true), { timeout: 10_000 });
+      expect((await h.jobs()).find((j) => j.kind === 'creative')!.state).toBe('running');
+      await vi.waitFor(async () => expect((await h.analysisJobs())[0]).toMatchObject({ state: 'running' }), { timeout: 10_000 });
+      const analysis = await t.runner.next(0);
+      expect(isAnalysis(analysis.req.prompt)).toBe(true);
+      await h.tool(analysis, 'write_video_analysis', wholeWrite(8));
+      analysis.finish({ write: false });
+      await vi.waitFor(() => expect(creativeRun(t)).toBeDefined(), { timeout: 10_000 });
+      expect(creativeRun(t)!.req.prompt).toContain(LINE);
+      await settle(t, h);
+      expect((await h.jobs()).find((j) => j.kind === 'creative')!.state).not.toBe('cancelled');
+      await t.app.close();
+    } finally {
+      gate.close();
+      store.close();
+    }
   }, 60_000);
 });
 

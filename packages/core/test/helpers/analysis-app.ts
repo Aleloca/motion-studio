@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { JobGate } from '../../src/jobs/job-gate.ts';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import type { JobSummary, ServerMessage, TranscriptionMethod, WhisperFound } from '@motion-studio/shared';
 import type { WhisperModelManifest } from '../../src/transcription/models.ts';
@@ -34,6 +35,8 @@ export async function analysisApp(o: {
   media?: (real: MediaTools) => MediaTools; ffExec?: CommandExec; mcp?: boolean;
   /** The audio check's base time limit (default the service's). */
   precheckMaxMs?: number;
+  /** Server phase 4: the platform's queue gate (its view for this core). */
+  jobGate?: JobGate;
   transcription?: { method?: TranscriptionMethod; fetch?: typeof fetch; detect?: () => Promise<WhisperFound[]>; whisperDir?: string; models?: WhisperModelManifest; redirectHosts?: string[] };
 } = {}): Promise<AnalysisApp> {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'ms-analysis-')));
@@ -57,6 +60,7 @@ export async function analysisApp(o: {
     ...(tr.models ? { whisperModels: tr.models } : {}), ...(tr.redirectHosts ? { whisperRedirectHosts: tr.redirectHosts } : {}),
     ...(o.ffExec ? { analysisFfExec: o.ffExec } : {}), ...(o.precheckMaxMs !== undefined ? { analysisPrecheckMaxMs: o.precheckMaxMs } : {}),
     onVideoAnalyses: (s) => { analyses = s; },
+    ...(o.jobGate ? { jobGate: o.jobGate } : {}),
   });
   await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });

@@ -7,11 +7,13 @@ import type { JobKind, JobWaitReason } from '@motion-studio/shared';
 export type GateResource = 'agent' | 'render';
 
 /**
- * The kinds that run Claude Code. `creative-group` (the coordinator) is not one of them: it waits on its own helpers, so
- * gating it could deadlock at a limit of 1; its own lane (two per workspace) still bounds it.
+ * The kinds that run Claude Code and take a place of the gate. Rule (decisions 2081, 2085): a kind that a running gated job
+ * awaits is never gated, or the waiter could hold the last place its own dependency needs. So `creative-group` (the
+ * coordinator, which waits on its helpers) and `video-analysis` (a creative's first turn waits for the analyses of its
+ * brief's videos, decision 1478) are not here; their own lanes (two per workspace each) still bound them.
  */
 export const AGENT_GATED_KINDS: readonly JobKind[] = ['creative', 'brand-analysis', 'asset-description', 'console', 'localize',
-  'variant-directions', 'brief', 'video-analysis', 'subtitles-translate'];
+  'variant-directions', 'brief', 'subtitles-translate'];
 
 /** The resource a job of `kind` takes, or null when the gate never holds it. The one place that decides what is gated. */
 export function gateResource(kind: JobKind): GateResource | null {

@@ -145,6 +145,26 @@ describe('ServerJobGate', () => {
     expect(c.state('c1')).toBe('running');
   });
 
+  it('head of line: workspace A at its own limit with earlier waiting jobs does not hold up a later job of workspace B (ruling T7-B)', async () => {
+    gate = new ServerJobGate({ store: p });
+    gate.setLimits({ server: { agent: 4, render: 2 }, workspaceDefault: { agent: 1, render: 1 } });
+    const a = core(ws('A'));
+    const b = core(ws('B'));
+    a.add('creative', 'a1');
+    await tick();
+    a.add('creative', 'a2'); a.add('creative', 'a3');
+    await tick();
+    expect(a.job('a2')).toMatchObject({ state: 'queued', waitReason: 'workspace-queue', queuePosition: 1 });
+    expect(a.job('a3')).toMatchObject({ state: 'queued', waitReason: 'workspace-queue', queuePosition: 2 });
+    b.add('creative', 'b1');
+    await tick();
+    expect(b.state('b1')).toBe('running');
+    expect(['a2', 'a3'].map(a.state)).toEqual(['queued', 'queued']);
+    a.end('a1');
+    await tick();
+    expect(a.state('a2')).toBe('running');
+  });
+
   it('the coordinator kind is never gated', async () => {
     gate = new ServerJobGate({ store: p });
     gate.setLimits({ server: { agent: 1, render: 1 }, workspaceDefault: { agent: 1, render: 1 } }, ADMIN);
