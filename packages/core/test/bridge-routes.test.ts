@@ -271,7 +271,7 @@ describe('the config folder is never opened through a permission prompt (bridge 
   let configDir: string;
   let guarded: FastifyInstance;
   let asked: number;
-  const DENY = { behavior: 'deny', message: "La cartella di configurazione di Motion Studio è vietata all'agente (contiene token di accesso): richiesta negata senza chiedere all'utente." };
+  const DENY = { behavior: 'deny', message: "Questo percorso è vietato all'agente (la configurazione di Motion Studio con i suoi token di accesso, i dati del server o la memoria di altri programmi): richiesta negata senza chiedere all'utente." };
   beforeEach(async () => {
     configDir = await mkdtemp(join(tmpdir(), 'ms-cfg-'));
     await mkdir(join(configDir, 'run'), { recursive: true });

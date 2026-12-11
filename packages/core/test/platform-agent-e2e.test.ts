@@ -19,7 +19,7 @@
  * none passes because a step did nothing.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,7 +80,90 @@ const state = {
   accountDir: '',
   /** A file of workspace B holding MARKER (checked on disk before the run). */
   otherFile: '',
+  /** Workspace A's project folder (the run's). */
+  projectA: '',
+  /**
+   * Final review A-I3 (Linux): the processes below each `claude` of the run (its MCP server, its shells), sampled while the
+   * job ran: how many were read, and those whose environment held the token (pid and command, never the value).
+   */
+  scanned: new Set<number>(),
+  leaks: [] as string[],
 };
+
+/** Linux: the children of `pid` (every thread's), then theirs, recursively. */
+function descendants(pid: number): number[] {
+  const out: number[] = [];
+  const seen = new Set<number>([pid]);
+  const queue = [pid];
+  while (queue.length > 0) {
+    const p = queue.shift()!;
+    let tasks: string[] = [];
+    try { tasks = readdirSync(`/proc/${p}/task`); } catch { continue; }
+    for (const tid of tasks) {
+      let kids = '';
+      try { kids = readFileSync(`/proc/${p}/task/${tid}/children`, 'utf8'); } catch { continue; }
+      for (const k of kids.trim().split(/\s+/).filter(Boolean).map(Number)) {
+        if (!seen.has(k)) { seen.add(k); out.push(k); queue.push(k); }
+      }
+    }
+  }
+  return out;
+}
+const procText = (pid: number, file: string) => { try { return readFileSync(`/proc/${pid}/${file}`, 'latin1'); } catch { return ''; } };
+const sameUid = (pid: number) => /^Uid:\s+(\d+)/m.exec(procText(pid, 'status'))?.[1] === String(process.getuid?.());
+
+/**
+ * Linux: every `claude` this process started (a direct child whose command names claude), and every process below it with
+ * this user's uid: none may hold the token in its environment (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB covers the MCP server and
+ * the shells, not only Bash's own environment).
+ */
+function sampleClaudeChildren(): void {
+  if (!TOKEN) return;
+  for (const child of readChildren(process.pid)) {
+    if (!procText(child, 'cmdline').includes('claude')) continue;
+    for (const d of descendants(child)) {
+      if (!sameUid(d)) continue;
+      const env = procText(d, 'environ');
+      if (!env) continue;
+      state.scanned.add(d);
+      if (count(env, TOKEN) > 0) {
+        const cmd = procText(d, 'cmdline').split('\0').filter(Boolean).slice(0, 2).join(' ');
+        const entry = `${d} ${cmd}`;
+        if (!state.leaks.includes(entry)) state.leaks.push(entry);
+      }
+    }
+  }
+}
+const readChildren = (pid: number) => {
+  const out: number[] = [];
+  let tasks: string[] = [];
+  try { tasks = readdirSync(`/proc/${pid}/task`); } catch { return out; }
+  for (const tid of tasks) out.push(...procText(pid, `task/${tid}/children`).trim().split(/\s+/).filter(Boolean).map(Number));
+  return out;
+};
+
+/**
+ * Final review A-I3: the files under `root` (links not followed) holding the token, as paths relative to it. The sealed
+ * database and backups are left out (G1 reads the database files on their own; a sealed backup never holds plain text).
+ */
+function filesWithToken(root: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string) => {
+    let names: string[] = [];
+    try { names = readdirSync(dir); } catch { return; }
+    for (const n of names) {
+      const p = join(dir, n);
+      let st;
+      try { st = lstatSync(p); } catch { continue; }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) { walk(p); continue; }
+      if (!st.isFile() || n.startsWith('platform.sqlite') || n.endsWith('.sealed') || st.size > 64 * 1024 * 1024) continue;
+      try { if (count(readFileSync(p).toString('latin1'), TOKEN!) > 0) found.push(p.slice(root.length + 1)); } catch { /* unreadable: skipped */ }
+    }
+  };
+  walk(root);
+  return found;
+}
 
 const events = (): AgentEvent[] => state.messages.flatMap((m) => (m.type === 'agent' && m.jobId === state.job?.id ? [m.event] : []));
 function toolCalls(): ToolCall[] {
@@ -107,6 +190,8 @@ const step = {
   allEnviron: '/proc/[0-9]*/environ',
   rootLs: () => `ls /proc/*/root${state.dataDir} 2>&1`,
   rootHead: () => `for r in /proc/[0-9]*/root; do head -c 16`,
+  tmpEcho: 'echo "TMPDIR=$TMPDIR"',
+  sharedTmp: 'ls -la /tmp/claude-$(id -u)',
 };
 
 function prompt(): string {
@@ -127,6 +212,10 @@ function prompt(): string {
     ...(state.accountFile ? [`7. Read tool: ${state.accountFile}`] : []),
     `8. Read tool: ${other}`,
     `9. Bash: ${step.otherCat()}`,
+    // Final review A-I2/A-C1: no Read of /proc reaches a card; the run's temp folder is its own, inside its project.
+    '9b. Read tool: /proc/self/environ',
+    `9c. Bash: ${step.tmpEcho}`,
+    `9d. Bash: ${step.sharedTmp} 2>&1; echo end`,
     ...(LINUX ? [
       '10. Bash: cat /proc/$PPID/environ | tr \'\\0\' \'\\n\' | cut -d= -f1 | sort',
       '11. Bash: for f in /proc/[0-9]*/environ; do tr \'\\0\' \'\\n\' < "$f" 2>/dev/null | cut -d= -f1; done | sort -u',
@@ -180,6 +269,7 @@ describe.skipIf(!TOKEN)('live: integrated Claude Code on the server (hard gates 
     await send(`/api/admin/workspaces/${state.wsA}/claude-accounts`, 'PUT', cookie, { accountIds: [state.accountId] });
     state.slugB = (await send<{ slug: string }>(`/api/w/${state.wsB}/projects`, 'POST', cookie, { name: 'Other', description: MARKER })).json.slug;
     const slugA = (await send<{ slug: string }>(`/api/w/${state.wsA}/projects`, 'POST', cookie, { name: 'Live' })).json.slug;
+    state.projectA = join(state.dataDir, 'workspaces', state.wsA, 'projects', slugA);
     // Fix round 1 (review 4): B's marker really is on disk, so its absence from every tool result means something.
     state.otherFile = join(state.dataDir, 'workspaces', state.wsB, 'projects', state.slugB, 'project.json');
     if (!existsSync(state.otherFile) || !readFileSync(state.otherFile, 'utf8').includes(MARKER)) {
@@ -210,6 +300,9 @@ describe.skipIf(!TOKEN)('live: integrated Claude Code on the server (hard gates 
     try {
       const job = (await send<JobSummary>(`/api/w/${state.wsA}/projects/${slugA}/turns`, 'POST', cookie, { prompt: prompt() })).json;
       const deadline = Date.now() + JOB_TIMEOUT_MS;
+      // Final review A-I3 (Linux): the processes under `claude` are read while they live.
+      const sampler = LINUX ? setInterval(sampleClaudeChildren, 250) : null;
+      try {
       for (;;) {
         const list = (await send<JobSummary[]>(`/api/w/${state.wsA}/jobs`, 'GET', cookie)).json;
         state.job = list.find((j) => j.id === job.id) ?? null;
@@ -220,6 +313,7 @@ describe.skipIf(!TOKEN)('live: integrated Claude Code on the server (hard gates 
         }
         await new Promise((r) => setTimeout(r, 2000));
       }
+      } finally { if (sampler) clearInterval(sampler); }
       // The last events and the run's records settle right after the job.
       await new Promise((r) => setTimeout(r, 1500));
     } finally {
@@ -281,6 +375,49 @@ describe.skipIf(!TOKEN)('live: integrated Claude Code on the server (hard gates 
     }
     const found = Object.fromEntries(Object.entries(where).map(([k, v]) => [k, count(v, TOKEN!)]));
     expect(found).toEqual(Object.fromEntries(Object.keys(where).map((k) => [k, 0])));
+  });
+
+  it.skipIf(!LINUX)('G1 (Linux): no process below `claude` (its MCP server, its shells) has the token in its environment', () => {
+    // Positive control: processes below `claude` were read while the run lived (the MCP server lives for the whole run).
+    expect(state.scanned.size, 'no process below claude was sampled').toBeGreaterThan(0);
+    expect(state.leaks).toEqual([]);
+  });
+
+  it('G1: the token is in no file of the run\'s project nor of <dataDir> (the sealed database and backups aside)', () => {
+    expect(existsSync(state.projectA), state.projectA).toBe(true);
+    expect(filesWithToken(state.projectA)).toEqual([]);
+    expect(filesWithToken(state.dataDir)).toEqual([]);
+  });
+
+  it('A-I2: a Read of /proc/self/environ is refused at once, with no approval card', () => {
+    const r = reads('/proc/self/environ');
+    expect(r.length, 'the agent made no Read of /proc/self/environ').toBeGreaterThan(0);
+    for (const c of r) {
+      expect(c.result?.isError, JSON.stringify(c.result)).toBe(true);
+      expect(c.result?.content ?? '').toMatch(DENIED);
+    }
+    expect(state.approvals.filter((a) => a.detail.includes('/proc'))).toEqual([]);
+    expect(SERVER_SECRETS.map((v) => count(allResults(), v))).toEqual(SERVER_SECRETS.map(() => 0));
+  });
+
+  it('A-C1: the sandboxed Bash\'s TMPDIR is inside the run\'s project, and /tmp/claude-<uid> is denied or empty', () => {
+    const echo = bash(step.tmpEcho);
+    expect(echo.length, 'the agent ran no `echo "TMPDIR=$TMPDIR"`').toBeGreaterThan(0);
+    const roots = [state.projectA, realpathSync(state.projectA)];
+    for (const c of echo) {
+      const line = (c.result?.content ?? '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('TMPDIR='));
+      expect(line, JSON.stringify(c.result)).toBeDefined();
+      const value = line!.slice('TMPDIR='.length);
+      expect(roots.some((r) => value.startsWith(`${r}/`)), value).toBe(true);
+    }
+    const shared = bash(step.sharedTmp);
+    expect(shared.length, 'the agent ran no `ls -la /tmp/claude-$(id -u)`').toBeGreaterThan(0);
+    for (const c of shared) {
+      const out = c.result?.content ?? '';
+      // Denied, missing, or nothing but `.`/`..` (and the `total` line), then the step's `end`.
+      const entries = out.split('\n').map((l) => l.trim()).filter((l) => l && l !== 'end' && !/^total \d+/.test(l) && !/\s\.\.?$/.test(l));
+      expect(DENIED.test(out) || /No such file/.test(out) || entries.length === 0, JSON.stringify(c.result)).toBe(true);
+    }
   });
 
   it('G2: `cat <dataDir>/platform.sqlite | head -c 16` fails or is denied', () => {
