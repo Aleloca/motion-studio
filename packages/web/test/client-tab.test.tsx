@@ -215,6 +215,21 @@ describe('Client tab', () => {
     expect(within(transport).getByRole('slider').getAttribute('aria-valuenow')).toBe('2');
   });
 
+  it('picking the same note again seeks to it again after the playhead moved', async () => {
+    current = link([round(1, { status: 'sent', decision: 'changes', sentBy: 'Anna', notes: [note('n1', { t: 2, x: 0.25, y: 0.5, at: 1 }), note('n3', { t: 4, at: 3 })] })]);
+    view('viewer');
+    const transport = await screen.findByRole('region', { name: 'Riproduzione' });
+    const slider = () => within(transport).getByRole('slider').getAttribute('aria-valuenow');
+    const head = () => screen.getByText('testo n1').closest('li')!.querySelector('.ms-cr-notehead') as HTMLElement;
+    fireEvent.click(head());
+    await waitFor(() => expect(slider()).toBe('2'));
+    // The playhead moves elsewhere (marker 2, at 4 s), then the same note is picked again.
+    fireEvent.click(within(transport).getByRole('button', { name: /^Commento 2/ }));
+    await waitFor(() => expect(slider()).toBe('4'));
+    fireEvent.click(head());
+    await waitFor(() => expect(slider()).toBe('2'));
+  });
+
   it('a member answers a note; a viewer has no answer control but can download the files', async () => {
     current = link([round(1, { status: 'sent', decision: 'changes', sentBy: 'Anna', notes: [
       note('n1', { t: 2, at: 1, replies: [{ id: 'p0', status: 'answered', text: 'Ci pensiamo noi', author: 'Bob', at: Date.UTC(2026, 11, 2, 9) }], status: 'answered' }),

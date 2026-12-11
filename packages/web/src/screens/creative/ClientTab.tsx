@@ -201,6 +201,8 @@ function RoundDetail({ project, scope, round, readOnly, formatLabel, onChanged }
   const [key, setKey] = useState(round.files[0]?.key ?? '');
   const file = round.files.find((f) => f.key === key) ?? round.files[0];
   const [open, setOpen] = useState<number | null>(null);
+  /** A note picked in the list: every pick seeks to its moment, even the same note again (`nonce`). */
+  const [pick, setPick] = useState<{ number: number; nonce: number } | null>(null);
   const notes = useMemo(() => (file ? numberedNotes(round, file) : []), [round, file]);
   const download = (f: ReviewFile) => {
     api.reviewFile(project, round.creative, round.id, f.name).then((b) => saveBlob(b, f.name), (e: unknown) => toast.show(m.downloadFailed({ detail: message(e) })));
@@ -224,13 +226,13 @@ function RoundDetail({ project, scope, round, readOnly, formatLabel, onChanged }
           {round.files.length > 1 ? (
             <Select label={m.file} value={file.key} onChange={(k) => { setKey(k); setOpen(null); }} options={round.files.map((f) => ({ value: f.key, label: fileName(f, formatLabel) }))} />
           ) : null}
-          <NotesPlayer key={`${round.id}/${file.key}`} url={reviewFileUrl(project, round, file)} file={file} notes={notes} open={open} onOpen={setOpen} seekTo={open} />
+          <NotesPlayer key={`${round.id}/${file.key}`} url={reviewFileUrl(project, round, file)} file={file} notes={notes} open={open} onOpen={setOpen} seekTo={pick} />
           <h4 className="ms-cr-h">{m.notes}</h4>
           {notes.length ? (
             <ol className="ms-cr-notes">
               {notes.map(({ note, number }) => (
                 <NoteItem key={note.id} note={note} number={number} video={file.kind === 'video'} on={open === number} readOnly={readOnly}
-                  onPick={() => setOpen(number)} project={project} scope={scope} onChanged={onChanged} />
+                  onPick={() => { setOpen(number); setPick((p) => ({ number, nonce: (p?.nonce ?? 0) + 1 })); }} project={project} scope={scope} onChanged={onChanged} />
               ))}
             </ol>
           ) : <p className="ms-cr-none">{m.noNotes}</p>}
@@ -248,7 +250,7 @@ function RoundDetail({ project, scope, round, readOnly, formatLabel, onChanged }
 const FRAME_HEIGHT = 320;
 
 function NotesPlayer({ url, file, notes, open, onOpen, seekTo }: {
-  url: string; file: ReviewFile; notes: ReturnType<typeof numberedNotes>; open: number | null; onOpen(n: number): void; seekTo: number | null;
+  url: string; file: ReviewFile; notes: ReturnType<typeof numberedNotes>; open: number | null; onOpen(n: number): void; seekTo: { number: number; nonce: number } | null;
 }) {
   const video = file.kind === 'video';
   const marks = useMemo(() => timeMarks(notes, file), [notes, file]);
@@ -278,7 +280,7 @@ function NotesPlayer({ url, file, notes, open, onOpen, seekTo }: {
   // A note picked in the list shows its moment.
   useEffect(() => {
     if (seekTo === null || !video) return;
-    const t = notes.find((n) => n.number === seekTo)?.note.t;
+    const t = notes.find((n) => n.number === seekTo.number)?.note.t;
     if (t !== null && t !== undefined) { pause(); seek(t); }
   }, [seekTo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (media.current) { media.current.playbackRate = Number(speed); } }, [speed]);
