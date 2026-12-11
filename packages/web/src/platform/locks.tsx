@@ -27,12 +27,26 @@ export const LOCK_ACTIVE_MS = 60_000;
 /** A takeover request with no answer passes the lock after this long (spec §11). */
 export const TAKEOVER_ANSWER_MS = 120_000;
 
-/** The `lock` messages received live, per `project/scope` (EventsState.locks); provided by the app shell. */
-export const LiveLocksContext = createContext<Record<string, LockView> | undefined>(undefined);
+/**
+ * The `lock` messages received live, per `project/scope` (EventsState.locks), and how many snapshots the workspace socket
+ * has sent (`EventsState.snapshots`: each reconnection is a new one, after which the locks are read again); provided by the
+ * app shell.
+ */
+interface LiveLocks { locks: Record<string, LockView>; snapshots: number }
+export const LiveLocksContext = createContext<LiveLocks | undefined>(undefined);
 
-export function LiveLocksProvider({ locks, children }: { locks: Record<string, LockView> | undefined; children: ReactNode }) {
-  return <LiveLocksContext.Provider value={locks ?? {}}>{children}</LiveLocksContext.Provider>;
+export function LiveLocksProvider({ locks, snapshots = 0, children }: { locks: Record<string, LockView> | undefined; snapshots?: number; children: ReactNode }) {
+  const value = useMemo(() => ({ locks: locks ?? {}, snapshots }), [locks, snapshots]);
+  return <LiveLocksContext.Provider value={value}>{children}</LiveLocksContext.Provider>;
 }
+
+/**
+ * Fix round 1: how many open screens use each lock (`<api base> project/scope`). Moving between screens of one creative
+ * (canvas → editor → subtitles) keeps the leaving screen mounted during its exit animation: only the last one to close gives
+ * the lock back, so the holder never loses it on the way. `pagehide` still gives it back at once.
+ */
+const users = new Map<string, number>();
+const keyOf = (project: string, scope: string) => `${apiBase()} ${project}/${scope}`;
 
 interface LockAnswer { ok: boolean; status: number; data: unknown }
 async function send(method: string, path: string, body?: unknown, keepalive = false): Promise<LockAnswer> {
@@ -69,7 +83,8 @@ export function useCreativeLock(project: string, rawScope: string): CreativeLock
   const enabled = platform && role !== null && meId !== null;
   const editor = enabled && role !== 'viewer';
   const live = useContext(LiveLocksContext);
-  const liveLock = live?.[`${project}/${scope}`];
+  const liveLock = live?.locks[`${project}/${scope}`];
+  const snapshots = live?.snapshots ?? 0;
   const [lock, setLock] = useState<LockView | null>(() => liveLock ?? null);
   const mine = lock !== null && lock.holder.userId === meId;
   const mineRef = useRef(mine);
@@ -90,36 +105,54 @@ export function useCreativeLock(project: string, rawScope: string): CreativeLock
     } catch { /* offline: the live messages and the next try tell */ }
   }, [target]);
 
+  /** A viewer reads who holds the lock (null: nobody). */
+  const look = useCallback(() => {
+    void send('GET', '/locks').then((a) => {
+      if (!alive.current || !a.ok || !Array.isArray(a.data)) return;
+      const found = (a.data as unknown[]).find((l): l is LockView => isLock(l) && l.project === project && l.scope === scope);
+      setLock(found ?? null);
+    }).catch(() => undefined);
+  }, [project, scope]);
+  const key = keyOf(project, scope);
+
   // Open: a member takes the lock (or learns who has it); a viewer only looks.
   useEffect(() => {
     if (!enabled) return;
     alive.current = true;
-    if (editor) void acquire();
-    else {
-      void send('GET', '/locks').then((a) => {
-        if (!alive.current || !a.ok || !Array.isArray(a.data)) return;
-        const found = (a.data as unknown[]).find((l): l is LockView => isLock(l) && l.project === project && l.scope === scope);
-        if (found) setLock(found);
-      }).catch(() => undefined);
-    }
+    users.set(key, (users.get(key) ?? 0) + 1);
+    if (editor) void acquire(); else look();
     const release = () => { if (mineRef.current) void send('DELETE', '/locks', target, true).catch(() => undefined); };
     addEventListener('pagehide', release);
     return () => {
       alive.current = false;
       removeEventListener('pagehide', release);
+      const left = (users.get(key) ?? 1) - 1;
+      if (left > 0) { users.set(key, left); return; } // another open screen still uses this lock
+      users.delete(key);
       release();
     };
-  }, [enabled, editor, acquire, project, scope, target]);
+  }, [enabled, editor, acquire, look, key, target]);
 
-  // Live: every change of this lock; a lock freed by its holder is taken by a member who has the screen open.
+  // Live: every change of this lock. A freed lock is taken by a member who has the screen open, also when it was theirs
+  // (freed under them, e.g. after a pause with no heartbeat): an open screen never edits without the lock.
   const prevLive = useRef(liveLock);
   useEffect(() => {
     if (prevLive.current === liveLock) return;
     const was = prevLive.current;
     prevLive.current = liveLock;
     setLock(liveLock ?? null);
-    if (!liveLock && was && editor && was.holder.userId !== meId) void acquire();
-  }, [liveLock, editor, meId, acquire]);
+    if (!liveLock && was && editor) void acquire();
+  }, [liveLock, editor, acquire]);
+
+  // Fix round 1: a new snapshot is a reconnection: the `lock` messages sent meanwhile were lost, so the lock is read again
+  // (a member asks for it: they get it, or learn who has it; a viewer looks) and replaces what was stored.
+  const seenSnapshots = useRef(snapshots);
+  useEffect(() => {
+    if (seenSnapshots.current === snapshots) return;
+    seenSnapshots.current = snapshots;
+    if (!enabled) return;
+    if (editor) void acquire(); else look();
+  }, [snapshots, enabled, editor, acquire, look]);
 
   // A change refused with 423 for this lock: the holder is now known.
   useEffect(() => {

@@ -334,7 +334,7 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
   return (
     <ShellContext.Provider value={shell}>
       {/* Server phase 4, Task 9: the live locks, for the screens that hold one (platform/locks.tsx). */}
-      <LiveLocksProvider locks={live.locks}>
+      <LiveLocksProvider locks={live.locks} snapshots={live.snapshots ?? 0}>
       {/* Report 65: a held analysis's question opens its dialog by itself on any screen (not during the setup). */}
       <AnalysisQuestionHost live={live} enabled={!bare}>
         <div className={bare ? 'ms-app ms-bare' : 'ms-app'}>

@@ -15,3 +15,6 @@
 /* Export dialog (decision 974): the videos' quality with its hint, and the size a row is exported at. */
 .ms-exp-quality { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .ms-exp-size { color: var(--muted); }
+
+/* Fix round 1 (ruling T9-B): read-only, the bar says why there is no Export. */
+.ms-exp-readonly { font-size: 12px; color: var(--muted); white-space: nowrap; }

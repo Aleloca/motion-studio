@@ -47,6 +47,9 @@ const api = {
   getProject: vi.fn(async () => ({ slug: 'acme', project: { name: 'Acme' }, jobKey: 'k' })),
   projectFileUrl: (s: string, r: string) => `/f/${s}/${r}`,
   getProposalActivity: vi.fn(async () => ({ hasLog: false, truncated: false, entries: [] })),
+  subtitleFile: vi.fn(async () => new Blob(['1\n00:00:00,000 --> 00:00:01,000\nCiao\n'])),
+  prepareExport: vi.fn(async () => ({})),
+  exportPicksJob: vi.fn(async () => ({})),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error { status = 0; } }));
 const { CreativeCanvas } = await import('../src/screens/CreativeCanvas.tsx');
@@ -55,6 +58,8 @@ const { TopBar } = await import('../src/shell/TopBars.tsx');
 const { ShellContext } = await import('../src/shell/ShellContext.tsx');
 const { StopMenu } = await import('../src/components/StopMenu.tsx');
 const { ApprovalCard } = await import('../src/components/ApprovalCard.tsx');
+const { ExportButton } = await import('../src/screens/ExportButton.tsx');
+const { SubtitlesReadyCard } = await import('../src/components/SubtitlesReadyCard.tsx');
 const realApi = await vi.importActual<typeof import('../src/api.ts')>('../src/api.ts');
 
 const lockOf = (holder: { userId: string; name: string }, over: Partial<LockView> = {}): LockView => ({
@@ -95,11 +100,21 @@ afterEach(() => {
 const live = (): EventsState => ({ approvals: {}, jobs: {}, events: {}, creativeTicks: {}, projectTicks: {} } as unknown as EventsState);
 const lockCalls = () => calls.filter((c) => c.url.includes('/locks'));
 function view(node: React.ReactNode, role: WorkspaceRole, locks: Record<string, LockView> = {}) {
-  const ui = (l: Record<string, LockView>) => (
-    <I18nProvider locale="it"><RoleProvider role={role}><LiveLocksProvider locks={l}>{node}</LiveLocksProvider></RoleProvider></I18nProvider>
+  const ui = (l: Record<string, LockView>, snapshots: number, n: React.ReactNode = node) => (
+    <I18nProvider locale="it"><RoleProvider role={role}><LiveLocksProvider locks={l} snapshots={snapshots}>{n}</LiveLocksProvider></RoleProvider></I18nProvider>
   );
-  const r = render(ui(locks));
-  return { ...r, push: (l: Record<string, LockView>) => r.rerender(ui(l)) };
+  let shown = locks;
+  let snapshots = 1;
+  let current = node;
+  const r = render(ui(locks, snapshots));
+  return {
+    ...r,
+    push: (l: Record<string, LockView>) => { shown = l; r.rerender(ui(l, snapshots, current)); },
+    /** A reconnection: a new snapshot (the live locks the page kept stay as they were). */
+    reconnect: () => { snapshots += 1; r.rerender(ui(shown, snapshots, current)); },
+    /** Shows other children under the same providers (a page change). */
+    show: (n: React.ReactNode) => { current = n; r.rerender(ui(shown, snapshots, n)); },
+  };
 }
 /** The creative screen with its bar (the title and its rename live there), as the app shell shows it. */
 function Canvas() {
@@ -300,5 +315,92 @@ describe('who may act on a job (spec §10, §11; ruling T8-E)', () => {
     expect(await screen.findByText("Può rispondere solo chi ha avviato l'agente, oppure un amministratore dello spazio di lavoro.")).toBeTruthy();
     const fieldset = document.querySelector('fieldset.ms-approval-watch') as HTMLFieldSetElement;
     expect(fieldset.disabled).toBe(true);
+  });
+});
+
+describe('fix round 1', () => {
+  const bobsLock = (scope = 'lancio') => lockOf({ userId: 'u-bob', name: 'Bob' }, { scope, since: Date.now() });
+
+  it('two screens of one creative share its lock: closing one keeps it (no DELETE, still mine, heartbeat goes on); closing both gives it back once', async () => {
+    onLock = (method, path, body) => (path === '/locks' && method === 'POST' ? reply(200, bobsLock(String(body.scope))) : path === '/locks/heartbeat' ? reply(200, bobsLock()) : reply(200, { ok: true }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const both = (canvas: boolean, editor: boolean) => (
+        <>
+          {canvas ? <LockProvider project="acme" scope="lancio"><Probe /></LockProvider> : null}
+          {editor ? <LockProvider project="acme" scope="lancio~b"><Probe /></LockProvider> : null}
+        </>
+      );
+      const v = view(both(true, false), 'member');
+      await screen.findByText('editable');
+      // The editor opens while the canvas leaves (its exit animation): both mounted, then the canvas goes.
+      v.show(both(true, true));
+      await waitFor(() => expect(screen.getAllByText('editable')).toHaveLength(2));
+      v.show(both(false, true));
+      expect(lockCalls().filter((c) => c.method === 'DELETE')).toEqual([]);
+      // Bob's own lock is announced (the server's refresh); the editor still holds it and keeps it alive.
+      v.push({ 'acme/lancio': bobsLock() });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(lockCalls().filter((c) => c.url.endsWith('/locks/heartbeat')).length).toBeGreaterThan(0);
+      expect(screen.getByText('editable')).toBeTruthy();
+      v.show(both(false, false));
+      expect(lockCalls().filter((c) => c.method === 'DELETE')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a lock of mine freed under an open screen is taken again', async () => {
+    onLock = (method, path, body) => (path === '/locks' && method === 'POST' ? reply(200, bobsLock(String(body.scope))) : reply(200, { ok: true }));
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /></LockProvider>, 'member');
+    await screen.findByText('editable');
+    v.push({ 'acme/lancio': bobsLock() });
+    const before = lockCalls().filter((c) => c.method === 'POST' && c.url.endsWith('/locks')).length;
+    v.push({});
+    await waitFor(() => expect(lockCalls().filter((c) => c.method === 'POST' && c.url.endsWith('/locks')).length).toBe(before + 1));
+  });
+
+  it('a reconnect after a missed release clears the banner', async () => {
+    // Marco held it; his release was sent while the socket was down (the page never got it).
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /></LockProvider>, 'member', { 'acme/lancio': lockOf(MARCO) });
+    await banner('La sta modificando Marco · da 12 min');
+    onLock = (method, path, body) => (path === '/locks' && method === 'POST' ? reply(200, bobsLock(String(body.scope))) : reply(200, { ok: true }));
+    v.reconnect();
+    await waitFor(() => expect(document.querySelector('.ms-lock-banner')).toBeNull());
+    expect(screen.getByText('editable')).toBeTruthy();
+  });
+
+  it('a viewer reads the locks again on a reconnect', async () => {
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /></LockProvider>, 'viewer');
+    await banner('La sta modificando Marco · da 12 min');
+    onLock = () => reply(200, []);
+    v.reconnect();
+    await waitFor(() => expect(document.querySelector('.ms-lock-banner')).toBeNull());
+    expect(lockCalls().every((c) => c.method === 'GET')).toBe(true);
+  });
+
+  it('read-only: no Export (nothing can start a render), and the subtitles already made still download (ruling T9-B)', async () => {
+    const onClick = vi.fn();
+    view(<LockProvider project="acme" scope="lancio">
+      <ExportButton jobs={[]} jobKey="creative:/w:acme:lancio" onClick={onClick} />
+      <SubtitlesReadyCard slug="acme" creative="lancio" entry={{ type: 'system', at, level: 'info', text: 'Sottotitoli pronti.', subtitles: { state: 'ready', lang: 'it' } } as never} />
+    </LockProvider>, 'member');
+    await banner('La sta modificando Marco');
+    expect(screen.getByText('Può esportare solo chi in questo momento può modificare la creatività.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Esporta/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Scarica .srt' }));
+    await waitFor(() => expect(api.subtitleFile).toHaveBeenCalledWith('acme', 'lancio', 'it', 'srt'));
+    expect(onClick).not.toHaveBeenCalled();
+    expect(api.prepareExport).not.toHaveBeenCalled();
+    expect(api.exportPicksJob).not.toHaveBeenCalled();
+  });
+
+  it('a member holding the lock still has Export', async () => {
+    onLock = (method, path, body) => (path === '/locks' && method === 'POST' ? reply(200, bobsLock(String(body.scope))) : reply(200, { ok: true }));
+    const onClick = vi.fn();
+    view(<LockProvider project="acme" scope="lancio"><Probe /><ExportButton jobs={[]} jobKey="creative:/w:acme:lancio" onClick={onClick} /></LockProvider>, 'member');
+    await screen.findByText('editable');
+    fireEvent.click(screen.getByRole('button', { name: /Esporta/ }));
+    expect(onClick).toHaveBeenCalled();
   });
 });

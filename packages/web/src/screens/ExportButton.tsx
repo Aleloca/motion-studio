@@ -7,6 +7,7 @@
 import { exportJobPrefixOf, renderJobsPct, type JobSummary, type VersionEntry } from '@motion-studio/shared';
 import { useLayoutEffect, useRef } from 'react';
 import { useT } from '../i18n.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 import { stretch } from '../motion/index.ts';
 import { Button, Icon, Spinner, cx } from '../ui/index.ts';
 import { boardRender } from './renderModel.ts';
@@ -56,7 +57,19 @@ function widthAnimations(el: Element): Animation[] {
   return el.getAnimations().filter((a) => (a.effect as KeyframeEffect | null)?.getKeyframes?.().some((k) => 'width' in k) === true);
 }
 
-export function ExportButton({ jobs, jobKey, scope, disabled, secondary, onClick }: ExportButtonProps) {
+/**
+ * Fix round 1 (ruling T9-B): exporting renders, so it is a member's action under the lock (spec §9). Read-only (a viewer, or
+ * someone else holds the lock) there is no Export: the export dialog has no ready files to download, so the button is
+ * replaced by one plain line that says why; nothing can start a render or an export from here.
+ */
+export function ExportButton(props: ExportButtonProps) {
+  const readOnly = useReadOnly();
+  const note = useT().web.platform.lock.exportReadOnly;
+  if (readOnly) return <span className="ms-exp-readonly" role="note">{note}</span>;
+  return <ExportControl {...props} />;
+}
+
+function ExportControl({ jobs, jobKey, scope, disabled, secondary, onClick }: ExportButtonProps) {
   const t = useT();
   const x = t.web.exportUi;
   const r = t.web.render;
