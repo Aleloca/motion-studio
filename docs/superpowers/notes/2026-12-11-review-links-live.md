@@ -51,6 +51,8 @@ Open for the final review: on the server, the broker falls back to the single-us
 
 ## Manual check with `pnpm platform:dev` — da fare a mano
 
+**Status (2026-12-11, after the final review's fix wave): not done yet.** No person has run it; it needs a person with two browsers, so it is not automated (ruling F-B, decision 2157). The fix wave changed the client page: a note on a point now starts with «Lascia una nota su questo momento» (the steps below say so).
+
 Start the server as in `CONTRIBUTING.md` ("Running the platform server locally"), with the web build (`pnpm --filter @motion-studio/web build`). Use a workspace with a Claude account, and a creative with at least one rendered version.
 
 Squadra (finestra normale):
@@ -59,15 +61,16 @@ Squadra (finestra normale):
 
 Cliente (finestra privata, link copiato):
 - [ ] The player shows the video. The format picker works, and so does the language picker if the brief has languages.
-- [ ] Pause the video, then click on a point: «Come ti chiami?» appears, then the note. A note on the whole video also works. Edit and delete your own note.
+- [ ] The first click on the video plays it (no name prompt). On a phone, the player's own play button works when paused.
+- [ ] Press «Lascia una nota su questo momento»: the video pauses and «Come ti chiami?» appears; then tap or click a point of the frame and write the note. «Annulla» and Esc leave note mode. A note on the whole video also works. Edit and delete your own note.
 - [ ] Open the same link in a second private window with another name: the first person's notes cannot be edited or deleted there.
 - [ ] «Chiedi modifiche» with a message, then the line «Inviato. Riceverai la prossima versione su questo stesso link.».
 
 Squadra:
 - [ ] The toast «<nome> ha chiesto modifiche a <titolo>» appears, and «Apri» opens the Cliente tab.
 - [ ] The markers on the timeline and the points on the frame match the notes; picking a note in the list seeks to its time.
-- [ ] Reply «Risolta» / «Risposta»: the round becomes «Importata».
-- [ ] A creative turn with the agent: «leggi le note del cliente, cambia … come chiesto, pubblica per il cliente e rispondi a ogni nota». The «Pubblicare per il cliente?» card appears without the «Servizio esterno» label. At the end of the turn the chat says «Pubblicato per il cliente: giro 2, versione N».
+- [ ] While the client is still writing, the newest round has no «Rispondi» and says «Il cliente sta ancora scrivendo: potrai rispondere quando invia.». After «Chiedi modifiche», reply «Risolta» / «Risposta»: the round becomes «Presa in carico», and the tab's count keeps the notes still open. The note numbers match the client page's.
+- [ ] A creative turn with the agent: «leggi le note del cliente, cambia … come chiesto, pubblica per il cliente e rispondi a ogni nota». The «Pubblicare per il cliente?» card appears without the «Servizio esterno» label. At the end of the turn the chat says «Pubblicato per il cliente: Versione 2 (vN)».
 - [ ] A viewer: sees the tab, plays the video, downloads the files; cannot create, publish or reply.
 
 Cliente:
