@@ -243,6 +243,8 @@ describe('project import', { timeout: 60_000 }, () => {
       writeFileSync(join(f, '.studio', 'context.md'), 'mine\n');
       writeFileSync(join(f, '.gitattributes'), '*.psd binary\n');
       writeFileSync(join(f, '.gitignore'), 'secret/\n');
+      mkdirSync(join(f, 'secret'));
+      writeFileSync(join(f, 'secret', 'key.txt'), 'ignored by the user\n');
     });
     const res = await s.upload(zipOf(folder, 'guarded/'));
     expect(res.statusCode, res.body).toBe(201);
@@ -251,7 +253,11 @@ describe('project import', { timeout: 60_000 }, () => {
     expect(readFileSync(join(placed, 'CLAUDE.md'), 'utf8')).toBe(CLAUDE_MD);
     expect(readFileSync(join(placed, '.studio', 'context.md'), 'utf8')).toBe(CONTEXT_MD);
     expect(readFileSync(join(placed, '.gitattributes'), 'utf8')).toBe(GITATTRIBUTES);
-    expect(readFileSync(join(placed, '.gitignore'), 'utf8')).toBe(GITIGNORE);
+    // The zip's .gitignore is kept (what the user ignored stays out of the import's commit), the template's lines added.
+    const ignore = readFileSync(join(placed, '.gitignore'), 'utf8');
+    expect(ignore.startsWith('secret/\n')).toBe(true);
+    for (const line of GITIGNORE.split('\n').filter((l) => l !== '')) expect(ignore.split('\n'), line).toContain(line);
+    expect(git(placed, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toMatch(/^secret\//m);
     // Committed: HEAD's tree is the working tree, and the removed files are not in it.
     expect(git(placed, 'log', '--format=%s').trim().split('\n')[0]).toBe(t().platform.importCommit);
     expect(git(placed, 'status', '--porcelain', '--untracked-files=all').trim()).toBe('');
@@ -274,6 +280,10 @@ describe('project import', { timeout: 60_000 }, () => {
       { what: 'objects borrowed from another repository (alternates)', status: 422, code: 'import-unsafe-git', zip: (f) => zipOf(f, 'evil/', [{ name: 'evil/.git/objects/info/alternates', data: '/somewhere/else/objects\n' }]) },
       { what: 'no project.json', status: 422, code: 'import-not-a-project', zip: (f) => { rmSync(join(f, 'project.json')); return zipOf(f, 'evil/'); } },
       { what: 'an invalid project.json', status: 422, code: 'import-not-a-project', zip: (f) => { writeFileSync(join(f, 'project.json'), '{"schemaVersion":2}'); return zipOf(f, 'evil/'); } },
+      { what: 'a project.json over 1 MiB (never read)', status: 422, code: 'import-not-a-project', zip: (f) => {
+        writeFileSync(join(f, 'project.json'), `${readFileSync(join(f, 'project.json'), 'utf8')}${' '.repeat(1024 * 1024 + 1)}`);
+        return zipOf(f, 'evil/');
+      } },
       { what: 'no .git', status: 422, code: 'import-not-a-project', zip: (f) => { rmSync(join(f, '.git'), { recursive: true, force: true }); return zipOf(f, 'evil/'); } },
       { what: 'two top-level folders', status: 422, code: 'import-not-a-project', zip: (f) => zipOf(f, 'evil/', [{ name: 'other/' }]) },
       { what: 'not a zip', status: 400, code: 'codebase-zip-invalid', zip: () => Buffer.from('just text') },

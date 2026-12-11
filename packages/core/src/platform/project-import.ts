@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ImportResult } from '@motion-studio/shared';
 import { projectFileSchema } from '@motion-studio/shared';
@@ -9,6 +9,7 @@ import type { Git } from '../git.ts';
 import { HARDENED_FLAGS, hardenedGitEnv, inspectGitSafety } from '../git-safety.ts';
 import { t } from '../i18n.ts';
 import { writeJsonFileAtomic } from '../json-file.ts';
+import { readRegularFile } from '../safe-read.ts';
 import { snapshotProtected, type IntegrityStore } from '../project-integrity.ts';
 import { CLAUDE_MD, CONTEXT_MD, GITATTRIBUTES, GITIGNORE } from '../project-template.ts';
 import { CodedError, SLUG_RE, slugify } from '../workspace-store.ts';
@@ -31,6 +32,10 @@ export const IMPORT_LIMITS: ZipCheckLimits = { maxBytes: 2 * GB, maxEntries: 200
 const MAX_SUFFIX = 1000;
 /** What a zip made on a Mac carries beside the folder: never part of the project. */
 const ARCHIVER_LEFTOVERS = new Set(['__MACOSX', '.DS_Store']);
+/** Largest `project.json` read (a real one is a few KiB); a bigger one is refused as not a project, never read. */
+export const MAX_PROJECT_JSON_BYTES = 1024 * 1024;
+/** Largest zip `.gitignore` kept; a bigger one (or a link, or not a file) is replaced by the template. */
+const MAX_GITIGNORE_BYTES = 1024 * 1024;
 
 export interface ImportDeps {
   dataDir: string;
@@ -83,13 +88,18 @@ async function findRoot(stage: string): Promise<{ root: string; folderName: stri
   return { root: join(stage, top[0]!.name), folderName: top[0]!.name };
 }
 
-/** `project.json` (a regular file that validates) and a real `.git` folder; returns the file's raw object. */
+/**
+ * `project.json` (a regular file of at most MAX_PROJECT_JSON_BYTES that validates: a bigger one is never read, so a
+ * member cannot make the server parse gigabytes) and a real `.git` folder; returns the file's raw object.
+ */
 async function readProject(root: string): Promise<{ raw: Record<string, unknown>; name: string; linked: number }> {
   const file = await lstatOrNull(join(root, 'project.json'));
   const git = await lstatOrNull(join(root, '.git'));
-  if (!file?.isFile() || !git?.isDirectory()) throw notAProject();
+  if (!file?.isFile() || !git?.isDirectory() || file.size > MAX_PROJECT_JSON_BYTES) throw notAProject();
+  const read = await readRegularFile(join(root, 'project.json'), MAX_PROJECT_JSON_BYTES);
+  if (read.kind !== 'file') throw notAProject();
   let raw: unknown;
-  try { raw = JSON.parse(await readFile(join(root, 'project.json'), 'utf8')); } catch { throw notAProject(); }
+  try { raw = JSON.parse(read.data.toString('utf8')); } catch { throw notAProject(); }
   const parsed = projectFileSchema.safeParse(raw);
   if (!parsed.success || typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw notAProject();
   return { raw: raw as Record<string, unknown>, name: parsed.data.name, linked: parsed.data.linkedCodebases.length };
@@ -133,14 +143,33 @@ async function dropCaches(root: string): Promise<void> {
 const REMOVED_PROTECTED = ['.claude', '.mcp.json', 'CLAUDE.local.md', '.studio/permissions.json'];
 /** Files the core writes when it creates a project: put back to the server's own content. */
 const RESET_PROTECTED: Array<[string, string]> = [
-  ['CLAUDE.md', CLAUDE_MD], ['.studio/context.md', CONTEXT_MD], ['.gitattributes', GITATTRIBUTES], ['.gitignore', GITIGNORE],
+  ['CLAUDE.md', CLAUDE_MD], ['.studio/context.md', CONTEXT_MD], ['.gitattributes', GITATTRIBUTES],
 ];
+
+/**
+ * The zip's `.gitignore` is kept (it is not a protected file: it runs nothing, and replacing it would make the import's
+ * commit take in what the user had ignored), with the template's lines it lacks appended (decisions log 2064). A link,
+ * a non-file or one over MAX_GITIGNORE_BYTES is replaced by the template.
+ */
+async function mergeGitignore(root: string): Promise<void> {
+  const p = join(root, '.gitignore');
+  const read = await readRegularFile(p, MAX_GITIGNORE_BYTES);
+  const text = read.kind === 'file' ? read.data.toString('utf8') : '';
+  const present = new Set(text.split(/\r?\n/).map((l) => l.trim()));
+  const missing = GITIGNORE.split('\n').filter((l) => l !== '' && !present.has(l));
+  if (read.kind === 'file' && missing.length === 0) return;
+  const sep = text === '' || text.endsWith('\n') ? '' : '\n';
+  const next = read.kind === 'file' ? `${text}${sep}${missing.join('\n')}\n` : GITIGNORE;
+  await rm(p, { recursive: true, force: true });
+  await writeFile(p, next, { flag: 'wx' });
+}
 
 /**
  * The files that configure the agent or git outside the sandbox (project-integrity.ts) come from the server, never from
  * the zip: Claude Code would load a project's `.claude/settings*.json` (hooks, helpers, env), `.mcp.json` and the
  * `CLAUDE.md` imports in its own process. Removed, or reset to the core's templates; links are never followed (`rm` of
- * the entry itself, and a `.studio` that is not a folder is replaced). Returns how many protected paths were removed.
+ * the entry itself, and a `.studio` that is not a folder is replaced). The `.gitignore` is merged instead
+ * (`mergeGitignore`). Returns how many protected paths were removed.
  */
 async function resetProtected(root: string): Promise<number> {
   let removed = 0;
@@ -158,6 +187,7 @@ async function resetProtected(root: string): Promise<number> {
     await rm(p, { recursive: true, force: true });
     await writeFile(p, content, { flag: 'wx' });
   }
+  await mergeGitignore(root);
   return removed;
 }
 
