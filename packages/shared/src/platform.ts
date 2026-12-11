@@ -393,6 +393,14 @@ export const claudeAccountAssignSchema = z.strictObject({ accountIds: z.array(z.
 
 /** The scope of the project's own lock (brand kit writes, brand analyses); a creative's lock has the creative's slug. */
 export const PROJECT_LOCK_SCOPE = '@project';
+/**
+ * The lock scope of a creative: a variant (`foo~b`, a sister of creative `foo`) shares its host's lock (ruling T8-A), so
+ * the part before `~`; '@project' and plain slugs are unchanged.
+ */
+export function lockScopeOf(slug: string): string {
+  const i = slug.indexOf('~');
+  return i < 0 ? slug : slug.slice(0, i);
+}
 /** The client sends a heartbeat for each lock it holds this often (a lock with none for 2 min expires on the server). */
 export const LOCK_HEARTBEAT_MS = 30_000;
 

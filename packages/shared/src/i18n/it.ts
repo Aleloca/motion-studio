@@ -1026,6 +1026,7 @@ export const it: Messages = {
     nestedAgentConfigScanIncomplete: (p) => `Errore: Motion Studio non è riuscito a controllare tutte le cartelle del progetto in cerca di istruzioni o impostazioni dell'agente: il progetto ha più di ${p.limit.toLocaleString('it-IT')} file e cartelle, oppure una cartella non si può leggere. L'agente non parte finché il controllo non riesce (togli i file che non servono al progetto, o rendi leggibile la cartella).`,
     continueAfterAccountSwitch: "Continua da dove ti eri fermato: l'account precedente ha raggiunto il limite.",
     isolationUnavailable: "L'agente non è partito: su questo server gli agenti lavorano solo isolati dal server e dagli altri progetti, e adesso l'isolamento non è disponibile. Chiedi a un amministratore del server di controllarlo (Amministrazione, Agenti).",
+    runLockedBy: (p) => `La creatività ora la sta modificando ${p.name}: il turno non è partito.`,
     claudeAccountsLimited: (p) => `Tutti gli account Claude di questo spazio di lavoro hanno raggiunto il limite di utilizzo. Il lavoro riprende da solo alle ${p.time}.`,
     resumedWithoutHistory: "L'account Claude è cambiato e non è stato possibile portare con sé la conversazione: il lavoro riparte dalla tua richiesta iniziale, senza i messaggi precedenti.",
     followerNotDelivered: (p) => `${p.follower} non è stato consegnato: non può seguire ${p.primary} (${p.reason}). Non è più collegato, quindi il prossimo turno ne fa una versione dedicata.`,

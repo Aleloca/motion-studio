@@ -15,6 +15,17 @@ export class JobConflictError extends Error {
   }
 }
 
+/**
+ * A rejection with this error is always 'cancelled' (signal aborted or not), and its message is kept as the job's `error`:
+ * the job stopped before doing anything, for a reason the user should read (server phase 4: a run refused by a lock).
+ */
+export class JobCancelledError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JobCancelledError';
+  }
+}
+
 /** A rejection with this error is always 'failed', even when the job's signal was aborted. */
 export class JobFailedError extends Error {
   constructor(message: string) {
@@ -313,11 +324,13 @@ export class JobQueue {
     const run = () => entry.spec.run(entry.controller.signal, entry.summary.id);
     Promise.resolve().then(() => (this.actorScope ? this.actorScope.run(entry.actor, run) : run())).then(
       (outcome) => this.finish(entry, outcome === 'cancelled' ? 'cancelled' : 'succeeded'),
-      (err: unknown) => this.finish(entry, entry.controller.signal.aborted && !(err instanceof JobFailedError) ? 'cancelled' : 'failed', err instanceof Error ? err.message : String(err)),
+      (err: unknown) => err instanceof JobCancelledError
+        ? this.finish(entry, 'cancelled', err.message, true)
+        : this.finish(entry, entry.controller.signal.aborted && !(err instanceof JobFailedError) ? 'cancelled' : 'failed', err instanceof Error ? err.message : String(err)),
     ).finally(() => this.pump());
   }
 
-  private finish(entry: Entry, state: 'succeeded' | 'failed' | 'cancelled', error?: string): void {
+  private finish(entry: Entry, state: 'succeeded' | 'failed' | 'cancelled', error?: string, keepError = false): void {
     // The gate's admission goes back (a running job), or its place in the gate's queue (a queued one).
     const release = entry.release;
     delete entry.release;
@@ -329,7 +342,7 @@ export class JobQueue {
     delete entry.summary.waitUntil;
     delete entry.summary.estimateSec;
     entry.summary.finishedAt = new Date().toISOString();
-    if (error && state === 'failed') entry.summary.error = error;
+    if (error && (state === 'failed' || keepError)) entry.summary.error = error;
     this.update(entry);
     const mine = this.settleWaiters.filter((w) => w.id === entry.summary.id);
     if (mine.length > 0) {

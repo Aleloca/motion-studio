@@ -10,9 +10,14 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PROJECT_LOCK_SCOPE, type LockView, type PlatformActor } from '@motion-studio/shared';
+import { fileURLToPath } from 'node:url';
+import type { JobSummary } from '@motion-studio/shared';
+import { AppConfigStore } from '../src/app-config.ts';
+import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
+import { buildServer } from '../src/server/app.ts';
 import { t } from '../src/i18n.ts';
-import type { RunLeaseRequest } from '../src/agent/run-hooks.ts';
+import { RunLockedError, type RunLeaseRequest } from '../src/agent/run-hooks.ts';
 import { AuditLog } from '../src/platform/audit.ts';
 import { ClaudeAccounts } from '../src/platform/claude-accounts.ts';
 import {
@@ -305,6 +310,128 @@ describe('locks and agent runs (WorkspaceHost)', () => {
       unsubscribe();
     } finally {
       await host.close();
+    }
+  });
+});
+
+describe('the lock of an agent run (rulings T8-A, T8-B, T8-C)', () => {
+  const ADMIN = { userId: 'u-admin', label: 'boss@x.test' };
+  let host: WorkspaceHost;
+  let ws: string;
+  let accountId: string;
+  let accounts: ClaudeAccounts;
+  let hooks: NonNullable<ServerDeps['runHooks']>;
+  beforeEach(async () => {
+    const audit = new AuditLog(p, now);
+    accounts = new ClaudeAccounts(p, randomBytes(32), dir, { verify: async () => ({ ok: true }), now, audit });
+    ws = new Workspaces(p, dir, now).create('One', 'u-admin').id;
+    accountId = (await accounts.add('A', 'oauth-token', 'sk-ant-oat01-AAAAsecret_0123456789abcdef', ADMIN)).id;
+    accounts.assign(ws, [accountId], ADMIN);
+    const seen: Array<ServerDeps['runHooks']> = [];
+    const build = async (deps: ServerDeps) => { seen.push(deps.runHooks); deps.onRoute?.({ method: 'GET', url: '/api/x' }); return Fastify(); };
+    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null };
+    host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never, claudeAccounts: accounts, now });
+    await host.get(ws);
+    hooks = seen[0]!;
+  });
+  afterEach(async () => { await host.close(); });
+  const req = (over: Partial<RunLeaseRequest> = {}): RunLeaseRequest => ({
+    jobId: 'j1', kind: 'creative', projectSlug: 'acme', projectDir: '/x/acme', creativeSlug: 'promo',
+    actor: ann, signal: new AbortController().signal, onWaiting: () => {}, ...over,
+  });
+  const runRows = () => (p.db.prepare('SELECT COUNT(*) AS n FROM agent_runs').get() as { n: number }).n;
+
+  it('T8-B: a run on a free creative takes its lock for the run\'s actor', async () => {
+    const lease = await hooks.begin(req());
+    expect(host.locks.list(ws)).toEqual([expect.objectContaining({ scope: 'promo', holder: { userId: 'u-ann', name: 'Ann' }, agentRunning: true })]);
+    // Nobody else can take it or write while the agent works.
+    expect(host.locks.check(ws, 'acme', 'promo', bob)?.holder.name).toBe('Ann');
+    lease.end({ status: 'succeeded' });
+  });
+
+  it('T8-B: a run on a creative its actor holds starts as usual', async () => {
+    host.locks.acquire(ws, 'acme', 'promo', ann);
+    const lease = await hooks.begin(req());
+    expect(host.locks.list(ws)).toEqual([expect.objectContaining({ holder: { userId: 'u-ann', name: 'Ann' }, agentRunning: true })]);
+    lease.end({ status: 'succeeded' });
+  });
+
+  it('T8-B: a run on a creative someone else took meanwhile is cancelled before any process, naming the holder', async () => {
+    host.locks.acquire(ws, 'acme', 'promo', bob);
+    const err = await hooks.begin(req()).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(RunLockedError);
+    expect((err as Error).message).toBe(t().jobs.runLockedBy({ name: 'Bob' }));
+    expect(runRows()).toBe(0);
+    expect(accounts.get(accountId).running).toBe(0);
+    expect(host.agentRuns!.agentRunning(ws, 'acme', 'promo')).toBe(false);
+    expect(host.locks.list(ws)).toEqual([expect.objectContaining({ holder: { userId: 'u-bob', name: 'Bob' }, agentRunning: false })]);
+  });
+
+  it('T8-C: an asset description (a project-level run) neither counts on @project nor takes a lock; a brand analysis does', async () => {
+    const asset = await hooks.begin(req({ kind: 'describe', creativeSlug: null }));
+    expect(hooks.agentRunning('acme', PROJECT_LOCK_SCOPE)).toBe(false);
+    expect(host.locks.list(ws)).toEqual([]);
+    // Bob's brand-kit lock is not frozen by it.
+    host.locks.acquire(ws, 'acme', PROJECT_LOCK_SCOPE, bob);
+    clock += LOCK_EXPIRY_MS;
+    host.locks.sweep();
+    expect(host.locks.list(ws)).toEqual([]);
+    asset.end({ status: 'succeeded' });
+    const brand = await hooks.begin(req({ kind: 'brand-analysis', creativeSlug: null }));
+    expect(hooks.agentRunning('acme', PROJECT_LOCK_SCOPE)).toBe(true);
+    expect(host.locks.list(ws)).toEqual([expect.objectContaining({ scope: PROJECT_LOCK_SCOPE, holder: { userId: 'u-ann', name: 'Ann' }, agentRunning: true })]);
+    brand.end({ status: 'succeeded' });
+  });
+
+  it('T8-A: an agent on a variant (promo~b) holds and freezes its host\'s lock', async () => {
+    host.locks.acquire(ws, 'acme', 'promo', ann);
+    const lease = await hooks.begin(req({ creativeSlug: 'promo~b' }));
+    expect(host.locks.list(ws)).toEqual([expect.objectContaining({ scope: 'promo', agentRunning: true })]);
+    expect(hooks.agentRunning('acme', 'promo')).toBe(true);
+    expect(hooks.agentRunning('acme', 'promo~c')).toBe(true);
+    expect(() => host.locks.requestTakeover(ws, 'acme', 'promo~b', bob)).toThrow(t().platform.lockAgentRunning);
+    lease.end({ status: 'succeeded' });
+    expect(hooks.agentRunning('acme', 'promo')).toBe(false);
+  });
+});
+
+describe('a creative turn refused by the lock (ruling T8-B)', () => {
+  it('ends cancelled with the holder named, in the job and the chat; the creative is as it was; no process starts', async () => {
+    const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
+    let spawned = 0;
+    const runner = new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 });
+    const counting = { start: (...a: Parameters<typeof runner.start>) => { spawned += 1; return runner.start(...a); } };
+    const app = await buildServer({
+      uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(dir, 'config')),
+      git: new Git(), runner: counting as never, doctor: async () => [],
+      runHooks: { begin: async () => { throw new RunLockedError('Bob'); }, agentRunning: () => false },
+    });
+    try {
+      await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(dir, 'ws') } });
+      await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
+      const created = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: {
+        title: 'Promo', generate: false, brief: { goal: 'g', message: '', formats: ['instagram-post-1x1'], durationSec: 4, assets: [], notes: '' },
+      } });
+      expect(created.statusCode, created.body).toBeLessThan(300);
+      const slug = created.json().slug as string;
+      const turn = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/turns`, payload: { prompt: 'ciao' } });
+      expect(turn.statusCode, turn.body).toBe(202);
+      const id = turn.json().id as string;
+      let job: JobSummary | undefined;
+      for (let i = 0; i < 500; i++) {
+        job = ((await app.inject({ url: '/api/jobs' })).json() as JobSummary[]).find((j) => j.id === id);
+        if (job && job.state !== 'queued' && job.state !== 'running') break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const message = t().jobs.runLockedBy({ name: 'Bob' });
+      expect(job).toMatchObject({ state: 'cancelled', error: message });
+      expect(spawned).toBe(0);
+      const detail = (await app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json();
+      expect(detail.creative.status).toBe('draft');
+      const chat = (await app.inject({ url: `/api/projects/acme/creatives/${slug}/conversation` })).body;
+      expect(chat).toContain(message);
+    } finally {
+      await app.close();
     }
   });
 });

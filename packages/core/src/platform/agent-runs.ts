@@ -2,8 +2,8 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { isSessionId, type AgentEvent, type PlatformActor } from '@motion-studio/shared';
-import { NoClaudeAccountError, PROJECT_SCOPE, type AgentRunHooks, type RunLease, type RunLeaseRequest } from '../agent/run-hooks.ts';
+import { isSessionId, lockScopeOf, type AgentEvent, type PlatformActor } from '@motion-studio/shared';
+import { NoClaudeAccountError, PROJECT_SCOPE, runLockScope, type AgentRunHooks, type RunLease, type RunLeaseRequest } from '../agent/run-hooks.ts';
 import type { AgentRunResult } from '../agent/runner.ts';
 import type { AuditLog } from './audit.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
@@ -33,12 +33,17 @@ export interface PlatformAgentRunsOptions {
    * lock on it is reported again or may expire. Never stops a run.
    */
   onRunningChange?: (workspaceId: string, projectSlug: string, scope: string) => void;
+  /**
+   * Ruling T8-B: called once per run, right before its first `claude` process is recorded, with the run's lock scope (none:
+   * not called). Takes a free lock for the run's actor; throws (RunLockedError) when someone else holds it.
+   */
+  claimLock?: (workspaceId: string, projectSlug: string, scope: string, actor: PlatformActor | null) => void;
 }
 
 interface Candidate { id: string; label: string; status: 'active' | 'error'; limited_until: number | null; last_used_at: number | null; position: number }
 
 /** One agent run (one launcher start): its leases share it, so `agentRunning` holds across an account switch. */
-interface RunState { key: string; refs: number; workspaceId: string; projectSlug: string; scope: string }
+interface RunState { key: string | null; refs: number; workspaceId: string; projectSlug: string; scope: string | null }
 
 const defaultSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   if (signal.aborted) { reject(signal.reason ?? new Error('aborted')); return; }
@@ -82,7 +87,7 @@ export class PlatformAgentRuns {
   }
 
   agentRunning(workspaceId: string, projectSlug: string, scope: string): boolean {
-    return (this.running.get(runKey(workspaceId, projectSlug, scope)) ?? 0) > 0;
+    return (this.running.get(runKey(workspaceId, projectSlug, lockScopeOf(scope))) ?? 0) > 0;
   }
 
   /**
@@ -91,7 +96,8 @@ export class PlatformAgentRuns {
    * `no-claude-account`. All limited: waits for the first reset (or the signal).
    */
   async begin(workspaceId: string, req: RunLeaseRequest): Promise<RunLease> {
-    const scope = req.creativeSlug ?? PROJECT_SCOPE;
+    // Ruling T8-C: the lock scope (a creative's, or the project's for a brand analysis); null: the run holds no lock.
+    const scope = runLockScope(req.kind, req.creativeSlug);
     let account: Candidate | null = null;
     let resumed: boolean | undefined;
     if (req.resumeSessionId) {
@@ -110,7 +116,10 @@ export class PlatformAgentRuns {
     } else {
       account = await this.pick(workspaceId, req);
     }
-    const run: RunState = { key: runKey(workspaceId, req.projectSlug, scope), refs: 0, workspaceId, projectSlug: req.projectSlug, scope };
+    // Ruling T8-B: once the account is chosen and before anything is recorded or spawned, the run takes its scope's lock
+    // (free: for its actor) or is cancelled (someone else edits there now).
+    if (scope !== null) this.opts.claimLock?.(workspaceId, req.projectSlug, scope, req.actor);
+    const run: RunState = { key: scope === null ? null : runKey(workspaceId, req.projectSlug, scope), refs: 0, workspaceId, projectSlug: req.projectSlug, scope };
     const lease = this.lease(workspaceId, req, run, account, resumed ? req.resumeSessionId ?? null : null);
     return resumed === undefined ? lease : { ...lease, resumed };
   }
@@ -118,6 +127,7 @@ export class PlatformAgentRuns {
   // ---- internals ----
 
   private runningChanged(run: RunState): void {
+    if (run.scope === null) return;
     try { this.opts.onRunningChange?.(run.workspaceId, run.projectSlug, run.scope); } catch { /* never stops a run */ }
   }
 
@@ -169,9 +179,11 @@ export class PlatformAgentRuns {
     accounts.runStarted(account.id);
     accounts.markUsed(account.id);
     run.refs += 1;
-    const before = this.running.get(run.key) ?? 0;
-    this.running.set(run.key, before + 1);
-    if (before === 0) this.runningChanged(run);
+    if (run.key !== null) {
+      const before = this.running.get(run.key) ?? 0;
+      this.running.set(run.key, before + 1);
+      if (before === 0) this.runningChanged(run);
+    }
     const target = `${req.projectSlug}/${req.creativeSlug ?? PROJECT_SCOPE}`;
     const log = (action: string, details: Record<string, unknown>, costUsd?: number | null) => {
       try {
@@ -256,9 +268,11 @@ export class PlatformAgentRuns {
         store.db.prepare('UPDATE agent_runs SET ended_at = ?, outcome = ?, cost_usd = ?, error = ? WHERE id = ?').run(self.now(), outcome, cost, error, id);
         log('agent.run.finished', { account: account.label, outcome, costUsd: cost, runId: id }, cost);
         run.refs -= 1;
-        const n = (self.running.get(run.key) ?? 1) - 1;
-        if (n > 0) self.running.set(run.key, n);
-        else { self.running.delete(run.key); self.runningChanged(run); }
+        if (run.key !== null) {
+          const n = (self.running.get(run.key) ?? 1) - 1;
+          if (n > 0) self.running.set(run.key, n);
+          else { self.running.delete(run.key); self.runningChanged(run); }
+        }
       },
     };
     return lease;

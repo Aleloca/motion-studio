@@ -31,6 +31,15 @@ const BRIDGE_ROUTE = '/api/bridge/:tool';
 /** Task 8: the routes that change a creative (its lock, scope = the creative's slug) and the brand kit (the project lock). */
 const CREATIVE_ROUTE = /\/creatives\/:c(?:\/|$)/;
 const BRAND_ROUTE = /^\/api\/projects\/:slug\/brand(?:\/|$)/;
+/**
+ * Ruling T8-D: changes under a creative that only look at it, neither checked nor taking its lock: the live preview's
+ * session (§11 "sola lettura dal vivo"). `export/prepare` is not here: it starts the renders an export needs (writes
+ * outputs), so it stays locked like every render.
+ */
+const LOCK_EXEMPT = new Set([
+  'POST /api/projects/:slug/creatives/:c/versions/:n/preview-session',
+  'DELETE /api/projects/:slug/creatives/:c/versions/:n/preview-session/:token',
+]);
 
 /** A route a core registered: the method and the pattern, as Fastify's `onRoute` reports them. */
 export interface CoreRoute { method: string; url: string }
@@ -149,6 +158,7 @@ export class WorkspaceHost {
     this.agentRuns = opts.claudeAccounts ? new PlatformAgentRuns({
       store: opts.store, accounts: opts.claudeAccounts, audit: this.audit,
       onRunningChange: (ws, project, scope) => this.locks.agentChanged(ws, project, scope),
+      claimLock: (ws, project, scope, actor) => this.locks.claimForRun(ws, project, scope, actor),
     }) : null;
     this.locks = new CreativeLocks(opts.store, {
       ...(opts.now ? { now: opts.now } : {}), audit: this.audit,
@@ -345,7 +355,7 @@ export class WorkspaceHost {
     // Task 8 (spec §11): a change to a creative, or to the brand kit, locked by someone else is refused; a free one is taken
     // by this change. The creative lock and the project lock never block each other. Bridge calls never get here: the agent
     // works under its starter's lock.
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !LOCK_EXEMPT.has(`${req.method} ${pattern}`)) {
       const params = this.matched.get(raw)!.params;
       const scope = CREATIVE_ROUTE.test(pattern) ? params.c : BRAND_ROUTE.test(pattern) ? PROJECT_LOCK_SCOPE : undefined;
       if (scope !== undefined && params.slug !== undefined) {

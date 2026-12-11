@@ -1,5 +1,6 @@
-import { PROJECT_LOCK_SCOPE, type AgentEvent, type PlatformActor } from '@motion-studio/shared';
+import { lockScopeOf, PROJECT_LOCK_SCOPE, type AgentEvent, type PlatformActor } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
+import { JobCancelledError } from '../jobs/job-queue.ts';
 import { CodedError } from '../workspace-store.ts';
 import type { AgentJobKind } from './policy.ts';
 import type { AgentRunResult } from './runner.ts';
@@ -34,12 +35,36 @@ export interface RunLease {
 
 export interface AgentRunHooks {
   begin(req: RunLeaseRequest): Promise<RunLease>;
-  /** True while an agent runs on the project's `scope`: the creative's slug, or `'@project'` (brand analysis, brief). */
+  /**
+   * True while an agent runs on the project's lock `scope` (ruling T8-C): a creative's (its slug, a variant's host:
+   * `lockScopeOf`), or `'@project'` for a brand analysis. Other project-level runs have no lock scope and never count.
+   */
   agentRunning(projectSlug: string, scope: string): boolean;
 }
 
 /** The scope `agentRunning` uses for the runs that belong to the whole project: the project lock's (Task 8). */
 export const PROJECT_SCOPE = PROJECT_LOCK_SCOPE;
+
+/**
+ * The lock scope of a run (rulings T8-A, T8-C): the creative's lock for a run on a creative (a variant's is its host's),
+ * the project lock for a brand analysis, none for every other project-level run (console, brief, asset descriptions,
+ * video analyses without a creative…).
+ */
+export function runLockScope(kind: AgentJobKind, creativeSlug: string | null): string | null {
+  if (creativeSlug) return lockScopeOf(creativeSlug);
+  return kind === 'brand-analysis' ? PROJECT_LOCK_SCOPE : null;
+}
+
+/**
+ * Ruling T8-B: the run's scope is locked by someone else (who took it while the run waited in the queue): the run is
+ * cancelled before any `claude` process starts, and the job says who edits now.
+ */
+export class RunLockedError extends JobCancelledError {
+  constructor(readonly holder: string) {
+    super(t().jobs.runLockedBy({ name: holder }));
+    this.name = 'RunLockedError';
+  }
+}
 
 /** The workspace has no Claude account it can use (none assigned, or every one in error): 409 `no-claude-account`. */
 export class NoClaudeAccountError extends CodedError {

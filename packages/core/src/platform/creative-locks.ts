@@ -1,4 +1,5 @@
-import type { LockView, PlatformActor } from '@motion-studio/shared';
+import { lockScopeOf, type LockView, type PlatformActor } from '@motion-studio/shared';
+import { RunLockedError } from '../agent/run-hooks.ts';
 import { t } from '../i18n.ts';
 import type { AuditLog } from './audit.ts';
 import type { PlatformDb } from './db.ts';
@@ -43,9 +44,11 @@ const agentBusy = () => new PlatformError(409, 'agent-running', t().platform.loc
  * Server phase 4, Task 8 (spec §11): who edits a creative (scope = its slug) or the project's brand kit (scope =
  * '@project') right now. One row per lock in `creative_locks`; a creative lock and the project lock never block each other.
  *
- * - A lock is taken by opening the creative (`acquire`), or implicitly by the first change to it (`check`, from the route
- *   policy). The holder keeps it with heartbeats; a lock with none for 2 min expires, unless an agent runs on it: an agent
- *   run holds its starter's lock until it ends (then the rules apply again, `agentChanged`).
+ * - A lock is taken by opening the creative (`acquire`), implicitly by the first change to it (`check`, from the route
+ *   policy), or by an agent run that starts on it (`claimForRun`). A variant (`foo~b`) shares its host's lock
+ *   (`lockScopeOf`, applied by every public method). The holder keeps it with heartbeats; a lock with none for 2 min
+ *   expires, unless an agent runs on it: an agent run holds its starter's lock until it ends (then the rules apply again,
+ *   `agentChanged`).
  * - Another member asks to take over (`requestTakeover`); the holder gives or keeps it (`answerTakeover`). With no answer
  *   in 2 min, or with a holder inactive for 10 min, the lock passes to the requester. Never while an agent runs.
  *
@@ -59,7 +62,8 @@ export class CreativeLocks {
   }
 
   /** Takes the lock for `user`, or refreshes it when it is theirs already; someone else's: LockError (423). */
-  acquire(ws: string, project: string, scope: string, user: PlatformActor): LockView {
+  acquire(ws: string, project: string, rawScope: string, user: PlatformActor): LockView {
+    const scope = lockScopeOf(rawScope);
     const row = this.current(ws, project, scope);
     if (!row) return this.take(ws, project, scope, user, false);
     if (row.holder_id !== user.userId) throw new LockError(this.view(row));
@@ -67,7 +71,8 @@ export class CreativeLocks {
   }
 
   /** The holder's page is still there (`active`: the person did something since the last beat). Free: taken again. */
-  heartbeat(ws: string, project: string, scope: string, user: PlatformActor, active: boolean): LockView {
+  heartbeat(ws: string, project: string, rawScope: string, user: PlatformActor, active: boolean): LockView {
+    const scope = lockScopeOf(rawScope);
     const row = this.current(ws, project, scope);
     if (!row) return this.take(ws, project, scope, user, false);
     if (row.holder_id !== user.userId) throw new LockError(this.view(row));
@@ -78,7 +83,8 @@ export class CreativeLocks {
    * The holder lets go. While an agent runs there the lock stays (the agent works under it) and expires as soon as the
    * agent ends. Anyone else's call changes nothing.
    */
-  release(ws: string, project: string, scope: string, user: PlatformActor): void {
+  release(ws: string, project: string, rawScope: string, user: PlatformActor): void {
+    const scope = lockScopeOf(rawScope);
     const row = this.current(ws, project, scope);
     if (!row || row.holder_id !== user.userId) return;
     if (this.opts.agentRunning(ws, project, scope)) {
@@ -93,7 +99,8 @@ export class CreativeLocks {
    * Asks the holder for the lock. Free (or already `user`'s): taken. An agent running there: 409 `agent-running`. A holder
    * inactive for 10 min: passed at once. A request by someone else already pending: that one stays (the view says whose).
    */
-  requestTakeover(ws: string, project: string, scope: string, user: PlatformActor): LockView {
+  requestTakeover(ws: string, project: string, rawScope: string, user: PlatformActor): LockView {
+    const scope = lockScopeOf(rawScope);
     const row = this.current(ws, project, scope);
     if (!row) return this.take(ws, project, scope, user, false);
     if (row.holder_id === user.userId) return this.view(row);
@@ -112,7 +119,8 @@ export class CreativeLocks {
    * The holder's answer to the pending request: `give` passes the lock to the requester (not while an agent runs there:
    * 409 `agent-running`), otherwise the request is cleared. Not the holder, or nothing asked: 409 `no-takeover`.
    */
-  answerTakeover(ws: string, project: string, scope: string, holder: PlatformActor, give: boolean): LockView | null {
+  answerTakeover(ws: string, project: string, rawScope: string, holder: PlatformActor, give: boolean): LockView | null {
+    const scope = lockScopeOf(rawScope);
     const row = this.current(ws, project, scope);
     if (!row || row.holder_id !== holder.userId || row.takeover_by === null) {
       throw new PlatformError(409, 'no-takeover', t().platform.lockNoTakeover);
@@ -129,12 +137,27 @@ export class CreativeLocks {
    * The route policy's check of a change to the scope: free → taken for `user` (implicitly) and null; `user`'s → null (a
    * change counts as activity); someone else's → their view (the change is refused).
    */
-  check(ws: string, project: string, scope: string, user: PlatformActor): LockView | null {
+  check(ws: string, project: string, rawScope: string, user: PlatformActor): LockView | null {
+    const scope = lockScopeOf(rawScope);
     const row = this.current(ws, project, scope);
     if (!row) { this.take(ws, project, scope, user, true); return null; }
     if (row.holder_id !== user.userId) return this.view(row);
     this.touch(row, true);
     return null;
+  }
+
+  /**
+   * Ruling T8-B: an agent run is about to start on the scope. Free: taken for the run's actor (the run holds it from now
+   * on). The actor's own: refreshed. Someone else's: RunLockedError (the run is cancelled before any process starts).
+   * A run with no actor (none in this phase) is not checked.
+   */
+  claimForRun(ws: string, project: string, rawScope: string, actor: PlatformActor | null): void {
+    if (!actor) return;
+    const scope = lockScopeOf(rawScope);
+    const row = this.current(ws, project, scope);
+    if (!row) { this.take(ws, project, scope, actor, true); return; }
+    if (row.holder_id !== actor.userId) throw new RunLockedError(this.nameOf(row.holder_id));
+    this.touch(row, true);
   }
 
   /** The workspace's locks, with the rules applied first. */
@@ -153,7 +176,8 @@ export class CreativeLocks {
    * An agent started or ended on the scope (the platform's agent runs say so): a lock there is reported again (its
    * `agentRunning` changed), or expires / passes now that the agent no longer holds it.
    */
-  agentChanged(ws: string, project: string, scope: string): void {
+  agentChanged(ws: string, project: string, rawScope: string): void {
+    const scope = lockScopeOf(rawScope);
     const row = this.row(ws, project, scope);
     if (!row) return;
     const { row: after, changed } = this.settle(row);

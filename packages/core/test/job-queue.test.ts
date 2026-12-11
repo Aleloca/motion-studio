@@ -1,6 +1,6 @@
 import type { JobSummary } from '@motion-studio/shared';
 import { describe, expect, it } from 'vitest';
-import { JobConflictError, JobFailedError, JobQueue } from '../src/jobs/job-queue.ts';
+import { JobCancelledError, JobConflictError, JobFailedError, JobQueue } from '../src/jobs/job-queue.ts';
 
 const deferred = () => {
   let resolve!: () => void;
@@ -11,6 +11,12 @@ const deferred = () => {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('JobQueue', () => {
+  it('a rejection with JobCancelledError ends the job cancelled, with its message (ruling T8-B)', async () => {
+    const q = new JobQueue({ concurrency: 1 });
+    const job = q.enqueue({ key: 'k', kind: 'creative', label: 'j', run: async () => { throw new JobCancelledError('Bob is now editing'); } });
+    await q.whenIdle();
+    expect(q.list().find((j) => j.id === job.id)).toMatchObject({ state: 'cancelled', error: 'Bob is now editing' });
+  });
   it('respects the concurrency limit', async () => {
     const q = new JobQueue({ concurrency: 2 });
     const ds = [deferred(), deferred(), deferred()];

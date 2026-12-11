@@ -1038,6 +1038,7 @@ export const en = {
     nestedAgentConfigScanIncomplete: (p: { limit: number }) => `Error: Motion Studio could not check every folder of the project for agent instructions or settings: the project has more than ${p.limit.toLocaleString('en-US')} files and folders, or a folder cannot be read. The agent does not start until the check succeeds (remove the files the project does not need, or make the folder readable).`,
     continueAfterAccountSwitch: 'Continue from where you stopped: the previous account reached its limit.',
     isolationUnavailable: 'The agent did not start: on this server agents run only isolated from the server and from the other projects, and the isolation is not available right now. Ask a server admin to check it (Administration, Agents).',
+    runLockedBy: (p: { name: string }) => `${p.name} is now editing this creative: the turn did not start.`,
     claudeAccountsLimited: (p: { time: string }) => `Every Claude account of this workspace has reached its usage limit. The work continues by itself at ${p.time}.`,
     resumedWithoutHistory: 'The Claude account changed and the conversation could not be carried over: the work starts again from your original request, without the earlier messages.',
     followerNotDelivered: (p: { follower: string; primary: string; reason: string }) => `${p.follower} was not delivered: it cannot follow ${p.primary} (${p.reason}). It is no longer linked, so the next turn makes a dedicated version.`,

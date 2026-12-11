@@ -8,6 +8,7 @@ import { extname, join, relative, sep } from 'node:path';
 import { canFollow, effectiveServices, servicesForFormats, checkLink, effectiveLinks, legacyTurnKind, linksAfterBriefSave, formatHistory, sameDelivery, formatDisplayName, hasFormat, manifestSchema, messages, renderState, starOf, EMPTY_BRAND_KIT, projectFileSchema, type Brief, type LinkedCodebase, type CreativeFile, type CreativeStatus, type FormatPreset, type JobSummary, type AgentEvent, type Locale, type ManifestFile, type OutputFileInfo, type Pin, type ServerMessage, type StorePack, storePackSchema, type UsageRecord, type VersionComposition, type VersionEntry } from '@motion-studio/shared';
 import type { AgentLauncher } from '../agent/launcher.ts';
 import { detachLinksUnder } from '../agent/protected-links.ts';
+import { RunLockedError } from '../agent/run-hooks.ts';
 import { noteCoreChange } from '../core-changes.ts';
 import { BrandStore } from '../brand/brand-store.ts';
 import { assertCodebasesAllowed, assertCodebasesOutside, checkCodebases, codebaseAllowed, codebaseGlobCharsMessage, codebaseOutsideRootsNote, codebaseHasGlobChars, codebaseOverlaps, codebaseOverlapMessage, codebaseSnapshot, normalizeCodebaseList } from '../codebases.ts';
@@ -1638,6 +1639,13 @@ export class CreativeTurnService {
       if (saved.compositions && !signal.aborted) this.storyboardsLater(ref, store, n);
     } catch (err) {
       if (signal.aborted && !finalizing) return await this.cancelled(ref, store, previous, (await store.readVersions(slug)).length > 0, this.stoppedOf(jobId));
+      // Ruling T8-B: someone else took the creative's lock while the turn waited: it never started. Said in the chat, the
+      // creative goes back to how it was, and the job ends cancelled with the same message.
+      if (err instanceof RunLockedError) {
+        await store.appendConversation(slug, { type: 'system', at: now(), level: 'warning', text: err.message }).catch(() => {});
+        await this.cancelled(ref, store, previous, (await store.readVersions(slug)).length > 0);
+        throw err;
+      }
       const text = err instanceof Error ? err.message : String(err);
       await store.update(slug, { status: 'error', error: text }).catch(() => {});
       await store.appendConversation(slug, { type: 'system', at: now(), level: 'error', text: t().jobs.generationFailed({ text }) }).catch(() => {});

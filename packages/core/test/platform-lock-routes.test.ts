@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { LockView, ServerMessage } from '@motion-studio/shared';
+import type { FormatPreset, JobSummary, LockView, ServerMessage } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
@@ -20,9 +20,11 @@ import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
+import { FONT } from './helpers/render-env.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const PW = 'correct horse battery';
+const UI_ORIGIN = 'http://127.0.0.1:5996';
 const brief = { goal: 'Lancio app', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' };
 
 let dir: string;
@@ -43,6 +45,8 @@ beforeEach(async () => {
     baseDeps: {
       git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
       sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null,
+      // The live preview's sessions (ruling T8-D test) check the page's origin.
+      uiOrigins: () => [UI_ORIGIN],
     },
   });
   app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
@@ -238,5 +242,56 @@ describe('locks behind the platform', () => {
     expect(host.locks.list(ws.id).map((l) => l.scope)).toEqual(['@project']);
     expect((await callAdmin('PUT', `${w}/members/${bob.id}`, { role: 'viewer' })).statusCode).toBe(200);
     expect(host.locks.list(ws.id)).toEqual([]);
+  });
+
+  it('a variant shares its host creative\'s lock (ruling T8-A)', async () => {
+    const { w, slug, callAnn, callBob } = await setup();
+    expect((await callAnn('POST', `${w}/locks`, { project: 'acme', scope: slug })).statusCode).toBe(200);
+    // Refused by the lock before the core looks for the variant.
+    const res = await callBob('PUT', `${w}/projects/acme/creatives/${slug}~b`, { title: 'x' });
+    expect(res.statusCode).toBe(423);
+    expect(res.json().error).toBe(t().platform.lockedBy({ name: 'Ann' }));
+    // Asking for the variant's lock is asking for the host's.
+    expect((await callBob('POST', `${w}/locks`, { project: 'acme', scope: `${slug}~b` })).statusCode).toBe(423);
+    const mine = await callAnn('POST', `${w}/locks`, { project: 'acme', scope: `${slug}~b` });
+    expect(mine.json()).toMatchObject({ scope: slug, holder: { name: 'Ann' } });
+  });
+});
+
+describe('the live preview is look-only (ruling T8-D)', { timeout: 120_000 }, () => {
+  const PRESETS: FormatPreset[] = [{ id: 'test-wide', channel: 'Test', name: 'Wide', width: 320, height: 180, kind: 'video', extensions: ['mp4'] }];
+  afterEach(() => { for (const k of ['FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_FONT']) delete process.env[k]; });
+
+  it('a non-holder opens and closes a preview session; a preview never takes a lock; export/prepare stays locked', async () => {
+    process.env.FAKE_CLAUDE_SCENARIO = 'composition';
+    process.env.FAKE_CLAUDE_FONT = FONT;
+    const { w, callAnn, callBob } = await setup();
+    expect((await callAnn('PUT', `${w}/formats`, { presets: PRESETS })).statusCode).toBe(200);
+    const created = await callAnn('POST', `${w}/projects/acme/creatives`, {
+      title: 'Launch', generate: true, brief: { goal: 'g', message: '', formats: ['test-wide'], durationSec: 4, assets: [], notes: '' },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const id = (created.json().job as JobSummary).id;
+    const v = created.json().slug as string;
+    for (let i = 0; i < 3000; i++) {
+      const j = ((await callAnn('GET', `${w}/jobs`)).json() as JobSummary[]).find((x) => x.id === id);
+      if (j && j.state !== 'queued' && j.state !== 'running') { expect(j.state, j.error).toBe('succeeded'); break; }
+      await new Promise((res) => setTimeout(res, 20));
+    }
+    const previewUrl = `${w}/projects/acme/creatives/${v}/versions/1/preview-session`;
+    // Nobody holds it: Bob's preview takes no lock.
+    const free = await callBob('POST', previewUrl, { format: 'test-wide', parentOrigin: UI_ORIGIN });
+    expect(free.statusCode, free.body).toBe(200);
+    expect((await callBob('GET', `${w}/locks`)).json()).toEqual([]);
+    // Ann holds it: Bob still opens and closes a session.
+    expect((await callAnn('POST', `${w}/locks`, { project: 'acme', scope: v })).statusCode).toBe(200);
+    const opened = await callBob('POST', previewUrl, { format: 'test-wide', parentOrigin: UI_ORIGIN });
+    expect(opened.statusCode, opened.body).toBe(200);
+    const token = (opened.json() as { token: string }).token;
+    const closed = await callBob('DELETE', `${previewUrl}/${token}`);
+    expect(closed.statusCode, closed.body).toBe(200);
+    // export/prepare starts renders (writes outputs): locked like every render.
+    expect((await callBob('POST', `${w}/projects/acme/creatives/${v}/export/prepare`, { picks: [] })).statusCode).toBe(423);
+    expect(((await callBob('GET', `${w}/locks`)).json() as LockView[]).map((l) => l.holder.name)).toEqual(['Ann']);
   });
 });
