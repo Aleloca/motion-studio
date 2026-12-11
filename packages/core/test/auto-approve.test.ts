@@ -557,7 +557,7 @@ describe('automatic approval of Read under Claude Code\'s own temp root', () => 
   });
 });
 
-describe('BridgeContext.claudeTmpRoot, when a caller sets one (final review A-C1; the launcher no longer does, decision 2122)', () => {
+describe('BridgeContext.claudeTmpRoot, when a caller sets one (final review A-C1; the launcher no longer does, decision 2127)', () => {
   const read = (file_path: unknown) => ({ tool_name: 'Read', input: { file_path }, tool_use_id: 't' });
   it('auto-allows a Read in the job\'s own root only: never another job\'s, nor the shared per-user root', async () => {
     const rootA = await mkdtemp(join(tmpdir(), 'ms-run-a-'));

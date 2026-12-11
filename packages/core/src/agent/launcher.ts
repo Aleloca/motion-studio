@@ -357,14 +357,14 @@ export class AgentLauncher {
       const base = this.deps.isolation ? await this.deps.isolation(i.projectDir) : null;
       if (!this.deps.requireSandbox) return base;
       // Final review A-I4: the server user's own Claude Code files, and (A-I2) `/proc` for the file tools. Claude Code's
-      // per-user temp root `/tmp/claude-<uid>` is NOT denied: the sandboxed Bash always uses it (decision 2122).
+      // per-user temp root `/tmp/claude-<uid>` is NOT denied: the sandboxed Bash always uses it (decision 2127).
       const own = await serverOwnDeny(home);
       return { dirs: [...(base?.dirs ?? []), ...own.dirs], files: [...(base?.files ?? []), ...own.files], toolDirs: [PROC_DIR] };
     };
     let serverDeny = await computeServerDeny();
     // Task 6: the platform's own TMPDIR is `<dataDir>/tmp`, which the run may not read: the run gets one in its project.
     // Final review A-C1: its own folder (also CLAUDE_CODE_TMPDIR of the `claude` process), removed when the run is over.
-    // Measured live (decision 2122): Claude Code 2.1.341 still gives its sandboxed Bash `/tmp/claude-<uid>`, shared by
+    // Measured live (decision 2127): Claude Code 2.1.341 still gives its sandboxed Bash `/tmp/claude-<uid>`, shared by
     // every run of the server (accepted by the user, spec §5).
     const runTmp = this.deps.requireSandbox ? await makeRunTmp(i.projectDir, realDir) : null;
     const policyFor = (deny: typeof serverDeny) => buildAgentPolicy({
@@ -445,7 +445,7 @@ export class AgentLauncher {
           // The same value as the policy's autoAllowBashIfSandboxed: a setting turned on later never reaches this job.
           autoApproveAtStart,
           // Final review A-I2: on the server, this run's denied server data. The Read auto-approval keeps Claude Code's real
-          // temp root (the routes' default, decision 2122).
+          // temp root (the routes' default, decision 2127).
           ...(runTmp ? { deniedRoots } : {}),
           emit: this.deps.runHooks ? observed : i.onEvent, signal: abort.signal, ...(live ? { toolSignal: () => toolSignal } : {}), ...(i.validateComposition ? { validateComposition: i.validateComposition } : {}), ...(i.previewFrames ? { previewFrames: i.previewFrames } : {}),
           ...(i.submitLocalization ? { submitLocalization: i.submitLocalization } : {}),
@@ -760,7 +760,7 @@ async function dropCcWrites(paths: string[]): Promise<string[]> {
 /**
  * Final review A-I4: what a server run is denied besides the server's data: the server user's own Claude Code files
  * (`~/.claude`, `~/.claude.json`). Listed whether they exist or not (as the sensitive home folders are), each also under its
- * real path. Not Claude Code's `/tmp/claude-<uid>`: its sandboxed Bash needs it (decision 2122).
+ * real path. Not Claude Code's `/tmp/claude-<uid>`: its sandboxed Bash needs it (decision 2127).
  */
 async function serverOwnDeny(home: string): Promise<{ dirs: string[]; files: string[] }> {
   const spell = async (ps: string[]) => {

@@ -233,7 +233,7 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     expect(readdirSync(outside)).toEqual([]);
   });
 
-  it('A-I2/A-I4: the policy denies the server user\'s ~/.claude and ~/.claude.json, and /proc to the file tools; never Claude Code\'s /tmp/claude-<uid> (decision 2122)', async () => {
+  it('A-I2/A-I4: the policy denies the server user\'s ~/.claude and ~/.claude.json, and /proc to the file tools; never Claude Code\'s /tmp/claude-<uid> (decision 2127)', async () => {
     const { project } = layout();
     const home = join(dir, 'home');
     mkdirSync(home);
@@ -264,7 +264,7 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     bridge.register = (ctx) => { contexts.push(ctx); return register(ctx); };
     const runner = new FakeRunner();
     const run = await isolatedLauncher(runner, AVAILABLE, { bridge, mcpCommand: ['node', 'mcp.mjs'] }).start(startInput(project));
-    // No per-run root: the bridge routes' default (claude-tmp.ts) applies, as before A-C1 (decision 2122).
+    // No per-run root: the bridge routes' default (claude-tmp.ts) applies, as before A-C1 (decision 2127).
     expect(contexts[0]!.claudeTmpRoot).toBeUndefined();
     const roots = contexts[0]!.deniedRoots!();
     expect(roots).toContain('/proc');
