@@ -2174,6 +2174,8 @@ Variables: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (JSON array)`,
     approvalUi: {
       alreadyHandled: 'Request already handled',
       generate: 'Generate',
+      /** The button of a `publish` card (the agent asks to publish for the client). */
+      publish: 'Publish',
       deny: 'Deny',
       allow: 'Allow',
       alwaysHere: 'Always here',

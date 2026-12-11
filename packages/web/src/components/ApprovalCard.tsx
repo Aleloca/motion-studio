@@ -25,7 +25,8 @@ type Category = keyof Messages['web']['approvalUi']['kinds'];
 
 /** Plain-language category of the request, from the tool the core reports (logic never reads the localized title). */
 export function approvalCategory(a: Pick<ApprovalRequest, 'kind' | 'toolName'>): Category {
-  if (a.kind === 'provider') return 'provider';
+  // Server phase 5: a publication for the client reads like a provider card (its summary in plain view).
+  if (a.kind === 'provider' || a.kind === 'publish') return 'provider';
   if (a.toolName === 'Bash') return 'command';
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(a.toolName)) return 'edit';
   if (a.toolName === 'Read') return 'read';
@@ -142,6 +143,7 @@ function ToolApprovalCard({ approval, context, leaving = false, onGone }: Approv
 
   const category = approvalCategory(approval);
   const provider = category === 'provider';
+  const publish = approval.kind === 'publish';
   const lines = lineCount(approval.detail);
   const created = ms(approval.createdAt);
   const ttl = (ms(approval.expiresAt) - created) / 1000;
@@ -161,10 +163,10 @@ function ToolApprovalCard({ approval, context, leaving = false, onGone }: Approv
       </div>
       {context && <span className="ms-approval-context">{context}</span>}
       {provider
-        ? <span className="ms-approval-text">{approval.detail}</span>
+        ? <span className="ms-approval-text" style={publish ? { whiteSpace: 'pre-line' } : undefined}>{approval.detail}</span>
         : <span className="ms-approval-text">{a.describe[category]}</span>}
       <div className="ms-approval-chips">
-        {explained && approval.explanation ? <RiskChips explanation={approval.explanation} /> : <Tag>{a.kinds[category]}</Tag>}
+        {explained && approval.explanation ? <RiskChips explanation={approval.explanation} /> : publish ? null : <Tag>{a.kinds[category]}</Tag>}
         {!provider && approval.detail && (
           <button type="button" className="ms-chip ms-approval-toggle" aria-expanded={open} aria-controls={cmdId} onClick={() => setOpen((o) => !o)}>
             <Icon name="code" size={11} />
@@ -183,7 +185,7 @@ function ToolApprovalCard({ approval, context, leaving = false, onGone }: Approv
         </div>
       )}
       <div className="ms-approval-actions">
-        <Button size="sm" variant="ink" className="ms-grow" disabled={disabled} onClick={() => void decide('once')}>{provider ? a.generate : a.allow}</Button>
+        <Button size="sm" variant="ink" className="ms-grow" disabled={disabled} onClick={() => void decide('once')}>{publish ? a.publish : provider ? a.generate : a.allow}</Button>
         {approval.alwaysRule && <Button size="sm" variant="outline" disabled={disabled} title={approval.alwaysRule} aria-describedby={scopeId} onClick={() => void decide('always')}>{a.alwaysHere}</Button>}
         <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void decide('deny')}>{a.deny}</Button>
       </div>

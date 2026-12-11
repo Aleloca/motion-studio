@@ -72,9 +72,9 @@ function roundHead(r: ReviewRoundView, own: string): string {
  * - `share_with_client`: publishes a version on the link after asking the run's starter (an approval card titled «Pubblicare
  *   per il cliente?» with the changelog and the files; declined or expired: nothing is published). A saved version given by
  *   number is published now and waited for. Without a version (or with the turn's own, which is saved only when the turn ends)
- *   the publication starts when the turn settles, with the version it saved (else the newest), so the agent can still answer
- *   the client's notes on the round they sent: once a new round is out, the earlier notes are closed to replies.
- * - `reply`: answers notes of the round the client sent, signed `<starter's name> (agente)` in the link's language.
+ *   the publication starts when the turn settles, with the version it saved (else the newest); a failure then is a chat line.
+ * - `reply`: answers notes of a round the client sent (also an older one), signed `<starter's name> (agente)` in the link's
+ *   language.
  */
 export function reviewTools(deps: {
   review: ReviewHooks;
@@ -155,7 +155,7 @@ export function reviewTools(deps: {
       ] : []),
       round.status === 'open'
         ? 'The client is still writing on this round: wait until they send it before you change anything for them.'
-        : `Next: apply the changes, call share_with_client with a changelog in ${language}, then reply to every note (in ${language}).`,
+        : `Next: apply the changes, reply to every note (in ${language}), then call share_with_client with a changelog in ${language}; it is published when your turn ends.`,
     ];
     return { text: lines.join('\n') };
   };
@@ -197,7 +197,7 @@ export function reviewTools(deps: {
     if (c.signal.aborted) throw new CodedError(409, t().errors.jobCancelled, 'tool-aborted');
     const card = deps.approvals.request({
       jobId: c.jobId, projectSlug: ref.projectSlug, projectDir: ref.projectDir, creativeSlug: ref.creativeSlug,
-      kind: 'provider', toolName: 'review:share', input: {}, title: x.shareTitle, detail,
+      kind: 'publish', toolName: 'review:share', input: {}, title: x.shareTitle, detail,
     });
     const onAbort = () => deps.approvals.cancelJob(c.jobId);
     c.signal.addEventListener('abort', onAbort, { once: true });
@@ -212,7 +212,7 @@ export function reviewTools(deps: {
       await say(c.jobId, ref, x.shareQueued, 'info');
       return {
         ok: true,
-        note: 'Approved. It is published when this turn ends, with the version this turn saves (or the newest one if the turn changes nothing); the chat tells the user. Reply to the client\'s notes now, before your turn ends: once the new round is out, the earlier notes are closed to replies.',
+        note: 'Approved. It is published when this turn ends, with the version this turn saves (or the newest one if the turn changes nothing); the chat tells the user. If you have not replied to every note yet, do it now, before your turn ends.',
       };
     }
     const job = await deps.publish.start({ ...ref, store }, { ...body, version: asked }, actor);

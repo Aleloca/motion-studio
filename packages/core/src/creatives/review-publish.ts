@@ -43,7 +43,8 @@ export interface ReviewHooks {
   /** The client's view of the group now (newest round and the one before), or null without a link or a round. */
   feedback(project: string, creative: string): ReviewFeedback | null;
   /**
-   * Answers notes of the newest round once the client sent it (409 review-round-closed otherwise); the round as it is now.
+   * Answers notes of one round of the link the client sent (`sent` or `imported`, also an older one; 409 review-round-closed
+   * for an open round, a note of another link or notes of several rounds); that round as it is now.
    * `actor.userId`: the team member answering (or who started the agent), for the audit.
    */
   reply(project: string, creative: string, actor: { type: 'user' | 'agent'; label: string; userId?: string },

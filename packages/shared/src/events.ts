@@ -197,8 +197,12 @@ export interface JobSummary {
   groupPhase?: 'coordinator' | 'confirm' | 'helpers' | 'report';
 }
 
-/** `question` (user note 8): the agent's `AskUserQuestion`, answered with the options or a text; never "Always". */
-export type ApprovalKind = 'tool' | 'provider' | 'paid-batch' | 'question';
+/**
+ * `question` (user note 8): the agent's `AskUserQuestion`, answered with the options or a text; never "Always". `publish`
+ * (server phase 5): the agent asks to publish a version for the client (`share_with_client`); shown like a provider card,
+ * with its own button and no category tag; never "Always".
+ */
+export type ApprovalKind = 'tool' | 'provider' | 'paid-batch' | 'question' | 'publish';
 export interface ApprovalRequest {
   id: string; jobId: string; projectSlug: string; creativeSlug: string | null; kind: ApprovalKind;
   /** Display title in the language current when the request was created, e.g. "Edit a file outside the project". Logic uses `kind`/`toolName`, never this text. */

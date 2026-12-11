@@ -112,7 +112,7 @@ describe('reviewHooksFor', () => {
     expect(h.feedback('acme', 'promo')).toMatchObject({ link: { status: 'read-only', locale: 'en' }, round: { id: r2.id, number: 2 }, previous: { id: r1.id } });
   });
 
-  it('reply: only on the newest round once the client sent it (409 review-round-closed otherwise); audits and broadcasts', async () => {
+  it('reply: on a round the client sent (409 review-round-closed otherwise); audits and broadcasts', async () => {
     const h = hooks();
     const agent = { type: 'agent' as const, label: 'Agent' };
     fails(() => h.reply('acme', 'promo', agent, [{ note: 'x', status: 'resolved', text: 'ok' }]), 409, 'review-no-link');
@@ -135,9 +135,32 @@ describe('reviewHooksFor', () => {
     expect(a).toHaveLength(2);
     expect(JSON.parse(a[0]!.details_json)).toMatchObject({ round: 1, replies: 1 });
     expect(sent.filter((s) => s.m.type === 'review' && s.m.event === 'replied')).toHaveLength(2);
-    // A newer round: the old one's notes are closed to replies.
-    await h.publish(publishInput('promo'));
-    fails(() => h.reply('acme', 'promo', agent, [{ note: n1.id, status: 'resolved', text: 'late' }]), 409, 'review-round-closed');
+    // A newer round, still open: its notes are closed to replies; notes of two rounds in one call too.
+    const r2 = await h.publish(publishInput('promo'));
+    const n2 = reviews.addNote(r2.id, { file: '9x16', t: 2, x: null, y: null, text: 'Ok', author: 'Cleo', clientKey: 'k' });
+    fails(() => h.reply('acme', 'promo', agent, [{ note: n2.id, status: 'resolved', text: 'early' }]), 409, 'review-round-closed');
+    fails(() => h.reply('acme', 'promo', agent, [{ note: n1.id, status: 'resolved', text: 'a' }, { note: n2.id, status: 'resolved', text: 'b' }]), 409, 'review-round-closed');
+  });
+
+  it('reply: the sent round still takes replies after a newer round was published (Task 4 ruling); another link\'s note does not', async () => {
+    const h = hooks();
+    const agent = { type: 'agent' as const, label: 'Ann (agente)' };
+    reviews.create(WS, 'acme', 'promo', 'it', ann);
+    const r1 = await h.publish(publishInput('promo'));
+    const n1 = reviews.addNote(r1.id, { file: '9x16', t: 1, x: null, y: null, text: 'Logo bigger', author: 'Cleo', clientKey: 'k' });
+    reviews.send(r1.id, { decision: 'changes', message: '', author: 'Cleo' });
+    const r2 = await h.publish(publishInput('promo'));
+    const view = h.reply('acme', 'promo', agent, [{ note: n1.id, status: 'resolved', text: 'Done in v2' }]);
+    expect(view).toMatchObject({ id: r1.id, status: 'imported', notes: [{ id: n1.id, status: 'resolved', replies: [{ text: 'Done in v2' }] }] });
+    // The newer round is untouched and still the current one.
+    expect(reviews.currentRound(reviews.linkOf(WS, 'acme', 'promo')!.id)).toMatchObject({ id: r2.id, status: 'open' });
+    expect(JSON.parse(audits('review.replied')[0]!.details_json)).toMatchObject({ round: 1, replies: 1 });
+    // A note of another group's link, sent: refused through this group.
+    reviews.create(WS, 'acme', 'other', 'it', ann);
+    const o1 = await h.publish(publishInput('other'));
+    const on = reviews.addNote(o1.id, { file: '9x16', t: 1, x: null, y: null, text: 'x', author: 'Z', clientKey: 'z' });
+    reviews.send(o1.id, { decision: 'changes', message: '', author: 'Z' });
+    fails(() => h.reply('acme', 'promo', agent, [{ note: on.id, status: 'resolved', text: 'no' }]), 409, 'review-round-closed');
   });
 });
 

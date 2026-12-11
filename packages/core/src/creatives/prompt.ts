@@ -584,8 +584,8 @@ export function reviewSection(): string[] {
     'The team can share this creative with their client on a review link (created by the user in the creative\'s Cliente tab). The client watches the published files and leaves notes on a moment and a point of the frame, then approves or asks for changes.',
     '- check_feedback: reads the client\'s notes now (the link\'s language, the newest round, its notes with time, point and author, the replies of the round before). Call it when the user asks about the client\'s feedback, before you change anything for the client.',
     '- share_with_client: publishes a version for the client on the same link, with a changelog the client reads: write it in the link\'s language (check_feedback names it), short and concrete. It asks the user first; if they decline, do not publish and do not ask again unless they tell you to. Without a version it publishes what this turn makes, when the turn ends; give a version number only to share one already saved.',
-    '- reply: answers the client\'s notes, one reply per note, in the link\'s language: resolved when you made the change, answered when you explain why not or ask something. Reply to every note of the round the client sent, in the same turn and before a saved version is published: once a new round is out, the earlier notes are closed to replies.',
-    'The loop: check_feedback, apply the changes, share_with_client with the changelog, then reply to every note. Use these tools only when the user asks you to work on the client\'s feedback or to share with the client.',
+    '- reply: answers the client\'s notes, one reply per note, in the link\'s language: resolved when you made the change, answered when you explain why not or ask something. Reply to every note of the round the client sent (notes of a round the client is still writing cannot be answered yet).',
+    'The loop: check_feedback, apply the changes, reply to every note, then call share_with_client with the changelog; it is published when your turn ends. Use these tools only when the user asks you to work on the client\'s feedback or to share with the client.',
   ];
 }
 

@@ -70,11 +70,14 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       const link = linkOf(project, creative);
       if (!link) throw noLink();
       if (replies.length === 0) throw bad();
-      // Only the newest round, once the client sent it (an open round is still being written; an older one is closed).
-      const round = reviews.currentRound(link.id);
+      // Task 4 ruling: any round of this link the client sent (sent or imported), also after a newer round was published (the
+      // agent answers the notes once the new version is out). An open round is still being written; a note of another link
+      // is refused the same way. One round per call (its audit names it).
+      const infos = replies.map((r) => reviews.noteInfo(r.note));
+      const first = infos[0];
+      if (!first || !infos.every((i) => i && i.linkId === link.id && i.roundId === first.roundId)) throw closed();
+      const round = reviews.roundOfLink(link.id, first.roundId);
       if (!round || round.status === 'open') throw closed();
-      const ids = new Set(round.notes.map((n) => n.id));
-      if (!replies.every((r) => ids.has(r.note))) throw closed();
       reviews.replyAll(replies.map((r) => ({ noteId: r.note, input: { status: r.status, text: r.text, authorType: actor.type, authorLabel: actor.label } })));
       try {
         audit.append({
@@ -85,7 +88,7 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       } catch (err) {
         (deps.logError ?? console.error)(err);
       }
-      return reviews.currentRound(link.id)!;
+      return reviews.roundOfLink(link.id, round.id)!;
     },
   };
 }

@@ -2151,6 +2151,7 @@ Variabili: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (array JSON)`,
     approvalUi: {
       alreadyHandled: 'Richiesta già gestita',
       generate: 'Genera',
+      publish: 'Pubblica',
       deny: 'Nega',
       allow: 'Consenti',
       alwaysHere: 'Sempre qui',

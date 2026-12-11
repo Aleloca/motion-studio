@@ -154,7 +154,7 @@ describe('check_feedback', () => {
     // The previous round's replies.
     expect(text).toContain('Round 1');
     expect(text).toContain('Abbassata di 6 dB');
-    expect(text).toContain('apply the changes, call share_with_client with a changelog in Italian, then reply to every note');
+    expect(text).toContain('apply the changes, reply to every note (in Italian), then call share_with_client with a changelog in Italian; it is published when your turn ends');
   });
 
   it('check_feedback without a link explains how to create one', async () => {
@@ -190,7 +190,7 @@ describe('share_with_client', () => {
     const declined = h.tools.share_with_client(ctx(), { version: 2, changelog: 'Logo più grande' });
     await vi.waitFor(() => expect(h.cards).toHaveLength(1));
     const card = h.cards[0]!;
-    expect(card).toMatchObject({ kind: 'provider', title: t().review.shareTitle, alwaysRule: null, creativeSlug: slug, jobId: 'turn-1' });
+    expect(card).toMatchObject({ kind: 'publish', title: t().review.shareTitle, alwaysRule: null, creativeSlug: slug, jobId: 'turn-1' });
     expect(card.detail).toContain('Logo più grande');
     expect(card.detail).toContain('youtube-shorts-9x16');
     expect(card.detail).toContain('v2');

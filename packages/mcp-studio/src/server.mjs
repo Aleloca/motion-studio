@@ -149,7 +149,7 @@ const TOOLS = [
     locales: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Language tags of the brief (optional)' },
     changelog: str('What changed, for the client, in the link\'s language', { maxLength: 20000 }),
   }, required: ['changelog'], additionalProperties: false } },
-  { name: 'reply', description: 'Answers the client\'s notes of the round they sent, in the link\'s language: one reply per note, resolved (you made the change) or answered (you explain or ask). Notes of an older round are closed once a newer round is out. Returns the round\'s status and how many notes are still open.', inputSchema: { type: 'object', properties: {
+  { name: 'reply', description: 'Answers the client\'s notes of the round they sent, in the link\'s language: one reply per note, resolved (you made the change) or answered (you explain or ask). Notes of a round the client is still writing cannot be answered yet. Returns the round\'s status and how many notes are still open.', inputSchema: { type: 'object', properties: {
     replies: { type: 'array', minItems: 1, maxItems: 300, items: { type: 'object', properties: {
       note: str('Note id (from check_feedback)', { minLength: 1, maxLength: 64 }),
       status: { enum: ['resolved', 'answered'], description: 'resolved: the change is made; answered: an explanation or a question' },

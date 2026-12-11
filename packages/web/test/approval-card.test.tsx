@@ -182,6 +182,15 @@ describe('ApprovalCard', () => {
     expect(screen.queryByRole('button', { name: /Show command/ })).toBeNull();
   });
 
+  it('a publish card (share_with_client) shows its summary in plain view, a Publish button and no category tag', () => {
+    en(<ApprovalCard approval={{ ...base, kind: 'publish', toolName: 'review:share', alwaysRule: null, explanation: null, agentReason: null, title: 'Publish for the client?', detail: 'v3 · Reel 9:16\n\nWhat changed, for the client:\nBigger logo' }} />);
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeTruthy();
+    expect(screen.getByText(/Bigger logo/)).toBeTruthy();
+    expect(screen.queryByText('External service')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Always/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Show/ })).toBeNull();
+  });
+
   it('shows the context line and a live countdown', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     vi.setSystemTime(new Date('2026-10-08T10:05:00.000Z'));
