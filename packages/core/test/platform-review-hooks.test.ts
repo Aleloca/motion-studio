@@ -5,7 +5,7 @@
  * answers the notes of a round the client sent. Then the publish route behind the platform: the creative lock and the policy.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,10 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PlatformActor, ReviewFile, ServerMessage } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
+import { CreativeStore } from '../src/creatives/creative-store.ts';
+import { ReviewPublishService } from '../src/creatives/review-publish.ts';
 import { Git } from '../src/git.ts';
+import { JobQueue } from '../src/jobs/job-queue.ts';
 import { t } from '../src/i18n.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
@@ -135,6 +138,31 @@ describe('reviewHooksFor', () => {
     // A newer round: the old one's notes are closed to replies.
     await h.publish(publishInput('promo'));
     fails(() => h.reply('acme', 'promo', agent, [{ note: n1.id, status: 'resolved', text: 'late' }]), 409, 'review-round-closed');
+  });
+});
+
+describe('a failure after the round is recorded (fix round 1, I2)', () => {
+  it('the audit throws after addRound: the round stands and its files stay on disk', async () => {
+    reviews.create(WS, 'acme', 'promo', 'it', ann);
+    const logged: unknown[] = [];
+    const broken = { append: () => { throw new Error('audit down'); } } as unknown as AuditLog;
+    const h = reviewHooksFor(WS, { reviews, storage: null, audit: broken, broadcast: () => {}, logError: (e) => logged.push(e) });
+    // The seam alone: publish resolves.
+    const direct = await h.publish(publishInput('promo'));
+    expect(reviews.currentRound(reviews.linkOf(WS, 'acme', 'promo')!.id)?.id).toBe(direct.id);
+    // Through the core job: the copies are kept under the recorded round.
+    const projectDir = join(dir, 'p');
+    const real = new CreativeStore(projectDir);
+    mkdirSync(join(real.dir('promo'), 'outputs', 'v1'), { recursive: true });
+    writeFileSync(join(real.dir('promo'), 'outputs', 'v1', 'wide.mp4'), 'video');
+    const version = { n: 1, outputs: [{ format: 'wide', file: 'wide.mp4', width: 320, height: 180, durationSec: 2, verified: true, preview: null, problems: [] }], problems: [] };
+    const store = { dir: (s: string) => real.dir(s), get: async () => ({ title: 'Promo', brief: { formats: ['wide'], links: {} } }), readVersions: async () => [version] } as unknown as CreativeStore;
+    const service = new ReviewPublishService({ queue: new JobQueue({ concurrency: 1, lanes: { export: 1 } }), hooks: h, prepare: async () => ({ renders: [] }), presets: async () => [] });
+    const job = await service.start({ root: dir, projectSlug: 'acme', projectDir, creativeSlug: 'promo', store }, { version: 1, formats: ['wide'] }, ann);
+    const round = await service.wait(job.id);
+    expect(reviews.currentRound(reviews.linkOf(WS, 'acme', 'promo')!.id)?.id).toBe(round.id);
+    expect(existsSync(join(real.dir('promo'), 'outputs', 'review', round.id, 'wide.mp4'))).toBe(true);
+    expect(logged).toHaveLength(2);
   });
 });
 

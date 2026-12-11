@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { constants, createWriteStream } from 'node:fs';
-import { open, rename, rm } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { rename, rm } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -9,6 +9,7 @@ import {
   effectiveLinks, formatDisplayName, renderState, reviewPublishJobKey, type FormatPreset, type JobSummary, type PlatformActor, type ReviewFile,
   type ReviewLinkStatus, type ReviewRoundView,
 } from '@motion-studio/shared';
+import { withConfinedFile } from '../brand/agent-guard.ts';
 import { noteCoreChange } from '../core-changes.ts';
 import { noteCoreTemp } from '../core-temps.ts';
 import { currentLocale, t } from '../i18n.ts';
@@ -208,7 +209,7 @@ export class ReviewPublishService {
     // 3. The copies, hashed as they are read.
     const roundId = randomUUID();
     const dir = await realDirChain(creativeDir, ['outputs', 'review', roundId]);
-    if (!dir) throw new Error(t().review.notStored);
+    if (!dir) throw new CodedError(409, t().review.filesMissing({ list: found.map((f) => label(f.w)).join(', ') }), 'review-file-missing');
     const removeCopies = async () => {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
       await noteCoreChange(join(creativeDir, 'outputs', 'review'));
@@ -217,7 +218,8 @@ export class ReviewPublishService {
     try {
       for (const f of found) {
         if (signal.aborted) throw new RenderError('cancelled', 'cancelled');
-        const sha256 = await copyHashed(join(creativeDir, 'outputs', `v${n}`, f.file), dir, f.file);
+        const sha256 = await copyHashed(creativeDir, n, dir, f.file);
+        if (sha256 === null) throw new CodedError(409, t().review.filesMissing({ list: label(f.w) }), 'review-file-missing');
         files.push({ key: f.w.key, format: f.w.format, locale: f.w.locale, kind: f.kind, name: f.file, width: f.width, height: f.height, durationSec: f.durationSec, sha256 });
       }
       await noteCoreChange(dir);
@@ -253,22 +255,24 @@ export class ReviewPublishService {
 }
 
 /**
- * Copies `src` (a regular file, never followed through a link) to `<dir>/<name>` through a fresh temp name renamed into
- * place, and returns the sha256 of the bytes read.
+ * Copies `outputs/v<n>/<name>` of the creative to `<dir>/<name>` through a fresh temp name renamed into place, and returns
+ * the sha256 of the bytes read. The read is confined as the export's (`withConfinedFile`, exact real path): a link anywhere
+ * on the path, a hard-linked file or one resolving outside the creative is refused (null), never shown to a client.
  */
-async function copyHashed(src: string, dir: string, name: string): Promise<string> {
-  const handle = await open(src, constants.O_RDONLY | constants.O_NOFOLLOW);
+async function copyHashed(creativeDir: string, n: number, dir: string, name: string): Promise<string | null> {
   const temp = join(dir, `.${name}.${randomBytes(6).toString('hex')}.tmp`);
   noteCoreTemp(temp);
   try {
-    if (!(await handle.stat()).isFile()) throw new Error(t().review.filesMissing({ list: name }));
-    const hash = createHash('sha256');
-    const tap = new Transform({ transform(chunk: Buffer, _enc, cb) { hash.update(chunk); cb(null, chunk); } });
-    await pipeline(handle.createReadStream({ autoClose: false }), tap, createWriteStream(temp, { flags: 'wx' }));
+    const sha = await withConfinedFile(creativeDir, `outputs/v${n}/${name}`, true, async (fh) => {
+      const hash = createHash('sha256');
+      const tap = new Transform({ transform(chunk: Buffer, _enc, cb) { hash.update(chunk); cb(null, chunk); } });
+      await pipeline(fh.createReadStream({ start: 0, autoClose: false }), tap, createWriteStream(temp, { flags: 'wx' }));
+      return hash.digest('hex');
+    });
+    if (typeof sha !== 'string') return null;
     await rename(temp, join(dir, name));
-    return hash.digest('hex');
+    return sha;
   } finally {
-    await handle.close().catch(() => {});
     await rm(temp, { force: true }).catch(() => {});
   }
 }

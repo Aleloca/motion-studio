@@ -6,7 +6,7 @@
  * review hooks (the platform's own are tested in platform-review-hooks.test.ts).
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -314,5 +314,54 @@ describe('ReviewPublishService.wait', () => {
     await expect(failing.wait(bad.id)).rejects.toThrow(t().review.notStored);
     await expect(failing.wait('nope')).rejects.toThrow();
     rmSync(base, { recursive: true, force: true });
+  });
+});
+
+describe('review-publish: the source read is confined (fix round 1, I1)', () => {
+  /** A legacy version whose output is already there (nothing to render), read through a minimal store. */
+  function legacy() {
+    base = mkdtempSync(join(tmpdir(), 'ms-test-review-confined-'));
+    const projectDir = join(base, 'p');
+    const real = new CreativeStore(projectDir);
+    const slug = 'launch';
+    const cdir = real.dir(slug);
+    mkdirSync(join(cdir, 'outputs', 'v1'), { recursive: true });
+    writeFileSync(join(cdir, 'outputs', 'v1', 'wide.mp4'), 'video');
+    const version = { n: 1, outputs: [{ format: 'test-wide', file: 'wide.mp4', width: 320, height: 180, durationSec: 2, verified: true, preview: null, problems: [] }], problems: [] };
+    const store = {
+      dir: (s: string) => real.dir(s),
+      get: async () => ({ title: 'Launch', brief: { formats: ['test-wide'], links: {} } }),
+      readVersions: async () => [version],
+    } as unknown as CreativeStore;
+    const hooks = fakeHooks();
+    const service = new ReviewPublishService({ queue: new JobQueue({ concurrency: 2, lanes: { export: 2 } }), hooks: hooks.hooks, prepare: async () => ({ renders: [] }), presets: async () => PRESETS });
+    const publishNow = async () => service.wait((await service.start({ root: base, projectSlug: 'p', projectDir, creativeSlug: slug, store }, { version: 1, formats: ['test-wide'] }, ACTOR)).id);
+    return { cdir, hooks, publishNow };
+  }
+  afterEach(() => { rmSync(base, { recursive: true, force: true }); });
+
+  it('a hard-linked output is refused with review-file-missing: nothing copied, no round', async () => {
+    const { cdir, hooks, publishNow } = legacy();
+    linkSync(join(cdir, 'outputs', 'v1', 'wide.mp4'), join(base, 'planted'));
+    await expect(publishNow()).rejects.toMatchObject({ apiCode: 'review-file-missing' });
+    expect(hooks.published).toEqual([]);
+    expect(hooks.persisted).toEqual([]);
+    expect(readdirSync(join(cdir, 'outputs', 'review'))).toEqual([]);
+  });
+
+  it('a symlinked outputs/v1 is refused with review-file-missing: nothing copied, no round', async () => {
+    const { cdir, hooks, publishNow } = legacy();
+    const elsewhere = join(base, 'elsewhere');
+    renameSync(join(cdir, 'outputs', 'v1'), elsewhere);
+    symlinkSync(elsewhere, join(cdir, 'outputs', 'v1'));
+    await expect(publishNow()).rejects.toMatchObject({ apiCode: 'review-file-missing', message: expect.stringContaining(t().review.filesMissing({ list: '' }).trim()) });
+    expect(hooks.published).toEqual([]);
+    expect(readdirSync(join(cdir, 'outputs', 'review'))).toEqual([]);
+  });
+
+  it('the same plain file is copied (control)', async () => {
+    const { cdir, publishNow } = legacy();
+    const round = await publishNow();
+    expect(readFileSync(join(cdir, 'outputs', 'review', round.id, 'wide.mp4'), 'utf8')).toBe('video');
   });
 });

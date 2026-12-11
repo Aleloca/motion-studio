@@ -12,6 +12,8 @@ export interface ReviewHooksDeps {
   storage: Pick<StorageService, 'syncUnitNow'> | null;
   audit: AuditLog;
   broadcast(ws: string, m: ServerMessage): void;
+  /** Where a failure after the round is recorded goes (the audit, the socket): the round stands. Default: console.error. */
+  logError?: (err: unknown) => void;
 }
 
 const noLink = () => new PlatformError(409, 'review-no-link', t().platform.reviewNoLink);
@@ -35,11 +37,16 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       const link = linkOf(project, creative);
       if (!link) throw noLink();
       const round = reviews.addRound(link.id, { id, creative, version, files, changelog, by: actor });
-      audit.append({
-        actorType: 'user', actorId: actor.userId, actorLabel: actor.label, workspaceId: ws, action: 'review.published',
-        target: `${project}/${link.scope}`, details: { link: link.id, round: round.number, creative, version, files: files.length },
-      });
-      tell(project, link.scope, 'published');
+      // Recorded: from here on nothing may fail the publication (its copies would be removed under a live round).
+      try {
+        audit.append({
+          actorType: 'user', actorId: actor.userId, actorLabel: actor.label, workspaceId: ws, action: 'review.published',
+          target: `${project}/${link.scope}`, details: { link: link.id, round: round.number, creative, version, files: files.length },
+        });
+        tell(project, link.scope, 'published');
+      } catch (err) {
+        (deps.logError ?? console.error)(err);
+      }
       return round;
     },
 
@@ -65,11 +72,15 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       const ids = new Set(round.notes.map((n) => n.id));
       if (!replies.every((r) => ids.has(r.note))) throw closed();
       reviews.replyAll(replies.map((r) => ({ noteId: r.note, input: { status: r.status, text: r.text, authorType: actor.type, authorLabel: actor.label } })));
-      audit.append({
-        actorType: actor.type, actorId: actor.userId ?? null, actorLabel: actor.label, workspaceId: ws, action: 'review.replied',
-        target: `${project}/${link.scope}`, details: { link: link.id, round: round.number, replies: replies.length },
-      });
-      tell(project, link.scope, 'replied');
+      try {
+        audit.append({
+          actorType: actor.type, actorId: actor.userId ?? null, actorLabel: actor.label, workspaceId: ws, action: 'review.replied',
+          target: `${project}/${link.scope}`, details: { link: link.id, round: round.number, replies: replies.length },
+        });
+        tell(project, link.scope, 'replied');
+      } catch (err) {
+        (deps.logError ?? console.error)(err);
+      }
       return reviews.currentRound(link.id)!;
     },
   };
