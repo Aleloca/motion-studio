@@ -224,7 +224,7 @@ function RoundDetail({ project, scope, round, readOnly, formatLabel, onChanged }
       {file ? (
         <>
           {round.files.length > 1 ? (
-            <Select label={m.file} value={file.key} onChange={(k) => { setKey(k); setOpen(null); }} options={round.files.map((f) => ({ value: f.key, label: fileName(f, formatLabel) }))} />
+            <Select label={m.file} value={file.key} onChange={(k) => { setKey(k); setOpen(null); setPick(null); }} options={round.files.map((f) => ({ value: f.key, label: fileName(f, formatLabel) }))} />
           ) : null}
           <NotesPlayer key={`${round.id}/${file.key}`} url={reviewFileUrl(project, round, file)} file={file} notes={notes} open={open} onOpen={setOpen} seekTo={pick} />
           <h4 className="ms-cr-h">{m.notes}</h4>

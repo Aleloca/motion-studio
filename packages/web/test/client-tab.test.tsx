@@ -230,6 +230,20 @@ describe('Client tab', () => {
     await waitFor(() => expect(slider()).toBe('2'));
   });
 
+  it('switching files after picking a note starts the new file at 0', async () => {
+    const other = { ...file, key: 'instagram-post-1x1', format: 'instagram-post-1x1', name: 'post.mp4', width: 1080, height: 1080 };
+    current = link([round(1, { files: [file, other], status: 'sent', decision: 'changes', sentBy: 'Anna', notes: [note('n1', { t: 2, at: 1 }), note('n2', { file: 'instagram-post-1x1', t: 3, at: 2 })] })]);
+    view('viewer');
+    const slider = async () => within(await screen.findByRole('region', { name: 'Riproduzione' })).getByRole('slider').getAttribute('aria-valuenow');
+    fireEvent.click((await screen.findByText('testo n1')).closest('li')!.querySelector('.ms-cr-notehead')!);
+    await waitFor(async () => expect(await slider()).toBe('2'));
+    fireEvent.click(screen.getByRole('button', { name: /^File/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'instagram-post-1x1' }));
+    // File B's own note 1 (at 3 s) is not sought: nothing was picked on this file.
+    expect(await screen.findByText('testo n2')).toBeTruthy();
+    expect(await slider()).toBe('0');
+  });
+
   it('a member answers a note; a viewer has no answer control but can download the files', async () => {
     current = link([round(1, { status: 'sent', decision: 'changes', sentBy: 'Anna', notes: [
       note('n1', { t: 2, at: 1, replies: [{ id: 'p0', status: 'answered', text: 'Ci pensiamo noi', author: 'Bob', at: Date.UTC(2026, 11, 2, 9) }], status: 'answered' }),
