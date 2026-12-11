@@ -16,8 +16,15 @@ export const MAX_ATTRIBUTES_BYTES = 1024 * 1024;
  * itself reports it, with its origin) and every attributes file are checked; anything else blocks the repo.
  */
 
-/** `-c` flags on every core git call: hooks and the fsmonitor never run. */
-export const HARDENED_FLAGS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+/**
+ * `-c` flags on every core git call: hooks and the fsmonitor never run, and the automatic maintenance a commit triggers
+ * (`gc --auto`) runs inside that call instead of detached (git >= 2.47 detaches it by default): a detached repack/prune
+ * would outlive the `Git.exclusive` lock and change `.git/objects` while a bucket snapshot walks it (decisions log 2061).
+ */
+export const HARDENED_FLAGS = [
+  '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+  '-c', 'maintenance.autoDetach=false', '-c', 'gc.autoDetach=false',
+];
 
 /**
  * The environment of every core git call: nothing inherited from `GIT_*` (a `GIT_DIR`, `GIT_CONFIG_PARAMETERS`,

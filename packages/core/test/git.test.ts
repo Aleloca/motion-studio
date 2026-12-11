@@ -100,6 +100,42 @@ describe('Git hardening', () => {
     expect(calls.length).toBeGreaterThan(5);
     for (const args of calls) expect(args.slice(0, 4)).toEqual(['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']);
   });
+  it('runs git maintenance in the foreground on every call (no detached gc after the lock is released)', async () => {
+    const calls: string[][] = [];
+    const exec: CommandExec = async (_cmd, args) => {
+      calls.push(args);
+      // `diff --cached --quiet` exits 1: something is staged, so the commit runs.
+      return { code: args.includes('diff') ? 1 : 0, stdout: args.includes('status') ? ' M a\n' : 'abcdef1\n', stderr: '', notFound: false };
+    };
+    const git = new Git(exec);
+    await git.commitAll('/r', 'm');
+    const commit = calls.find((a) => a.includes('commit'));
+    expect(commit).toBeDefined();
+    const flags = commit!.slice(0, HARDENED_FLAGS.length);
+    expect(flags).toEqual(expect.arrayContaining(['maintenance.autoDetach=false', 'gc.autoDetach=false']));
+    for (const args of calls) expect(args.slice(0, HARDENED_FLAGS.length)).toEqual(HARDENED_FLAGS);
+  });
+  it('with gc.auto=1 a commit\'s auto maintenance has finished when commitAll resolves (git >= 2.47 would detach it)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ms-gc-'));
+    // The repo config may not carry gc.* (the safety check refuses it): the test adds it on the command line instead.
+    const exec: CommandExec = (cmd, args, opts) => {
+      const i = args.indexOf('commit');
+      return execCommand(cmd, i < 0 ? args : [...args.slice(0, i), '-c', 'gc.auto=1', ...args.slice(i)], opts);
+    };
+    const git = new Git(exec);
+    await git.init(dir);
+    await mkdir(join(dir, 'many'));
+    // ~2000 loose objects: the gc.auto estimate (objects in .git/objects/17) is then far above the threshold.
+    await Promise.all(Array.from({ length: 2000 }, (_, i) => writeFile(join(dir, 'many', `f${i}.txt`), `content ${i}`)));
+    expect(await git.commitAll(dir, 'many')).toMatch(/^[0-9a-f]{40}$/);
+    expect(existsSync(join(dir, '.git', 'gc.pid'))).toBe(false);
+    const packDir = join(dir, '.git', 'objects', 'pack');
+    const packs = existsSync(packDir) ? await readdir(packDir) : [];
+    expect(packs.some((f) => f.startsWith('tmp_'))).toBe(false);
+    expect(packs.some((f) => f.endsWith('.pack'))).toBe(true);
+    const counted = await execCommand('git', ['count-objects', '-v'], { cwd: dir });
+    expect(counted.stdout).toMatch(/^count: 0$/m);
+  });
   it('never runs a hook planted in the repository', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ms-hook-'));
     const marker = join(await mkdtemp(join(tmpdir(), 'ms-hook-marker-')), 'ran');
