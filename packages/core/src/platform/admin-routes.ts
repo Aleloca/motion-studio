@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   adminInviteRequestSchema, auditQuerySchema, memberRoleRequestSchema, serverSettingsSchema, userUpdateRequestSchema,
   workspaceInviteRequestSchema, workspaceNameRequestSchema, type AuditEntryInput, type InviteLinkResponse, type ServerSettings,
-  type StorageStatus, type User,
+  type AgentServerStatus, type StorageStatus, type User,
 } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { retentionDays, setRetentionDays, type AuditFilter } from './audit.ts';
@@ -86,7 +86,9 @@ function afterUserDisabled(ctx: PlatformContext, userId: string): void {
 }
 
 /** Routes of `/api/admin` (server administrators). `scope` already carries the prefix and the sign-in guards. */
-export function registerAdminRoutes(scope: FastifyInstance, ctx: PlatformContext, origin?: string, storage?: StorageService): void {
+export function registerAdminRoutes(
+  scope: FastifyInstance, ctx: PlatformContext, origin?: string, storage?: StorageService, agentStatus?: () => Promise<AgentServerStatus>,
+): void {
   const { accounts, workspaces, audit } = ctx;
 
   scope.get('/users', async (req) => { requireServerAdmin(req); return accounts.listUsers(); });
@@ -134,6 +136,12 @@ export function registerAdminRoutes(scope: FastifyInstance, ctx: PlatformContext
     const status = storage?.status() ?? STORAGE_OFF;
     const names = new Map(workspaces.list().map((w) => [w.id, w.name]));
     return { ...status, failingUnits: status.failingUnits.map((f) => ({ ...f, unit: unitLabel(f.unit, names) })) };
+  });
+
+  // Task 6: the installed Claude Code and whether agent runs can be isolated (no run starts without it).
+  scope.get('/agents', async (req): Promise<AgentServerStatus> => {
+    requireServerAdmin(req);
+    return agentStatus ? agentStatus() : { claudeVersion: null, isolation: { available: false, reason: t().platform.workspacesUnavailable } };
   });
 
   scope.post('/storage/backup', async (req) => {

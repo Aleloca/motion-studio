@@ -52,6 +52,12 @@ export interface PolicyInput {
    * WebFetch is neither allowed nor reachable (denied): nothing read in a codebase can be sent out. Ignored otherwise.
    */
   brandWebsite?: boolean;
+  /**
+   * Server phase 4, Task 6 (spec §10): the server's data the run must never read (platform/agent-isolation.ts,
+   * `serverDenyPaths`): folders and other entries, absolute, every spelling. Denied to Bash through the sandbox's denyRead
+   * and to Read/Grep/Glob (and the editing tools) through deny rules.
+   */
+  serverDeny?: { dirs: string[]; files: string[] };
 }
 
 /**
@@ -107,6 +113,11 @@ const VIDEO_ANALYSIS_DENIED_TOOLS = [...EDIT_TOOLS, 'Bash', 'Grep', 'Glob', 'Web
 /** Task 23: what a subtitle translation never uses (its lines are in the prompt; it writes through its tool). */
 const SUBTITLE_TRANSLATE_DENIED_TOOLS = [...VIDEO_ANALYSIS_DENIED_TOOLS, 'Read'];
 const unique = (xs: string[]) => [...new Set(xs)];
+/**
+ * Task 6: the tools denied on the server's data. Read alone already covers Grep and Glob in the versions verified live (see
+ * the config folder's rules below); they are named anyway, with the editing tools, so no prompt can ever grant them there.
+ */
+const SERVER_DENY_TOOLS = ['Read', 'Grep', 'Glob', ...EDIT_TOOLS];
 
 export function buildAgentPolicy(i: PolicyInput): AgentPolicy {
   // The sandbox denyRead only covers Bash: the Read tool needs its own deny rules.
@@ -134,6 +145,10 @@ export function buildAgentPolicy(i: PolicyInput): AgentPolicy {
     // the declared intent, harmless, in case a version honours them. The bridge's approve also refuses such paths.
     ...dirDenyRules(['Grep', 'Glob'], [i.configDir]),
     ...fileDenyRules(['Read'], sensitive.files),
+    ...(i.serverDeny ? [
+      ...dirDenyRules(SERVER_DENY_TOOLS, i.serverDeny.dirs),
+      ...fileDenyRules(SERVER_DENY_TOOLS, i.serverDeny.files),
+    ] : []),
     ...(i.protectedFiles.length ? fileDenyRules(EDIT_TOOLS, i.protectedFiles) : []),
     ...dirDenyRules(EDIT_TOOLS, i.protectedDirs),
     ...globDenyRules(EDIT_TOOLS, i.protectedGlobs ?? []),
@@ -185,6 +200,7 @@ export function buildAgentPolicy(i: PolicyInput): AgentPolicy {
       filesystem: {
         denyRead: [
           ...[...sensitiveHomePaths(i.home), i.configDir].map(sandboxPath),
+          ...(i.serverDeny ? [...i.serverDeny.dirs, ...i.serverDeny.files].map(sandboxPath) : []),
           ...(scansSecrets ? [...[...secretDirs, ...secretFiles].map(sandboxPath), ...i.codebases.flatMap((c) => secretSandboxGlobs(c, sandboxPath))] : []),
         ],
         denyWrite: [...[...i.codebases, ...i.protectedFiles, ...i.protectedDirs].map(sandboxPath), ...(i.sandboxGlobs ?? [])] },

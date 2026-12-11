@@ -334,7 +334,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   await app.register(async (scope) => {
     markGuarded(scope);
     scope.addHook('onRequest', async (req) => { requireTotpIfNeeded(req); });
-    registerAdminRoutes(scope, ctx, deps.origin, deps.storage);
+    registerAdminRoutes(scope, ctx, deps.origin, deps.storage, host ? () => host.agentStatus() : undefined);
     registerWhisperRoutes(scope, whisper);
     registerClaudeAccountAdminRoutes(scope, claudeAccounts);
     await deps.routes?.admin?.(scope, ctx);

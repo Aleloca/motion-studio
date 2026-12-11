@@ -49,7 +49,8 @@ const baseDeps = (git = new Git()) => ({
   git,
   runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
   doctor: async () => [],
-  sandbox: async () => ({ available: false, reason: 'test' }),
+  // Task 6: the server runs agents only in the sandbox (the fake claude ignores its settings).
+  sandbox: async () => ({ available: true, reason: 'test' }),
   chromeInstaller: null,
 });
 

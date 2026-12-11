@@ -1,10 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdir } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { PlatformActor, WorkspaceRole } from '@motion-studio/shared';
+import type { AgentServerStatus, PlatformActor, WorkspaceRole } from '@motion-studio/shared';
+import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
 import type { Git } from '../git.ts';
@@ -12,6 +13,7 @@ import { LanguageController, t } from '../i18n.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
+import { serverDenyPaths } from './agent-isolation.ts';
 import { PlatformAgentRuns } from './agent-runs.ts';
 import { AuditLog } from './audit.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
@@ -32,7 +34,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -113,6 +115,9 @@ export class WorkspaceHost {
   readonly agentRuns: PlatformAgentRuns | null;
   private platformPort: number | null = null;
   private closed = false;
+  /** One sandbox detection for every core and the admin's agents card (Task 6). */
+  private readonly sandbox: () => Promise<SandboxSupport>;
+  private versionCache: { at: number; value: Promise<string | null> } | null = null;
 
   constructor(private readonly opts: WorkspaceHostOptions) {
     this.build = opts.build ?? buildServer;
@@ -122,6 +127,23 @@ export class WorkspaceHost {
     // Not applied here: building the host (or a core) never changes the current locale.
     this.language = opts.baseDeps.language ?? new LanguageController('system', []);
     this.agentRuns = opts.claudeAccounts ? new PlatformAgentRuns({ store: opts.store, accounts: opts.claudeAccounts, audit: this.audit }) : null;
+    this.sandbox = opts.baseDeps.sandbox ?? cachedSandboxDetection();
+  }
+
+  /**
+   * Task 6: what the server admin's Agents card shows: the installed Claude Code (cached for a minute, as the cores do) and
+   * whether agent runs can be isolated, with the reason when not (no run starts without it).
+   */
+  async agentStatus(): Promise<AgentServerStatus> {
+    const read = this.opts.baseDeps.claudeVersion;
+    if (read && (!this.versionCache || Date.now() - this.versionCache.at > 60_000)) {
+      this.versionCache = { at: Date.now(), value: read().catch(() => null) };
+    }
+    const [claudeVersion, sandbox] = await Promise.all([
+      this.versionCache?.value ?? Promise.resolve(null),
+      this.sandbox().catch((err: unknown): SandboxSupport => ({ available: false, reason: err instanceof Error ? err.message : String(err) })),
+    ]);
+    return { claudeVersion, isolation: { available: sandbox.available, reason: sandbox.reason } };
   }
 
   /** The port the platform listens on (Task 9 calls it right after `listen`): the agents' bridge goes through it. */
@@ -188,6 +210,7 @@ export class WorkspaceHost {
     if ((await appConfig.read()).workspacePath !== projects) await appConfig.setWorkspacePath(projects);
     const app = await this.build({
       ...this.opts.baseDeps,
+      sandbox: this.sandbox,
       language: this.language, integrity: this.integrity,
       appConfig, configDir, uiToken: null, bridge, vault: this.vaultFor(id),
       // Only the workspace's own codebases are linked and read by an agent: no other folder of the server (spec §4).
@@ -198,6 +221,13 @@ export class WorkspaceHost {
       userSettingsOnly: true,
       // Task 5: each run uses one of the workspace's Claude accounts (rotation, fallback, run records and audit).
       ...(this.agentRuns ? { runHooks: this.agentRuns.forWorkspace(id) } : {}),
+      // Task 6 (spec §10): no run without the sandbox, and each run is denied the server's data: everything in `DATA_DIR`
+      // but its own project and the workspace's codebases, listed when the run starts.
+      requireSandbox: true,
+      isolation: async (projectDir) => {
+        if (dirname(projectDir) !== projects) throw new Error(`agent isolation: ${projectDir} is not a project of workspace ${id}`);
+        return serverDenyPaths(this.opts.dataDir, id, basename(projectDir));
+      },
       // Whisper models are the server's: one folder, `<dataDir>/whisper/`, for every workspace; method and model are the
       // workspace's, the program (`custom`) a server admin's alone.
       whisperModelsDir: this.opts.dataDir, serverOnlyTranscription: true,

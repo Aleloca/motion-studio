@@ -1,5 +1,5 @@
 import type {
-  ClaudeAccountKind, ClaudeAccountView, ServerSettings, StorageStatus, UserView, WhisperAdminView, WorkspaceClaudeAccount, WorkspaceView,
+  AgentServerStatus, ClaudeAccountKind, ClaudeAccountView, ServerSettings, StorageStatus, UserView, WhisperAdminView, WorkspaceClaudeAccount, WorkspaceView,
 } from '@motion-studio/shared';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { formatNumber, useLocale, useT } from '../i18n.tsx';
@@ -38,6 +38,7 @@ function ServerAdmin() {
       <WorkspacesSection />
       <ClaudeAccountsSection />
       <SettingsSection />
+      <AgentsSection />
       <StorageSection />
       <WhisperSection />
       <p><a href={links.audit}>{p.admin.auditLink}</a></p>
@@ -328,6 +329,31 @@ function SettingsSection() {
 
 /** Pending changes older than this get the amber notice. */
 const STALE_AFTER_MS = 10 * 60_000;
+
+/** Server phase 4, Task 6: the installed Claude Code and whether agent runs can be isolated (no run starts without it). */
+function AgentsSection() {
+  const p = useT().web.platform.admin.agents;
+  const errorText = useErrorText();
+  const [status, setStatus] = useState<AgentServerStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    call<AgentServerStatus>('GET', '/api/admin/agents').then((s) => { setStatus(s); setLoadError(null); }).catch((err) => setLoadError(errorText(err)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <Section title={p.title}>
+      {status === null ? (loadError ? null : <Spinner size={16} />) : (
+        <>
+          <p>{status.claudeVersion ? p.claudeVersion({ version: status.claudeVersion }) : p.noClaude}</p>
+          {status.isolation.available
+            ? <p role="status">{p.isolationOn}</p>
+            : <p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.isolationOff({ reason: status.isolation.reason })}</p>}
+        </>
+      )}
+      {loadError ? <p role="alert" className="ms-platform-error">{loadError}</p> : null}
+    </Section>
+  );
+}
 
 /** The bucket mirror and the database backups: is everything reaching the bucket, and what fails. */
 function StorageSection() {

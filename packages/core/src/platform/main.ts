@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import type { LanguageSetting, StorageStatus } from '@motion-studio/shared';
@@ -140,6 +140,7 @@ export async function startPlatformServer(
   scrubPlatformEnv();
   const secretKey = loadSecretKey(opts.secretKey);
   const origin = checkOrigin(opts);
+
   const log = opts.log ?? ((line: string) => console.log(line));
   // The bucket the workspaces and the database are mirrored to (spec §12): the test seam first, else the one `S3_*`
   // describes, else none.
@@ -162,6 +163,16 @@ export async function startPlatformServer(
       log('storage: the platform database was restored from the bucket\'s latest backup');
     }
   }
+  // Task 6: the server's own temporary files go in `<dataDir>/tmp` (0700), which every agent run is denied (each run gets
+  // its own TMPDIR inside its project). Set once the start can no longer fail before the `try`, and put back on close or a
+  // failed start, so a test process never keeps a removed folder as its TMPDIR.
+  const tmp = join(opts.dataDir, 'tmp');
+  const previousTmp = process.env.TMPDIR;
+  const restoreTmp = () => {
+    if (process.env.TMPDIR !== tmp) return;
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+  };
   const store = openPlatformDb(opts.dataDir);
   let host: WorkspaceHost | null = null;
   let storage: StorageService | null = null;
@@ -169,6 +180,9 @@ export async function startPlatformServer(
   let unsubscribeLanguage: (() => void) | null = null;
   let app: Awaited<ReturnType<typeof buildPlatformApp>> | null = null;
   try {
+    mkdirSync(tmp, { recursive: true, mode: 0o700 });
+    chmodSync(tmp, 0o700);
+    process.env.TMPDIR = tmp;
     // Checked before anything starts; the invite itself is minted only once the server listens (a failed start leaves none).
     if (opts.adminEmail !== undefined && !emailSchema.safeParse(opts.adminEmail).success) throw adminEmailError(opts.adminEmail);
 
@@ -259,12 +273,14 @@ export async function startPlatformServer(
     const stop = () => {
       if (purgeTimer) clearInterval(purgeTimer);
       unsubscribeLanguage?.();
+      restoreTmp();
     };
     const storageRef = storage;
     return { url, port, storageStatus: () => storageRef.status(), close: async () => { stop(); await running.close(); } };
   } catch (err) {
     if (purgeTimer) clearInterval(purgeTimer);
     unsubscribeLanguage?.();
+    restoreTmp();
     // The app closes the store and the host with it; before it exists, they are closed here.
     if (app) await app.close().catch(() => {});
     else {

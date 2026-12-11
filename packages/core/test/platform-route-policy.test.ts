@@ -189,9 +189,13 @@ describe('route policy', () => {
     expect(ok.json()).toMatchObject({ theme: 'dark', maxConcurrentJobs: 3, sandboxMode: 'auto', autoApproveSandboxed: true, extraAllowedDomains: [] });
     // A server admin may change them, whether a member of the workspace or not.
     const asServerAdmin = await as(serverAdmin.email);
-    const changed = await asServerAdmin('PUT', `/api/w/${ws.id}/settings`, { sandboxMode: 'off', extraAllowedDomains: ['example.com'] });
+    const changed = await asServerAdmin('PUT', `/api/w/${ws.id}/settings`, { autoApproveSandboxed: false, extraAllowedDomains: ['example.com'] });
     expect(changed.statusCode, changed.body).toBe(200);
-    expect(changed.json()).toMatchObject({ sandboxMode: 'off', extraAllowedDomains: ['example.com'] });
+    expect(changed.json()).toMatchObject({ sandboxMode: 'auto', autoApproveSandboxed: false, extraAllowedDomains: ['example.com'] });
+    // Task 6: but never turn the sandbox off (the server runs agents only isolated).
+    const off = await asServerAdmin('PUT', `/api/w/${ws.id}/settings`, { sandboxMode: 'off' });
+    expect(off.statusCode, off.body).toBe(400);
+    expect(off.json()).toMatchObject({ code: 'sandbox-required' });
     wss.setMember(ws.id, serverAdmin.id, 'member', { isServerAdmin: true });
     const asMemberToo = await as(serverAdmin.email);
     expect((await asMemberToo('PUT', `/api/w/${ws.id}/settings`, { autoApproveSandboxed: false })).statusCode).toBe(200);

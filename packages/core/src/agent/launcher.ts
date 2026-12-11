@@ -10,15 +10,15 @@ import type { ApprovalBroker } from '../approvals/broker.ts';
 import { isAllowedRule, PermissionsStore } from '../approvals/permissions-store.ts';
 import type { AgentBridge, BridgeContext } from '../bridge/bridge.ts';
 import { codebaseHasGlobChars, findCodebaseSecrets, hasUnsafePathChars, ruleGlob } from '../codebases.ts';
-import { assertAgentFolders } from '../workspace-store.ts';
+import { assertAgentFolders, CodedError } from '../workspace-store.ts';
 import { currentLocale, t } from '../i18n.ts';
-import { buildAgentPolicy, sandboxPath, type AgentJobKind } from './policy.ts';
+import { buildAgentPolicy, CACHE_DIR, sandboxPath, type AgentJobKind } from './policy.ts';
 import { CREATIVE_CORE_COPY_GLOB, CREATIVE_CORE_FILES, creativeCoreFiles, detachProtectedLinks, PROPOSAL_LOG } from './protected-links.ts';
 import { armTripwire, isEmptyCcWrites } from './run-tripwire.ts';
 import { findNestedAgentConfig, NESTED_AGENT_NAMES, NESTED_SCAN_LIMIT, neutralizeNestedAgentConfig } from './nested-config.ts';
 import { IntegrityStore, ProjectQuarantinedError, snapshotDiff } from '../project-integrity.ts';
 import type { AgentRun, AgentRunner, AgentRunResult, AgentTurnRequest } from './runner.ts';
-import { CLAUDE_AUTH_ENV, type AgentRunHooks, type RunLease } from './run-hooks.ts';
+import { CLAUDE_AUTH_ENV, claudeRoutingEnv, type AgentRunHooks, type RunLease } from './run-hooks.ts';
 import { capabilitiesFor } from './agent-capabilities.ts';
 import type { SandboxSupport } from './sandbox.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
@@ -76,6 +76,18 @@ export const RENAME_JOURNAL_FILE = '.studio/rename-journal.json';
  */
 /** Secrets the core reads from its own environment: never inherited by the agent (nor by the MCP server it starts). */
 const AGENT_UNSET_ENV = [...SECRET_ENV];
+/** Task 6: on the server, every variable with these prefixes is also left out (the platform's settings, cloud credentials). */
+const SERVER_ENV_PREFIXES = ['S3_', 'PLATFORM_', 'AWS_'];
+/** Task 6: an isolated run's temporary folder, inside the project's cache (writable, git-ignored, never mirrored). */
+export const RUN_TMP_DIR = 'tmp';
+
+/** The run is refused: the server runs agents only isolated, and the isolation is not active (409 `isolation-unavailable`). */
+export class IsolationUnavailableError extends CodedError {
+  constructor() {
+    super(409, t().jobs.isolationUnavailable, 'isolation-unavailable');
+    this.name = 'IsolationUnavailableError';
+  }
+}
 /** Server phase 4, Task 5: how many times one run may move to another Claude account (limit or refused token). */
 export const MAX_ACCOUNT_SWITCHES = 5;
 
@@ -128,6 +140,15 @@ export interface LauncherDeps {
   runHooks?: AgentRunHooks;
   /** Who started the job being launched (the queue's actor scope); absent or null: nobody (single-user, a system job). */
   currentActor?: () => PlatformActor | null;
+  /**
+   * Server phase 4, Task 6 (spec §10): no run without the sandbox. A run the sandbox would not cover (not available, the
+   * workspace's sandbox mode `off`, or a caller's `sandboxed: false`) is refused with IsolationUnavailableError, before
+   * anything is held or spawned. Each run also gets `TMPDIR=<project>/.cache/tmp` and no `S3_*`, `PLATFORM_*`, `AWS_*`
+   * variable. Set by the platform; absent: the desktop behaviour (a run without the sandbox is allowed).
+   */
+  requireSandbox?: boolean;
+  /** Task 6: the server's data a run of `projectDir` must never read (PolicyInput.serverDeny), computed per run. */
+  isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[] }>;
 }
 
 /** Phase 13: the jobs whose turns can take messages or an interrupt while they run (spec §2; never brand analysis, describe, localize). */
@@ -243,6 +264,7 @@ export class AgentLauncher {
     const settings = await this.deps.settings();
     const detected = settings.sandboxMode === 'auto' && (await this.deps.sandbox()).available;
     const sandbox = i.sandboxed === false ? false : detected;
+    if (this.deps.requireSandbox && !sandbox) throw new IsolationUnavailableError();
     const autoApproveAtStart = settings.autoApproveSandboxed === true;
     // Phase 13 (decision 804): on for a verified Claude Code version (2.1.301+) unless the settings switch it off.
     // Both off: the request carries no capabilities and the runner behaves exactly as before.
@@ -315,12 +337,23 @@ export class AgentLauncher {
     // this never fires; a codebase whose path or real path has glob characters would void its Edit/Write/Read rules.
     for (const c of codebases) if (await codebaseHasGlobChars(c)) throw new Error(t().errors.codebaseGlobChars({ path: c }));
     const secretsScan = (i.kind === 'brand-analysis' || i.kind === 'brief') && codebases.length > 0 ? await codebaseSecrets(codebases) : null;
+    // Task 6: the server's data, listed now (an entry created later is on the next run's list).
+    const serverDeny = this.deps.isolation ? await this.deps.isolation(i.projectDir) : null;
+    // Task 6: the platform's own TMPDIR is `<dataDir>/tmp`, which the run may not read: the run gets one in its project.
+    let runTmp: string | null = null;
+    if (this.deps.requireSandbox) {
+      runTmp = join(i.projectDir, CACHE_DIR, RUN_TMP_DIR);
+      await mkdir(runTmp, { recursive: true });
+      // A `.cache` (or `.cache/tmp`) the agent made a link would put the folder elsewhere.
+      if (!isStrictlyInside(await realpath(runTmp), realDir)) throw new Error(`the run's temporary folder is not inside the project: ${runTmp}`);
+    }
     const policy = buildAgentPolicy({
       kind: i.kind, sandbox, projectDir: i.projectDir, home, configDir,
       codebases, protectedFiles, protectedDirs, protectedGlobs: logGlobs, sandboxGlobs,
       ...(secretsScan ? { codebaseSecrets: { files: secretsScan.files, dirs: secretsScan.dirs } } : {}),
       brandWebsite: i.brandWebsite === true,
       ...(i.kind === 'video-analysis' ? { readDirs: i.readDirs ?? [] } : {}),
+      ...(serverDeny ? { serverDeny } : {}),
       extraDomains: settings.extraAllowedDomains, projectAllowRules: rules,
       mcpTools: mcpOn ? MCP_TOOLS[i.kind].map((t) => `mcp__${MCP_SERVER}__${t}`) : [],
       autoApproveSandboxed: autoApproveAtStart,
@@ -499,8 +532,13 @@ export class AgentLauncher {
         cwd: framesCwd ?? i.projectDir, ...request,
         addDirs: policy.addDirs, allowedTools: policy.allowedTools, disallowedTools: policy.disallowedTools,
         ...(policy.settings ? { settings: policy.settings } : {}), ...mcp,
-        env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env, ...lease?.env },
-        unsetEnv: lease ? [...AGENT_UNSET_ENV, ...CLAUDE_AUTH_ENV.filter((k) => !(k in lease!.env))] : AGENT_UNSET_ENV,
+        env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env, ...(runTmp ? { TMPDIR: runTmp } : {}), ...lease?.env },
+        unsetEnv: [
+          ...AGENT_UNSET_ENV,
+          ...(this.deps.requireSandbox ? Object.keys(process.env).filter((k) => SERVER_ENV_PREFIXES.some((p) => k.startsWith(p))) : []),
+          // Ruling T6-A: nor any server-level variable that would route or sign Claude in elsewhere.
+          ...(lease ? [...CLAUDE_AUTH_ENV, ...claudeRoutingEnv()].filter((k) => !(k in lease!.env)) : []),
+        ],
         ...(capabilities ? { capabilities } : {}),
         ...(this.deps.userSettingsOnly ? { settingSources: ['user'] } : {}),
       }, forward);

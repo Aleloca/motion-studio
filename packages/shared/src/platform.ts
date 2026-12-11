@@ -302,6 +302,16 @@ export const storageStatusSchema = z.object({
 export type StorageStatus = z.infer<typeof storageStatusSchema>;
 
 /**
+ * Server phase 4, Task 6: `GET /api/admin/agents`. `claudeVersion`: the installed Claude Code, null when not found.
+ * `isolation`: whether agent runs can be isolated from the server's data (the sandbox); without it no run starts, and
+ * `reason` says why (in the server's language).
+ */
+export interface AgentServerStatus {
+  claudeVersion: string | null;
+  isolation: { available: boolean; reason: string };
+}
+
+/**
  * Server phase 3: the answer of `POST /api/w/:id/projects/import` (a project of the local app, uploaded as a zip).
  * `renamed`: the slug was taken (here or in the bucket), so the project came in as a copy (`<slug>-2`, `<name> (2)`).
  * `droppedCodebases`: linked codebases that were folders of the user's computer, cleared. `stored`: the project reached

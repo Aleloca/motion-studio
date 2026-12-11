@@ -283,6 +283,7 @@ describe('admin', () => {
     'GET /api/admin/whisper': () => reply(200, { program: null, models: [], install: null }),
     'GET /api/admin/claude-accounts': () => reply(200, []),
     'GET /api/admin/storage': () => reply(200, storageOf()),
+    'GET /api/admin/agents': () => reply(200, { claudeVersion: '2.1.301', isolation: { available: true, reason: 'Available' } }),
     ...extra,
   });
 
@@ -330,6 +331,22 @@ describe('admin', () => {
     expect(seen.some((r) => r.method === 'DELETE')).toBe(false);
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(seen.some((r) => r.method === 'DELETE' && r.url === '/api/admin/whisper/models/small')).toBe(true));
+  });
+
+  it('agents card: the Claude Code version and isolation on; isolation off is a red notice with the reason', async () => {
+    open('#/admin');
+    adminServer();
+    const { unmount } = render(<App />);
+    const card = within(await screen.findByRole('region', { name: 'Agents' }));
+    expect(await card.findByText('Claude Code on the server: 2.1.301')).toBeTruthy();
+    expect(card.getByRole('status').textContent).toBe('Isolation active: every agent run is kept away from the server data and from the other projects.');
+    expect(card.queryByRole('alert')).toBeNull();
+    unmount();
+    adminServer({ 'GET /api/admin/agents': () => reply(200, { claudeVersion: null, isolation: { available: false, reason: 'bubblewrap and socat are missing' } }) });
+    render(<App />);
+    const off = within(await screen.findByRole('region', { name: 'Agents' }));
+    expect((await off.findByRole('alert')).textContent).toBe('Isolation not available: agents do not start. Reason: bubblewrap and socat are missing');
+    expect(off.getByText('Claude Code was not found on the server.')).toBeTruthy();
   });
 
   it('storage card, off: a red notice that files stay on the server disk', async () => {

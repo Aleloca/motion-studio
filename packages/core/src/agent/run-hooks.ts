@@ -51,3 +51,20 @@ export class NoClaudeAccountError extends CodedError {
 
 /** The variables that carry Claude credentials or its config folder: a leased run gets only its own. */
 export const CLAUDE_AUTH_ENV = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CONFIG_DIR'] as const;
+
+/**
+ * Task 6 (ruling T6-A): the server-level variables that could send a leased run's Claude elsewhere or sign it in another
+ * way (a proxy, Bedrock, Vertex, Foundry, cloud credentials). A leased run gets none of them; with CLAUDE_AUTH_ENV the
+ * account's own variables are the only Claude settings it has.
+ */
+export const CLAUDE_ROUTING_ENV = [
+  'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS', 'ANTHROPIC_BEDROCK_BASE_URL', 'ANTHROPIC_VERTEX_BASE_URL', 'ANTHROPIC_VERTEX_PROJECT_ID',
+  'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_BASE_URL', 'ANTHROPIC_FOUNDRY_RESOURCE',
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_SKIP_BEDROCK_AUTH', 'CLAUDE_CODE_SKIP_VERTEX_AUTH',
+  'CLOUD_ML_REGION', 'GOOGLE_APPLICATION_CREDENTIALS',
+] as const;
+
+/** CLAUDE_ROUTING_ENV plus every `AWS_*` variable present in `env` (default `process.env`). */
+export function claudeRoutingEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  return [...CLAUDE_ROUTING_ENV, ...Object.keys(env).filter((k) => k.startsWith('AWS_'))];
+}

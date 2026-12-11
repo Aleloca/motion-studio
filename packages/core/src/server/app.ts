@@ -194,6 +194,14 @@ export interface ServerDeps {
    */
   runHooks?: AgentRunHooks;
   /**
+   * Server phase 4, Task 6 (spec §10): agents run only in the sandbox (LauncherDeps.requireSandbox), and `PUT /api/settings`
+   * refuses `sandboxMode: 'off'` (400 `sandbox-required`), whoever asks. Set by the platform's WorkspaceHost. Default: the
+   * desktop behaviour.
+   */
+  requireSandbox?: boolean;
+  /** Task 6: the server's data a run must never read (LauncherDeps.isolation). Set by the platform's WorkspaceHost. */
+  isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[] }>;
+  /**
    * Server phase 2: the folder whose `whisper/` subfolder holds the Whisper models (behind the platform, one shared folder
    * for every workspace). Absent: `configDir`, as before.
    */
@@ -546,6 +554,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     claudeVersion,
     ...(deps.userSettingsOnly ? { userSettingsOnly: true } : {}),
     ...(deps.runHooks ? { runHooks: deps.runHooks } : {}),
+    ...(deps.requireSandbox ? { requireSandbox: true } : {}),
+    ...(deps.isolation ? { isolation: deps.isolation } : {}),
     currentActor: () => queue.currentActor(),
     // Final wave P9: the workspace settings are held while an agent runs without the sandbox.
     guardSettings: async () => (workspace ? workspace.guardSettings() : null),
@@ -809,6 +819,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       // Unchanged values (the same domains in another order or case) are not written back: the stored ones stay as they are.
       for (const k of AGENT_SECURITY_SETTINGS) delete patch[k];
     }
+    // Task 6 (spec §10): on the server the sandbox stays on, for a server admin too (others got 403 above).
+    if (deps.requireSandbox && patch.sandboxMode === 'off') throw new CodedError(400, t().platform.sandboxRequired, 'sandbox-required');
     const settings = await requireWorkspace().updateSettings(patch);
     queue.setConcurrency(settings.maxConcurrentJobs);
     return settings;

@@ -281,3 +281,27 @@ describe('buildAgentPolicy for a subtitle translation (Task 23)', () => {
     expect(s.sandbox.autoAllowBashIfSandboxed).toBe(false);
   });
 });
+
+describe('buildAgentPolicy serverDeny (server phase 4, Task 6)', () => {
+  const serverDeny = {
+    dirs: ['/data/storage', '/data/claude-accounts', '/data/workspaces/ws-b', '/data/workspaces/ws-a/.config', '/data/workspaces/ws-a/projects/other [x]'],
+    files: ['/data/platform.sqlite', '/data/platform.sqlite-wal'],
+  };
+  const input = { ...base, codebases: [], projectDir: '/data/workspaces/ws-a/projects/acme', serverDeny };
+  it('the policy denies Read and Bash reads of every serverDeny path', () => {
+    const p = buildAgentPolicy(input);
+    const denyRead = (p.settings as Sb).sandbox.filesystem.denyRead;
+    for (const d of [...serverDeny.dirs, ...serverDeny.files]) expect(denyRead).toContain(sandboxPath(d));
+    for (const tool of ['Read', 'Grep', 'Glob']) {
+      expect(p.disallowedTools).toContain(`${tool}(//data/storage/**)`);
+      expect(p.disallowedTools).toContain(`${tool}(//data/workspaces/ws-b/**)`);
+      expect(p.disallowedTools).toContain(`${tool}(//data/workspaces/ws-a/projects/other \\[x\\]/**)`);
+      expect(p.disallowedTools).toContain(`${tool}(//data/platform.sqlite)`);
+    }
+    // Never the run's own project.
+    expect(denyRead.some((d) => d.startsWith(input.projectDir))).toBe(false);
+    expect(p.disallowedTools.some((d) => d.includes('/projects/acme'))).toBe(false);
+    // Without the sandbox (never on the server, but the rules do not depend on it) Read stays denied.
+    expect(buildAgentPolicy({ ...input, sandbox: false }).disallowedTools).toContain('Read(//data/platform.sqlite)');
+  });
+});
