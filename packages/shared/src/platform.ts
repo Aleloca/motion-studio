@@ -454,3 +454,49 @@ export interface ReviewRoundView {
 export interface ReviewLinkView {
   id: string; url: string; status: ReviewLinkStatus; locale: 'it' | 'en'; createdAt: number; rounds: ReviewRoundView[];
 }
+
+// ---- review link routes (phase 5, Task 3) ----
+
+/** `POST /api/w/:id/review/:project/:scope/link`: the link's language (the client page's, never the team's). */
+export const reviewLinkCreateSchema = z.object({ locale: z.enum(['it', 'en']) });
+/** `PATCH /api/w/:id/review/:project/:scope/link`. */
+export const reviewLinkStatusSchema = z.object({ status: z.enum(['open', 'read-only', 'disabled']) });
+/** `POST /api/w/:id/review/:project/:scope/notes/:note/replies`: a team member answers a client's note. */
+export const reviewTeamReplySchema = z.object({ status: z.enum(['resolved', 'answered']), text: z.string() });
+
+/** The header the client page sends its key in (32 random bytes, base64url, kept in the browser). */
+export const REVIEW_CLIENT_HEADER = 'x-review-client';
+export const REVIEW_CLIENT_KEY_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+/**
+ * `POST /api/review/:token/notes`. `round`: the round the page shows; a newer one published since answers 409
+ * `review-round-closed`, so a note never lands on a version the client has not seen. `t` in seconds, `x`/`y` in 0–1 of the
+ * frame (both or neither); the lengths are checked by the server.
+ */
+export const reviewNoteAddSchema = z.object({
+  round: z.string(), file: z.string(), t: z.number().nullable(), x: z.number().nullable(), y: z.number().nullable(),
+  text: z.string(), author: z.string(),
+});
+/** `PATCH /api/review/:token/notes/:note`. */
+export const reviewNoteChangeSchema = z.object({ text: z.string() });
+/** `POST /api/review/:token/send`: Approva or Chiedi modifiche, on the round the page shows. */
+export const reviewSendSchema = z.object({
+  round: z.string(), decision: z.enum(['approved', 'changes']), message: z.string(), author: z.string(),
+});
+
+/** A note as the client sees it: `mine` when it was written with this browser's client key. */
+export interface ReviewPublicNote extends ReviewNoteView { mine: boolean }
+/** A file with its signed media URL (`/r-media/<link>/<round>/<file>?s=…`, valid 6 h: the page reads the state again). */
+export interface ReviewPublicFile extends ReviewFile { url: string }
+/** A round as the client sees it: no team names, no view times. */
+export interface ReviewPublicRound extends Omit<ReviewRoundView, 'sentBy' | 'viewedAt' | 'files' | 'notes'> {
+  files: ReviewPublicFile[]; notes: ReviewPublicNote[];
+}
+/** `GET /api/review/:token`. `round` null: the team has not published yet. */
+export interface ReviewPublicState {
+  link: { id: string; status: 'open' | 'read-only'; locale: 'it' | 'en' };
+  project: { name: string };
+  creative: { title: string };
+  round: ReviewPublicRound | null;
+  previous: ReviewPublicRound | null;
+}

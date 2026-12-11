@@ -950,6 +950,7 @@ export const it: Messages = {
     outputProblems: (p) => `Questi file hanno dei problemi e non possono andare al cliente: ${p.list}`,
     filesMissing: (p) => `Non sono riuscito a preparare questi file: ${p.list}`,
     unsupported: (p) => `Questi file non si possono mostrare al cliente: ${p.list}`,
+    clientLabel: 'Cliente',
   },
   export: {
     jobLabel: (p) => `Export · ${p.title}`,

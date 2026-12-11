@@ -190,6 +190,28 @@ export class ReviewStore {
     }
   }
 
+  // ---- lookups for the routes (Task 3: every id is checked against the link it is reached through) ----
+
+  /** A round of the link, or null (no such round, or another link's). */
+  roundOfLink(linkId: string, roundId: string): ReviewRoundView | null {
+    const row = this.roundRow(roundId);
+    return row && row.link_id === linkId ? this.roundView(row) : null;
+  }
+
+  /** Where a note is: its link, its round (id and number) and the name its author typed; null for an unknown note. */
+  noteInfo(noteId: string): { linkId: string; roundId: string; round: number; author: string } | null {
+    const r = this.db.prepare(
+      'SELECT r.link_id AS linkId, n.round_id AS roundId, r.number AS round, n.author AS author FROM review_notes n JOIN review_rounds r ON r.id = n.round_id WHERE n.id = ?',
+    ).get(noteId) as { linkId: string; roundId: string; round: number; author: string } | undefined;
+    return r ? { linkId: r.linkId, roundId: r.roundId, round: r.round, author: r.author } : null;
+  }
+
+  /** The ids of the round's notes written with this client key. */
+  notesOf(roundId: string, clientKey: string): Set<string> {
+    const rows = this.db.prepare('SELECT id FROM review_notes WHERE round_id = ? AND client_hash = ?').all(roundId, sha256(clientKey)) as Array<{ id: string }>;
+    return new Set(rows.map((r) => r.id));
+  }
+
   // ---- internals ----
 
   private mustLink(id: string): LinkRow {
@@ -197,7 +219,8 @@ export class ReviewStore {
     if (!row) throw notFound();
     return row;
   }
-  private linkById(id: string): LinkRow | null {
+  /** The link with this id, whatever its status, or null. */
+  linkById(id: string): LinkRow | null {
     return (this.db.prepare('SELECT * FROM review_links WHERE id = ?').get(id) as LinkRow | undefined) ?? null;
   }
   private roundRow(id: string): RoundRow | null {

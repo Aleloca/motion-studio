@@ -962,6 +962,8 @@ export const en = {
     outputProblems: (p: { list: string }) => `These files have problems and cannot go to the client: ${p.list}`,
     filesMissing: (p: { list: string }) => `These files could not be made: ${p.list}`,
     unsupported: (p: { list: string }) => `These files cannot be shown to the client: ${p.list}`,
+    /** The audit's actor for a client who has not typed a name yet. */
+    clientLabel: 'Client',
   },
   export: {
     jobLabel: (p: { title: string }) => `Export · ${p.title}`,

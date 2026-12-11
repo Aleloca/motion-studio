@@ -14,6 +14,9 @@ import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
 import { registerLockRoutes } from './lock-routes.ts';
+import { ReviewMediaSigner } from './review-media.ts';
+import { registerReviewPublicRoutes } from './review-public-routes.ts';
+import { registerReviewRoutes } from './review-routes.ts';
 import { registerQueueLimitAdminRoutes, registerQueueLimitWorkspaceRoutes } from './queue-limit-routes.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
 import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
@@ -264,6 +267,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   });
 
   registerAuthRoutes(app, ctx);
+  // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
+  if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir });
 
   /**
    * `core.request` (spec §13): a state-changing request a workspace core served, written once it is answered (or the
@@ -314,6 +319,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
     // The creative and project locks (Task 8) live with the cores' route policy, which enforces them.
     if (host) registerLockRoutes(scope, ctx, host.locks);
+    // Phase 5: the team's side of the client review links (the platform's review store; the cores only publish).
+    if (host) registerReviewRoutes(scope, ctx, { host, dataDir: deps.dataDir, origin: deps.origin, logError });
     await deps.routes?.workspace?.(scope, ctx);
     // Everything else of a workspace goes to its own core, behind the guards above. The platform's specific routes win
     // (static path segments beat the wildcard). A child context, so its body pass-through leaves the platform's JSON
@@ -412,6 +419,17 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   const serveWeb = Boolean(deps.webDir && (await stat(deps.webDir).catch(() => null))?.isDirectory());
   // `wildcard: false`: one route per built file, so no catch-all GET route shadows the guarded scopes' not-found handlers.
   if (serveWeb) await app.register(fastifyStatic, { root: deps.webDir!, wildcard: false });
+  // Without a web build, `reply.sendFile` still serves the review media (no route of its own).
+  else if (host) await app.register(fastifyStatic, { root: deps.dataDir, serve: false });
+  // Phase 5: the client review page, an entry of its own (no shell, no session). `SPA_PATH` stays the app's.
+  if (serveWeb) {
+    app.get<{ Params: { token: string } }>('/r/:token', async (_req, reply) => {
+      const page = await stat(join(deps.webDir!, 'review.html')).catch(() => null);
+      if (!page?.isFile()) return reply.status(404).send({ code: 'not-found', error: t().errors.notFound });
+      // The token is in this page's URL: never sent on as a referrer.
+      return reply.header('Referrer-Policy', 'no-referrer').header('Cache-Control', 'no-store').sendFile('review.html', { cacheControl: false });
+    });
+  }
   app.setNotFoundHandler((req, reply) => {
     const spa = serveWeb && (req.method === 'GET' || req.method === 'HEAD') && isSpaPath(pathOf(req.url));
     if (!spa) return reply.status(404).send({ code: 'not-found', error: t().errors.notFound });
