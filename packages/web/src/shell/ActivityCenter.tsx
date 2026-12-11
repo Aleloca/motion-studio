@@ -64,7 +64,8 @@ export function jobPlace(job: JobSummary): { project: string; creative: string |
   // Decision 1468: a video's analysis `video-analysis:<root>:<project>:<sha256>` belongs to its project (the assets).
   if (kind === 'video-analysis' && parts.length >= 4) return { project: parts.at(-2)!, creative: null };
   // Decision 974: an export `export:<root>:<project>:<creative>:<id>`, a render for one export `render-export:…:v<n>:<id>`.
-  if (kind === 'export' && parts.length >= 5) return { project: parts.at(-3)!, creative: parts.at(-2)! };
+  // Server phase 5: a publication for client review `review-publish:<root>:<project>:<creative>:<id>`.
+  if ((kind === 'export' || kind === 'review-publish') && parts.length >= 5) return { project: parts.at(-3)!, creative: parts.at(-2)! };
   if (kind === 'render-export' && parts.length >= 6) return { project: parts.at(-4)!, creative: parts.at(-3)! };
   if (kind === 'render' && parts.length >= 5) {
     // A follow-up job of a version (`…:v<n>:<k>`, core I3) has one more part.

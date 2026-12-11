@@ -91,7 +91,8 @@ export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelle
 /** `video-analysis` (decision 1468): the analysis of one video of a brief, its runs read only the extracted frames. */
 /** `subtitles` (decision 1640): the transcription of a creative's audio mix into its subtitle sets (no agent). */
 /** `subtitles-translate` (Task 23): a read-only agent run that translates a creative's subtitle set into another language. */
-export type JobKind = 'creative' | 'brand-analysis' | 'asset-description' | 'console' | 'render' | 'asset-generation' | 'localize' | 'variant-directions' | 'export' | 'creative-group' | 'brief' | 'video-analysis' | 'subtitles' | 'subtitles-translate';
+/** `review-publish` (server phase 5): renders what a client review round needs, copies it for the client and records the round. */
+export type JobKind = 'creative' | 'brand-analysis' | 'asset-description' | 'console' | 'render' | 'asset-generation' | 'localize' | 'variant-directions' | 'export' | 'creative-group' | 'brief' | 'video-analysis' | 'subtitles' | 'subtitles-translate' | 'review-publish';
 
 /**
  * An export job (decision 974, user report 20): the export runs in the background, so the dialog may close. `stage`
@@ -265,7 +266,12 @@ export type ServerMessage =
    * Server phase 4 (spec §11): the lock on a creative (`scope` = its slug) or on the project (`scope` = '@project') changed;
    * null: it is free. Sent on the workspace's sockets by the platform, never by a single-user core.
    */
-  | { type: 'lock'; project: string; scope: string; lock: LockView | null };
+  | { type: 'lock'; project: string; scope: string; lock: LockView | null }
+  /**
+   * Server phase 5: the client review of a creative group (`scope` = `lockScopeOf(creative)`) changed: its link, a round
+   * published, a client note or decision, a team reply. Clients refetch the review. Sent by the platform only.
+   */
+  | { type: 'review'; project: string; scope: string; event: 'link' | 'published' | 'note' | 'sent' | 'replied' };
 
 /** Whether the desktop app updates itself: 'off' in a development run or an unsigned build, 'unknown' where there is no updater (browser, CLI) or before it has settled. */
 export type UpdatesState = 'active' | 'off' | 'unknown';

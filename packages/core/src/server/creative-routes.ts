@@ -2,8 +2,8 @@ import type { Git } from '../git.ts';
 import { recoverRenameJournal } from '../library/rename-recovery.ts';
 import { lstat, readdir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
-import type { FastifyInstance } from 'fastify';
-import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, checkLink, defaultLinks, effectiveLinks, formatDisplayName, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey } from '@motion-studio/shared';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey } from '@motion-studio/shared';
 import { z } from 'zod';
 import { brandJobKey } from '../brand/brand-analysis.ts';
 import type { BriefClaim, BriefSessionService } from '../brief/brief-session.ts';
@@ -13,6 +13,7 @@ import type { CreativeSideStateStore, StoppedSession } from '../creatives/creati
 import { checkDestination, exportResolved, exportVersion, pendingRenders, profiledRenders, resolveExportPicks, resolveLocalizedItems, type ExportItem, type ExportResult } from '../creatives/export.ts';
 import { makeOwnedTempDir } from '../render/owner.ts';
 import type { ExportJobService, ExportOutcome, ExportRun } from '../creatives/export-jobs.ts';
+import { reviewPublishBodySchema, type ReviewPublishService } from '../creatives/review-publish.ts';
 import type { ExportRendered, ExportRenderOptions, RenderWait } from '../creatives/render-jobs.ts';
 import { planSubtitleExport, remuxSoft, skipsLocalizedRender, skipsVersionRender, type SubtitleChoice, type SubtitleEntry, type SubtitlePair } from '../creatives/subtitle-export.ts';
 import { findFfmpeg } from '../render/encode.ts';
@@ -95,6 +96,8 @@ export interface CreativeRoutesContext {
   trash: TrashFn;
   /** Report 62: the project paths the project's open brief session holds (a deleted creative's references never take them). */
   briefAssets?: (projectDir: string) => Promise<string[]>;
+  /** Server phase 5: publishing for client review (behind the platform only), and who a request acts for. Absent: no route. */
+  review?: { service: ReviewPublishService; actor: (req: FastifyRequest) => PlatformActor | null };
 }
 
 const isInsideDir = (p: string, base: string | null) => Boolean(base && p.startsWith(base.endsWith(sep) ? base : base + sep));
@@ -1367,6 +1370,23 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
       }
     }
     return { items: [...source, ...r.items], pairOnly, rendered };
+  }
+
+  /**
+   * Server phase 5: publishes a version's files for client review on the group's link, as a `review-publish` job (202 with
+   * its summary). Under `/creatives/:c`, so the platform checks the creative lock as for a render. 409 review-no-link at once
+   * when the group has no link.
+   */
+  if (ctx.review) {
+    const review = ctx.review;
+    app.post<{ Params: { slug: string; c: string } }>('/api/projects/:slug/creatives/:c/review/publish', async (req, reply) => {
+      const actor = review.actor(req);
+      if (!actor) throw new CodedError(403, t().platform.roleTooLow, 'role');
+      const ref = await refOf(req.params.slug, req.params.c);
+      const body = reviewPublishBodySchema.safeParse(req.body ?? {});
+      if (!body.success) throw new CodedError(400, t().review.invalidRequest, 'invalid-request');
+      return reply.status(202).send(await review.service.start(ref, body.data, actor));
+    });
   }
 
   /**

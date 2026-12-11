@@ -1,0 +1,76 @@
+import { lockScopeOf, type ServerMessage } from '@motion-studio/shared';
+import type { ReviewHooks } from '../creatives/review-publish.ts';
+import { t } from '../i18n.ts';
+import type { AuditLog } from './audit.ts';
+import { PlatformError } from './guards.ts';
+import type { ReviewStore } from './review-store.ts';
+import type { StorageService } from './storage/storage-service.ts';
+
+export interface ReviewHooksDeps {
+  reviews: ReviewStore;
+  /** The bucket mirror; null when storage is off (nothing to wait for). */
+  storage: Pick<StorageService, 'syncUnitNow'> | null;
+  audit: AuditLog;
+  broadcast(ws: string, m: ServerMessage): void;
+}
+
+const noLink = () => new PlatformError(409, 'review-no-link', t().platform.reviewNoLink);
+const closed = () => new PlatformError(409, 'review-round-closed', t().platform.reviewRoundClosed);
+const bad = () => new PlatformError(400, 'invalid-request', t().platform.invalidRequest);
+
+/**
+ * Server phase 5: the review seam of workspace `ws` (`ServerDeps.review`), on the platform's review store. One link per
+ * creative group: a creative's link is its scope's (`lockScopeOf`, so a variant `foo~b` shares `foo`'s), and the rounds name
+ * the variant they show. Every change is audited (by link id and round number, never by token) and broadcast to the
+ * workspace's sockets as `{ type: 'review', project, scope, event }`.
+ */
+export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
+  const { reviews, audit } = deps;
+  const linkOf = (project: string, creative: string) => reviews.linkOf(ws, project, lockScopeOf(creative));
+  const tell = (project: string, scope: string, event: 'published' | 'replied') => deps.broadcast(ws, { type: 'review', project, scope, event });
+  return {
+    hasLink: (project, creative) => linkOf(project, creative) !== null,
+
+    publish: async ({ id, project, creative, version, files, changelog, actor }) => {
+      const link = linkOf(project, creative);
+      if (!link) throw noLink();
+      const round = reviews.addRound(link.id, { id, creative, version, files, changelog, by: actor });
+      audit.append({
+        actorType: 'user', actorId: actor.userId, actorLabel: actor.label, workspaceId: ws, action: 'review.published',
+        target: `${project}/${link.scope}`, details: { link: link.id, round: round.number, creative, version, files: files.length },
+      });
+      tell(project, link.scope, 'published');
+      return round;
+    },
+
+    persist: async (projectDir) => {
+      if (!deps.storage) return true;
+      try { return await deps.storage.syncUnitNow(projectDir); } catch { return false; }
+    },
+
+    feedback: (project, creative) => {
+      const link = linkOf(project, creative);
+      const round = link ? reviews.currentRound(link.id) : null;
+      if (!link || !round) return null;
+      return { link: { status: link.status, locale: link.locale }, round, previous: reviews.previousRound(link.id) };
+    },
+
+    reply: (project, creative, actor, replies) => {
+      const link = linkOf(project, creative);
+      if (!link) throw noLink();
+      if (replies.length === 0) throw bad();
+      // Only the newest round, once the client sent it (an open round is still being written; an older one is closed).
+      const round = reviews.currentRound(link.id);
+      if (!round || round.status === 'open') throw closed();
+      const ids = new Set(round.notes.map((n) => n.id));
+      if (!replies.every((r) => ids.has(r.note))) throw closed();
+      reviews.replyAll(replies.map((r) => ({ noteId: r.note, input: { status: r.status, text: r.text, authorType: actor.type, authorLabel: actor.label } })));
+      audit.append({
+        actorType: actor.type, actorId: actor.userId ?? null, actorLabel: actor.label, workspaceId: ws, action: 'review.replied',
+        target: `${project}/${link.scope}`, details: { link: link.id, round: round.number, replies: replies.length },
+      });
+      tell(project, link.scope, 'replied');
+      return reviews.currentRound(link.id)!;
+    },
+  };
+}

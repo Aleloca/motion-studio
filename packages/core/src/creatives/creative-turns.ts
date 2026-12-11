@@ -1416,7 +1416,8 @@ export class CreativeTurnService {
             signal, // Task 5: a cancel while the run waits for a Claude account stops it
             kind: 'creative', jobId, projectSlug: ref.projectSlug, projectDir: ref.projectDir, creativeSlug: slug, codebases: existing,
             // The subtitle sets change only through the agent's subtitle tool (decision 1636), never by a file write.
-            protectedDirs: [...earlier.map((d) => join(creativeDir, 'outputs', d)), subtitlesDir(creativeDir)],
+            // Server phase 5: the copies a client review link shows (`outputs/review/`) are the core's alone.
+            protectedDirs: [...earlier.map((d) => join(creativeDir, 'outputs', d)), join(creativeDir, 'outputs', 'review'), subtitlesDir(creativeDir)],
             request: { prompt, resumeSessionId, forkSession, model },
             usage: { version: n, attempt }, sandboxed,
             // The brief as read at this turn's start (Task 7): a change from the chat applies from the next turn.

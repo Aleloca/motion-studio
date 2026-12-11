@@ -16,6 +16,8 @@ export function renderJobKeyOf(creativeKey: string, n: number): string | null {
  * may run at once). `exportJobPrefixOf` gives `export:<root>:<project>:<creative>:` from the creative's job key.
  */
 export const exportJobKey = (root: string, projectSlug: string, creativeSlug: string, id: string): string => `export:${root}:${projectSlug}:${creativeSlug}:${id}`;
+/** Server phase 5: a publication for client review, one job per request. */
+export const reviewPublishJobKey = (root: string, projectSlug: string, creativeSlug: string, id: string): string => `review-publish:${root}:${projectSlug}:${creativeSlug}:${id}`;
 export function exportJobPrefixOf(creativeKey: string): string | null {
   return creativeKey.startsWith('creative:') ? `export:${creativeKey.slice('creative:'.length)}:` : null;
 }

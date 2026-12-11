@@ -241,6 +241,8 @@ export async function startPlatformServer(
     const jobGate = new ServerJobGate({ store, accounts: claudeAccounts, audit });
     host = new WorkspaceHost({
       dataDir: opts.dataDir, store, secretKey, storage, claudeAccounts, jobGate,
+      // Phase 5: a review round is recorded only once its copies are in the bucket (when there is one).
+      mirror: objectStore ? storage : null,
       baseDeps: {
         ...shared.deps,
         language,

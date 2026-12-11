@@ -133,6 +133,9 @@ export function eventsReducer(state: EventsState, msg: EventsAction): EventsStat
       const { [`${msg.project}/${msg.scope}`]: _old, ...rest } = state.locks ?? {};
       return { ...state, locks: msg.lock ? { ...rest, [`${msg.project}/${msg.scope}`]: msg.lock } : rest };
     }
+    case 'review':
+      // Server phase 5: the client review screens listen to these themselves; nothing global changes.
+      return state;
   }
 }
 

@@ -18,7 +18,7 @@ let p: PlatformDb;
 let clock: number;
 let rs: ReviewStore;
 const ann: PlatformActor = { userId: 'u-ann', label: 'ann@x.test', role: 'member' };
-const file = (key: string): ReviewFile => ({ key, format: '9x16', locale: null, kind: 'video', name: `${key}.mp4`, width: 1080, height: 1920, durationSec: 12, sha256: 'a'.repeat(64) });
+const file = (key: string): ReviewFile => ({ key, format: key, locale: null, kind: 'video', name: `${key}.mp4`, width: 1080, height: 1920, durationSec: 12, sha256: 'a'.repeat(64) });
 const round = (linkId: string, version = 1) => rs.addRound(linkId, { creative: 'promo', version, files: [file('a'), file('b')], changelog: 'v' + version, by: ann });
 const note = (roundId: string, extra: Partial<Parameters<ReviewStore['addNote']>[1]> = {}) =>
   rs.addNote(roundId, { file: 'a', t: 1.5, x: 0.2, y: 0.3, text: 'hi', author: 'Cleo', clientKey: 'k1', ...extra });

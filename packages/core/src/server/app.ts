@@ -4,6 +4,8 @@ import { findFfmpeg } from '../render/encode.ts';
 import { MediaNormalizer } from '../render/media-normalize.ts';
 import { RenderJobService } from '../creatives/render-jobs.ts';
 import { ExportJobService } from '../creatives/export-jobs.ts';
+import { prepareExportRenders } from '../creatives/export-prepare.ts';
+import { ReviewPublishService, type ReviewHooks } from '../creatives/review-publish.ts';
 import { PreviewService } from '../creatives/previews.ts';
 import { UrlSigner } from './signed-urls.ts';
 import { DEFAULT_API_BASE } from './api-base.ts';
@@ -212,6 +214,11 @@ export interface ServerDeps {
   requireSandbox?: boolean;
   /** Task 6: the server's data a run must never read (LauncherDeps.isolation). Set by the platform's WorkspaceHost. */
   isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[] }>;
+  /**
+   * Server phase 5 (spec §2.13): the platform's client review links, for this workspace (`reviewHooksFor`). Set by the
+   * platform's WorkspaceHost. Absent (single-user): no review route, job or tool.
+   */
+  review?: ReviewHooks;
   /**
    * Server phase 2: the folder whose `whisper/` subfolder holds the Whisper models (behind the platform, one shared folder
    * for every workspace). Absent: `configDir`, as before.
@@ -1113,7 +1120,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     model: async () => (await requireWorkspace().readSettings()).model,
   });
   groupsRef = groups;
-  registerCreativeRoutes(app, { apiBase, requireWorkspace, turns, edits, renders, exports: new ExportJobService({ queue }), previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, openPath: deps.openPath ?? (async () => {}), isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
+  // Server phase 5: publishing a round for client review (only behind the platform, with its review seam).
+  const presetsNow = async () => (await new FormatCatalog(requireWorkspace().root).load()).presets;
+  const reviewPublish = deps.review ? new ReviewPublishService({
+    queue, hooks: deps.review, presets: presetsNow,
+    prepare: (ref, body) => prepareExportRenders({ turns, renders, presets: presetsNow }, ref, body),
+  }) : null;
+  const review = reviewPublish ? { review: { service: reviewPublish, actor: (req: FastifyRequest) => deps.trustedFront?.actor(req) ?? null } } : {};
+  registerCreativeRoutes(app, { ...review, apiBase, requireWorkspace, turns, edits, renders, exports: new ExportJobService({ queue }), previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, openPath: deps.openPath ?? (async () => {}), isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
   registerStorePackRoutes(app, { requireWorkspace, turns, renders, media });
 
   const routeCtx = { requireWorkspace, brand: brandService, media, git: deps.git, broadcast: (m: ServerMessage) => hub.broadcast(m), configDir, ...codebaseRoots };

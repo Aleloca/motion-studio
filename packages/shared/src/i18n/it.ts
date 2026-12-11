@@ -942,6 +942,15 @@ export const it: Messages = {
     identitySvgText: (p) => `${p.file}: l'SVG contiene testo; convertilo in tracciati, altrimenti cambia aspetto dove il font non è installato`,
     identitySetFailed: (p) => `${p.format}: non è stato possibile creare il set di file: ${p.reason}`,
   },
+  review: {
+    jobLabel: (p) => `Revisione cliente · ${p.title}`,
+    invalidRequest: 'Scegli una versione e da 1 a 20 file di questa creatività da mostrare al cliente.',
+    cancelled: 'La pubblicazione per il cliente è stata annullata.',
+    notStored: 'Non sono riuscito a salvare i file per il cliente: riprova tra poco.',
+    outputProblems: (p) => `Questi file hanno dei problemi e non possono andare al cliente: ${p.list}`,
+    filesMissing: (p) => `Non sono riuscito a preparare questi file: ${p.list}`,
+    unsupported: (p) => `Questi file non si possono mostrare al cliente: ${p.list}`,
+  },
   export: {
     jobLabel: (p) => `Export · ${p.title}`,
     invalidProfile: 'Scegli una risoluzione e una qualità tra quelle offerte da Export',

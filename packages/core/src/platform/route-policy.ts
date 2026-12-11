@@ -178,6 +178,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`GET ${C}/export-group`]: 'viewer',
   [`POST ${C}/export-group`]: 'blocked', // same: `destination` is a folder of the server
   [`POST ${C}/export/prepare`]: 'member', // renders what an export needs, writes nowhere else
+  [`POST ${C}/review/publish`]: 'member', // phase 5: renders and copies for the client review link (`outputs/review/`)
   [`POST ${C}/editor/stage`]: 'member',
   [`GET ${C}/editor/svg`]: 'viewer',
   [`POST ${C}/edits`]: 'member',

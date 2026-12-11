@@ -16,6 +16,8 @@ import { SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
 import { serverDenyPaths } from './agent-isolation.ts';
 import { PlatformAgentRuns } from './agent-runs.ts';
 import { AuditLog } from './audit.ts';
+import { reviewHooksFor } from './review-hooks.ts';
+import { ReviewStore } from './review-store.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
 import { Budgets } from './budgets.ts';
 import { CreativeLocks, LOCK_SWEEP_MS } from './creative-locks.ts';
@@ -52,7 +54,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -81,6 +83,11 @@ export interface WorkspaceHostOptions {
   jobGate?: ServerJobGate;
   /** The clock of the creative locks (Task 8); default `Date.now`. Test seam. */
   now?: () => number;
+  /**
+   * Server phase 5: the bucket a published review round must reach before it is recorded (`syncUnitNow` of its project).
+   * Absent or null: storage is off, nothing to wait for.
+   */
+  mirror?: Pick<StorageService, 'syncUnitNow'> | null;
 }
 
 interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge; routes: CoreRoute[] }
@@ -142,6 +149,8 @@ export class WorkspaceHost {
   readonly jobGate: ServerJobGate | null;
   /** Server phase 4, Task 8 (spec §11): the creative and project locks of every workspace; changes go to its sockets. */
   readonly locks: CreativeLocks;
+  /** Server phase 5 (spec §2.13): the client review links of every workspace; each core gets its seam (`reviewHooksFor`). */
+  readonly reviews: ReviewStore;
   /** Who hears each workspace's platform events (its core's hub, through `externalEvents`). */
   private readonly listeners = new Map<string, Set<(m: ServerMessage) => void>>();
   private readonly sweepTimer: NodeJS.Timeout;
@@ -178,6 +187,7 @@ export class WorkspaceHost {
     this.sweepTimer.unref();
     this.sandbox = opts.baseDeps.sandbox ?? cachedSandboxDetection();
     this.jobGate = opts.jobGate ?? null;
+    this.reviews = new ReviewStore(opts.store, opts.secretKey, opts.now);
   }
 
   /**
@@ -307,6 +317,8 @@ export class WorkspaceHost {
       paidGate: ({ provider, estimatedUsd, jobId }) => this.budgets.check(id, provider, estimatedUsd, jobId !== undefined ? { jobId } : {}),
       // Task 8: the workspace's lock changes reach its sockets like the core's own events.
       externalEvents: { subscribe: (fn) => this.subscribe(id, fn) },
+      // Phase 5: publishing for client review and the agent's review tools, on the platform's review store.
+      review: reviewHooksFor(id, { reviews: this.reviews, storage: this.opts.mirror ?? null, audit: this.audit, broadcast: (ws, m) => this.broadcast(ws, m) }),
       trustedFront: {
         publicApiBase: `/api/w/${id}`,
         actor: (req) => this.actorOf(req.raw),

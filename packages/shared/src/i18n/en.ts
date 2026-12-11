@@ -954,6 +954,15 @@ export const en = {
     identitySvgText: (p: { file: string }) => `${p.file}: the SVG has text; convert it to paths, or it will look different where the font is not installed`,
     identitySetFailed: (p: { format: string; reason: string }) => `${p.format}: the file set could not be made: ${p.reason}`,
   },
+  review: {
+    jobLabel: (p: { title: string }) => `Client review · ${p.title}`,
+    invalidRequest: 'Choose a version and 1 to 20 files of this creative to show the client.',
+    cancelled: 'The publication for the client was cancelled.',
+    notStored: 'The files for the client could not be saved: try again in a moment.',
+    outputProblems: (p: { list: string }) => `These files have problems and cannot go to the client: ${p.list}`,
+    filesMissing: (p: { list: string }) => `These files could not be made: ${p.list}`,
+    unsupported: (p: { list: string }) => `These files cannot be shown to the client: ${p.list}`,
+  },
   export: {
     jobLabel: (p: { title: string }) => `Export · ${p.title}`,
     invalidProfile: 'Choose a resolution and a quality that Export offers',

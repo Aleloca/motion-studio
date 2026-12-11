@@ -89,11 +89,17 @@ export class ReviewStore {
 
   // ---- rounds ----
 
-  addRound(linkId: string, input: { creative: string; version: number; files: ReviewFile[]; changelog: string; by: PlatformActor }): ReviewRoundView {
+  /**
+   * A published round. `id`: the one the core named the copies' folder with (`outputs/review/<id>/`), a UUID; absent: a new
+   * one. The files' keys are unique and well formed (`<format>`, or `<format>.<locale>` for a file with a locale), their
+   * names plain and unique.
+   */
+  addRound(linkId: string, input: { id?: string; creative: string; version: number; files: ReviewFile[]; changelog: string; by: PlatformActor }): ReviewRoundView {
     const link = this.mustLink(linkId);
-    if (input.files.length > REVIEW_MAX_FILES || input.changelog.length > MAX_CHANGELOG) throw bad();
+    if (input.files.length > REVIEW_MAX_FILES || input.changelog.length > MAX_CHANGELOG || !validFiles(input.files)) throw bad();
+    if (input.id !== undefined && !UUID_RE.test(input.id)) throw bad();
     const next = ((this.db.prepare('SELECT MAX(number) AS n FROM review_rounds WHERE link_id = ?').get(linkId) as { n: number | null }).n ?? 0) + 1;
-    const id = randomUUID();
+    const id = input.id ?? randomUUID();
     this.db.prepare(
       `INSERT INTO review_rounds (id, workspace_id, link_id, number, creative, version, files_json, changelog, status, published_by, published_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
@@ -172,6 +178,18 @@ export class ReviewStore {
     return this.noteViews([this.noteRow(noteId)!])[0]!;
   }
 
+  /** Several replies at once: all of them or none (one invalid reply writes nothing). */
+  replyAll(items: Array<{ noteId: string; input: Parameters<ReviewStore['reply']>[1] }>): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const r of items) this.reply(r.noteId, r.input);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   // ---- internals ----
 
   private mustLink(id: string): LinkRow {
@@ -242,6 +260,25 @@ export class ReviewStore {
     const rounds = (this.db.prepare('SELECT * FROM review_rounds WHERE link_id = ? ORDER BY number DESC').all(link.id) as unknown as RoundRow[]).map((r) => this.roundView(r));
     return { id: link.id, url, status: link.status, locale: link.locale, createdAt: link.created_at, rounds };
   }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const FORMAT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
+const LOCALE_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}$/;
+const plainFile = (f: string) => f.length > 0 && f.length <= 255 && f !== '.' && f !== '..' && !f.startsWith('.') && !/[/\\\0]/.test(f);
+
+/** Review T1-M2: each key is `<format>` or `<format>.<locale>` (its own format and locale), keys and names unique. */
+function validFiles(files: ReviewFile[]): boolean {
+  const keys = new Set<string>();
+  const names = new Set<string>();
+  for (const f of files) {
+    if (!FORMAT_RE.test(f.format) || (f.locale !== null && !LOCALE_RE.test(f.locale)) || !plainFile(f.name)) return false;
+    if (f.key !== f.format && (f.locale === null || f.key !== `${f.format}.${f.locale}`)) return false;
+    if (keys.has(f.key) || names.has(f.name)) return false;
+    keys.add(f.key);
+    names.add(f.name);
+  }
+  return true;
 }
 
 function notFound(): PlatformError {
