@@ -157,7 +157,7 @@ A refused token stops it at once with one message (`POST /api/admin/claude-accou
 - **Account screen.** The row actions (rename, new token, remove) have no busy state, so a double click can verify a token twice.
 - **Locks.** A change that fails after taking a lock implicitly leaves the lock held until it expires (2 min without heartbeat); the 2-minute clock of a takeover keeps running while an agent holds the lock; removing a member while their agent runs drops their locks.
 - **Jobs nobody started.** A job with no actor (none in this phase; a system job) can be stopped, redirected or answered only by a workspace or server admin.
-- **Read-only screens.** The chat composer loses the typed text when the page turns read-only (someone else took the creative); in read-only mode some subtitle controls ("Rifai i tempi", "Traduci in", the cue fields) are still visible, and "Mostra comando" is disabled.
+- **Read-only screens.** "Mostra comando" is disabled in read-only mode. A viewer cannot yet download the exports already made from the UI (only the subtitles' `.srt` and `.vtt`; spec §9, ruling T9-B, decision 2126): a later phase offers them.
 - **Disk.** A run's `.cache/tmp/run-*` folder is removed when the run ends; one left by a server that stopped mid-run stays until the project is cleaned by hand. After a database restore, the folders of accounts the restored database no longer knows stay in `<dataDir>/claude-accounts/` (remove them by hand). A project refused as `unsafe` at download is downloaded again at every retry.
 - **Tools of the server.** `<dataDir>/tools/ffmpeg/bin`, once the server creates it, is denied to the agents' sandboxed Bash like the rest of `<dataDir>`: an agent cannot run that ffmpeg (the core's own renders still do).
 

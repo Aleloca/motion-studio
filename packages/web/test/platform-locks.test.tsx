@@ -10,7 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventsState } from '../src/eventsReducer.ts';
 import type { Shell } from '../src/shell/ShellContext.tsx';
 import { I18nProvider } from '../src/i18n.tsx';
-import { LiveLocksProvider, LockProvider, useCreativeLock } from '../src/platform/locks.tsx';
+import { AUTO_PASS_LEAD_MS, LOCK_FLUSH_MS, LiveLocksProvider, LockProvider, TAKEOVER_ANSWER_MS, useCreativeLock, useLockFlush } from '../src/platform/locks.tsx';
+import { eventsReducer } from '../src/eventsReducer.ts';
+import { editorReducer, initialEditorState } from '../src/screens/subtitles/subtitlesModel.ts';
+import { Modal } from '../src/ui/index.ts';
+import { useEffect, useReducer, useState } from 'react';
 import { RoleProvider, useReadOnly, type WorkspaceRole } from '../src/platform/role.tsx';
 import { resetSessionForTests } from '../src/platform/session.ts';
 import { __resetToasts, getToasts } from '../src/ui/toast.tsx';
@@ -50,6 +54,11 @@ const api = {
   subtitleFile: vi.fn(async () => new Blob(['1\n00:00:00,000 --> 00:00:01,000\nCiao\n'])),
   prepareExport: vi.fn(async () => ({})),
   exportPicksJob: vi.fn(async () => ({})),
+  saveSubtitleSet: vi.fn(async (..._a: unknown[]) => ({ hash: 'b'.repeat(64) })),
+  subtitleSet: vi.fn(async () => ({ set: { cues: [] }, hash: 'a'.repeat(64) })),
+  subtitles: vi.fn(async () => ({ sets: [{ lang: 'it', timingChanged: true, origin: 'transcription' }] })),
+  startSubtitles: vi.fn(async () => ({})),
+  addSubtitleLanguage: vi.fn(async () => ({})),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error { status = 0; } }));
 const { CreativeCanvas } = await import('../src/screens/CreativeCanvas.tsx');
@@ -61,6 +70,10 @@ const { ApprovalCard } = await import('../src/components/ApprovalCard.tsx');
 const { ExportButton } = await import('../src/screens/ExportButton.tsx');
 const { SubtitlesReadyCard } = await import('../src/components/SubtitlesReadyCard.tsx');
 const realApi = await vi.importActual<typeof import('../src/api.ts')>('../src/api.ts');
+const { useSubtitleSave, SAVE_DEBOUNCE_MS } = await import('../src/screens/subtitles/useSubtitleSave.ts');
+const { CueList } = await import('../src/screens/subtitles/CueList.tsx');
+const { VariantCard } = await import('../src/screens/variants/VariantCard.tsx');
+const { ClaudeStatus } = await import('../src/platform/common.tsx');
 
 const lockOf = (holder: { userId: string; name: string }, over: Partial<LockView> = {}): LockView => ({
   project: 'acme', scope: 'lancio', holder, since: Date.now() - 12 * 60_000 - 5_000, lastActiveAt: Date.now(), agentRunning: false, takeover: null, ...over,
@@ -135,7 +148,9 @@ function Canvas() {
 const canvas = () => <Canvas />;
 /** The lock banner's text (the screen may say the holder elsewhere too, e.g. next to a disabled control). */
 const banner = async (text: string) => waitFor(() => expect(document.querySelector('.ms-lock-banner')?.textContent).toContain(text));
-const editControls = () => [screen.queryByRole('button', { name: /Rinomina/ }), screen.queryByRole('textbox')].filter(Boolean);
+/** What could change something: Rinomina, and a text field that takes typing (the chat's composer stays, off: B2-I1 c). */
+const editControls = () => [screen.queryByRole('button', { name: /Rinomina/ }),
+  ...screen.queryAllByRole('textbox').filter((el) => !el.matches(':disabled') && !(el as HTMLTextAreaElement).readOnly)].filter(Boolean);
 
 describe('the creative screen', () => {
   it('a second member sees "La sta modificando Marco · da 12 min" and no edit controls, and updates arrive live', async () => {
@@ -158,10 +173,11 @@ describe('the creative screen', () => {
     expect(await screen.findByRole('button', { name: /Rinomina/ })).toBeTruthy();
   });
 
-  it('an agent at work: no takeover, only that it can be stopped', async () => {
+  it('an agent at work: no takeover; a member who did not start it waits (final review B2-I3)', async () => {
     onLock = (method, _p, body) => (method === 'POST' ? reply(423, { code: 'locked', error: 'locked', lock: lockOf(MARCO, { scope: String(body.scope), agentRunning: true }) }) : reply(200, {}));
     view(canvas(), 'member');
-    expect(await screen.findByText("L'agente ci sta lavorando: puoi solo fermarlo")).toBeTruthy();
+    expect(await screen.findByText("L'agente ci sta lavorando: aspetta che finisca")).toBeTruthy();
+    expect(screen.queryByText("L'agente ci sta lavorando: puoi solo fermarlo")).toBeNull();
     expect(screen.queryByRole('button', { name: 'Chiedi di subentrare' })).toBeNull();
   });
 
@@ -233,7 +249,7 @@ describe('the holder', () => {
       act(() => { dispatchEvent(new Event('pagehide')); });
       expect(lockCalls().filter((c) => c.method === 'DELETE').map((c) => c.keepalive)).toEqual([true]);
       v.unmount();
-      expect(lockCalls().filter((c) => c.method === 'DELETE')).toHaveLength(2);
+      await waitFor(() => expect(lockCalls().filter((c) => c.method === 'DELETE')).toHaveLength(2));
     } finally {
       vi.useRealTimers();
     }
@@ -255,7 +271,7 @@ describe('the holder', () => {
 describe('the brand screen', () => {
   it('the brand screen uses the project lock', async () => {
     view(<Brand slug="acme" live={live()} />, 'member');
-    await banner('La sta modificando Marco · da 12 min');
+    await banner('Sta modificando il brand: Marco · da 12 min');
     expect(lockCalls().find((c) => c.method === 'POST')!.body).toEqual({ project: 'acme', scope: PROJECT_LOCK_SCOPE });
   });
 });
@@ -344,7 +360,7 @@ describe('fix round 1', () => {
       expect(lockCalls().filter((c) => c.url.endsWith('/locks/heartbeat')).length).toBeGreaterThan(0);
       expect(screen.getByText('editable')).toBeTruthy();
       v.show(both(false, false));
-      expect(lockCalls().filter((c) => c.method === 'DELETE')).toHaveLength(1);
+      await waitFor(() => expect(lockCalls().filter((c) => c.method === 'DELETE')).toHaveLength(1));
     } finally {
       vi.useRealTimers();
     }
@@ -402,5 +418,238 @@ describe('fix round 1', () => {
     await screen.findByText('editable');
     fireEvent.click(screen.getByRole('button', { name: /Esporta/ }));
     expect(onClick).toHaveBeenCalled();
+  });
+});
+
+describe('final review, part 2 (web)', () => {
+  const bobsLock = (scope = 'lancio', over: Partial<LockView> = {}) => lockOf({ userId: 'u-bob', name: 'Bob' }, { scope, since: Date.now(), ...over });
+  const bobHolds = () => {
+    onLock = (method, path, body) => (path === '/locks' && method === 'POST' ? reply(200, bobsLock(String(body.scope)))
+      : path === '/locks/takeover/answer' ? reply(200, lockOf(MARCO, { since: Date.now() }))
+        : reply(200, { ok: true }));
+  };
+  const deletes = () => lockCalls().filter((c) => c.method === 'DELETE');
+  /** A screen part that owes the server something until `done` is called. */
+  function Owes({ log, done }: { log: string[]; done: Promise<void> }) {
+    useLockFlush(() => { log.push('flush'); return done.then(() => { log.push('saved'); }); });
+    return <p>owes</p>;
+  }
+  let release: () => void;
+  const owed = () => new Promise<void>((r) => { release = r; });
+
+  it('B2-I1 a: leaving the last screen sends the subtitles waiting for their save first, then gives the lock back', async () => {
+    bobHolds();
+    const order: string[] = [];
+    let land!: () => void;
+    api.saveSubtitleSet.mockImplementation(async () => { order.push('PUT'); await new Promise<void>((r) => { land = r; }); order.push('PUT done'); return { hash: 'b'.repeat(64) }; });
+    const cues = [{ id: 'c1', start: 0, end: 1500, text: 'Ciao a tutti' }];
+    function Subs() {
+      const [state, dispatch] = useReducer(editorReducer, undefined, () => editorReducer(initialEditorState(), { type: 'load', cues, durationMs: 6000, lang: 'it' }));
+      const save = useSubtitleSave('acme', 'lancio', 'it', state, { hash: 'a'.repeat(64), dispatch });
+      useLockFlush(() => save.flush());
+      return <button type="button" onClick={() => dispatch({ type: 'text', id: 'c1', text: 'Ciao a tutte' })}>edit</button>;
+    }
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /><Subs /></LockProvider>, 'member');
+    await screen.findByText('editable');
+    fireEvent.click(screen.getByRole('button', { name: 'edit' }));
+    // Gone before the 800 ms debounce: the edit is still owed.
+    v.show(<p>altrove</p>);
+    await waitFor(() => expect(order).toContain('PUT'));
+    expect(api.saveSubtitleSet.mock.calls[0]![3]).toMatchObject({ cues: [{ id: 'c1', text: 'Ciao a tutte' }] });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    // The lock is still Bob's while the save travels.
+    expect(deletes()).toEqual([]);
+    act(() => { land(); });
+    await waitFor(() => expect(deletes()).toHaveLength(1));
+    expect(order).toEqual(['PUT', 'PUT done']);
+    expect(SAVE_DEBOUNCE_MS).toBe(800);
+    api.saveSubtitleSet.mockReset();
+    api.saveSubtitleSet.mockImplementation(async () => ({ hash: 'b'.repeat(64) }));
+  });
+
+  it('B2-I1 a: a save that never ends holds the lock at most LOCK_FLUSH_MS; pagehide starts the saves and gives it back at once', async () => {
+    bobHolds();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const log: string[] = [];
+      const v = view(<LockProvider project="acme" scope="lancio"><Probe /><Owes log={log} done={new Promise(() => {})} /></LockProvider>, 'member');
+      await screen.findByText('editable');
+      await waitFor(() => expect(lockCalls().some((c) => c.method === 'POST')).toBe(true));
+      act(() => { dispatchEvent(new Event('pagehide')); });
+      expect(log).toEqual(['flush']);
+      expect(deletes().map((c) => c.keepalive)).toEqual([true]);
+      log.length = 0;
+      v.show(<p>altrove</p>);
+      await act(async () => { await vi.advanceTimersByTimeAsync(LOCK_FLUSH_MS - 500); });
+      expect(log).toEqual(['flush']);
+      expect(deletes()).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(deletes()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('B2-I1 b: "Cedi" sends what is owed before giving the lock', async () => {
+    bobHolds();
+    const log: string[] = [];
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /><Owes log={log} done={owed()} /></LockProvider>, 'member');
+    await screen.findByText('editable');
+    v.push({ 'acme/lancio': bobsLock('lancio', { takeover: { ...MARCO, askedAt: Date.now() } }) });
+    fireEvent.click(await screen.findByRole('button', { name: 'Cedi' }));
+    await waitFor(() => expect(log).toEqual(['flush']));
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(lockCalls().some((c) => c.url.endsWith('/locks/takeover/answer'))).toBe(false);
+    act(() => { release(); });
+    await waitFor(() => expect(lockCalls().find((c) => c.url.endsWith('/locks/takeover/answer'))?.body).toEqual({ project: 'acme', scope: 'lancio', give: true }));
+    expect(log).toEqual(['flush', 'saved']);
+  });
+
+  it('B2-I1 b: the automatic pass: shortly before the server would, the page saves and gives the lock', async () => {
+    bobHolds();
+    const log: string[] = [];
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /><Owes log={log} done={Promise.resolve()} /></LockProvider>, 'member');
+    await screen.findByText('editable');
+    // Marco asked almost 2 minutes ago: the pass is due now.
+    v.push({ 'acme/lancio': bobsLock('lancio', { takeover: { ...MARCO, askedAt: Date.now() - TAKEOVER_ANSWER_MS + AUTO_PASS_LEAD_MS - 10 } }) });
+    await waitFor(() => expect(lockCalls().find((c) => c.url.endsWith('/locks/takeover/answer'))?.body).toEqual({ project: 'acme', scope: 'lancio', give: true }));
+    expect(log).toEqual(['flush', 'saved']);
+  });
+
+  it('B2-I1 c: the composer stays when the lock passes, off, with what was being written', async () => {
+    bobHolds();
+    const v = view(canvas(), 'member');
+    const box = await screen.findByPlaceholderText(/Descrivi cosa cambiare/);
+    fireEvent.change(box, { target: { value: 'Titolo più grande' } });
+    v.push({ 'acme/lancio': lockOf(MARCO, { since: Date.now() }) });
+    await banner('La sta modificando Marco');
+    const after = screen.getByPlaceholderText(/Descrivi cosa cambiare/) as HTMLTextAreaElement;
+    expect(after).toBe(box);
+    expect(after.value).toBe('Titolo più grande');
+    expect(after.matches(':disabled')).toBe(true);
+  });
+
+  it('B2-I1 d: a 423 the open screen claims still says the change was not saved', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ method: init?.method ?? 'GET', url, body: {}, keepalive: false });
+      if (url === '/api/auth/me') return reply(200, { user: BOB, workspaces: [{ id: WS, name: 'Acme', role: 'member' }], mustEnrollTotp: false, totpPending: false });
+      if (url.endsWith('/locks')) return reply(200, bobsLock());
+      return reply(423, { code: 'locked', error: 'generic', lock: lockOf(MARCO) });
+    }));
+    view(<LockProvider project="acme" scope="lancio"><Probe /></LockProvider>, 'member');
+    await screen.findByText('editable');
+    // Bob holds it (his own lock is known), then the server refuses a change: Marco took it meanwhile.
+    await waitFor(() => expect(lockCalls().some((c) => c.method === 'POST')).toBe(true));
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    await expect(realApi.api.renderVersion('acme', 'lancio', 1, ['instagram-post-1x1'])).rejects.toThrow(/Marco/);
+    await banner('La tua ultima modifica non è stata salvata.');
+    expect(getToasts()).toEqual([]);
+  });
+
+  it('B2-I2: read-only, the lines cannot be typed into and the ready card starts nothing', async () => {
+    const cues = [{ id: 'c1', start: 0, end: 1500, text: 'Ciao' }, { id: 'c2', start: 2000, end: 3000, text: 'Prenota', source: { text: 'Book' } }];
+    view(<LockProvider project="acme" scope="lancio">
+      <CueList cues={cues as never} lang="it" warnings={new Map()} selected={null} now={null} dispatch={() => {}} onPick={() => {}}
+        sources={new Map([['c2', { state: 'changed' as const, text: 'Book now' }]])} onRetranslate={() => {}} />
+      <SubtitlesReadyCard slug="acme" creative="lancio" entry={{ type: 'system', at, level: 'info', text: 'Pronti.', subtitles: { state: 'ready', lang: 'en', briefLang: 'it' } } as never} />
+      <SubtitlesReadyCard slug="acme" creative="lancio" entry={{ type: 'system', at, level: 'info', text: 'Tempi.', subtitles: { state: 'timing-changed', lang: 'it' } } as never} />
+    </LockProvider>, 'member');
+    await banner('La sta modificando Marco');
+    const text = screen.getAllByRole('textbox').find((el) => el.tagName === 'TEXTAREA') as HTMLTextAreaElement;
+    await waitFor(() => expect(text.readOnly).toBe(true));
+    for (const input of screen.getAllByRole('textbox')) expect((input as HTMLInputElement).readOnly).toBe(true);
+    expect(screen.queryByRole('button', { name: /Dividi/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Ritraduci/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Traduci in/ })).toBeNull();
+    await waitFor(() => expect(api.subtitles).toHaveBeenCalled());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(screen.queryByRole('button', { name: /Rifai i tempi/ })).toBeNull();
+    // The downloads stay (ruling T9-B).
+    expect(screen.getByRole('button', { name: 'Scarica .srt' })).toBeTruthy();
+  });
+
+  it('B2-I3: "puoi solo fermarlo" only to who started the agent (or an admin)', async () => {
+    onLock = (method, _p, body) => (method === 'POST' ? reply(423, { code: 'locked', error: 'locked', lock: lockOf(MARCO, { scope: String(body.scope), agentRunning: true }) }) : reply(200, {}));
+    const withJob = (role: WorkspaceRole, startedBy: string) => {
+      const l = { ...live(), jobs: { j1: { id: 'j1', key: 'creative:/w:acme:lancio~b', kind: 'creative', label: 'Turno', state: 'running', createdAt: at, startedBy } } } as unknown as EventsState;
+      const shell = { route: { name: 'projects' }, live: l, catalog: { projects: [], creatives: {}, refresh() {} }, activity: { open: false, tab: null, seq: 0, show() {}, hide() {}, toggle() {} }, openPalette() {} } as unknown as Shell;
+      return view(<ShellContext.Provider value={shell}><LockProvider project="acme" scope="lancio"><Probe /></LockProvider></ShellContext.Provider>, role);
+    };
+    const mine = withJob('member', 'u-bob');
+    expect(await screen.findByText("L'agente ci sta lavorando: puoi solo fermarlo")).toBeTruthy();
+    mine.unmount();
+    const other = withJob('member', 'u-marco');
+    expect(await screen.findByText("L'agente ci sta lavorando: aspetta che finisca")).toBeTruthy();
+    other.unmount();
+    withJob('admin', 'u-marco');
+    expect(await screen.findByText("L'agente ci sta lavorando: puoi solo fermarlo")).toBeTruthy();
+  });
+
+  it('B2-I4: the prompt takes focus to "Tengo io" (not from a text field: it is announced then); Escape keeps the lock', async () => {
+    bobHolds();
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /><input aria-label="titolo" /></LockProvider>, 'member');
+    await screen.findByText('editable');
+    // Typing: focus stays, an assertive live region says it.
+    const field = screen.getByRole('textbox', { name: 'titolo' });
+    field.focus();
+    v.push({ 'acme/lancio': bobsLock('lancio', { takeover: { ...MARCO, askedAt: Date.now() } }) });
+    const prompt = await screen.findByRole('alertdialog', { name: 'Marco chiede di subentrare' });
+    expect(prompt.getAttribute('aria-modal')).toBe('true');
+    expect(document.getElementById(prompt.getAttribute('aria-describedby')!)?.textContent).toMatch(/Se non rispondi, tra/);
+    expect(document.activeElement).toBe(field);
+    await waitFor(() => expect(prompt.querySelector('[aria-live="assertive"]')?.textContent).toBe('Marco chiede di subentrare'));
+    // Not typing: focus goes to "Tengo io".
+    v.push({ 'acme/lancio': bobsLock('lancio') });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    field.blur();
+    v.push({ 'acme/lancio': bobsLock('lancio', { takeover: { ...MARCO, askedAt: Date.now() } }) });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tengo io' })));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(lockCalls().find((c) => c.url.endsWith('/locks/takeover/answer'))?.body).toEqual({ project: 'acme', scope: 'lancio', give: false }));
+  });
+
+  it('B2-I4: reachable while a modal traps focus: focus, Tab and Escape reach the prompt, not the modal', async () => {
+    bobHolds();
+    const onClose = vi.fn();
+    function WithModal() { return <Modal open label="Esporta" onClose={onClose}><button type="button">Dentro</button></Modal>; }
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /><WithModal /></LockProvider>, 'member');
+    await screen.findByText('editable');
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Dentro'));
+    v.push({ 'acme/lancio': bobsLock('lancio', { takeover: { ...MARCO, askedAt: Date.now() } }) });
+    const keep = await screen.findByRole('button', { name: 'Tengo io' });
+    await waitFor(() => expect(document.activeElement).toBe(keep));
+    // Tab from the last control of the prompt goes on into the dialog, and from the dialog's last back to the prompt.
+    const give = screen.getByRole('button', { name: 'Cedi' });
+    give.focus();
+    fireEvent.keyDown(give, { key: 'Tab' });
+    expect(document.activeElement?.textContent).toBe('Dentro');
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+    expect(document.activeElement).toBe(keep);
+    // Escape in the prompt is "Tengo io", and the modal stays.
+    fireEvent.keyDown(keep, { key: 'Escape' });
+    await waitFor(() => expect(lockCalls().some((c) => c.url.endsWith('/locks/takeover/answer'))).toBe(true));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('minors: an account in error with no reason, the locks after a snapshot, and the read-only variant card', () => {
+    render(<I18nProvider locale="it"><ClaudeStatus status="error" limitedUntil={null} /> <ClaudeStatus status="error" limitedUntil={null} lastError="token scaduto" /></I18nProvider>);
+    expect(screen.getByText('In errore')).toBeTruthy();
+    expect(screen.getByText('Errore: token scaduto')).toBeTruthy();
+    cleanup();
+
+    const before = { ...live(), locks: { 'acme/lancio': lockOf(MARCO) } } as EventsState;
+    expect(eventsReducer(before, { type: 'snapshot', jobs: [] } as never).locks).toEqual({});
+
+    const actions = { onFocus() {}, onUseForAll() {}, onDiscard() {}, onRestore() {}, onExport() {}, onEditDirection() {}, onRetry() {} };
+    const member = { slug: 'lancio~b', letter: 'b', direction: 'Più calda', directionSource: 'agent', status: 'active', createdAt: at } as const;
+    const card = (role: WorkspaceRole) => render(<I18nProvider locale="it"><RoleProvider role={role}>
+      <VariantCard member={member} state={{ kind: 'ready' }} focused={false} discardBlock={null} hasVersions actions={actions} width={300} hero={false} />
+    </RoleProvider></I18nProvider>);
+    card('viewer');
+    expect(document.querySelector('.ms-vrow-more')).toBeNull();
+    cleanup();
+    card('member');
+    expect(document.querySelector('.ms-vrow-more')).not.toBeNull();
   });
 });
