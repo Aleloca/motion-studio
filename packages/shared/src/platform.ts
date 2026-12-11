@@ -429,3 +429,28 @@ export type LockTarget = z.infer<typeof lockTargetSchema>;
 export const lockHeartbeatSchema = lockTargetSchema.extend({ active: z.boolean() });
 /** `POST /api/w/:id/locks/takeover/answer`: the holder gives the lock (`true`) or keeps it. */
 export const lockAnswerSchema = lockTargetSchema.extend({ give: z.boolean() });
+
+// ---- client review links (phase 5) ----
+
+export type ReviewLinkStatus = 'open' | 'read-only' | 'disabled';
+export type ReviewRoundStatus = 'open' | 'sent' | 'imported';
+export interface ReviewFile {
+  key: string; format: string; locale: string | null; kind: 'video' | 'image';
+  name: string; width: number; height: number; durationSec: number | null; sha256: string;
+}
+export interface ReviewReplyView { id: string; status: 'resolved' | 'answered'; text: string; author: string; at: number }
+/** `author` is the name the client typed (client notes). */
+export interface ReviewNoteView {
+  id: string; file: string; t: number | null; x: number | null; y: number | null; text: string;
+  author: string; status: 'open' | 'resolved' | 'answered'; at: number; replies: ReviewReplyView[];
+}
+/** `viewedAt`: when the client first opened this round (null: not yet). */
+export interface ReviewRoundView {
+  id: string; number: number; creative: string; version: number; files: ReviewFile[];
+  changelog: string; status: ReviewRoundStatus; decision: 'approved' | 'changes' | null; message: string | null;
+  sentBy: string | null; sentAt: number | null; publishedAt: number; viewedAt: number | null; notes: ReviewNoteView[];
+}
+/** `rounds` newest first. */
+export interface ReviewLinkView {
+  id: string; url: string; status: ReviewLinkStatus; locale: 'it' | 'en'; createdAt: number; rounds: ReviewRoundView[];
+}

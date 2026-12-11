@@ -7,7 +7,9 @@ import type { PlatformDb } from './db.ts';
 export type PlatformErrorCode =
   | 'signed-out' | '2fa-required' | '2fa-pending' | 'not-admin' | 'cross-origin' | 'rate-limited'
   | 'invalid-request' | 'not-found' | 'role' | 'self-change' | 'workspaces-unavailable'
-  | 'storage-off' | 'storage-held' | 'limit-above-server' | 'locked' | 'agent-running' | 'no-takeover';
+  | 'storage-off' | 'storage-held' | 'limit-above-server' | 'locked' | 'agent-running' | 'no-takeover'
+  | 'review-not-found' | 'review-link-exists' | 'review-read-only' | 'review-round-closed' | 'review-not-yours'
+  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {

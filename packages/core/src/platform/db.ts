@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -208,6 +208,76 @@ const MIGRATIONS: Record<number, string> = {
       takeover_by TEXT,
       takeover_at INTEGER,
       PRIMARY KEY (workspace_id, project, scope)
+    );
+  `,
+  // Phase 5: client review links (spec §2.13, §8): one link per creative group, its rounds (one per publication), the
+  // client's notes pinned to a moment and a point, the team's replies and who opened which round.
+  8: `
+    CREATE TABLE review_links (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      project TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      token_sealed TEXT NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','read-only','disabled')),
+      locale TEXT NOT NULL CHECK (locale IN ('it','en')),
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      UNIQUE (workspace_id, project, scope)
+    );
+    CREATE TABLE review_rounds (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      link_id TEXT NOT NULL REFERENCES review_links(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      creative TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      files_json TEXT NOT NULL,
+      changelog TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','sent','imported')),
+      decision TEXT CHECK (decision IN ('approved','changes')),
+      message TEXT,
+      sent_by TEXT,
+      sent_at INTEGER,
+      imported_at INTEGER,
+      published_by TEXT NOT NULL,
+      published_at INTEGER NOT NULL,
+      UNIQUE (link_id, number)
+    );
+    CREATE TABLE review_notes (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      round_id TEXT NOT NULL REFERENCES review_rounds(id) ON DELETE CASCADE,
+      file TEXT NOT NULL,
+      t REAL,
+      x REAL,
+      y REAL,
+      text TEXT NOT NULL,
+      author TEXT NOT NULL,
+      client_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved','answered')),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX review_notes_round ON review_notes (round_id, created_at);
+    CREATE TABLE review_replies (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      note_id TEXT NOT NULL REFERENCES review_notes(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK (status IN ('resolved','answered')),
+      text TEXT NOT NULL,
+      author_type TEXT NOT NULL CHECK (author_type IN ('user','agent')),
+      author_label TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE review_views (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      round_id TEXT NOT NULL REFERENCES review_rounds(id) ON DELETE CASCADE,
+      client_hash TEXT NOT NULL,
+      first_at INTEGER NOT NULL,
+      PRIMARY KEY (round_id, client_hash)
     );
   `,
 };

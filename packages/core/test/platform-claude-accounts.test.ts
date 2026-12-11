@@ -57,7 +57,7 @@ const auditText = () => JSON.stringify(p.db.prepare('SELECT * FROM audit_log').a
 
 describe('migration v7', () => {
   it('creates every table of the phase', () => {
-    expect(SCHEMA_VERSION).toBe(7);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(7);
     const names = (p.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
     for (const t of ['claude_accounts', 'workspace_claude_accounts', 'agent_runs', 'workspace_limits', 'creative_locks']) expect(names).toContain(t);
     const indexes = (p.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'agent_runs'").all() as { sql: string }[]).map((r) => r.sql);
