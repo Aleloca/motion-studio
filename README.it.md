@@ -252,6 +252,15 @@ Consiglio generale: analizza solo siti di cui ti fidi.
 - **Console del progetto:** con la sandbox attiva i comandi girano isolati; fuori dalla sandbox l'agente può modificare i file del progetto, ma le richieste che richiedono un'approvazione compaiono nell'interfaccia (vedi [Sicurezza](SECURITY.md)).
 - **Provider di immagini, voce, suoni, musica e stock:** sono descritti in [docs/providers.md](docs/providers.md) ma non sono stati verificati dal vivo con chiavi reali (i test usano risposte simulate). La verifica delle chiavi è stata provata dal vivo solo contro un servizio simulato; Google Fonts e la lettura dei font del sito nell'analisi del brand sono stati provati dal vivo (vedi `docs/superpowers/notes/2026-10-13-phase11-live-checks.md`).
 
+## Server (multi-utente, in sviluppo)
+
+Motion Studio sta diventando un server da condividere in un team: spazi di lavoro con membri e ruoli, ogni progetto copiato in un bucket S3. Non è ancora rilasciato; per provarlo in locale vedi [CONTRIBUTING.md](CONTRIBUTING.md) ("Running the platform server locally").
+
+- **Account Claude.** Sul server l'agente non usa mai un accesso personale: usa gli account Claude che un amministratore del server aggiunge in **Amministrazione → Account Claude**, con un token creato da `claude setup-token` (o una chiave API di Anthropic). Il server prova il token prima di salvarlo, lo tiene cifrato e non lo mostra più. Ogni spazio di lavoro ha uno o più account, in ordine: quando uno arriva al limite d'uso l'agente passa al successivo; quando sono tutti al limite, i nuovi lavori aspettano e partono da soli alla prima ripartenza ("fino alle HH:MM").
+- **La coda.** Le esecuzioni dell'agente e i render aspettano il loro turno: all'inizio al massimo 4 esecuzioni e 2 render insieme su tutto il server, e 2 esecuzioni e 1 render in ogni spazio di lavoro. Un amministratore del server cambia questi limiti (da 1 a 16) in Amministrazione → Coda; l'amministratore di uno spazio di lavoro può solo abbassare i suoi. Un lavoro in attesa dice perché: "in coda sul server" (con il posto e una stima), "in coda nello spazio di lavoro" oppure "account Claude dello spazio di lavoro al limite".
+- **Una persona alla volta modifica una creatività.** Chi apre una creatività la prende; gli altri vedono "La sta modificando Ann", seguono le modifiche dal vivo e possono chiedere di subentrare (chi la tiene ha 2 minuti per rispondere, poi passa). Mentre l'agente lavora su una creatività nessuno può subentrare.
+- **Agenti isolati.** Sul server l'agente gira sempre nella sandbox, lontano dal database del server, dagli altri spazi di lavoro e progetti e dalle cartelle degli account Claude. La verifica dal vivo di questo isolamento con un account Claude vero è ancora in sospeso.
+
 ## Sviluppo
 ```bash
 pnpm install

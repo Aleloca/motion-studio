@@ -274,6 +274,15 @@ General advice: analyze only websites you trust.
 - **Project console:** with the sandbox on, commands run isolated; outside the sandbox the agent can modify the project's files, but requests that need an approval appear in the interface (see [Security](SECURITY.md)).
 - **Image, voice, sound, music and stock providers:** they are described in [docs/providers.md](docs/providers.md) but have not been verified live with real keys (tests use simulated responses). The key checks were tried live only against a simulated endpoint; Google Fonts and the site-font reading of the brand analysis were tried live (see `docs/superpowers/notes/2026-10-13-phase11-live-checks.md`).
 
+## Server (multi-user, in development)
+
+Motion Studio is becoming a server that a team shares: workspaces with members and roles, every project mirrored to an S3 bucket. It is not released yet; to run it locally see [CONTRIBUTING.md](CONTRIBUTING.md) ("Running the platform server locally").
+
+- **Claude accounts.** On the server the agent never uses a personal login: it uses the Claude accounts a server admin adds in **Amministrazione → Account Claude**, with a token made by `claude setup-token` (or an Anthropic API key). The server checks the token before saving it, keeps it encrypted, and never shows it again. Each workspace gets one or more accounts, in order: when one reaches its usage limit, the agent moves to the next; when all of them are at their limit, new work waits and starts by itself when the first one resets ("until HH:MM").
+- **The queue.** Agent runs and renders wait their turn: by default up to 4 agent runs and 2 renders at once on the whole server, and 2 agent runs and 1 render in each workspace. A server admin changes these limits (from 1 to 16) in Amministrazione → Coda; a workspace admin can only lower their own. A waiting job says why: "in coda sul server" (with its place and an estimate), "in coda nello spazio di lavoro", or "account Claude dello spazio di lavoro al limite".
+- **One person edits a creative at a time.** Whoever opens a creative takes it; the others see "La sta modificando Ann" and follow the changes live, and can ask to take over (the holder has 2 minutes to answer, or it passes). While the agent works on a creative nobody can take it over.
+- **Isolated agents.** On the server the agent always runs in the sandbox, away from the server's database, the other workspaces and projects, and the Claude accounts' folders. The live check of this isolation with a real Claude account is still pending.
+
 ## Development
 ```bash
 pnpm install

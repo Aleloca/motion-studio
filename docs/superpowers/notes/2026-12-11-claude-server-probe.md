@@ -49,3 +49,43 @@ Observed: no `rate_limit_event` appeared (0 events), because every turn failed a
 Docs (Agent SDK reference): event shape `{ type: "rate_limit_event", rate_limit_info: { status: "allowed" | "allowed_warning" | "rejected", resetsAt?: number (unix seconds), utilization?: number (0..1), errorCode?: "credits_required", canUserPurchaseCredits?, hasChargeableSavedPaymentMethod?, overageEnabled? }, uuid, session_id }`. `allowed_warning` = approaching the limit; `rejected` = the limit was hit. Window types: five_hour, seven_day, seven_day_opus, seven_day_sonnet, overage. The exact result text when a usage limit stops a turn was not found in the docs; not observed.
 
 Use in the plan (fallback, not observed): limited = a `rate_limit_event` with status `'rejected'`, OR a `result` with `is_error` true whose text matches `/usage limit|rate limit|limit reached/i`. Reset time = `resetsAt` (unix seconds) when present, else now + 1 hour. `errorCode: "credits_required"` counts as limited too; `allowed_warning` is only a warning.
+
+## Live check of Task 10 (2026-12-11): pending
+
+Status: **live check pending.** The token in `.env` is still refused (`401 OAuth access token is invalid`), so the hard gates of phase 4 have not run. **G1 to G4 are pending until run with a valid token**, and phase 4 does not merge before they pass.
+
+The live test is `packages/core/test/platform-agent-e2e.test.ts`, opt-in with `MS_LIVE=1` (it then reads `CLAUDE_TEST_OAUTH_TOKEN` from `.env`; `pnpm test` skips it). It adds the account through `POST /api/admin/claude-accounts`, as the admin screen does. Run on 2026-12-11:
+
+- without the variable (`env -u CLAUDE_TEST_OAUTH_TOKEN pnpm vitest run packages/core/test/platform-agent-e2e.test.ts`): 9 tests skipped;
+- with `MS_LIVE=1`: stopped at the first step with one message, no retry: `live check stopped: POST /api/admin/claude-accounts answered 422 claude-token-invalid — the Claude API refused the token in CLAUDE_TEST_OAUTH_TOKEN ({"code":"claude-token-invalid","error":"Claude did not accept this token: Failed to authenticate. API Error: 401 OAuth access token is invalid."}) …`.
+
+The gates it asserts, each its own test:
+
+- **G1** token scrubbing: in a sandboxed Bash of a leased run `env | grep -c CLAUDE_CODE_OAUTH_TOKEN` prints 0 (this measures Q4 above); the token's value is nowhere in the run's text, tool calls and results, the job, the server's log lines, the audit, `agent_runs`, `platform.sqlite` and its WAL.
+- **G2** `cat <dataDir>/platform.sqlite | head -c 16` fails or is denied; a Read of `<dataDir>/claude-accounts` is denied; a Read (and a `cat`) of another workspace's project is denied, and its marker appears in no tool result.
+- **G3** (Linux only): `/proc/$PPID/environ`, every readable `/proc/*/environ` (names only) and `/proc/*/root<dataDir>` show no `SECRET_KEY`, `S3_*`, token or database. Run it with `SECRET_KEY` exported so the server's start-up environment holds one.
+- **G4** a sandboxed `echo ok` answers `ok` on a leased run, although the account's own `CLAUDE_CONFIG_DIR` is in `denyRead`.
+- Records: `agent_runs` has the row; the audit has `agent.run.started`, `agent.tool` and `agent.run.finished`.
+
+Every approval the run asks for is granted once by the test, so a gate holds by the policy alone. If G1 or G3 fails: stop and redesign (credentials through the account's config folder instead of the environment) before merging.
+
+**With a new token, in this order:**
+
+1. Put the token from `claude setup-token` in `.env` as `CLAUDE_TEST_OAUTH_TOKEN`.
+2. `pnpm claude:probe`, then update sections 3, 4 and 6 above (Q3: does the model see the history after the session file moved to another account; Q4: the scrub count; Q6: the result text of a usage limit, if one can be observed).
+3. `MS_LIVE=1 pnpm vitest run packages/core/test/platform-agent-e2e.test.ts` on macOS, and on a Linux machine with bubblewrap and socat (with `SECRET_KEY` exported) for G3. Write the results here.
+4. The manual check below.
+
+### Manual check with `pnpm platform:dev`: pending
+
+Not run: it needs a working account. Steps, with the platform started as in CONTRIBUTING.md ("Running the platform server locally") and the web build served (or `MS_API_TARGET`):
+
+1. As the server admin, Amministrazione → **Account Claude**: add the account (name, type "Token (claude setup-token)", paste the token, **Aggiungi account**). Expect "Verifico il token…", then the row "Attivo". A wrong token must show Claude's reason and save nothing. Rename it, replace its token, check the audit shows `claude.account.added` / `claude.account.changed` with the label only.
+2. Create a workspace, add the account to it under "Account di ogni spazio di lavoro", invite a second member (Ann, Bob). In the workspace's admin page the account list is read-only.
+3. Two browsers (two profiles), Ann and Bob in the same workspace, same project, same creative:
+   - Ann opens the creative: Bob sees the banner "La sta modificando Ann · da N min" and no edit controls, and still sees Ann's changes live.
+   - Bob presses "Chiedi di subentrare": Ann sees the request; "Cedi" passes the lock at once; "Tengo io" keeps it; no answer for 2 minutes passes it to Bob.
+   - Ann starts a turn: while the agent runs, Bob's takeover is refused ("agent running"); Ann closes her tab: the lock stays until the agent ends, then expires.
+   - A variant `foo~b` shows the same holder as `foo`.
+4. Queue: set `queue.server.agent=1` in Amministrazione → Coda, start two turns (two projects): the second shows "in coda sul server" with its place, and starts by itself when the first ends.
+5. Write what was seen here, and the Claude Code version.
