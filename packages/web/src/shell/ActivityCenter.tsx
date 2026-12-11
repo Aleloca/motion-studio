@@ -16,6 +16,7 @@ import { Button, Empty, Icon, Popover, ProgressBar, Spinner, Tabs, cx, toast } f
 import { renderPct } from '../screens/renderModel.ts';
 import { stageText } from '../screens/exportModel.ts';
 import { message } from '../errors.ts';
+import { useMayActOnJob } from '../platform/role.tsx';
 import { canAskNotifications } from './notify.ts';
 import { requestAssetFocus, type AssetFocus } from './intents.ts';
 import { go, ShellContext, type ActivityTab } from './ShellContext.tsx';
@@ -165,7 +166,12 @@ function failureOf(job: JobSummary, events: AgentEvent[] | undefined): string | 
 export function ActivityCenter({ live, initialTab, request = 0, where }: { live: EventsState; initialTab: ActivityTab | null; /** Changes with each request to show `initialTab`, also while open. */ request?: number; where(project: string, creative: string | null): string }) {
   const t = useT();
   const a = t.web.shell.activity;
-  const { approvals, running, done } = useMemo(() => activityLists(live), [live]);
+  // Server phase 4, Task 9 (spec §10): "Needs you" lists the requests this person may answer (who started the agent, or an
+  // admin); on return the snapshot's pending ones are here, with their timeout still running.
+  const mayAct = useMayActOnJob();
+  const lists = useMemo(() => activityLists(live), [live]);
+  const approvals = useMemo(() => lists.approvals.filter((a) => mayAct(live.jobs[a.jobId])), [lists, live.jobs, mayAct]);
+  const { running, done } = lists;
   const [tab, setTab] = useState<ActivityTab>(initialTab ?? (approvals.length ? 'needs' : 'running'));
   // Resolved requests collapse out of "Needs you" (T15) while it is shown; on another tab they are dropped at once.
   const needs = useApprovalPresence(approvals, tab === 'needs');
@@ -309,8 +315,10 @@ function RenderRow({ job }: { job: JobSummary }) {
     Promise.resolve().then(() => api.cancelJob(job.id))
       .catch((e: unknown) => { setCancelling(false); toast.show(r.cancelFailed({ detail: message(e) })); });
   };
+  // Server phase 4, Task 9: only who started it, or an admin, cancels it.
+  const mayCancel = useMayActOnJob()(job);
   return (
-    <Row job={job} className="ms-tall" after={(
+    <Row job={job} className="ms-tall" after={mayCancel && (
       <Button size="sm" variant="ghost" className="ms-activity-cancel" loading={cancelling} disabled={cancelling} aria-label={r.cancelRender({ label: job.label })} onClick={cancel}>
         {r.cancel}
       </Button>
@@ -341,8 +349,9 @@ function ExportRow({ job }: { job: JobSummary }) {
     Promise.resolve().then(() => api.cancelJob(job.id))
       .catch((e: unknown) => { setCancelling(false); toast.show(t.web.render.cancelFailed({ detail: message(e) })); });
   };
+  const mayCancel = useMayActOnJob()(job);
   return (
-    <Row job={job} className="ms-tall" after={(
+    <Row job={job} className="ms-tall" after={mayCancel && (
       <Button size="sm" variant="ghost" className="ms-activity-cancel" loading={cancelling} disabled={cancelling} aria-label={x.cancelOf({ label: job.label })} onClick={cancel}>
         {t.web.render.cancel}
       </Button>

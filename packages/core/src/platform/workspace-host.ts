@@ -337,10 +337,10 @@ export class WorkspaceHost {
   private authorize(workspaceId: string, req: FastifyRequest, reply: FastifyReply): FastifyReply | undefined {
     const raw = req.raw;
     const pattern = req.routeOptions.url;
-    const refuse = (status: number, code: string, message: string) => {
+    const refuse = (status: number, code: string, message: string, extra: Record<string, unknown> = {}) => {
       // A refused WebSocket upgrade leaves the raw socket open: close it once the answer is flushed.
       if (raw.headers.upgrade) reply.raw.once('finish', () => raw.socket.destroy());
-      return reply.status(status).send({ code, error: message });
+      return reply.status(status).send({ code, error: message, ...extra });
     };
     const notFound = () => refuse(404, 'not-found', t().errors.notFound);
     if (this.bridgeCalls.has(raw)) return req.method === 'POST' && pattern === BRIDGE_ROUTE ? undefined : notFound();
@@ -360,7 +360,8 @@ export class WorkspaceHost {
       const scope = CREATIVE_ROUTE.test(pattern) ? params.c : BRAND_ROUTE.test(pattern) ? PROJECT_LOCK_SCOPE : undefined;
       if (scope !== undefined && params.slug !== undefined) {
         const held = this.locks.check(workspaceId, params.slug, scope, actor);
-        if (held) return refuse(423, 'locked', t().platform.lockedBy({ name: held.holder.name }));
+        // Task 9: with the holder's view (`lock`), so the page names who edits and since when (as the lock routes' 423).
+        if (held) return refuse(423, 'locked', t().platform.lockedBy({ name: held.holder.name }), { lock: held });
       }
     }
     return undefined;

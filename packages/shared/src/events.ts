@@ -187,6 +187,12 @@ export interface JobSummary {
   parentJobId?: string;
   /** Phase 3: a helper's variant id, or a group turn's phase (`coordinator`, `helpers`, `report`). */
   variant?: string;
+  /**
+   * Server phase 4, Task 9: the user id of who started the job (behind the platform; absent single-user or for a job with no
+   * actor). The page offers Stop, Redirect and the approval answers only to that person and to admins; the server checks
+   * again (403 `job-not-yours`, `approval-not-yours`). Never a name or an email.
+   */
+  startedBy?: string;
   groupPhase?: 'coordinator' | 'confirm' | 'helpers' | 'report';
 }
 

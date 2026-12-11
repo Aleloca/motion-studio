@@ -7,6 +7,7 @@ import { entryHasProblems, formatRuns, renderState, shownTotal } from '@motion-s
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { api } from '../api.ts';
 import { formatDate, TIME_OF_DAY, useLocale, useT } from '../i18n.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 import { pop } from '../motion/index.ts';
 import { isMac } from '../platform.ts';
 import { formatTokens, TokenCount } from '../shell/Tokens.tsx';
@@ -224,7 +225,10 @@ function VersionsPopover({ slug, creative, label, state, versions, shown, resume
   // so a format carried unchanged since its last change (its file is the same in the resume version) offers none.
   const canRestart = shown !== null && shown !== entryAt(versions, state, resumeFrom ?? latest);
   const pending = actions.pending(state.id);
-  const links = state.linkable.filter((l) => l.ok);
+  // Server phase 4, Task 9: read-only (a viewer, or someone else's lock): look at and compare the versions; no ★, link,
+  // restart or reset.
+  const readOnly = useReadOnly();
+  const links = readOnly ? [] : state.linkable.filter((l) => l.ok);
   return (
     <div className="ms-vmenu ms-fvpop">
       <div className="ms-vmenu-head">
@@ -266,7 +270,7 @@ function VersionsPopover({ slug, creative, label, state, versions, shown, resume
                   <span className="ms-vmenu-note ms-clamp2" title={note}>{note}</span>
                 </span>
               </button>
-              <button type="button" className={cx('ms-fvpop-star', isStar && 'ms-on')} aria-pressed={isStar} disabled={pending && !isStar} aria-busy={pending || undefined}
+              <button type="button" className={cx('ms-fvpop-star', isStar && 'ms-on')} aria-pressed={isStar} disabled={readOnly || (pending && !isStar)} aria-busy={pending || undefined}
                 aria-label={isStar ? fv.starred({ n: star! }) : fv.star({ n: ver.n })} title={isStar ? fv.starred({ n: star! }) : fv.star({ n: ver.n })}
                 onClick={() => { if (!isStar) actions.star(state.id, ver.n); }}>
                 <Icon name="star" size={14} fill={isStar} />
@@ -290,8 +294,8 @@ function VersionsPopover({ slug, creative, label, state, versions, shown, resume
       {rows.length >= 2 || canRestart || state.star.manual ? (
         <div className="ms-vmenu-foot">
           {rows.length >= 2 ? <Button size="sm" className="ms-grow" onClick={() => { close(); onCompare(); }}>{v.compare}</Button> : null}
-          {canRestart ? <Button size="sm" className="ms-grow" onClick={() => { close(); actions.restart(shown); }}>{v.restart}</Button> : null}
-          {state.star.manual ? (
+          {canRestart && !readOnly ? <Button size="sm" className="ms-grow" onClick={() => { close(); actions.restart(shown); }}>{v.restart}</Button> : null}
+          {state.star.manual && !readOnly ? (
             <Button size="sm" className="ms-grow" title={fv.autoTip} loading={pending} onClick={() => actions.resetStar(state.id)}>{fv.resetAuto}</Button>
           ) : null}
         </div>
@@ -314,6 +318,7 @@ export function FollowerChip({ label, primary, short, primaryStar, actions, foll
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const warn = Boolean(missing) && primaryStar !== null;
+  const readOnly = useReadOnly();
   return (
     <>
       <button ref={anchor} type="button" className={cx('ms-chip ms-fv-linkchip', open && 'ms-on')} aria-haspopup="dialog" aria-expanded={open}
@@ -327,7 +332,7 @@ export function FollowerChip({ label, primary, short, primaryStar, actions, foll
           <p>{fv.followsNote({ label, primary })}</p>
           {primaryStar !== null ? <span className="ms-fvlink-star">{fv.followsStar({ primary, n: primaryStar })}</span> : null}
           {warn ? <p className="ms-fvpop-warn ms-fvlink-warn" role="note"><Icon name="warn" size={12} />{fv.followerMissing({ primary, n: primaryStar! })}</p> : null}
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => { setOpen(false); actions.unlink(follower); }}>{fv.unlink}</Button>
+          {readOnly ? null : <Button size="sm" variant="outline" disabled={busy} onClick={() => { setOpen(false); actions.unlink(follower); }}>{fv.unlink}</Button>}
         </div>
       </Popover>
     </>
@@ -352,7 +357,8 @@ export function VersionTimeline({ slug, creative, versions, resumeFrom, actions,
   const [selected, setSelected] = useState(current);
   // Each opening starts on the version the next change resumes from.
   useEffect(() => { if (open) setSelected(current); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const canRestart = selected !== current;
+  const readOnly = useReadOnly();
+  const canRestart = selected !== current && !readOnly;
   const close = onClose;
   return (
     <>

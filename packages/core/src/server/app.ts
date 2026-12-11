@@ -472,6 +472,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       if (job.kind === 'localize' && job.state !== 'queued' && job.state !== 'running') afterOtherJob?.(job.key, job.state);
     },
   });
+  /**
+   * Server phase 4, Task 9 (spec §10, §11; ruling T8-E): behind the platform, a job is acted on (its approvals answered, it
+   * stopped, cancelled, redirected or written to) only by the person who started it, a workspace admin or a server admin.
+   * Single-user (no `trustedFront`): anyone.
+   */
+  const mayActOnJob = (req: FastifyRequest, jobId: string): boolean => {
+    if (!front) return true;
+    const actor = front.actor(req);
+    if (!actor) return false;
+    if (actor.role === 'admin' || actor.role === 'server-admin') return true;
+    return queue.actorOf(jobId)?.userId === actor.userId;
+  };
+  /** Refuses with 403 `job-not-yours` someone who may not act on a job the queue knows (an unknown one stays the route's 404). */
+  const jobOwner = (req: FastifyRequest, jobId: string): void => {
+    if (queue.actorOf(jobId) !== undefined && !mayActOnJob(req, jobId)) throw new CodedError(403, t().platform.jobNotYours, 'job-not-yours');
+  };
   const media = deps.media ?? NoMediaTools;
   const isJobActive = (key: string) => queue.list().some((j) => j.key === key && (j.state === 'queued' || j.state === 'running'));
   // Video sources are normalised for the renderer (and, Task 5b/8, the preview); close() kills whatever still runs.
@@ -1034,11 +1050,15 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   );
 
   app.get('/api/jobs', async () => queue.list());
-  app.post<{ Params: { id: string } }>('/api/jobs/:id/cancel', async (req) => ({ cancelled: queue.cancel(req.params.id) }));
+  app.post<{ Params: { id: string } }>('/api/jobs/:id/cancel', async (req) => {
+    jobOwner(req, req.params.id);
+    return { cancelled: queue.cancel(req.params.id) };
+  });
 
   // Phase 13 (spec §3): Stop, for every job (brand analyses and asset descriptions have only this). The job's open
   // approvals are cancelled first: no spending after a stop. A creative turn remembers its session for the next turn.
   app.post<{ Params: { id: string } }>('/api/jobs/:id/stop', async (req) => {
+    jobOwner(req, req.params.id);
     const out = stopJob({ queue, approvals }, req.params.id);
     if (!out) throw new CodedError(404, t().errors.notFound, 'job-not-found');
     return out;
@@ -1048,6 +1068,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   let groupsRef: GroupTurnService | null = null;
   // Phase 13 (spec §3): Stop and redirect, for creative and console turns (and, phase 3, group turns).
   app.post<{ Params: { id: string } }>('/api/jobs/:id/redirect', async (req): Promise<{ outcome: RedirectOutcome }> => {
+    jobOwner(req, req.params.id);
     const body = parseLiveBody(req.body);
     const job = queue.list().find((j) => j.id === req.params.id);
     if (!job) throw new CodedError(404, t().errors.notFound, 'job-not-found');
@@ -1059,6 +1080,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   // Phase 13 (spec §2): a message to the running console turn (live input only: the console has no queue).
   app.post<{ Params: { job: string } }>('/api/console/:job/messages', async (req) => {
+    jobOwner(req, req.params.job);
     const body = parseLiveBody(req.body);
     const job = queue.list().find((j) => j.id === req.params.job && j.kind === 'console');
     if (!job) throw new CodedError(404, t().errors.notFound, 'job-not-found');
@@ -1163,7 +1185,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return rest;
     } } : {}),
   });
-  registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch } });
+  registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch }, ...(front ? { mayAnswer: mayActOnJob } : {}) });
   registerRenderEngineRoutes(app, {
     engine: deps.render,
     installer: deps.chromeInstaller !== undefined ? deps.chromeInstaller : deps.render && deps.configDir ? defaultChromeInstaller(deps.configDir) : null,

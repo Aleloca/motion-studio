@@ -72,7 +72,7 @@ export interface JobSpec {
   variant?: string;
 }
 
-/** `actor`: who the job acts for (server phase 2), captured at `enqueue`; never part of the summary (not broadcast). */
+/** `actor`: who the job acts for (server phase 2), captured at `enqueue`; only its user id is in the summary (`startedBy`, Task 9). */
 /** `release`: the gate's admission of a running job (server phase 4), given back when it ends. */
 interface Entry { summary: JobSummary; spec: JobSpec; controller: AbortController; hold: JobWaitReason | null; actor: PlatformActor | null; release?: () => void }
 
@@ -133,13 +133,16 @@ export class JobQueue {
 
   enqueue(spec: JobSpec): JobSummary {
     if (this.entries.some((e) => e.spec.key === spec.key && ACTIVE.has(e.summary.state))) throw new JobConflictError(spec.key);
+    const actor = this.actorScope?.getStore() ?? null;
     const entry: Entry = {
       spec,
       hold: spec.hold ?? null,
       controller: new AbortController(),
-      actor: this.actorScope?.getStore() ?? null,
+      actor,
       summary: {
         id: spec.id ?? randomUUID(), key: spec.key, kind: spec.kind, label: spec.label, state: 'queued', createdAt: new Date().toISOString(),
+        // Task 9: only the user id (never the label, an email), so the page knows who may stop it or answer for it.
+        ...(actor ? { startedBy: actor.userId } : {}),
         ...(spec.formats ? { formats: [...spec.formats] } : {}),
         ...(spec.parentJobId ? { parentJobId: spec.parentJobId } : {}),
         ...(spec.variant ? { variant: spec.variant } : {}),

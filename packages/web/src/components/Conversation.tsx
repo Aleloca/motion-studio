@@ -726,6 +726,8 @@ export function Conversation({ slug, creative, entries, approvals, job, live = [
         {job?.waitReason ? <p className="ms-convo-wait" role="status"><Icon name="clock" size={12} />{waitText(job)}</p> : null}
         {/* Always mounted (it renders nothing for an empty queue): an edit the queue overtook is kept even when the queue empties. */}
         <QueuedRequests slug={slug} creative={creative} queued={queued ?? []} working={working} onChanged={() => onQueueChanged?.()} {...(queueOps ? { ops: queueOps } : {})} />
+        {/* Server phase 4, Task 9 (spec §11): read-only, an admin (or who started it) can still stop the agent at work. */}
+        {readOnly && working && job ? <div className="ms-convo-stoponly"><StopMenu job={job} /></div> : null}
         {readOnly ? null : <Composer transport={transport} top={composerTop} tools={composerTools} label={composerLabel} placeholderText={placeholder} draft={draft} extraContent={extraContent} sendOff={composerDisabled} outbox={outboxApi} onQueueChanged={onQueueChanged} slug={slug} creative={creative} job={working && (single || !variants?.all) ? job : undefined} fanout={variants?.all && !single ? variants.runAll : undefined} latestJobId={job?.id} snapshots={snapshots} pins={pins} onRemovePin={onRemovePin} onEditPin={onEditPin} formatName={formatName} canGenerate={canGenerate && !working && !(memberJobs ?? []).some((m) => active(m.job))} onSent={onSent} beforeSend={beforeSend} appliesTo={single ? undefined : appliesTo} brief={brief} onBriefSaved={onBriefSaved}
           {...(single ? { single: { others: otherPins ?? [], ...(onRemoveOtherPin ? { onRemoveOther: onRemoveOtherPin } : {}) } } : {})} />}
         {composerBelow}

@@ -39,6 +39,8 @@ import { CodebasesScreen } from './platform/CodebasesScreen.tsx';
 import { MembersScreen, WorkspaceAuditScreen } from './platform/WorkspaceAdminScreen.tsx';
 import { PlatformApp, ServerNotReady, Unreachable } from './platform/PlatformApp.tsx';
 import { useSession } from './platform/session.ts';
+import { LiveLocksProvider } from './platform/locks.tsx';
+import { useMayActOnJob } from './platform/role.tsx';
 import { usePairingNeeded } from './uiToken.ts';
 import type { EventsState } from './eventsReducer.ts';
 import { useServerEvents } from './useServerEvents.ts';
@@ -121,7 +123,10 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
 
   // Attention signals (title, Dock badge, notification, toast) follow the pending approvals on every screen.
   const [activity, setActivity] = useState<ActivityState>({ open: false, tab: null, seq: 0 });
-  const approvals = useMemo(() => Object.values(live.approvals), [live.approvals]);
+  // Server phase 4, Task 9 (spec §10): only the requests this person may answer call for attention (who started the agent,
+  // or an admin); the others still show, read-only, where they belong.
+  const mayAct = useMayActOnJob();
+  const approvals = useMemo(() => Object.values(live.approvals).filter((a) => mayAct(live.jobs[a.jobId])), [live.approvals, live.jobs, mayAct]);
   // "Review": the creative's conversation shows the request in context; otherwise (or when already there) the
   // activity center opens on Needs you.
   const review = useCallback((a: ApprovalRequest) => {
@@ -328,6 +333,8 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
 
   return (
     <ShellContext.Provider value={shell}>
+      {/* Server phase 4, Task 9: the live locks, for the screens that hold one (platform/locks.tsx). */}
+      <LiveLocksProvider locks={live.locks}>
       {/* Report 65: a held analysis's question opens its dialog by itself on any screen (not during the setup). */}
       <AnalysisQuestionHost live={live} enabled={!bare}>
         <div className={bare ? 'ms-app ms-bare' : 'ms-app'}>
@@ -338,6 +345,7 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
         </div>
         <CommandPalette open={palette} onClose={() => setPalette(false)} catalog={catalog} route={route} />
       </AnalysisQuestionHost>
+      </LiveLocksProvider>
     </ShellContext.Provider>
   );
 }

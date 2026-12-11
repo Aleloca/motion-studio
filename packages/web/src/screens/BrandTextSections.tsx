@@ -190,7 +190,7 @@ export function PhotoStyle({ references }: { references: ReferenceEntry[] }) {
 export function Guidelines({ text, onSaved }: { text: string; onSaved(text: string): void }) {
   const t = useT();
   const g = t.web.brand.guidelines;
-  const { saver } = useBrand();
+  const { saver, locked } = useBrand();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
@@ -225,14 +225,14 @@ export function Guidelines({ text, onSaved }: { text: string; onSaved(text: stri
       ) : (
         <>
           <p className="ms-bempty-line">{g.empty}</p>
-          <Button size="sm" className="ms-bstart" onClick={() => show(true)}><Icon name="edit" size={13} />{g.write}</Button>
+          {locked ? null : <Button size="sm" className="ms-bstart" onClick={() => show(true)}><Icon name="edit" size={13} />{g.write}</Button>}
         </>
       )}
       <Modal open={open} onClose={() => setOpen(false)} label={t.web.brand.nav.guidelines} width={760} dismissible={!changed && !busy}>
         <div className="ms-bguide-dialog">
           <div className="ms-bguide-head">
             <h2>{t.web.brand.nav.guidelines}</h2>
-            {!editing ? <Button size="sm" onClick={() => { setDraft(text); setEditing(true); }}><Icon name="edit" size={13} />{g.edit}</Button> : null}
+            {!editing && !locked ? <Button size="sm" onClick={() => { setDraft(text); setEditing(true); }}><Icon name="edit" size={13} />{g.edit}</Button> : null}
             <Button variant="ghost" size="sm" icon aria-label={g.close} disabled={busy} onClick={() => leave('close')}><Icon name="close" size={12} /></Button>
           </div>
           <div className="ms-bguide-body">

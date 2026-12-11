@@ -12,6 +12,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { CompositionPlayer } from '../components/CompositionPlayer.tsx';
 import { posterOf, usePreviewSession, useStoryboard } from '../components/compositionPreview.ts';
 import { formatNumber, useLocale, useT } from '../i18n.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 import { instanceName } from '../instances.ts';
 import { anim, D, E, isSubmitChord } from '../motion/index.ts';
 import { Button, ChannelMark, Icon, Pill, Popover, Textarea, channelOf, cx } from '../ui/index.ts';
@@ -266,6 +267,8 @@ export function CanvasBoard(p: BoardProps) {
  */
 export function RenderState({ render, label, onRender }: { render: BoardRender; label: string; onRender(): void }) {
   const r = useT().web.render;
+  // Server phase 4, Task 9: read-only (a viewer, or someone else's lock) says the state without Retry.
+  const readOnly = useReadOnly();
   switch (render.kind) {
     case 'queued': return <span className="ms-cv-board-state">{render.ahead ? r.queuedAhead({ count: render.ahead }) : r.queued}</span>;
     case 'rendering': return <span className="ms-cv-board-state">{r.rendering({ pct: render.pct })}</span>;
@@ -274,7 +277,7 @@ export function RenderState({ render, label, onRender }: { render: BoardRender; 
     case 'failed':
       return (
         <span className="ms-cv-board-state ms-cv-render-failed" title={render.error ?? undefined}>
-          {r.failedState} · <button type="button" className="ms-cv-retry" aria-label={r.retryRenderOf({ label })} onClick={(e) => { e.stopPropagation(); onRender(); }}>{r.retryRender}</button>
+          {r.failedState}{readOnly ? null : <> · <button type="button" className="ms-cv-retry" aria-label={r.retryRenderOf({ label })} onClick={(e) => { e.stopPropagation(); onRender(); }}>{r.retryRender}</button></>}
         </span>
       );
     // Report 43: a ready board without a render says nothing (renders start from Export or "Render vN").
@@ -291,6 +294,7 @@ export function RenderProblemChip({ problems, label, onRender }: { problems: str
   const r = t.web.render;
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const readOnly = useReadOnly();
   return (
     <>
       <button ref={anchor} type="button" className="ms-pill ms-warn ms-cv-large ms-cv-render-problem" aria-haspopup="dialog" aria-expanded={open}
@@ -302,7 +306,7 @@ export function RenderProblemChip({ problems, label, onRender }: { problems: str
           <b>{r.problemTitle}</b>
           <ProblemList className="ms-cv-problem-list" problems={problems} />
           <p>{r.problemHint}</p>
-          <Button variant="outline" aria-label={r.renderAgainOf({ label })} onClick={(e) => { e.stopPropagation(); setOpen(false); onRender(); }}>{r.renderAgain}</Button>
+          {readOnly ? null : <Button variant="outline" aria-label={r.renderAgainOf({ label })} onClick={(e) => { e.stopPropagation(); setOpen(false); onRender(); }}>{r.renderAgain}</Button>}
         </div>
       </Popover>
     </>

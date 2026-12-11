@@ -2,6 +2,7 @@ import { parseAnalysisBody, type AnalysisBody, type JobWaitReason, type SidecarH
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ApiError, api } from '../../api.ts';
 import { useT } from '../../i18n.tsx';
+import { useReadOnly } from '../../platform/role.tsx';
 import { Button, Icon, Pill, Tag, Textarea, clockText, toast, type PillTone } from '../../ui/index.ts';
 import { AnalysisQuestionDialog } from '../../components/TranscriptionDialog.tsx';
 import { useAnalysisQuestions } from '../../components/AnalysisQuestionHost.tsx';
@@ -31,6 +32,8 @@ export interface AnalysisSectionProps {
 export function AnalysisSection({ slug, view, waitReason, onSeek, onView }: AnalysisSectionProps) {
   const t = useT();
   const v = t.videoAnalysis;
+  // Server phase 4, Task 9: a viewer reads the analysis; starting, stopping, answering or editing it is not offered.
+  const readOnly = useReadOnly();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
@@ -75,7 +78,7 @@ export function AnalysisSection({ slug, view, waitReason, onSeek, onView }: Anal
         <span className="ms-lib-label">{v.section}</span>
         <Pill tone={TONE[view.state]} spinner={active} dot={!active}>{v.states[view.state]}</Pill>
         {edited ? <span className="ms-lib-faint ms-lib-small">{v.edited}</span> : null}
-        <span className="ms-ana-actions">
+        {readOnly ? null : <span className="ms-ana-actions">
           {active ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { await api.cancelVideoAnalysis(slug, view.file); })}>{v.stop}</Button> : null}
           {view.state === 'waiting' && view.pending ? <Button size="sm" variant="ink" onClick={() => setAsking(true)}>{v.answer}</Button> : null}
           {view.state === 'ready' ? <Button size="sm" variant="outline" loading={busy && !confirm} disabled={busy || draft !== null} onClick={reanalyze}><Icon name="refresh" size={12} />{v.reanalyze}</Button>
@@ -83,7 +86,7 @@ export function AnalysisSection({ slug, view, waitReason, onSeek, onView }: Anal
               ? <Button size="sm" variant="outline" loading={busy && !confirm} disabled={busy || draft !== null} onClick={() => (view.state === 'stale' && edited ? setConfirm(true) : void analyze(false))}><Icon name="sparkle" size={12} />{view.state === 'none' ? v.analyze : v.reanalyze}</Button>
               : null}
           {view.body !== null && draft === null && !active ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(view.body ?? '')}><Icon name="edit" size={12} />{v.edit}</Button> : null}
-        </span>
+        </span>}
       </div>
       {hint ? <p className={view.state === 'error' ? 'ms-ana-hint ms-ana-error' : 'ms-ana-hint'} role={view.state === 'error' ? 'alert' : undefined}>{hint}</p> : null}
       {confirm ? (

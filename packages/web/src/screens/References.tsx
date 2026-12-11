@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEve
 import { api } from '../api.ts';
 import type { EventsState } from '../eventsReducer.ts';
 import { useT } from '../i18n.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 import { collapse, enter, useEnter } from '../motion/index.ts';
 import { href } from '../routes.ts';
 import { go } from '../shell/ShellContext.tsx';
@@ -143,7 +144,9 @@ function ReferencesBody({ slug, listing, setListing, reload }: { slug: string; l
     }
   };
 
-  const canUpload = !listing.error;
+  // Server phase 4, Task 9: a viewer looks at the references; adding, analysing, notes, the brand switch and removing are not offered.
+  const readOnly = useReadOnly();
+  const canUpload = !listing.error && !readOnly;
   // An unreadable list takes no files: no drop target is offered then.
   const onDragEnter = (e: DragEvent) => { if (!canUpload || !hasFiles(e)) return; e.preventDefault(); dragDepth.current += 1; setDrag(true); };
   const onDragOver = (e: DragEvent) => { if (canUpload && hasFiles(e)) e.preventDefault(); };
@@ -161,7 +164,7 @@ function ReferencesBody({ slug, listing, setListing, reload }: { slug: string; l
             <span>{r.sub}</span>
           </div>
           {uploading > 0 ? <span className="ms-refs-uploading"><Spinner decorative size={12} />{r.uploading}</span> : null}
-          <Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} strokeWidth={1.7} />{r.addImages}</Button>
+          {readOnly ? null : <Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} strokeWidth={1.7} />{r.addImages}</Button>}
         </div>
         {listing.error ? <Alert>{r.listUnreadable({ detail: listing.error })}</Alert> : null}
         {refs.length > 0 ? (
@@ -169,13 +172,13 @@ function ReferencesBody({ slug, listing, setListing, reload }: { slug: string; l
             <span className="ms-dot" aria-hidden="true" />
             <b>{r.feeding({ count: feeding })}</b>
             <span className="ms-lib-muted">· {r.feedingHint}</span>
-            <Button size="sm" variant="ghost" className="ms-accent-link" loading={analyzing} disabled={feeding === 0 || analyzing} onClick={() => void analyze()}><Icon name="sparkle" size={12} />{r.analyze}</Button>
+            {readOnly ? null : <Button size="sm" variant="ghost" className="ms-accent-link" loading={analyzing} disabled={feeding === 0 || analyzing} onClick={() => void analyze()}><Icon name="sparkle" size={12} />{r.analyze}</Button>}
           </Card>
         ) : null}
         {refs.length === 0 ? (
           <div className="ms-lib-empty">
             <Empty icon="image" title={r.emptyTitle} sub={r.emptyBody}
-              action={<Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} />{r.addImages}</Button>} />
+              action={readOnly ? undefined : <Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} />{r.addImages}</Button>} />
           </div>
         ) : (
           <div className="ms-refs-board">
@@ -201,6 +204,7 @@ function RefCard({ slug, entry: x, on, index, cascade, fresh, onToggle, onNote, 
   const r = t.web.library.references;
   const ref = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string | null>(null);
+  const readOnly = useReadOnly();
   useLayoutEffect(() => {
     void enter(ref.current, fresh ? { y: 14, scale: 0.96 } : { y: 8, delay: cascade ? Math.min(index, 12) * 30 : 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -215,7 +219,7 @@ function RefCard({ slug, entry: x, on, index, cascade, fresh, onToggle, onNote, 
     <div ref={ref} className={cx('ms-rcard', on && 'ms-on')}>
       <SafeImg src={api.projectFileUrl(slug, `references/${x.file}`)} alt={x.file} loading="lazy" fallbackClassName="ms-rcard-none" />
       <div className="ms-rcard-body">
-        {draft !== null ? (
+        {readOnly ? (x.note ? <p className="ms-rcard-note">{x.note}</p> : null) : draft !== null ? (
           <Textarea autoFocus rows={3} value={draft} aria-label={r.noteFor({ name: x.file })} placeholder={r.notePlaceholder}
             onChange={(e) => setDraft(e.target.value)} onBlur={() => void commit()}
             onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setDraft(null); } }} />
@@ -226,12 +230,14 @@ function RefCard({ slug, entry: x, on, index, cascade, fresh, onToggle, onNote, 
         )}
         <div className="ms-rcard-foot">
           <span className="ms-rcard-file" title={x.file}>{x.file}</span>
-          <span className="ms-rcard-switch">{r.brandAnalysis}<Toggle size="sm" on={on} onChange={onToggle} label={r.useForBrand({ name: x.file })} /></span>
+          <span className="ms-rcard-switch">{r.brandAnalysis}<Toggle size="sm" on={on} onChange={readOnly ? () => {} : onToggle} disabled={readOnly} label={r.useForBrand({ name: x.file })} /></span>
         </div>
       </div>
-      <Button size="sm" variant="ghost" icon className="ms-rcard-remove" aria-label={r.remove({ name: x.file })} onClick={() => onRemove(ref.current)}>
-        <Icon name="trash" size={12} />
-      </Button>
+      {readOnly ? null : (
+        <Button size="sm" variant="ghost" icon className="ms-rcard-remove" aria-label={r.remove({ name: x.file })} onClick={() => onRemove(ref.current)}>
+          <Icon name="trash" size={12} />
+        </Button>
+      )}
     </div>
   );
 }

@@ -5,6 +5,7 @@
 import type { VariantMember } from '@motion-studio/shared';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useT } from '../../i18n.tsx';
+import { useReadOnly } from '../../platform/role.tsx';
 import { useJobWaitText } from '../../jobWait.ts';
 import { Button, Icon, NavItem, Pill, Popover, cx } from '../../ui/index.ts';
 import { rovingIndex } from '../../ui/roving.ts';
@@ -92,6 +93,8 @@ export function VariantCard({ member, state, focused, discardBlock, hasVersions,
   const pick = (run: () => void) => () => { setOpen(false); run(); };
   const tone = state.kind === 'needs' || state.kind === 'failed' || state.kind === 'stopped' || state.kind === 'missing' ? 'warn' : state.kind === 'ready' ? 'ok' : 'neutral';
   const name = shortName(member.direction);
+  // Server phase 4, Task 9: read-only (a viewer, or someone else's lock): focus and export only.
+  const readOnly = useReadOnly();
   return (
     <section className={cx('ms-vcard', focused && 'ms-on', discarded && 'ms-discarded', missing && 'ms-missing')} aria-label={vg.letterLabel({ letter })} data-variant={member.letter} style={{ width }}>
       <div className="ms-vcard-head">
@@ -101,7 +104,7 @@ export function VariantCard({ member, state, focused, discardBlock, hasVersions,
           <span className="ms-vrow-dir">{name ?? vg.letterLabel({ letter })}</span>
         </button>
         {discarded ? (
-          <Button size="sm" variant="outline" className="ms-vrow-restore" disabled={busy} onClick={actions.onRestore}>{vg.restore}</Button>
+          readOnly ? null : <Button size="sm" variant="outline" className="ms-vrow-restore" disabled={busy} onClick={actions.onRestore}>{vg.restore}</Button>
         ) : missing ? null : (
           <>
             <Button ref={more} size="sm" variant="ghost" icon className="ms-vrow-more" aria-label={vg.rowMenu({ letter })} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -109,12 +112,16 @@ export function VariantCard({ member, state, focused, discardBlock, hasVersions,
             </Button>
             <Popover open={open} onClose={() => setOpen(false)} anchor={more} placement="bottom-end" width={290}>
               <div ref={menu} role="menu" aria-label={vg.rowMenu({ letter })} onKeyDown={onKeyDown}>
-                <NavItem data-row="" role="menuitem" icon="star" aria-disabled={!hasVersions || undefined} onClick={hasVersions ? pick(actions.onUseForAll) : undefined}>{vg.useForAllFormats}</NavItem>
+                {readOnly ? null : <NavItem data-row="" role="menuitem" icon="star" aria-disabled={!hasVersions || undefined} onClick={hasVersions ? pick(actions.onUseForAll) : undefined}>{vg.useForAllFormats}</NavItem>}
                 <NavItem data-row="" role="menuitem" icon="download" aria-disabled={!hasVersions || undefined} onClick={hasVersions ? pick(actions.onExport) : undefined}>{vg.exportVariant}</NavItem>
-                <NavItem data-row="" role="menuitem" icon="edit" onClick={pick(actions.onEditDirection)}>{vg.editDirection}</NavItem>
-                <NavItem data-row="" role="menuitem" icon="trash" aria-disabled={reason ? true : undefined} aria-describedby={reason ? why : undefined} onClick={reason ? undefined : pick(actions.onDiscard)}>{vg.discard}</NavItem>
-                {reason ? <p id={why} className="ms-vmenu-why" role="note">{reason}</p> : null}
-                {removable ? <RemovalMenuItems removal={removing} close={() => setOpen(false)} /> : null}
+                {readOnly ? null : (
+                  <>
+                    <NavItem data-row="" role="menuitem" icon="edit" onClick={pick(actions.onEditDirection)}>{vg.editDirection}</NavItem>
+                    <NavItem data-row="" role="menuitem" icon="trash" aria-disabled={reason ? true : undefined} aria-describedby={reason ? why : undefined} onClick={reason ? undefined : pick(actions.onDiscard)}>{vg.discard}</NavItem>
+                    {reason ? <p id={why} className="ms-vmenu-why" role="note">{reason}</p> : null}
+                    {removable ? <RemovalMenuItems removal={removing} close={() => setOpen(false)} /> : null}
+                  </>
+                )}
               </div>
             </Popover>
             {removable ? removing.dialogs : null}
@@ -124,7 +131,7 @@ export function VariantCard({ member, state, focused, discardBlock, hasVersions,
       <div className="ms-vcard-status">
         <Pill tone={tone} spinner={state.kind === 'working'} className="ms-vrow-state"><span aria-label={vg.stateLabel({ letter })}>{text(state)}</span></Pill>
         {focused ? <span className="ms-vcard-chat" title={vg.inChatHint}><Icon name="comment" size={11} />{vg.inChat}</span> : null}
-        {state.kind === 'failed' || state.kind === 'stopped' ? (
+        {(state.kind === 'failed' || state.kind === 'stopped') && !readOnly ? (
           <Button size="sm" variant="outline" className="ms-vrow-retry" disabled={busy} onClick={actions.onRetry}><Icon name="refresh" size={12} />{t.web.creatives.tryAgain}</Button>
         ) : null}
       </div>

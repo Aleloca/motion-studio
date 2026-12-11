@@ -2,6 +2,7 @@ import type { JobSummary } from '@motion-studio/shared';
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { useT } from '../i18n.tsx';
+import { useMayActOnJob } from '../platform/role.tsx';
 import { Button, Icon, Popover, Textarea, toast, cx } from '../ui/index.ts';
 import { liveErrorText, newClientId } from './liveErrors.ts';
 import { SplitAction } from './SplitAction.tsx';
@@ -34,6 +35,8 @@ export function StopMenu({ job, onRedirect, onError, className }: StopMenuProps)
   const group = useRef<HTMLSpanElement>(null);
   useEffect(() => { setStopping(false); }, [job.id, job.state]);
   const report = (text: string) => { if (onError) onError(text); else toast.show(text); };
+  // Server phase 4, Task 9 (spec §11): only who started the job, or an admin, stops or redirects it.
+  const may = useMayActOnJob()(job);
   const stop = async () => {
     if (stopping) return;
     setStopping(true);
@@ -44,6 +47,7 @@ export function StopMenu({ job, onRedirect, onError, className }: StopMenuProps)
       report(u.stopFailed);
     }
   };
+  if (!may) return null;
   const primary = (
     <Button variant="outline" size="sm" className="ms-stop" loading={stopping} disabled={stopping} onClick={() => void stop()}>{u.stop}</Button>
   );

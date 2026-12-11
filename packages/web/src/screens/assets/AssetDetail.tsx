@@ -2,6 +2,7 @@ import type { AssetEntry, JobWaitReason, VideoAnalysisView } from '@motion-studi
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api } from '../../api.ts';
 import { formatNumber, formatWhen, useLocale, useT } from '../../i18n.tsx';
+import { useReadOnly } from '../../platform/role.tsx';
 import { enter } from '../../motion/index.ts';
 import { externalLinkRel } from '../../desktop.ts';
 import { AudioPlayer, Button, Icon, Input, Textarea, Typing, VideoPlayer, clockText, cx, toast, type VideoPlayerHandle } from '../../ui/index.ts';
@@ -26,6 +27,8 @@ export function AssetDetail({ slug, asset: x, describing, busy, onClose, onSaved
   const locale = useLocale();
   const a = t.web.library.assets;
   const d = a.detail;
+  // Server phase 4, Task 9: a viewer looks at the asset (plays it, reads its description and tags), never changes it.
+  const readOnly = useReadOnly();
   const ref = useRef<HTMLElement>(null);
   useLayoutEffect(() => { void enter(ref.current, { x: 16, y: 0 }); }, []);
   // The description being typed wins over live reloads until it is saved (null: follow the server).
@@ -124,12 +127,12 @@ export function AssetDetail({ slug, asset: x, describing, busy, onClose, onSaved
     <aside ref={ref} className="ms-adetail" aria-label={d.label}>
       <div className="ms-adetail-head">
         <b className="ms-adetail-name" title={x.file}>{baseName(x.file)}</b>
-        <Button size="sm" variant="ghost" icon aria-label={d.rename} title={d.rename} aria-expanded={renaming !== null} onClick={() => setRenaming(renaming === null ? baseName(x.file) : null)}><Icon name="edit" size={12} /></Button>
+        {readOnly ? null : <Button size="sm" variant="ghost" icon aria-label={d.rename} title={d.rename} aria-expanded={renaming !== null} onClick={() => setRenaming(renaming === null ? baseName(x.file) : null)}><Icon name="edit" size={12} /></Button>}
         {status === 'saved' ? <span className="ms-adetail-saved" role="status">{d.saved}</span> : null}
         <Button size="sm" variant="ghost" icon aria-label={d.close} onClick={onClose}><Icon name="close" size={12} /></Button>
       </div>
       <div className="ms-adetail-body">
-        {renaming !== null ? (
+        {renaming !== null && !readOnly ? (
           <form className="ms-adetail-rename" onSubmit={(e) => { e.preventDefault(); void submitRename(); }}>
             <Input autoFocus value={renaming} aria-label={d.renameLabel} onChange={(e) => setRenaming(e.target.value)} onKeyDown={onRenameKey} />
             <Button type="submit" size="sm" variant="ink" loading={renameBusy} disabled={!renaming.trim()}>{d.renameApply}</Button>
@@ -149,14 +152,16 @@ export function AssetDetail({ slug, asset: x, describing, busy, onClose, onSaved
           <div className="ms-lib-row">
             <span className="ms-lib-label">{d.description}</span>
             <span className="ms-lib-faint ms-lib-small">{d.descriptionHint}</span>
-            <Button size="sm" variant="ghost" icon className="ms-lib-push" aria-label={a.describeAgain} title={busy ? a.describeBusy : a.describeAgain} disabled={busy} onClick={onDescribe}>
-              <Icon name="refresh" size={12} />
-            </Button>
+            {readOnly ? null : (
+              <Button size="sm" variant="ghost" icon className="ms-lib-push" aria-label={a.describeAgain} title={busy ? a.describeBusy : a.describeAgain} disabled={busy} onClick={onDescribe}>
+                <Icon name="refresh" size={12} />
+              </Button>
+            )}
           </div>
           {describing ? (
             <div className="ms-adetail-looking"><Typing />{d.looking}</div>
           ) : (
-            <Textarea rows={5} aria-label={d.description} placeholder={d.descriptionPlaceholder} value={draft ?? x.description}
+            <Textarea rows={5} aria-label={d.description} placeholder={d.descriptionPlaceholder} value={draft ?? x.description} readOnly={readOnly}
               onChange={(e) => { setDraft(e.target.value); setStatus(null); }} onBlur={() => void saveDescription()} />
           )}
         </div>
@@ -166,10 +171,10 @@ export function AssetDetail({ slug, asset: x, describing, busy, onClose, onSaved
             {tags.map((g) => (
               <span key={g} className="ms-adetail-tag">
                 {g}
-                <button type="button" aria-label={d.removeTag({ tag: g })} onClick={() => void saveTags(tags.filter((y) => y !== g))}><Icon name="close" size={9} /></button>
+                {readOnly ? null : <button type="button" aria-label={d.removeTag({ tag: g })} onClick={() => void saveTags(tags.filter((y) => y !== g))}><Icon name="close" size={9} /></button>}
               </span>
             ))}
-            {tags.length < MAX_TAGS ? (
+            {tags.length < MAX_TAGS && !readOnly ? (
               <input className="ms-adetail-tagin" value={tagText} maxLength={MAX_TAG * 3} aria-label={d.addTag} placeholder={d.addTagPlaceholder}
                 title={d.tagRules} onChange={(e) => setTagText(e.target.value)} onKeyDown={onTagKey} onBlur={() => { if (tagText.trim()) addTag(); }} />
             ) : null}
@@ -184,13 +189,15 @@ export function AssetDetail({ slug, asset: x, describing, busy, onClose, onSaved
           {x.sourceUrl ? <><dt>{d.source}</dt><dd><a href={x.sourceUrl} target="_blank" rel={externalLinkRel()} title={x.sourceUrl}>{host}</a></dd></> : null}
           {x.attribution ? <><dt>{d.credit}</dt><dd>{x.attribution}</dd></> : null}
         </dl>
-        {x.kind === 'image' || x.kind === 'svg' ? (
+        {(x.kind === 'image' || x.kind === 'svg') && !readOnly ? (
           <Button variant="outline" loading={iconBusy} onClick={() => void useAsIcon()}><Icon name="image" size={13} />{d.useAsProjectIcon}</Button>
         ) : null}
-        <div className="ms-lib-row">
-          <Button variant="ink" className="ms-grow" onClick={onUse}>{a.useInCreative}</Button>
-          <Button variant="danger" icon aria-label={d.delete} title={d.delete} onClick={onDelete}><Icon name="trash" size={14} /></Button>
-        </div>
+        {readOnly ? null : (
+          <div className="ms-lib-row">
+            <Button variant="ink" className="ms-grow" onClick={onUse}>{a.useInCreative}</Button>
+            <Button variant="danger" icon aria-label={d.delete} title={d.delete} onClick={onDelete}><Icon name="trash" size={14} /></Button>
+          </div>
+        )}
       </div>
     </aside>
   );

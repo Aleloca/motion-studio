@@ -13,6 +13,7 @@ import { analysisPhases, analysisSteps, folderName, healthChecks, hostOf, normal
 import { KEEPALIVE, deferRemoval, flushDeferred, isPendingRemoval, removalKey, usePendingRemovals } from './deferred.ts';
 import { isActive, useBrand, useAppear, type SectionId } from './brandContext.tsx';
 import { message } from './common.tsx';
+import { useMayActOnJob, useReadOnly } from '../platform/role.tsx';
 import { CodebaseSourceForm } from './brand/CodebaseSourceForm.tsx';
 import { formatTokens, TokenCount } from '../shell/Tokens.tsx';
 import { jobLiveTokens, jobUsagePartial } from '../usageLive.ts';
@@ -80,13 +81,15 @@ export function ProposalReady({ project, proposal, onReview }: { project: string
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { void enter(ref.current, { y: 8 }); }, []);
   const count = proposal.changes.length + (proposal.guidelines ? 1 : 0);
+  // Server phase 4, Task 9: read-only, the proposal is announced, not reviewed (reviewing applies it).
+  const readOnly = useReadOnly();
   return (
     <div className="ms-bready" ref={ref}>
       <span className="ms-bready-icon" aria-hidden="true"><Icon name="sparkle" size={15} /></span>
       <span className="ms-bready-text"><b>{a.readyTitle}</b><span className="ms-muted">{a.readySub({ count })}</span>
         <TokenCount tokens={proposalTokens(proposal)} className="ms-btokens" />
         <ProposalAutoLine project={project} proposalId={proposal.id} /></span>
-      <Button variant="ink" size="sm" onClick={onReview}>{a.review}</Button>
+      {readOnly ? null : <Button variant="ink" size="sm" onClick={onReview}>{a.review}</Button>}
     </div>
   );
 }
@@ -100,6 +103,8 @@ export function AnalysisCard({ job, live }: { job: JobSummary; live: EventsState
   const phases = analysisPhases(live.events[job.id]);
   const approvals = Object.values(live.approvals).filter((x) => x.jobId === job.id);
   const [cancelling, setCancelling] = useState(false);
+  // Server phase 4, Task 9: only who started the analysis, or an admin, stops it.
+  const mayCancel = useMayActOnJob()(job);
   const cancel = () => {
     setCancelling(true);
     api.cancelJob(job.id).then(() => toast.show(a.canceled), (e: unknown) => toast.show(message(e))).finally(() => setCancelling(false));
@@ -110,7 +115,7 @@ export function AnalysisCard({ job, live }: { job: JobSummary; live: EventsState
         <Spinner decorative size={14} />
         <b id="ms-banalysis-title">{a.title}</b>
         <TokenCount tokens={jobLiveTokens(live, job.id)} live partial={jobUsagePartial(live, job.id)} className="ms-btokens" />
-        <Button variant="ghost" size="sm" className="ms-bpush" loading={cancelling} onClick={cancel}>{a.cancel}</Button>
+        {mayCancel ? <Button variant="ghost" size="sm" className="ms-bpush" loading={cancelling} onClick={cancel}>{a.cancel}</Button> : null}
       </div>
       {/* report_progress carries text only: the bar is indeterminate, never a made-up percentage. */}
       <div className="ms-bbar" role="progressbar" aria-label={a.progress} aria-busy="true"><i /></div>
@@ -159,6 +164,7 @@ export function AnalysisFailure({ job, proposals, onRetry }: { job: JobSummary |
   const a = t.web.brand.analysis;
   const { slug } = useBrand();
   const [busy, setBusy] = useState(false);
+  const readOnly = useReadOnly();
   // A failed analysis stays visible only until a newer proposal exists (a later analysis succeeded).
   if (!job || job.state !== 'failed' || proposals.some((p) => p.createdAt > job.createdAt)) return null;
   const text = job.kind === 'asset-description' ? t.web.labels.describeFailed({ error: job.error ?? null }) : a.failed({ error: job.error ?? '—' });
@@ -170,7 +176,7 @@ export function AnalysisFailure({ job, proposals, onRetry }: { job: JobSummary |
     <div className="ms-bfailed" role="alert">
       <Icon name="warn" size={15} />
       <span>{text}</span>
-      {job.kind === 'brand-analysis' ? <Button size="sm" loading={busy} onClick={retry}>{a.retry}</Button> : null}
+      {job.kind === 'brand-analysis' && !readOnly ? <Button size="sm" loading={busy} onClick={retry}>{a.retry}</Button> : null}
     </div>
   );
 }
@@ -180,6 +186,7 @@ export function Sources({ overview, job, reload, codebases = [] }: { overview: B
   const s = t.web.brand.sources;
   const locale = useLocale();
   const { slug } = useBrand();
+  const readOnly = useReadOnly();
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [url, setUrl] = useState('');
   const [kind, setKind] = useState<'site' | 'code'>('site');
@@ -243,10 +250,12 @@ export function Sources({ overview, job, reload, codebases = [] }: { overview: B
     <section className="ms-bsources" aria-labelledby="ms-bsources-title">
       <span className="ms-cap" id="ms-bsources-title">{s.title}</span>
       {sites.map((src) => (
-        <SourceRow key={src.id} src={src} onRemove={() => remove(src)}
+        <SourceRow key={src.id} src={src} onRemove={readOnly ? null : () => remove(src)}
           meta={analyzing ? s.inProgress : src.lastAnalyzedAt ? s.analyzedAt({ when: relativeTime(locale, src.lastAnalyzedAt) }) : s.never} live={analyzing} />
       ))}
       {!sites.length ? <span className="ms-muted ms-bsmall-text">{s.empty}</span> : null}
+      {/* Server phase 4, Task 9: read-only, the sources are listed; adding, removing and analysing are not offered. */}
+      {readOnly ? null : <>
       <Segmented label={t.web.brand.codebase.kindAria} value={kind} onChange={(k) => { setKind(k); setError(null); }}
         options={[{ value: 'site', label: t.web.brand.codebase.kindSite, icon: 'globe' }, { value: 'code', label: t.web.brand.codebase.kindCode, icon: 'code' }]} />
       {kind === 'site' ? (
@@ -261,11 +270,12 @@ export function Sources({ overview, job, reload, codebases = [] }: { overview: B
         <Icon name="refresh" size={14} strokeWidth={1.6} />{analyzedOnce ? s.analyzeAgain : s.analyze}
       </Button>
       {describing ? <span className="ms-muted ms-bsmall-text">{s.busyDescribe}</span> : !usable ? <span className="ms-muted ms-bsmall-text">{s.needSource}</span> : null}
+      </>}
     </section>
   );
 }
 
-function SourceRow({ src, meta, live, onRemove }: { src: BrandSource; meta: string; live: boolean; onRemove(): void }) {
+function SourceRow({ src, meta, live, onRemove }: { src: BrandSource; meta: string; live: boolean; /** Null read-only. */ onRemove: (() => void) | null }) {
   const t = useT();
   const s = t.web.brand.sources;
   const ref = useRef<HTMLDivElement>(null);
@@ -279,14 +289,14 @@ function SourceRow({ src, meta, live, onRemove }: { src: BrandSource; meta: stri
       <div className="ms-brow ms-bnowrap">
         <span className="ms-bsource-icon" aria-hidden="true"><Icon name={code ? 'code' : 'globe'} size={12} /></span>
         <b className="ms-ell" title={(code ? src.path : src.url) ?? undefined}>{host}</b>
-        <Button ref={more} variant="ghost" size="sm" icon className="ms-bpush" aria-label={code ? t.web.brand.codebase.actions({ name: host }) : s.actions({ host })} aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="more" size={14} /></Button>
+        {onRemove ? <Button ref={more} variant="ghost" size="sm" icon className="ms-bpush" aria-label={code ? t.web.brand.codebase.actions({ name: host }) : s.actions({ host })} aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="more" size={14} /></Button> : null}
       </div>
       {code ? <span className="ms-bsmall-text ms-muted ms-bsource-path">{src.path}</span> : null}
       {code && src.note ? <span className="ms-bsmall-text ms-muted">{src.note}</span> : null}
       <span className={cx('ms-bsmall-text', live ? 'ms-baccent' : 'ms-muted')}>{live ? <Spinner decorative size={10} /> : null}{meta}</span>
       <Popover open={open} onClose={() => setOpen(false)} anchor={more} width={180} placement="bottom-end">
         <div className="ms-bpop">
-          <button type="button" className="ms-bmenu-row ms-danger" data-row onClick={() => { setOpen(false); onRemove(); }}><Icon name="trash" size={13} />{s.remove}</button>
+          <button type="button" className="ms-bmenu-row ms-danger" data-row onClick={() => { setOpen(false); onRemove?.(); }}><Icon name="trash" size={13} />{s.remove}</button>
         </div>
       </Popover>
     </div>

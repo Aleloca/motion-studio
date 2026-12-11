@@ -6,6 +6,7 @@ import type { CreativeRemovalInfo } from '@motion-studio/shared';
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { api } from '../../api.ts';
 import { useT } from '../../i18n.tsx';
+import { useReadOnly } from '../../platform/role.tsx';
 import { Button, Icon, Modal, NavItem, Popover, toast } from '../../ui/index.ts';
 import { message } from '../common.tsx';
 import '../variants/variants.css';
@@ -126,6 +127,7 @@ export function useCreativeRemoval(slug: string, creative: string, onDone?: (kin
 export function RemovalMenuItems({ removal, close }: { removal: CreativeRemoval; close(): void }) {
   const r = useT().web.removal;
   const why = useId();
+  const readOnly = useReadOnly();
   const { info, failed } = removal;
   const reason = failed ?? (info ? info.blocked?.message ?? null : r.checking);
   const count = info?.members ?? 1;
@@ -134,6 +136,8 @@ export function RemovalMenuItems({ removal, close }: { removal: CreativeRemoval;
     : info?.role === 'sister' ? [r.archiveVariant({ letter }), r.deleteVariant({ letter })] : [r.archive, r.delete];
   const off = reason !== null;
   const pick = (run: () => void) => (off ? undefined : () => { close(); run(); });
+  // Server phase 4, Task 9: read-only (a viewer, or someone else's lock): no Archive, no Delete.
+  if (readOnly) return null;
   return (
     <>
       <NavItem data-row="" role="menuitem" icon="folder" aria-disabled={off || undefined} aria-describedby={off ? why : undefined} onClick={pick(removal.archive)}>{labels[0]}</NavItem>

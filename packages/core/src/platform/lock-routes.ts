@@ -9,15 +9,19 @@ import { PlatformError, requireTotpIfNeeded } from './guards.ts';
 
 /**
  * Server phase 4, Task 8 (spec §11): the creative and project locks of a workspace, for members, workspace admins and
- * server admins. Viewers get 403 `role` (they never take a lock), strangers 404. A lock held by someone else answers 423
+ * server admins. Viewers may only read them (GET, Task 9) and get 403 `role` on the rest (they never take a lock), strangers 404. A lock held by someone else answers 423
  * `locked` with the holder's view (`lock`), so the page can say who edits and since when.
  */
 export function registerLockRoutes(scope: FastifyInstance, ctx: PlatformContext, locks: CreativeLocks): void {
-  const editor = (req: FastifyRequest, id: string): PlatformActor => {
+  const reader = (req: FastifyRequest, id: string) => {
     const s = requireTotpIfNeeded(req);
     const role = ctx.workspaces.roleOf(s.user, id);
     if (role === null) throw new PlatformError(404, 'not-found', t().errors.notFound);
     try { ctx.workspaces.get(id); } catch { throw new PlatformError(404, 'not-found', t().errors.notFound); }
+    return { s, role };
+  };
+  const editor = (req: FastifyRequest, id: string): PlatformActor => {
+    const { s, role } = reader(req, id);
     if (role === 'viewer' && !s.user.isAdmin) throw new PlatformError(403, 'role', t().platform.roleTooLow);
     return { userId: s.user.id, label: s.user.email, role: s.user.isAdmin ? 'server-admin' : role };
   };
@@ -31,8 +35,9 @@ export function registerLockRoutes(scope: FastifyInstance, ctx: PlatformContext,
   };
   type Req = { Params: { id: string } };
 
+  // Task 9: a viewer may read the locks (who edits what, as the workspace socket already tells them), never take one.
   scope.get<Req>('/:id/locks', async (req): Promise<LockView[]> => {
-    editor(req, req.params.id);
+    reader(req, req.params.id);
     return locks.list(req.params.id);
   });
 

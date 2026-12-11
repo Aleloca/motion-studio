@@ -74,6 +74,7 @@ import { compositionOf } from '../renderModel.ts';
 import { ExportButton } from '../ExportButton.tsx';
 import { BriefOffChip } from '../BriefOffChip.tsx';
 import { BarMenu, BarMenuItem } from '../../shell/BarMenu.tsx';
+import { LockProvider, useReadOnlyReason } from '../../platform/locks.tsx';
 import { FPS as DEFAULT_FPS, round3, timecode, type Mark, type Speed } from '../Transport.tsx';
 import { entryAt, followersOf, formatStates, shownOf } from '../versionModel.ts';
 import { discardedSelf } from '../variants/variantModel.ts';
@@ -125,8 +126,15 @@ const READ_ONLY_EDIT: EditResult = { ok: false, problem: compositionProblem('edi
 /** T3 only while the board's rect is fresh: a frame that shows up later than this simply appears. */
 const FLIP_WINDOW_MS = 400;
 
-export function EditorScreen({ slug, creative, format, live, exportNamePattern, onSettings }: EditorScreenProps) {
+/** Server phase 4, Task 9: the editor holds the creative's lock (a variant's is its host's); read-only while another person has it. */
+export function EditorScreen(props: EditorScreenProps) {
+  return <LockProvider project={props.slug} scope={props.creative}><EditorBody {...props} /></LockProvider>;
+}
+
+function EditorBody({ slug, creative, format, live, exportNamePattern, onSettings }: EditorScreenProps) {
   const t = useT();
+  // Server phase 4, Task 9: a viewer, or someone else holds the creative's lock: the editor is read-only and says why.
+  const lockReason = useReadOnlyReason();
   const e = t.web.editor;
   const c = t.web.canvas;
   const f = t.web.formatView;
@@ -532,7 +540,7 @@ export function EditorScreen({ slug, creative, format, live, exportNamePattern, 
   // Phase 3 of the single agent: in a group with one agent the pending comments are the group's (each with its variant).
   const { stored: storedPins, setStored: setStoredPins, others: otherPins, drop: dropPins } = useChatPins(slug, creative, groupChat.pinScope);
   const pinSource = detail ? detail.creative.resumeFrom?.version ?? latest?.n ?? null : null;
-  const canComment = n !== null && entryAt(versions, states[primary], pinSource) === n;
+  const canComment = lockReason === null && n !== null && entryAt(versions, states[primary], pinSource) === n;
   const sourcePins = useMemo(() => storedPins.flatMap((p, i) => (p.version === pinSource ? [{ pin: p.pin, at: i }] : [])), [storedPins, pinSource]);
   // The pending comments as markers on the ruler and the picture, numbered as the chips (only on the version they apply to).
   const marks = useMemo<Mark[]>(() => (canComment ? sourcePins.map((p, i) => ({ pin: p.pin, number: i + 1 })) : [])
@@ -641,6 +649,7 @@ export function EditorScreen({ slug, creative, format, live, exportNamePattern, 
   // actions refuse and the panels disable their controls; the reason is said on the stage and in the inspector.
   const discarded = discardedSelf(detail?.variants).discarded;
   const readOnly = discarded ? t.web.variantGroup.discardedReadOnly
+    : lockReason !== null ? lockReason
     : viewOnly && n !== null && editN !== null ? e.olderVersion({ n, latest: editN })
       : working || rendering ? e.busyAgent : null;
   const safeActions = useMemo<DraftActions>(() => (readOnly === null ? actions
@@ -840,7 +849,7 @@ export function EditorScreen({ slug, creative, format, live, exportNamePattern, 
           {meta ? <span className="ms-fv-meta" title={meta}>{meta}</span> : null}
           {offBrief && draft && cr ? (
             <BriefOffChip slug={slug} creative={creative} brief={cr.brief} actual={draft.composition.duration} edited={version?.origin === 'editor'}
-              disabled={discarded ? t.web.variantGroup.discardedReadOnly : working ? e.busyAgent : null} onChanged={reload} />
+              disabled={discarded ? t.web.variantGroup.discardedReadOnly : lockReason ?? (working ? e.busyAgent : null)} onChanged={reload} />
           ) : null}
           {out && !out.verified ? <Pill tone="warn" className="ms-cv-state-pill">{t.web.formatUi.unverified}</Pill> : null}
         </>,
@@ -860,16 +869,16 @@ export function EditorScreen({ slug, creative, format, live, exportNamePattern, 
                 labelOf={labelOf} actions={versionActions} busy={working} onView={onView} onCompare={openCompare} subtitleHashes={subtitleHashes} />
             </span>
           ) : null}
-          <LanguagesButton slug={slug} creative={creative} detail={detail} version={version ?? latest} presets={presets} live={live} onChanged={reload} readOnly={discarded ? t.web.variantGroup.discardedReadOnly : null} />
+          <LanguagesButton slug={slug} creative={creative} detail={detail} version={version ?? latest} presets={presets} live={live} onChanged={reload} readOnly={discarded ? t.web.variantGroup.discardedReadOnly : lockReason} />
           {/* Decision 974: no Render button; Export renders what it needs and shows a render or an export in progress. */}
           <ExportButton jobs={Object.values(live.jobs)} jobKey={detail?.jobKey ?? null} scope={comp !== null ? { version, format: primary } : null} disabled={!latest}
             onClick={() => { if (latest) setExporting({ open: true, snapshot: { versions, states } }); }} />
           {/* User report 17: the rare actions in "…": Duplicate format, and the variant's version history (decision 972). */}
-          {(comp !== null && !working) || (versions.length && cr) ? (
+          {(comp !== null && !working && lockReason === null) || (versions.length && cr) ? (
             <BarMenu buttonRef={moreButton}>
               {(close) => (
                 <>
-                  {comp !== null && !working ? (
+                  {comp !== null && !working && lockReason === null ? (
                     <BarMenuItem icon="copy" close={close} run={() => void duplicate()} hint={t.web.instances.duplicateHint({ label: ownLabel })}
                       disabled={discarded ? t.web.variantGroup.discardedReadOnly : duplicating ? t.web.instances.duplicate : null}>{t.web.instances.duplicate}</BarMenuItem>
                   ) : null}
@@ -912,7 +921,7 @@ export function EditorScreen({ slug, creative, format, live, exportNamePattern, 
               <Button size="sm" variant="ghost" icon className="ms-ed-snap" aria-label={e.snap} title={e.snapTip} aria-pressed={snap} onClick={() => setSnap(!snap)}><Icon name="magnet" size={14} /></Button>
             ) : null}
           </div>
-          <div className="ms-ed-comments" role="toolbar" aria-label={e.commentTools}>
+          {lockReason === null ? <div className="ms-ed-comments" role="toolbar" aria-label={e.commentTools}>
             <Button size="sm" variant={spotMode ? 'outline' : 'ghost'} className="ms-ed-spot" aria-pressed={spotMode} aria-keyshortcuts="P"
               title={canComment ? e.commentSpotTip : e.commentSpotLocked({ n: pinSource ?? 0 })} disabled={!draft || !canComment} onClick={toggleSpot}>
               <Icon name="pin" size={13} />{e.commentSpot}
@@ -923,7 +932,7 @@ export function EditorScreen({ slug, creative, format, live, exportNamePattern, 
                 <Icon name="comment" size={13} />{svgElement !== null ? e.commentElement : e.commentLayer}
               </Button>
             ) : null}
-          </div>
+          </div> : null}
           <span className="ms-grow" />
           {draft && (dirty || saved) ? (
             <DraftPill edits={draft.ops.length} nextN={nextN} blocked={blocked} saving={saving} saved={saved} onSave={() => { void save(); }} onDiscard={discardDraft} />
@@ -964,7 +973,7 @@ export function EditorScreen({ slug, creative, format, live, exportNamePattern, 
               <Segmented<'edit' | 'image' | 'sizes'> label={t.web.identity.view} value={idView} onChange={setIdView}
                 options={[{ value: 'edit', label: e.edit, icon: 'edit' }, { value: 'image', label: t.web.identity.viewImage, icon: 'image' }, { value: 'sizes', label: t.web.identity.viewSizes, icon: 'grid' }]} />
               {idSet.files.some((x) => x.role === 'vector') ? (
-                <UseAsBrandLogo slug={slug} creative={creative} n={n} format={primary} label={label} kind={idKind} disabled={working} hasDark={darkLogo !== null} />
+                <UseAsBrandLogo slug={slug} creative={creative} n={n} format={primary} label={label} kind={idKind} disabled={working || lockReason !== null} hasDark={darkLogo !== null} />
               ) : null}
               {idKind === 'logo' && darkLogo === null ? (
                 <span className="ms-idn-nodark" role="note" title={t.web.identity.noDarkLogoTip}><Icon name="refresh" size={13} />{t.web.identity.noDarkLogo}</span>

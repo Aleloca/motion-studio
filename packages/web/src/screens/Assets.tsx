@@ -289,7 +289,8 @@ function AssetsBody({ slug, live, listing, setListing, reload, job, projectName 
   const toggle = (f: string) => setSel((s) => { const n = new Set(s); if (n.has(f)) n.delete(f); else n.add(f); return n; });
 
   // Drop anywhere on the page (dragenter/leave are counted: children fire their own).
-  const canUpload = !listing.error;
+  // Server phase 4, Task 9: a viewer never uploads (no button, no drop zone, no drop).
+  const canUpload = !listing.error && !readOnly;
   // An unreadable library takes no files: no drop target is offered then.
   const onDragEnter = (e: DragEvent) => { if (!canUpload || !hasFiles(e)) return; e.preventDefault(); dragDepth.current += 1; setDrag(true); };
   const onDragOver = (e: DragEvent) => { if (canUpload && hasFiles(e)) e.preventDefault(); };
@@ -337,8 +338,8 @@ function AssetsBody({ slug, live, listing, setListing, reload, job, projectName 
           ) : null}
         </nav>
         <div className="ms-grow" />
-        <DescribeCard count={undescribed.length} total={assets.length} describing={describing.size > 0} busy={busy}
-          onDescribe={() => void describe(undescribed)} />
+        {readOnly ? null : <DescribeCard count={undescribed.length} total={assets.length} describing={describing.size > 0} busy={busy}
+          onDescribe={() => void describe(undescribed)} />}
       </aside>
 
       {refsView ? <CreativeRefs slug={slug} refs={refs} reload={reload} /> : (
@@ -355,12 +356,12 @@ function AssetsBody({ slug, live, listing, setListing, reload, job, projectName 
             <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={a.searchPlaceholder} aria-label={a.search} />
           </label>
           {readOnly ? null : <Button variant="outline" disabled={!canUpload} onClick={() => setGenerating(true)}><Icon name="sparkle" size={13} strokeWidth={1.7} />{t.web.library.generate.open}</Button>}
-          <Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} strokeWidth={1.7} />{a.upload}</Button>
+          {readOnly ? null : <Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} strokeWidth={1.7} />{a.upload}</Button>}
         </div>
         <GenerateDialog open={generating} onClose={() => setGenerating(false)} slug={slug} live={live} />
 
         {listing.error ? <Alert>{a.listUnreadable({ detail: listing.error })}</Alert> : null}
-        {listing.unregistered.length > 0 ? (
+        {listing.unregistered.length > 0 && !readOnly ? (
           <Alert action={<Button size="sm" variant="outline" onClick={() => void register()}>{a.register}</Button>}>{a.unregistered({ count: listing.unregistered.length })}</Alert>
         ) : null}
         {integrity.state ? <IntegrityNotice slug={slug} state={integrity.state} reload={integrity.reload} /> : null}
@@ -370,7 +371,7 @@ function AssetsBody({ slug, live, listing, setListing, reload, job, projectName 
         {assets.length === 0 && uploading.length === 0 ? (
           <div className="ms-lib-empty">
             <Empty icon="image" title={a.emptyTitle} sub={a.emptyBody}
-              action={<Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} />{a.upload}</Button>} />
+              action={readOnly ? undefined : <Button variant="ink" disabled={!canUpload} onClick={pick}><Icon name="upload" size={13} />{a.upload}</Button>} />
           </div>
         ) : shown.length === 0 && uploading.length === 0 ? (
           <div className="ms-lib-empty">
@@ -404,7 +405,7 @@ function AssetsBody({ slug, live, listing, setListing, reload, job, projectName 
             analysisWaitReason={live.jobs[analyses.byFile[`assets/${detail.file}`]?.jobId ?? '']?.waitReason} />
         ) : null}
       </div>
-      {sel.size ? (
+      {sel.size && !readOnly ? (
         <SelBar count={sel.size} busy={busy} onDescribe={() => { const files = [...sel]; setSel(new Set()); void describe(files); }}
           onAddTags={(text) => addTags([...sel], text)} onUse={() => useInCreative([...sel])}
           onDelete={() => void remove([...sel])} onClear={() => setSel(new Set())} />
@@ -420,6 +421,7 @@ function AssetsBody({ slug, live, listing, setListing, reload, job, projectName 
  */
 function CreativeRefs({ slug, refs, reload }: { slug: string; refs: CreativeReferenceEntry[]; reload(): void }) {
   const a = useT().web.library.assets;
+  const readOnly = useReadOnly();
   const [saving, setSaving] = useState<ReadonlySet<string>>(() => new Set());
   const save = async (x: CreativeReferenceEntry) => {
     setSaving((s) => new Set([...s, x.file]));
@@ -459,9 +461,11 @@ function CreativeRefs({ slug, refs, reload }: { slug: string; refs: CreativeRefe
                       </>
                     )}
                   </span>
-                  <Button size="sm" variant="outline" className="ms-acard-save" loading={saving.has(x.file)} aria-label={`${a.saveToAssets}: ${name}`} onClick={() => void save(x)}>
-                    <Icon name="check" size={12} />{a.saveToAssets}
-                  </Button>
+                  {readOnly ? null : (
+                    <Button size="sm" variant="outline" className="ms-acard-save" loading={saving.has(x.file)} aria-label={`${a.saveToAssets}: ${name}`} onClick={() => void save(x)}>
+                      <Icon name="check" size={12} />{a.saveToAssets}
+                    </Button>
+                  )}
                 </div>
               </div>
             );

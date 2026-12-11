@@ -6,6 +6,7 @@ import { isPlatformMode } from '../platform/session.ts';
 import { desktop } from '../desktop.ts';
 import type { EventsState } from '../eventsReducer.ts';
 import { formatWhen, useLocale, useT } from '../i18n.tsx';
+import { useIsViewer } from '../platform/role.tsx';
 import { collapse, enter, useEnter } from '../motion/index.ts';
 import { Button, Card, Empty, Icon, Input, NavItem, Pill, Select, Spinner, Tag, Textarea, Toggle, cx, toast, type IconName } from '../ui/index.ts';
 import { ProjectMark } from '../shell/ProjectSwitcher.tsx';
@@ -54,6 +55,8 @@ interface Props {
 export function ProjectSettings({ slug, live, settings, onSettings, checks: doctor = null }: Props) {
   const t = useT();
   const s = t.web.projectSettings;
+  // Server phase 4, Task 9: a viewer reads the project's settings; every control is off (one fieldset) and the page says why.
+  const viewer = useIsViewer();
   const tick = live.projectTicks[slug] ?? 0;
   const [nonce, setNonce] = useState(0);
   const [project, setProject] = useState<{ name: string; description: string; linkedCodebases: LinkedCodebase[]; icon?: ProjectIcon } | null>(null);
@@ -102,6 +105,8 @@ export function ProjectSettings({ slug, live, settings, onSettings, checks: doct
         ))}
       </nav>
       <SectionMain section={section}>
+        {viewer ? <p className="ms-set-viewonly" role="note">{t.web.platform.lock.viewOnly}</p> : null}
+        <fieldset className="ms-set-fieldset" disabled={viewer}>
         {error ? <Alert>{error}</Alert> : null}
         {section === 'general' ? (
           <>
@@ -126,6 +131,7 @@ export function ProjectSettings({ slug, live, settings, onSettings, checks: doct
         ) : (
           <><Head title={s.nav.code} /><div className="ms-set-narrow">{code}</div></>
         )}
+        </fieldset>
       </SectionMain>
     </div>
   );

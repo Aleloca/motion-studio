@@ -45,3 +45,12 @@
 .ms-pf-detail { font-size: 12px; color: var(--muted); word-break: break-word; }
 .ms-pf-storage-units { display: flex; flex-direction: column; gap: 8px; }
 .ms-pf-storage-units li { flex-direction: column; align-items: flex-start; gap: 2px; }
+
+/* Server phase 4, Task 9: who holds the lock of the open creative (or project), and the holder's takeover request. */
+.ms-lock-banner { position: fixed; top: 56px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 32px);
+  padding: 6px 8px 6px 12px; border-radius: 999px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line), 0 6px 20px var(--shadow); font-size: 13px; }
+.ms-lock-agent, .ms-lock-asked { color: var(--muted); }
+.ms-lock-error { color: var(--danger, #c0362c); }
+.ms-lock-prompt { position: fixed; right: 16px; bottom: 16px; z-index: 70; width: min(340px, calc(100vw - 32px)); padding: 16px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.ms-lock-countdown { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ms-lock-actions { display: flex; justify-content: flex-end; gap: 8px; }

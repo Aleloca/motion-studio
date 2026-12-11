@@ -120,7 +120,8 @@ describe('locks behind the platform', () => {
     ] as const) {
       const res = await callBob(method, url, body);
       expect(res.statusCode, `${method} ${url}`).toBe(423);
-      expect(res.json()).toEqual({ code: 'locked', error: t().platform.lockedBy({ name: 'Ann' }) });
+      // Task 9: with the holder's view, so the page names who edits and since when.
+      expect(res.json()).toEqual({ code: 'locked', error: t().platform.lockedBy({ name: 'Ann' }), lock: expect.objectContaining({ project: 'acme', scope: slug, holder: expect.objectContaining({ name: 'Ann' }) }) });
     }
     expect((await callBob('GET', `${w}/projects/acme/creatives/${slug}`)).json().creative.title).toBe('Promo 2');
     // Ann still passes.
@@ -139,8 +140,11 @@ describe('locks behind the platform', () => {
     expect((await callAnn('POST', `${w}/locks`, { project: 'acme', scope: slug })).statusCode).toBe(200);
     expect((await callVic('GET', `${w}/projects/acme/creatives/${slug}`)).statusCode).toBe(200);
     expect((await callVic('GET', `${w}/projects/acme/creatives/${slug}/conversation`)).statusCode).toBe(200);
-    expect((await callVic('GET', `${w}/locks`)).statusCode).toBe(403);
-    // Every lock route refuses a viewer, and a free creative stays free.
+    // Task 9: a viewer reads who holds what (the same views every workspace socket already carries), never takes one.
+    const seen = await callVic('GET', `${w}/locks`);
+    expect(seen.statusCode).toBe(200);
+    expect((seen.json() as LockView[]).map((l) => l.holder.name)).toEqual(['Ann']);
+    // Every other lock route refuses a viewer, and a free creative stays free.
     const free = { project: 'acme', scope: 'other' };
     for (const [method, url, body] of [
       ['POST', `${w}/locks`, free],

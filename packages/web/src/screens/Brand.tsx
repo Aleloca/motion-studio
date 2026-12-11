@@ -1,5 +1,5 @@
 import { IntegrityNotice, useIntegrity } from '../components/IntegrityNotice.tsx';
-import type { AssetEntry, BrandKit, BrandLogo, BrandOverview, BrandProposal, JobSummary, ReferenceEntry } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, type AssetEntry, type BrandKit, type BrandLogo, type BrandOverview, type BrandProposal, type JobSummary, type ReferenceEntry } from '@motion-studio/shared';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type UIEvent } from 'react';
 import { api } from '../api.ts';
 import type { EventsState } from '../eventsReducer.ts';
@@ -16,6 +16,8 @@ import { ProposalReady, AnalysisCard, AnalysisFailure, AnalysisNotes, Sources, H
 import './brand.css';
 import { message } from './common.tsx';
 import { CodebaseSourceForm } from './brand/CodebaseSourceForm.tsx';
+import { LockProvider } from '../platform/locks.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 
 /**
  * Project · Brand (spec §6.2 #8), ported from the prototype's BrandPage / Colors / Typography / Logos / Voice /
@@ -23,7 +25,12 @@ import { CodebaseSourceForm } from './brand/CodebaseSourceForm.tsx';
  * (point 14), live analysis from the job's events (point 2), the proposal review sheet (point 11) and a brand health
  * checklist derived only from the kit.
  */
-export function Brand({ slug, live }: { slug: string; live: EventsState }) {
+export function Brand(props: { slug: string; live: EventsState }) {
+  // Server phase 4, Task 9 (spec §11): the brand kit is the project's: its lock, read-only while another person holds it.
+  return <LockProvider project={props.slug} scope={PROJECT_LOCK_SCOPE}><BrandBody {...props} /></LockProvider>;
+}
+
+function BrandBody({ slug, live }: { slug: string; live: EventsState }) {
   const t = useT();
   const b = t.web.brand;
   const tick = live.projectTicks[slug] ?? 0;
@@ -54,6 +61,9 @@ export function Brand({ slug, live }: { slug: string; live: EventsState }) {
   const saver = useBrandSaver(slug, overview?.kit ?? null, reload);
   const job = overview ? latestBrandJob(live.jobs, overview.jobKey) : undefined;
   const [manual, setManual] = useState(false);
+  // Server phase 4, Task 9: read-only (a viewer, or someone else holds the project's lock): the kit is shown, never the
+  // "analyse a website" start, and nothing changes.
+  const readOnly = useReadOnly();
 
   if (loadError && !overview) {
     return (
@@ -63,7 +73,7 @@ export function Brand({ slug, live }: { slug: string; live: EventsState }) {
     );
   }
   if (!overview || !saver.kit) return <div className="ms-brand-center"><Spinner size={20} /></div>;
-  if (!manual && brandIsEmpty(overview, job)) return <EmptyBrand slug={slug} codebases={codebases} onManual={() => setManual(true)} onStarted={reload} />;
+  if (!manual && !readOnly && brandIsEmpty(overview, job)) return <EmptyBrand slug={slug} codebases={codebases} onManual={() => setManual(true)} onStarted={reload} />;
   return (
     <BrandPageBody slug={slug} live={live} overview={overview} setOverview={setOverview} kit={saver.kit} saver={saver} job={job}
       assets={assets} setAssets={setAssets} references={references} projectName={projectName} codebases={codebases} reload={reload} />
@@ -85,7 +95,8 @@ function BrandPageBody({ slug, live, overview, setOverview, kit, saver, job, ass
   const settled = useRef(false);
   useEffect(() => { settled.current = true; }, []);
   const [section, setSection] = useState<SectionId>('overview');
-  const locked = Boolean(overview.kitError);
+  const readOnly = useReadOnly();
+  const locked = Boolean(overview.kitError) || readOnly;
 
   // Sections: the nav highlights the one being read (scroll-spy) and scrolls to the one clicked.
   const go = useCallback((id: SectionId) => {
@@ -154,13 +165,13 @@ function BrandPageBody({ slug, live, overview, setOverview, kit, saver, job, ass
   if (analysis && isActive(analysis)) watched.current = analysis.id;
   useEffect(() => {
     if (!analysis || watched.current !== analysis.id || isActive(analysis)) return;
-    if (analysis.state !== 'succeeded' || !openProposal || openProposal.createdAt < analysis.createdAt) return;
+    if (analysis.state !== 'succeeded' || !openProposal || openProposal.createdAt < analysis.createdAt || readOnly) return;
     watched.current = null;
     toast.show(b.analysis.ready, { action: { label: b.analysis.review, run: () => setReviewOpen(true) } });
     // Only when nothing would end up underneath: no popover or dialog open, no edit waiting to be saved. Otherwise
     // the toast and the "Suggestions ready" card wait for the user.
     if (isActivePage(root.current) && !anyLayerOpen() && !saver.pending()) setReviewOpen(true);
-  }, [analysis, openProposal, b, root]);
+  }, [analysis, openProposal, b, root, readOnly]);
   // Proposals whose Apply was undone in this session (the API keeps them "applied"): History says so.
   const [undone, setUndone] = useState<Set<string>>(() => new Set());
   const onApplied = useCallback((a: AppliedProposal) => {

@@ -15,6 +15,7 @@ import { RetimeAction } from '../../components/SubtitlesReadyCard.tsx';
 import { saveBlob } from '../../download.ts';
 import { message } from '../../errors.ts';
 import { useLocale, useT } from '../../i18n.tsx';
+import { useReadOnly } from '../../platform/role.tsx';
 import { isActivePage, usePageShortcut } from '../../motion/index.ts';
 import { isMac } from '../../platform.ts';
 import { href } from '../../routes.ts';
@@ -29,9 +30,12 @@ import { entrySubtitleLang, inlineLangName, LangSwitcher, languageJob, noteSubti
 import { CueTimeline, type CueTimelineProps } from './CueTimeline.tsx';
 import { byStart, cueAt, editorReducer, initialEditorState, runtimeSubtitlesOf, warningsOf, type EditorOp } from './subtitlesModel.ts';
 import { useSubtitleSave, type SubtitleSaveStatus } from './useSubtitleSave.ts';
+import { LockProvider } from '../../platform/locks.tsx';
 import './subtitles.css';
 
 const EXTS = ['srt', 'vtt'] as const;
+/** Server phase 4, Task 9: what a read-only editor still lets through (looking at a line, loading the set, ending a gesture). */
+const VIEW_OPS: ReadonlySet<EditorOp['type']> = new Set(['select', 'load', 'duration', 'endTyping', 'endDrag']);
 /**
  * The lines go to the runtime this long after the last change (Task 22): a run of keystrokes is one `setSubtitles` (a
  * template layer reloads the whole set, up to about 0.5 MB, on each).
@@ -48,7 +52,8 @@ export function SubtitlesScreen(p: { slug: string; creative: string; lang?: Loca
   // Read once when the screen opens and removed at once: browser back, a crumb or a cancelled navigation can leave nothing behind.
   const [back] = useState(() => peekSubtitlesBack(key));
   useEffect(() => { clearSubtitlesBack(key); }, [key]);
-  return <BackContext.Provider value={back}><SubtitlesBody {...p} /></BackContext.Provider>;
+  // Server phase 4, Task 9: the subtitles are the creative's: its lock, read-only while another person holds it.
+  return <LockProvider project={p.slug} scope={p.creative}><BackContext.Provider value={back}><SubtitlesBody {...p} /></BackContext.Provider></LockProvider>;
 }
 
 function SubtitlesBody({ slug, creative, lang }: { slug: string; creative: string; lang?: LocaleTag }) {
@@ -134,7 +139,11 @@ function SubtitleEditor({ slug, creative, lang, detail, tick }: { slug: string; 
   const s = t.subtitles;
   const root = useRef<HTMLElement>(null);
   const listBox = useRef<HTMLDivElement>(null);
-  const [state, dispatch] = useReducer(editorReducer, undefined, initialEditorState);
+  const [state, rawDispatch] = useReducer(editorReducer, undefined, initialEditorState);
+  // Server phase 4, Task 9: read-only (a viewer, or someone else holds the creative's lock): the lines are looked at and
+  // played, never changed; edits are refused at the source (only selecting, loading and the drag/typing ends pass).
+  const readOnly = useReadOnly();
+  const dispatch = useCallback((op: EditorOp) => { if (!readOnly || VIEW_OPS.has(op.type)) rawDispatch(op); }, [readOnly]);
   /** The set's hash and audio fingerprint, set in the same render as each `load` (the save hook's contract, decision 1657). */
   const [hash, setHash] = useState<string | null>(null);
   const [fingerprint, setFingerprint] = useState<string | null>(null);
@@ -374,18 +383,18 @@ function SubtitleEditor({ slug, creative, lang, detail, tick }: { slug: string; 
         edited={edited} onSwitch={switchTo} onLeave={(to) => go(href.subtitles(slug, creative, to ?? undefined))} />}>
         <SaveState status={save.status} notice={save.notice} retry={() => void save.flush()} />
         {/* A translation's lines come from its source, never from speech (final review I3). */}
-        {translation ? null : <RedoTranscription slug={slug} creative={creative} />}
-        <span className="ms-subs-undo">
+        {translation || readOnly ? null : <RedoTranscription slug={slug} creative={creative} />}
+        {readOnly ? null : <span className="ms-subs-undo">
           <Tooltip label={s.undo}><Button size="sm" variant="ghost" icon aria-label={s.undo} disabled={state.past.length === 0} onClick={() => dispatch({ type: 'undo' })}><Icon name="undo" size={14} /></Button></Tooltip>
           <Tooltip label={s.redo}><Button size="sm" variant="ghost" icon aria-label={s.redo} disabled={state.future.length === 0} onClick={() => dispatch({ type: 'redo' })}><Icon name="redo" size={14} /></Button></Tooltip>
-        </span>
+        </span>}
         {EXTS.map((ext) => (
           <Button key={ext} size="sm" variant="outline" disabled={busy !== null || !loaded} aria-busy={busy === ext || undefined}
             aria-label={s.download({ ext: `.${ext}` })} onClick={() => void download(ext)}>
             <Icon name="download" size={13} />.{ext}
           </Button>
         ))}
-        {translation && (marks.size > 0 || marks.actionable > 0) ? <RetranslateAll count={marks.actionable} busy={retranslate.busy} run={() => void retranslate.run()} /> : null}
+        {translation && !readOnly && (marks.size > 0 || marks.actionable > 0) ? <RetranslateAll count={marks.actionable} busy={retranslate.busy} run={() => void retranslate.run()} /> : null}
         {downloadError ? <span className="ms-subs-head-error" role="alert">{downloadError}</span> : null}
         {switchError ? <span className="ms-subs-head-error" role="alert">{s.notSavedSwitch}</span> : null}
         {retranslate.note ? <span className={retranslate.note.ok ? 'ms-subs-head-note' : 'ms-subs-head-error'} role={retranslate.note.ok ? 'status' : 'alert'}>{retranslate.note.text}</span> : null}
@@ -394,8 +403,8 @@ function SubtitleEditor({ slug, creative, lang, detail, tick }: { slug: string; 
         <section className="ms-subs-banner" aria-label={s.timingChanged}>
           <Icon name="warn" size={14} />
           <span className="ms-subs-banner-text">{translation ? s.translationTimingChanged : s.timingChanged}</span>
-          {translation ? null : <RetimeAction slug={slug} creative={creative} lang={lang} className="ms-subs-banner-note" />}
-          {translation ? null : <TimingChecked mark={save.timingChecked} />}
+          {translation || readOnly ? null : <RetimeAction slug={slug} creative={creative} lang={lang} className="ms-subs-banner-note" />}
+          {translation || readOnly ? null : <TimingChecked mark={save.timingChecked} />}
         </section>
       ) : null}
 
@@ -427,14 +436,16 @@ function SubtitleEditor({ slug, creative, lang, detail, tick }: { slug: string; 
         <div className="ms-subs-side-head">
           <h2 className="ms-subs-side-title">{s.lines}<span className="ms-subs-count">{state.cues.length}</span></h2>
           <span className="ms-subs-grow" />
+          {readOnly ? null : <>
           <Tooltip label={s.findReplace}>
             <Button size="sm" variant={finding ? 'default' : 'ghost'} icon aria-label={s.findReplace} aria-expanded={finding} onClick={() => setFinding((v) => !v)}><Icon name="search" size={14} /></Button>
           </Tooltip>
           <Button size="sm" variant="outline" disabled={!loaded} onClick={addLine}>{s.addLine}</Button>
+          </>}
         </div>
         {noRoom ? <p className="ms-subs-note" role="status">{s.noRoom}</p> : null}
         {translation && marks.missing.length > 0 ? <MissingLines lines={marks.missing} sourceLang={summary?.sourceLang} /> : null}
-        {finding ? <FindReplace cues={state.cues} dispatch={dispatch} /> : null}
+        {finding && !readOnly ? <FindReplace cues={state.cues} dispatch={dispatch} /> : null}
         <div ref={listBox} className="ms-subs-scroll">
           {loadError ? (
             <div className="ms-subs-empty">

@@ -358,3 +358,8 @@ aside.ms-chat-col { padding: 12px; background: var(--bg); border: 0; overflow: v
 .ms-convo-helper-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ms-convo-helper-steps { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 0 8px; padding-left: 10px; box-shadow: inset 2px 0 0 var(--line); }
 .ms-convo-helper-card { margin-top: 8px; }
+
+/* Server phase 4, Task 9: a request someone else answers (its controls off), and Stop alone on a read-only chat. */
+.ms-approval-watch { border: 0; margin: 0; padding: 0; min-width: 0; }
+.ms-approval-notyours-note { margin: 6px 2px 0; font-size: 12px; color: var(--muted); }
+.ms-convo-stoponly { display: flex; justify-content: flex-end; padding: 6px 0; }

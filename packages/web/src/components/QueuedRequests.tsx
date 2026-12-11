@@ -2,6 +2,7 @@ import type { Pin, QueuedRequest } from '@motion-studio/shared';
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { useT } from '../i18n.tsx';
+import { useReadOnly } from '../platform/role.tsx';
 import { Button, Icon, Textarea, cx } from '../ui/index.ts';
 import { liveErrorText, newClientId } from './liveErrors.ts';
 
@@ -33,6 +34,8 @@ export function QueuedRequests({ slug, creative, queued, working, onChanged, ops
   const t = useT();
   const u = t.web.liveUi;
   const heading = useId();
+  // Server phase 4, Task 9: read-only (a viewer, or someone else's lock): the queue is listed, never run, edited or reordered.
+  const readOnly = useReadOnly();
   // The order shown while a reorder is being saved (and until the creative is reloaded).
   const [local, setLocal] = useState<QueuedRequest[] | null>(null);
   useEffect(() => { setLocal(null); }, [queued]);
@@ -136,7 +139,7 @@ export function QueuedRequests({ slug, creative, queued, working, onChanged, ops
       {keptBlock}
       <div className="ms-queue-head">
         <h3 id={heading} className="ms-queue-title">{u.queueTitle({ count: list.length })}</h3>
-        {!working && !settling && !ops && (
+        {!working && !settling && !ops && !readOnly && (
           <>
             <span className="ms-queue-paused">{u.queuePaused}</span>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.runNext(slug, creative))}>
@@ -150,7 +153,7 @@ export function QueuedRequests({ slug, creative, queued, working, onChanged, ops
           const n = i + 1;
           const isEditing = editing === q.clientId;
           return (
-            <li key={q.clientId} className={cx('ms-queue-item', over === q.clientId && 'ms-over')} draggable={!isEditing && !ops} aria-label={u.item({ n })}
+            <li key={q.clientId} className={cx('ms-queue-item', over === q.clientId && 'ms-over')} draggable={!isEditing && !ops && !readOnly} aria-label={u.item({ n })}
               onDragStart={(e) => { drag.current = q.clientId; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', q.clientId); } catch { /* some engines refuse */ } } }}
               onDragOver={(e) => { if (drag.current && drag.current !== q.clientId) { e.preventDefault(); setOver(q.clientId); } }}
               onDragLeave={() => setOver((o) => (o === q.clientId ? null : o))}
@@ -181,12 +184,12 @@ export function QueuedRequests({ slug, creative, queued, working, onChanged, ops
                   </>
                 )}
               </div>
-              {!isEditing && ops && (
+              {!isEditing && ops && !readOnly && (
                 <div className="ms-queue-actions">
                   <Button size="sm" variant="ghost" icon aria-label={u.remove({ n })} disabled={busy} onClick={() => void run(() => ops.remove(q.clientId))}><Icon name="trash" size={12} /></Button>
                 </div>
               )}
-              {!isEditing && !ops && (
+              {!isEditing && !ops && !readOnly && (
                 <div className="ms-queue-actions">
                   <Button size="sm" variant="ghost" icon aria-label={u.moveUp({ n })} disabled={busy || i === 0} onClick={() => moveTo(i, i - 1)}><Icon name="chevron" size={12} className="ms-queue-up" /></Button>
                   <Button size="sm" variant="ghost" icon aria-label={u.moveDown({ n })} disabled={busy || i === list.length - 1} onClick={() => moveTo(i, i + 1)}><Icon name="chevron" size={12} /></Button>

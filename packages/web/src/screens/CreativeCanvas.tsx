@@ -60,6 +60,8 @@ import type { ChatTarget } from './variants/VariantSelector.tsx';
 import { cardCells, CHOSEN_LAYOUT, chosenSections, chosenView, discardBlock, discardedSelf, fitCards, isRunning, memberLive, readVariantView, readyToChoose, rowState, selectionRows, shortName, shownMembers, thumbZoom, upper, writeVariantView, type ChosenCell, type VariantView } from './variants/variantModel.ts';
 import { pinchZoom, scrollAfterZoom, stepZoom, ZOOM_MIN, zoomKey } from './canvasZoom.ts';
 import { setMenuZoomHandler } from '../shell/menuZoom.ts';
+import { LockProvider, useReadOnlyReason } from '../platform/locks.tsx';
+import { useIsViewer } from '../platform/role.tsx';
 import './variants/variants.css';
 
 /** T4 only while the player's rect is fresh (boards that arrive later cascade in). */
@@ -90,14 +92,19 @@ type CanvasBodyProps = CreativeCanvasProps & { routeCreative: string; variantUi:
 export function CreativeCanvas(props: CreativeCanvasProps) {
   const [ui, setUi] = useState<VariantUi>({ route: props.creative, focus: null, all: false, showDiscarded: false, comment: null });
   const own: VariantUi = ui.route === props.creative ? ui : { route: props.creative, focus: null, all: false, showDiscarded: false, comment: null };
+  // Server phase 4, Task 9: the creative's lock (a variant shares its host's), read-only while someone else holds it.
   return (
-    <CanvasBody key={own.focus ?? 'route'} {...props} creative={own.focus ?? props.creative} routeCreative={props.creative} variantUi={own}
-      onVariantUi={(patch) => setUi({ ...own, ...patch })} />
+    <LockProvider project={props.slug} scope={props.creative}>
+      <CanvasBody key={own.focus ?? 'route'} {...props} creative={own.focus ?? props.creative} routeCreative={props.creative} variantUi={own}
+        onVariantUi={(patch) => setUi({ ...own, ...patch })} />
+    </LockProvider>
   );
 }
 
 function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, onSettings, variantUi, onVariantUi }: CanvasBodyProps) {
   const t = useT();
+  // Server phase 4, Task 9: a viewer, or someone else holds the creative's lock: look, never change (the reason is said).
+  const lockReason = useReadOnlyReason();
   const integrity = useIntegrity(slug, live);
   const c = t.web.canvas;
   const locale = useLocale();
@@ -298,7 +305,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
   // Keyboard: Esc, F2, ⌘+ / ⌘− / ⌘0 (never while typing, but the zoom; never from a page that is leaving).
   usePageShortcut(root, (e) => e.key === 'Escape' && !isTyping(e) && !inOverlay(e) && (tool !== 'select' || draft !== null), () => { setDraft(null); setTool('select'); setCommentOn(null); });
   const [renaming, setRenaming] = useState<string | null>(null);
-  const startRename = useCallback(() => { if (detail) setRenaming(detail.creative.title); }, [detail]);
+  const startRename = useCallback(() => { if (detail && lockReason === null) setRenaming(detail.creative.title); }, [detail, lockReason]);
   usePageShortcut(root, (e) => e.key === 'F2' && bare(e) && !e.shiftKey && !isTyping(e) && !inOverlay(e) && Boolean(detail), startRename);
 
   // Title.
@@ -577,7 +584,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
   // Phase 15 (final wave I2): a discarded variant is read-only until restored; its Brief tab too, except A's (the host
   // carries the group's brief, decisions log 830).
   const self = discardedSelf(detail.variants);
-  const readOnly = self.discarded ? t.web.variantGroup.discardedReadOnly : null;
+  const readOnly = self.discarded ? t.web.variantGroup.discardedReadOnly : lockReason;
   const busyLinks = working;
   /** The format column (spec §3.1): "★ v5", or "—" before the format has a version. A follower has none (see `followsOf`). */
   const formatSide = (id: string, preset: FormatPreset | null) => {
@@ -1020,8 +1027,12 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
       ) : null}
       <span className="ms-vbar-toggle"><Toggle size="sm" on={variantUi.showDiscarded} onChange={(on) => onVariantUi({ showDiscarded: on })} label={vg.showDiscarded} /><span aria-hidden="true">{vg.showDiscarded}</span></span>
       <span className="ms-grow" />
-      <Button size="sm" variant="outline" onClick={() => setAddOpen(true)}>{vg.addVariant}</Button>
-      <Button size="sm" variant="accent" className="ms-vbar-final" aria-haspopup="dialog" onClick={() => setChooser(true)}><Icon name="star" size={13} fill />{vg.finalSelection}</Button>
+      {lockReason === null ? (
+        <>
+          <Button size="sm" variant="outline" onClick={() => setAddOpen(true)}>{vg.addVariant}</Button>
+          <Button size="sm" variant="accent" className="ms-vbar-final" aria-haspopup="dialog" onClick={() => setChooser(true)}><Icon name="star" size={13} fill />{vg.finalSelection}</Button>
+        </>
+      ) : null}
     </div>
   ) : null;
   const toChoose = group ? readyToChoose(group.group, group.missing, (l) => { const m = group.group.members.find((x) => x.letter === l); return m ? stateOf(m).kind : 'missing'; }) : null;
@@ -1029,7 +1040,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
   return (
     <div ref={root} className="ms-cv">
       {bar?.title ? createPortal(
-        <BarTitle title={title} renaming={renaming} onStart={startRename} onChange={setRenaming} onSave={(v) => void saveTitle(v)} onCancel={() => setRenaming(null)}
+        <BarTitle title={title} renaming={renaming} onStart={startRename} editable={lockReason === null} onChange={setRenaming} onSave={(v) => void saveTitle(v)} onCancel={() => setRenaming(null)}
           state={<>
             <StatePill status={cr.status} needs={myApprovals.length > 0} working={working} />
             {/* Live tokens of the job (all its runs); nothing until its first usage event, e.g. right after a reconnect. */}
@@ -1052,7 +1063,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
             }} />
           {/* Decision 915: archive and delete; a group's menu acts on the whole group (its variant A). Decision 972: the
               version history of the creative (of the variant open in the chat) is a rare action of this menu. */}
-          <CreativeMenu slug={slug} target={group ? hostSlug : creative} title={title} onAddVariant={!group && !vdetail ? () => setAddOpen(true) : null}
+          <CreativeMenu slug={slug} target={group ? hostSlug : creative} title={title} onAddVariant={!group && !vdetail && lockReason === null ? () => setAddOpen(true) : null}
             buttonRef={versionButton} onHistory={versions.length ? { letter: group ? (/~([a-z])$/.exec(creative)?.[1] ?? 'a').toUpperCase() : null, run: () => setHistory(true) } : null}
             onRemoved={(kind) => { if (kind !== 'restored') go(href.project(slug)); }} />
           {versions.length ? (
@@ -1084,7 +1095,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
             </div>
           ) : null}
           {actionError ? <p role="alert" className="ms-cv-note ms-err">{actionError}</p> : null}
-          {toChoose !== null ? (
+          {toChoose !== null && lockReason === null ? (
             <div key="choose" className="ms-cv-note ms-info ms-vready" role="status">
               <Icon name="star" size={13} /><b>{vg.readyBanner({ count: toChoose })}</b>
               <Button size="sm" variant="outline" onClick={() => setChooser(true)}>{vg.choose}</Button>
@@ -1117,7 +1128,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
               <span className="ms-cv-nothing-icon" aria-hidden="true"><Icon name="sparkle" size={16} /></span>
               <b>{c.nothingTitle}</b>
               <p>{c.nothingBody}</p>
-              <Button variant="ink" aria-label={c.generate} loading={starting} onClick={generate}><Icon name="sparkle" size={13} />{c.generate}</Button>
+              {lockReason === null ? <Button variant="ink" aria-label={c.generate} loading={starting} onClick={generate}><Icon name="sparkle" size={13} />{c.generate}</Button> : null}
             </div>
           </div>
         ) : null}
@@ -1146,10 +1157,10 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
               versionSummary={(n) => { const v = versions.find((x) => x.n === n); return v?.origin === 'editor' && v.request ? v.request : null; }}
               versionNote={(n) => <OutputWarnings outputs={versions.find((v) => v.n === n)?.outputs ?? []} formatLabel={formatLabel} />} />
           ) : null}
-          {tab === 'comments' ? <CommentsTab slug={slug} creative={creative} sent={sent} working={working} formatLabel={formatLabel} onStart={() => startComment(null)} /> : null}
+          {tab === 'comments' ? <CommentsTab slug={slug} creative={creative} sent={sent} working={working} formatLabel={formatLabel} onStart={lockReason === null ? () => startComment(null) : null} /> : null}
           {/* Kept mounted while hidden, so an unsaved brief draft survives tab switches. */}
           <div className="ms-cv-brief-wrap" hidden={tab !== 'brief'}>
-            <BriefTab project={slug} detail={detail} presets={presets} disabled={working} readOnly={self.host ? null : readOnly} formatLabel={formatLabel} onChanged={reload} />
+            <BriefTab project={slug} detail={detail} presets={presets} disabled={working} readOnly={self.host ? lockReason : readOnly} formatLabel={formatLabel} onChanged={reload} />
           </div>
         </div>
       </aside>
@@ -1261,8 +1272,10 @@ function Notes({ children }: { children: ReactNode }) {
 }
 
 /** Title (click or F2 to rename) and state, after the bar's breadcrumb. */
-function BarTitle({ title, renaming, onStart, onChange, onSave, onCancel, state }: {
+function BarTitle({ title, renaming, onStart, editable, onChange, onSave, onCancel, state }: {
   title: string; renaming: string | null; onStart(): void; onChange(v: string): void; onSave(v: string): void; onCancel(): void; state: ReactNode;
+  /** False read-only (a viewer, or someone else's lock): the title is shown, not renamed. */
+  editable: boolean;
 }) {
   const t = useT();
   const c = t.web.canvas.title;
@@ -1283,7 +1296,7 @@ function BarTitle({ title, renaming, onStart, onChange, onSave, onCancel, state 
     <>
       <span className="ms-crumb ms-last ms-cv-crumb">
         <span className="ms-crumb-sep" aria-hidden="true">/</span>
-        {renaming !== null ? (
+        {!editable ? <b aria-current="page" className="ms-cv-title">{title}</b> : renaming !== null ? (
           <Input ref={field} className="ms-cv-title-input" aria-label={c.field} value={renaming} spellCheck={false}
             onChange={(e) => onChange(e.target.value)} onBlur={() => finish(true)}
             onKeyDown={(e) => {
@@ -1344,7 +1357,7 @@ export function sentComments(entries: ConversationEntry[]): SentComments {
   return { applied: applied.reverse(), open: open.map(({ message: _m, frame: _f, end: _e, ...k }) => k), count };
 }
 
-function CommentsTab({ slug, creative, sent, working, formatLabel, onStart }: { slug: string; creative: string; sent: SentComments; working: boolean; formatLabel(id: string): string; onStart(): void }) {
+function CommentsTab({ slug, creative, sent, working, formatLabel, onStart }: { slug: string; creative: string; sent: SentComments; working: boolean; formatLabel(id: string): string; /** Null read-only. */ onStart: (() => void) | null }) {
   const t = useT();
   const c = t.web.canvas.comments;
   const locale = useLocale();
@@ -1352,7 +1365,7 @@ function CommentsTab({ slug, creative, sent, working, formatLabel, onStart }: { 
   if (!sent.count) {
     return (
       <div className="ms-cv-tabbody ms-cv-tabempty">
-        <Empty icon="comment" title={c.emptyTitle} sub={c.emptySub} action={<Button variant="outline" onClick={onStart}><Icon name="comment" size={13} />{c.start}</Button>} />
+        <Empty icon="comment" title={c.emptyTitle} sub={c.emptySub} action={onStart ? <Button variant="outline" onClick={onStart}><Icon name="comment" size={13} />{c.start}</Button> : undefined} />
       </div>
     );
   }
@@ -1440,6 +1453,7 @@ function CreativeTokens({ project, creative, versions, refresh }: { project: str
 function BriefAssetTags({ project, assets }: { project: string; assets: string[] }) {
   const t = useT();
   const lib = t.web.library.assets;
+  const viewer = useIsViewer();
   const [refs, setRefs] = useState<ReadonlySet<string>>(() => new Set());
   const [saving, setSaving] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -1471,7 +1485,7 @@ function BriefAssetTags({ project, assets }: { project: string; assets: string[]
           <span key={a} className="ms-cv-brief-ref">
             <Tag>{name}</Tag>
             <span className="ms-cv-brief-refnote"><Icon name="pin" size={10} />{t.web.newCreative.referenceOnly}</span>
-            <Button size="sm" variant="ghost" loading={saving === a} aria-label={`${lib.saveToAssets}: ${name}`} onClick={() => void save(a)}>{lib.saveToAssets}</Button>
+            {viewer ? null : <Button size="sm" variant="ghost" loading={saving === a} aria-label={`${lib.saveToAssets}: ${name}`} onClick={() => void save(a)}>{lib.saveToAssets}</Button>}
           </span>
         ) : <Tag key={a}>{name}</Tag>;
       })}

@@ -1,5 +1,5 @@
 import type { ApprovalDecision, ApprovalRequest, Messages } from '@motion-studio/shared';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError } from '../api.ts';
 import { formatNumber, useLocale, useT } from '../i18n.tsx';
 import { collapse, enter, pulse } from '../motion/index.ts';
@@ -9,6 +9,8 @@ import { explanationView, RiskChips } from './RiskChips.tsx';
 import { ruleLabel } from './ruleLabel.ts';
 import { PaidBatchCard } from '../screens/creative/PaidBatchCard.tsx';
 import { QuestionCard } from './QuestionCard.tsx';
+import { useMayActOnJob } from '../platform/role.tsx';
+import { ShellContext } from '../shell/ShellContext.tsx';
 
 /**
  * Lengths at which the core cuts the detail, mirrored from packages/core/src/approvals/broker.ts (`describeRequest`
@@ -48,11 +50,27 @@ export interface ApprovalCardProps {
  * HTML, and always in full behind "Show command" (wrapped, with its line count and visible scrolling, point 6).
  */
 export function ApprovalCard(props: ApprovalCardProps) {
-  // Several paid calls confirmed together (Phase 12): their own card, everywhere approvals are shown.
-  if (props.approval.kind === 'paid-batch' && props.approval.paidBatch) return <PaidBatchCard {...props} />;
-  // User note 8: the agent's AskUserQuestion is a question to answer, not a permission.
-  if (props.approval.kind === 'question') return <QuestionCard {...props} />;
-  return <ToolApprovalCard {...props} />;
+  // Server phase 4, Task 9 (spec §10): only who started the agent, or an admin, answers; anyone else sees the request with
+  // its buttons off and why (the server refuses them too: 403 `approval-not-yours`).
+  const may = useMayActOnJob();
+  const job = useContext(ShellContext)?.live.jobs[props.approval.jobId];
+  const card = props.approval.kind === 'paid-batch' && props.approval.paidBatch ? <PaidBatchCard {...props} />
+    // User note 8: the agent's AskUserQuestion is a question to answer, not a permission.
+    : props.approval.kind === 'question' ? <QuestionCard {...props} />
+      : <ToolApprovalCard {...props} />;
+  if (may(job)) return card;
+  return <NotYours>{card}</NotYours>;
+}
+
+/** A request someone else answers: shown, with every control off, and who may answer it. */
+function NotYours({ children }: { children: ReactNode }) {
+  const note = useT().web.platform.lock.notYours;
+  return (
+    <div className="ms-approval-notyours">
+      <fieldset disabled className="ms-approval-watch">{children}</fieldset>
+      <p className="ms-approval-notyours-note" role="note">{note}</p>
+    </div>
+  );
 }
 
 function ToolApprovalCard({ approval, context, leaving = false, onGone }: ApprovalCardProps) {

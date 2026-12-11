@@ -6,6 +6,7 @@ import { useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../../api.ts';
 import { message } from '../../errors.ts';
 import { useLocale, useT } from '../../i18n.tsx';
+import { useReadOnly } from '../../platform/role.tsx';
 import { Button, Icon, Popover, Segmented, Tooltip } from '../../ui/index.ts';
 import { creativeLocales, localeName } from '../creative/languagesModel.ts';
 
@@ -89,11 +90,13 @@ export function LangSwitcher({ slug, creative, lang, sets, brief, edited, onSwit
   // lines the user corrected).
   const options = shown.map((x) => ({ value: x?.lang ?? lang, label: localeName(x?.lang ?? lang, locale) }));
   const current = sets.find((x) => x.lang === lang);
+  // Server phase 4, Task 9: read-only (a viewer, or someone else's lock): switch languages, never add or delete one.
+  const readOnly = useReadOnly();
   return (
     <span className="ms-subs-langs">
       <Segmented<LocaleTag> label={s.languages} options={options} value={lang} onChange={(v) => void onSwitch(v)} className="ms-subs-lang-seg" />
-      <AddLanguage slug={slug} creative={creative} sets={sets} brief={brief} onAdded={onSwitch} />
-      {current && deletable(current, sets) ? <DeleteLanguage slug={slug} creative={creative} lang={lang} edited={edited}
+      {readOnly ? null : <AddLanguage slug={slug} creative={creative} sets={sets} brief={brief} onAdded={onSwitch} />}
+      {current && deletable(current, sets) && !readOnly ? <DeleteLanguage slug={slug} creative={creative} lang={lang} edited={edited}
         onDeleted={() => onLeave(entrySubtitleLang(sets.filter((x) => x.lang !== lang), creativeLocales(brief ?? {})?.primary))} /> : null}
     </span>
   );
