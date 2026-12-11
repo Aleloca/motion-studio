@@ -20,11 +20,13 @@ Use in the plan: check a stored account token with a real one-word turn (`-p "re
 
 Measured: `<CLAUDE_CONFIG_DIR>/projects/<escaped cwd>/<sessionId>.jsonl`. The escaping replaces every character that is not a letter or digit with `-` (slashes, dots, underscores, spaces all become `-`; consecutive ones are not merged, so `/a/b.c d` becomes `-a-b-c-d`). The cwd is the resolved real path: a temp folder under `/var/...` on macOS appears as `-private-var-...`. The file is written even when the turn fails with a 401.
 
+Very long cwd paths may be truncated or hashed by Claude Code (not measured), which is why the recipe below matches by id instead of trusting the computed folder name.
+
 Use in the plan: compute the folder as `realpath(cwd).replace(/[^a-zA-Z0-9]/g, '-')`; do not rely on this to find a session, but list `<configDir>/projects/*/<sessionId>.jsonl` (match by session id) when copying a session.
 
 ## 3. Moving a session to another account
 
-Partly measured. With the session file copied into a second empty config folder, `--resume <id>` finds it (same session id returned, no "No conversation found" error). Without the copied file, resume fails with stderr `No conversation found with session ID: <id>` (exit 1). So the `.jsonl` is the whole state and a different config folder is enough. Whether the model sees the history (answers "what did I ask before?") could not be checked because the token was rejected: probe pending.
+Partly measured. With the session file copied into a second empty config folder, `--resume <id>` finds it (same session id returned, no "No conversation found" error). Without the copied file, resume fails with stderr `No conversation found with session ID: <id>` (exit 1). Hypothesis (only the lookup was observed): the `.jsonl` is the whole state, so a different config folder is enough. Whether the model sees the history (answers "what did I ask before?") could not be checked because the token was rejected: probe pending.
 
 Use in the plan: (fallback) copy `projects/<escaped cwd>/<id>.jsonl` into the new account's config dir (same relative path, same cwd) and pass `--resume <id>`; treat "No conversation found" as "start a new session". Confirm the history is kept once a working token is available.
 
@@ -33,7 +35,7 @@ Use in the plan: (fallback) copy `projects/<escaped cwd>/<id>.jsonl` into the ne
 Not measured (no model call, so no Bash tool run): probe pending. Counts: none.
 Docs: `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` removes credentials from the environment of Bash commands, hooks and stdio MCP servers, recognizing them by variable name or value shape; it also removes `CLAUDE_CONFIG_DIR` from them. A name containing `TOKEN` is removed (the docs' example is `NPM_TOKEN`), so `CLAUDE_CODE_OAUTH_TOKEN` should be removed, but this is not verified. `GITHUB_TOKEN`/`GH_TOKEN` are kept. On Linux it also isolates the PID namespace and disables the default hidden-credentials list.
 
-Use in the plan: (fallback) set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on every run AND treat the token as still readable by the agent's Bash: use a per-run config folder, keep the sandbox on, and do not rely on the scrub alone. Replace this with the measured counts after re-running.
+Use in the plan: Q4 is a HARD GATE. Task 5 sets `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` on every run (derived from the docs only; its name and behaviour are unverified). The sandbox restricts files and network, not environment variables, so it is not a substitute. Deny rules on `env`/`printenv` are bypassable (any other command or script can read the environment) and are NOT a mitigation. Before phase 4 merges, a re-run of this probe with a valid token, plus Task 10's live test, must measure count 0 for `env | grep -c CLAUDE_CODE_OAUTH_TOKEN` in Bash with the sandbox on. If the count is not 0, stop and redesign (for example, give credentials through the account's config folder instead of the environment).
 
 ## 5. Setting sources
 
@@ -46,4 +48,4 @@ Use in the plan: always pass `--setting-sources user` for server runs so a proje
 Observed: no `rate_limit_event` appeared (0 events), because every turn failed authentication before reaching the usage check. A limit cannot be forced.
 Docs (Agent SDK reference): event shape `{ type: "rate_limit_event", rate_limit_info: { status: "allowed" | "allowed_warning" | "rejected", resetsAt?: number (unix seconds), utilization?: number (0..1), errorCode?: "credits_required", canUserPurchaseCredits?, hasChargeableSavedPaymentMethod?, overageEnabled? }, uuid, session_id }`. `allowed_warning` = approaching the limit; `rejected` = the limit was hit. Window types: five_hour, seven_day, seven_day_opus, seven_day_sonnet, overage. The exact result text when a usage limit stops a turn was not found in the docs; not observed.
 
-Use in the plan: status `'rejected'` = limited (fallback: not observed); `resetsAt` is unix seconds when present (the existing parser passes it through); also treat `errorCode: "credits_required"` as limited with no reset time; `allowed_warning` is only a warning.
+Use in the plan (fallback, not observed): limited = a `rate_limit_event` with status `'rejected'`, OR a `result` with `is_error` true whose text matches `/usage limit|rate limit|limit reached/i`. Reset time = `resetsAt` (unix seconds) when present, else now + 1 hour. `errorCode: "credits_required"` counts as limited too; `allowed_warning` is only a warning.

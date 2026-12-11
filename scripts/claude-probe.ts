@@ -23,11 +23,12 @@ const BAD_TOKEN = 'sk-ant-oat01-' + 'x'.repeat(40);
 const redact = (s: string): string => s.split(TOKEN).join('<token>');
 const say = (s: string) => console.log(redact(s));
 
+const ENV_ALLOW = new Set(['PATH', 'HOME', 'LANG', 'TMPDIR', 'TERM', 'USER', 'SHELL']);
+
 function childEnv(configDir: string, token: string | null, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (k === 'CLAUDE_TEST_OAUTH_TOKEN' || k.startsWith('S3_') || k.startsWith('CLAUDE_CODE_') || k === 'ANTHROPIC_API_KEY') continue;
-    env[k] = v;
+    if (ENV_ALLOW.has(k) || k.startsWith('LC_')) env[k] = v;
   }
   env.CLAUDE_CONFIG_DIR = configDir;
   if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token;
@@ -90,14 +91,16 @@ try {
   mkdirSync(proj, { recursive: true });
   const cfgA = join(base, 'cfgA');
   const cfgB = join(base, 'cfgB');
-  mkdirSync(cfgA); mkdirSync(cfgB);
+  const cfgBadAuth = join(base, 'cfgBadAuth');
+  mkdirSync(cfgA); mkdirSync(cfgB); mkdirSync(cfgBadAuth);
   say(`claude version: ${run(['--version'], { env: childEnv(cfgA, null), cwd: proj }).stdout.trim()}`);
 
   say('\n== Q1 authentication ==');
   say(`good token: ${brief(run(['auth', 'status'], { env: childEnv(cfgA, TOKEN), cwd: proj }))}`);
-  say(`bad token: ${brief(run(['auth', 'status'], { env: childEnv(cfgB, BAD_TOKEN), cwd: proj }))}`);
+  say(`bad token: ${brief(run(['auth', 'status'], { env: childEnv(cfgBadAuth, BAD_TOKEN), cwd: proj }))}`);
   say(`no token: ${brief(run(['auth', 'status'], { env: childEnv(join(base, 'cfgNone'), null), cwd: proj }))}`);
   const badTurn = turn('reply ok', { env: childEnv(join(base, 'cfgBad'), BAD_TOKEN), cwd: proj });
+  allRate.push(...badTurn.rate);
   say(`bad token turn: exit=${badTurn.code} result=${JSON.stringify(badTurn.result ?? null).slice(0, 500)} stderr=${JSON.stringify(badTurn.stderr.slice(0, 300))}`);
 
   say('\n== Q2 session file ==');
@@ -119,6 +122,7 @@ try {
     allRate.push(...t2.rate);
     say(`resume: exit=${t2.code} is_error=${t2.result?.is_error} session=${t2.result?.session_id} same=${t2.result?.session_id === sid} result=${JSON.stringify(t2.result?.result)} stderr=${JSON.stringify(t2.stderr.slice(0, 300))}`);
     const t3 = turn('what word did I ask you to remember? One word.', { env: childEnv(join(base, 'cfgC'), TOKEN), cwd: proj, extra: ['--resume', sid] });
+    allRate.push(...t3.rate);
     say(`resume without the copied file: exit=${t3.code} is_error=${t3.result?.is_error} result=${JSON.stringify(t3.result?.result)} stderr=${JSON.stringify(t3.stderr.slice(0, 300))}`);
   } else say('no session file found: skipped');
 
