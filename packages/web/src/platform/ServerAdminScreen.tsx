@@ -180,7 +180,6 @@ function SettingsSection() {
   );
 }
 
-/** Whisper on the server: the program found on its PATH and the models shared by every workspace (install runs in the background). */
 /** Pending changes older than this get the amber notice. */
 const STALE_AFTER_MS = 10 * 60_000;
 
@@ -250,6 +249,7 @@ function StorageSection() {
   );
 }
 
+/** Whisper on the server: the program found on its PATH and the models shared by every workspace (install runs in the background). */
 function WhisperSection() {
   const p = useT().web.platform.admin.whisper;
   const locale = useLocale();

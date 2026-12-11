@@ -99,7 +99,7 @@ export function unsealBytes(key: Buffer, sealed: Buffer): Buffer {
   return Buffer.concat([d.update(sealed.subarray(32)), d.final()]);
 }
 
-const B32 ='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 function base32Encode(buf: Buffer): string {
   let bits = 0;
