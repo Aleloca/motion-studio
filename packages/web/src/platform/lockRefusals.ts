@@ -4,8 +4,8 @@ import { toast } from '../ui/toast.tsx';
 /**
  * Server phase 4, Task 9 (spec §11): a change the server refused with 423 `locked` (someone else holds the creative or the
  * project). The API layer reports it here; the open screen's LockProvider for that lock takes it (its banner then names the
- * holder and the screen turns read-only). When no screen claims it, a toast says who holds it, so a refused change never
- * ends in a generic error.
+ * holder, says the change was not saved (final review B2-I1 d), and the screen turns read-only). When no screen claims it, a
+ * toast says who holds it and that the change was not saved, so a refused change never ends in a generic error.
  */
 type Listener = (lock: LockView) => boolean;
 const listeners = new Set<Listener>();

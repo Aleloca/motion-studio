@@ -15,6 +15,7 @@ import {
 } from '@motion-studio/shared';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { api } from '../../api.ts';
+import { useLockFlush } from '../../platform/locks.tsx';
 import { message } from '../../errors.ts';
 import { useLocale } from '../../i18n.tsx';
 import { peekDraft } from './draftStore.ts';
@@ -207,6 +208,8 @@ function Session({ clip, locked, store }: { clip: Extract<Clip, { type: 'svg' }>
   };
   const flushRef = useRef(flush);
   flushRef.current = flush;
+  // Final review B2-I1: a change waiting to be staged goes before the creative's lock is given back or given away.
+  useLockFlush(() => (timer.current || workingRef.current ? flushRef.current() : undefined));
   // The session ends (the clip is no longer selected nor open in the tree): what is pending is staged at once.
   useEffect(() => () => { if (timer.current) void flushRef.current(); }, []);
   // An undo or a replaced file moved the clip off the file the pending changes started from: they are dropped.

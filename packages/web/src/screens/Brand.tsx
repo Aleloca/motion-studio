@@ -16,7 +16,7 @@ import { ProposalReady, AnalysisCard, AnalysisFailure, AnalysisNotes, Sources, H
 import './brand.css';
 import { message } from './common.tsx';
 import { CodebaseSourceForm } from './brand/CodebaseSourceForm.tsx';
-import { LockProvider } from '../platform/locks.tsx';
+import { LockProvider, useLockFlush } from '../platform/locks.tsx';
 import { useReadOnly } from '../platform/role.tsx';
 
 /**
@@ -59,6 +59,8 @@ function BrandBody({ slug, live }: { slug: string; live: EventsState }) {
   }, [slug]);
 
   const saver = useBrandSaver(slug, overview?.kit ?? null, reload);
+  // Final review B2-I1: the project's lock goes (closing, "Cedi") only after the kit's pending saves.
+  useLockFlush(() => saver.settle());
   const job = overview ? latestBrandJob(live.jobs, overview.jobKey) : undefined;
   const [manual, setManual] = useState(false);
   // Server phase 4, Task 9: read-only (a viewer, or someone else holds the project's lock): the kit is shown, never the

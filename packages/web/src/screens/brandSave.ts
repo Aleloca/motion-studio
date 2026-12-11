@@ -37,6 +37,11 @@ export interface BrandSaver {
   rebase(server: BrandKit, rebase: (k: BrandKit) => BrandKit): void;
   /** A local edit is waiting or a save is in flight. */
   pending(): boolean;
+  /**
+   * Server phase 4, final review B2-I1: sends a waiting edit now and waits for every save in flight (kit and guidelines),
+   * before the project's lock is given back or given away. Works after unmount.
+   */
+  settle(): Promise<void>;
 }
 
 /**
@@ -57,6 +62,13 @@ export function useBrandSaver(slug: string, serverKit: BrandKit | null, onStale:
   const skipped = useRef(false);
   const onStaleRef = useRef(onStale);
   onStaleRef.current = onStale;
+  /** The saves in flight (a kit save with the ones it chains, a guidelines save), for `settle`. */
+  const runs = useRef(new Set<Promise<unknown>>());
+  const track = <T,>(p: Promise<T>): Promise<T> => {
+    runs.current.add(p);
+    void p.finally(() => { runs.current.delete(p); }).catch(() => undefined);
+    return p;
+  };
 
   // The server's kit replaces the local one only when nothing local is pending or in flight (no edit is ever lost).
   useEffect(() => {
@@ -87,9 +99,14 @@ export function useBrandSaver(slug: string, serverKit: BrandKit | null, onStale:
     }
   };
 
-  const flushKit = useCallback(async (): Promise<void> => {
+  const flushKit = useCallback((): Promise<void> => {
     if (debounce.current) { clearTimeout(debounce.current); debounce.current = null; }
-    if (kitInFlight.current || !dirty.current || !latest.current) return;
+    if (kitInFlight.current || !dirty.current || !latest.current) return Promise.resolve();
+    return track(sendKit());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
+  const sendKit = async (): Promise<void> => {
+    if (!latest.current) return;
     const sent = latest.current;
     dirty.current = false;
     kitInFlight.current = true;
@@ -107,8 +124,7 @@ export function useBrandSaver(slug: string, serverKit: BrandKit | null, onStale:
     }
     // Edits made while this save was in flight go out now.
     if (ok && dirty.current) await flushKit();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slug]);
+  };
 
   const edit = useCallback((next: KitUpdate, wait = 0) => {
     const base = latest.current;
@@ -127,7 +143,7 @@ export function useBrandSaver(slug: string, serverKit: BrandKit | null, onStale:
   const saveGuidelines = useCallback(async (text: string): Promise<boolean> => {
     begin();
     try {
-      await api.saveGuidelines(slug, text);
+      await track(api.saveGuidelines(slug, text));
       finish('guidelines', null, () => {});
       return true;
     } catch (e) {
@@ -140,6 +156,11 @@ export function useBrandSaver(slug: string, serverKit: BrandKit | null, onStale:
   const retry = useCallback(() => { errorRetry.current?.(); }, []);
 
   const pending = useCallback(() => dirty.current || kitInFlight.current || debounce.current !== null, []);
+
+  const settle = useCallback(async (): Promise<void> => {
+    if (debounce.current) await flushKit();
+    while (runs.current.size > 0) await Promise.allSettled([...runs.current]);
+  }, [flushKit]);
 
   const rebase = useCallback((server: BrandKit, apply: (k: BrandKit) => BrandKit) => {
     if (!dirty.current && !kitInFlight.current) {
@@ -161,5 +182,5 @@ export function useBrandSaver(slug: string, serverKit: BrandKit | null, onStale:
     if (debounce.current) void flushKit();
   }, [flushKit]);
 
-  return { kit, status, edit, flush, saveGuidelines, retry, rebase, pending };
+  return { kit, status, edit, flush, saveGuidelines, retry, rebase, pending, settle };
 }

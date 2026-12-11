@@ -35,6 +35,8 @@ export function removalKey(kind: 'asset' | 'reference' | 'brand-source', slug: s
 export type RemovalEvent = { type: 'committed' | 'restored'; keys: string[] };
 
 const pending = new Set<() => Promise<void>>();
+/** Each pending removal's keys and the promise that settles with it (committed, failed or undone). */
+const settles = new Map<() => Promise<void>, { keys: string[]; done: Promise<void> }>();
 const pendingKeys = new Map<string, number>();
 const listeners = new Set<(e: RemovalEvent) => void>();
 let listening = false;
@@ -82,11 +84,21 @@ export async function flushDeferred(): Promise<void> {
   await Promise.all([...pending].map((run) => run()));
 }
 
+/**
+ * Server phase 4, final review B2-I1: waits, without hurrying them, until the pending removals whose keys pass `which` have
+ * settled (sent at the end of their Undo time, or undone): a screen holding a lock gives it back only after them.
+ */
+export async function settledDeferred(which?: (key: string) => boolean): Promise<void> {
+  await Promise.all([...settles.values()].filter((x) => !which || x.keys.some(which)).map((x) => x.done));
+}
+
 /** Hides-then-deletes: returns a function that commits at once. */
 export function deferRemoval(o: DeferredRemoval): () => Promise<void> {
   let done = false;
   let id = 0;
   const keys = o.keys ?? [];
+  let settled: () => void = () => {};
+  const finished = () => { settles.delete(commit); settled(); };
   const commit = async () => {
     if (done) return;
     done = true;
@@ -101,12 +113,13 @@ export function deferRemoval(o: DeferredRemoval): () => Promise<void> {
       settle(keys, 'restored');
       o.restore();
       o.onError?.(e);
-    }
+    } finally { finished(); }
   };
   const ms = o.ms ?? TOAST_MS;
   // A little after the toast's own time; a toast held longer is dismissed when the delete goes out.
   const timer = setTimeout(() => { void commit(); }, ms + 400);
   pending.add(commit);
+  settles.set(commit, { keys, done: new Promise<void>((r) => { settled = r; }) });
   addKeys(keys);
   if (!listening && typeof window !== 'undefined') {
     listening = true;
@@ -126,6 +139,7 @@ export function deferRemoval(o: DeferredRemoval): () => Promise<void> {
         pending.delete(commit);
         toast.dismiss(id);
         settle(keys, 'restored');
+        finished();
         o.restore();
       },
     },
@@ -136,6 +150,7 @@ export function deferRemoval(o: DeferredRemoval): () => Promise<void> {
 /** Tests only: forgets every pending removal and its keys (module state outlives a test's fake timers). */
 export function __resetDeferred(): void {
   pending.clear();
+  settles.clear();
   pendingKeys.clear();
   listeners.clear();
 }

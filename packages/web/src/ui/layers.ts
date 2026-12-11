@@ -34,6 +34,19 @@ let lastDown: { target: EventTarget | null; top: number | null } | null = null;
 
 const top = (): Layer | undefined => stack[stack.length - 1];
 
+/**
+ * Surfaces that stay reachable while a modal traps focus (server phase 4, final review B2-I4: the lock's takeover prompt,
+ * which must be answerable whatever dialog is open). Focus may go there, Tab cycles through them after the dialog, and
+ * Escape pressed inside one is theirs, never the modal's.
+ */
+const outside = new Set<() => HTMLElement | null>();
+export function allowOutsideTrap(get: () => HTMLElement | null): () => void {
+  outside.add(get);
+  return () => { outside.delete(get); };
+}
+const outsideRoots = (): HTMLElement[] => [...outside].map((g) => g()).filter((el): el is HTMLElement => el !== null && el.isConnected);
+const inOutside = (n: EventTarget | null): boolean => n instanceof Node && outsideRoots().some((r) => r.contains(n));
+
 function onKeyDown(e: KeyboardEvent) {
   const t = top();
   if (!t) return;
@@ -43,6 +56,7 @@ function onKeyDown(e: KeyboardEvent) {
     return;
   }
   if (e.key !== 'Escape' || e.isComposing) return;
+  if (inOutside(e.target)) return;
   e.preventDefault();
   e.stopPropagation();
   t.close();
@@ -60,7 +74,7 @@ function onPointerDown(e: Event) {
 function onFocusIn(e: FocusEvent) {
   const t = top();
   const root = t?.trap?.();
-  if (!root || !(e.target instanceof Node) || root.contains(e.target)) return;
+  if (!root || !(e.target instanceof Node) || root.contains(e.target) || inOutside(e.target)) return;
   focusInto(root);
 }
 
@@ -147,7 +161,8 @@ export function trapTab(
 ): boolean {
   // A nested layer (portalled, but its events bubble through React) already handled it.
   if (e.key !== 'Tab' || !root || e.defaultPrevented) return false;
-  const list = focusables(root);
+  const roots = [root, ...outsideRoots().filter((r) => !r.contains(root) && !root.contains(r))];
+  const list = roots.flatMap((r) => focusables(r));
   if (list.length === 0) {
     e.preventDefault();
     return true;
@@ -155,7 +170,8 @@ export function trapTab(
   const first = list[0]!;
   const last = list[list.length - 1]!;
   const active = document.activeElement;
-  const inside = active instanceof Node && root.contains(active);
+  const rootOf = (n: Node): Element | undefined => roots.find((r) => r.contains(n));
+  const inside = active instanceof Node && rootOf(active) !== undefined;
   if (e.shiftKey && (active === first || !inside)) {
     e.preventDefault();
     last.focus();
@@ -164,6 +180,15 @@ export function trapTab(
   if (!e.shiftKey && (active === last || !inside)) {
     e.preventDefault();
     first.focus();
+    return true;
+  }
+  // Final review B2-I4: from one surface to another (the dialog and a surface allowed outside it), focus is moved here: the
+  // browser's own order would leave both.
+  const at = list.indexOf(active as HTMLElement);
+  const to = at >= 0 ? list[at + (e.shiftKey ? -1 : 1)] : undefined;
+  if (to && active instanceof Node && rootOf(to) !== rootOf(active)) {
+    e.preventDefault();
+    to.focus();
     return true;
   }
   return false;

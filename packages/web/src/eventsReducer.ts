@@ -63,6 +63,9 @@ export function eventsReducer(state: EventsState, msg: EventsAction): EventsStat
       return {
         ...state,
         snapshots: (state.snapshots ?? 0) + 1,
+        // Server phase 4, final review: the `lock` messages sent while disconnected were lost; every open screen reads its
+        // lock again on this snapshot, so none of the old ones are kept.
+        locks: {},
         jobs: Object.fromEntries(msg.jobs.map((j) => [j.id, j])),
         liveUsage: Object.fromEntries(Object.entries(state.liveUsage ?? {}).filter(([id]) => msg.jobs.some((j) => j.id === id && j.state === 'running'))),
         jobUsage: keepJobUsage(state.jobUsage, new Set(msg.jobs.map((j) => j.id))),

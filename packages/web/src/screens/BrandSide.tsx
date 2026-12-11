@@ -10,7 +10,8 @@ import { formatWhen, relativeTime, useLocale, useT } from '../i18n.tsx';
 import { enter } from '../motion/index.ts';
 import { Button, cx, Icon, Input, Popover, Segmented, Spinner, toast, Typing } from '../ui/index.ts';
 import { analysisPhases, analysisSteps, folderName, healthChecks, hostOf, normalizeUrl, type HealthId, type PhaseState } from './brandModel.ts';
-import { KEEPALIVE, deferRemoval, flushDeferred, isPendingRemoval, removalKey, usePendingRemovals } from './deferred.ts';
+import { KEEPALIVE, deferRemoval, flushDeferred, isPendingRemoval, removalKey, settledDeferred, usePendingRemovals } from './deferred.ts';
+import { useLockFlush } from '../platform/locks.tsx';
 import { isActive, useBrand, useAppear, type SectionId } from './brandContext.tsx';
 import { message } from './common.tsx';
 import { useMayActOnJob, useReadOnly } from '../platform/role.tsx';
@@ -187,6 +188,8 @@ export function Sources({ overview, job, reload, codebases = [] }: { overview: B
   const locale = useLocale();
   const { slug } = useBrand();
   const readOnly = useReadOnly();
+  // Final review B2-I1: a source removed with Undo still on screen is deleted before the project's lock is given back.
+  useLockFlush(() => settledDeferred((k) => k.startsWith(removalKey('brand-source', slug, ''))));
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [url, setUrl] = useState('');
   const [kind, setKind] = useState<'site' | 'code'>('site');

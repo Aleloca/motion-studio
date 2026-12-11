@@ -1,4 +1,5 @@
 import type { CustomFormatInput, LocaleTag, Localization, LocalizationIssue, LocalizationRow, BrandFont, EditOp, EditorCompositionView, StagedAsset, StagedSvgEdit, StageRequest, ChromeDownloadOffer, OutputIssue, ExportPrepareResult, ExportFps, ExportQuality, PinFramesView, PreviewSessionInfo, RenderEngineStatus, StoryboardView, AgentCapabilities, ApprovalDecision, ApprovalRequest, QuestionAnswers, LiveMessageOutcome, RedirectOutcome, ProposalActivity, LanguageSetting, Locale, AssetEntry, CreativeReferenceEntry, BrandKit, BrandOverview, BrandProposal, BrandSource, Brief, LinkedCodebase, ReferenceEntry, ConversationEntry, CreativeDetail, CreativeFile, CreativeListItem, CreativeRemovalInfo, RecentCreative, DoctorCheck, SetupStatus, UpdatesState, FormatPreset, JobSummary, Pin, ProjectDetail, ProjectFile, ProjectIcon, ProjectIntegrity, PermissionsFile, ProjectListItem, SecretStatus, KeyCheckResult, ProviderId, UsageReport, VersionEntry, WorkspaceInfo, WorkspaceSettings, StorePack, VariantId, VariantPick, BriefContext, BriefField, BriefForm, BriefFormSave, BriefFormSaved, BriefMessageInput, BriefSendResult, BriefSessionRef, BriefSessionView, SubtitleCue, SubtitleSet, SubtitlesSummary, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettingsPatch, TranscriptionStatus, VideoAnalysisView, WhisperEngine, WhisperFound } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE } from '@motion-studio/shared';
 import { currentMessages } from './i18n.tsx';
 import { apiBase } from './platform/base.ts';
 import { lockOfBody, minutesSince, reportLockRefusal } from './platform/lockRefusals.ts';
@@ -79,7 +80,8 @@ async function parse<T>(res: Response): Promise<T> {
     // error), and the open screen learns who holds it (its banner, its read-only view).
     if (res.status === 423 && code === 'locked') {
       const lock = lockOfBody(data);
-      if (lock) text = currentMessages().web.platform.lock.refused({ name: lock.holder.name, min: minutesSince(lock.since) });
+      const l = currentMessages().web.platform.lock;
+      if (lock) text = (lock.scope === PROJECT_LOCK_SCOPE ? l.refusedBrand : l.refused)({ name: lock.holder.name, min: minutesSince(lock.since) });
       reportLockRefusal(lock, text);
     }
     throw new ApiError(res.status, text, typeof code === 'string' ? code : undefined, retryAfter(res),

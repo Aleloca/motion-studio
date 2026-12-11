@@ -30,7 +30,7 @@ import { entrySubtitleLang, inlineLangName, LangSwitcher, languageJob, noteSubti
 import { CueTimeline, type CueTimelineProps } from './CueTimeline.tsx';
 import { byStart, cueAt, editorReducer, initialEditorState, runtimeSubtitlesOf, warningsOf, type EditorOp } from './subtitlesModel.ts';
 import { useSubtitleSave, type SubtitleSaveStatus } from './useSubtitleSave.ts';
-import { LockProvider } from '../../platform/locks.tsx';
+import { LockProvider, useLockFlush } from '../../platform/locks.tsx';
 import './subtitles.css';
 
 const EXTS = ['srt', 'vtt'] as const;
@@ -153,6 +153,9 @@ function SubtitleEditor({ slug, creative, lang, detail, tick }: { slug: string; 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [again, setAgain] = useState(0);
   const save = useSubtitleSave(slug, creative, lang, state, { hash, fingerprint, dispatch });
+  // Final review B2-I1: the creative's lock goes (closing the last screen, "Cedi", the automatic pass) only after the
+  // lines waiting for their save went out.
+  useLockFlush(() => save.flush());
 
   // The set: read at mount and again on each broadcast. A reload never goes over unsaved edits or a conflict being resolved
   // (the save hook's contract): the set read is applied after the render that holds every op dispatched meanwhile, and only

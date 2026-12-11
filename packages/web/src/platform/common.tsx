@@ -134,7 +134,8 @@ export function ClaudeStatus({ status, limitedUntil, lastError }: { status: 'act
   const p = useT().web.platform.admin.claude;
   const locale = useLocale();
   if (status === 'active') return <Pill tone="ok">{p.active}</Pill>;
-  if (status === 'error') return <Pill tone="warn">{p.error({ reason: lastError ?? '' })}</Pill>;
+  // Final review: an account in error with no reason says so, never a dangling "Errore: ".
+  if (status === 'error') return <Pill tone="warn">{lastError?.trim() ? p.error({ reason: lastError.trim() }) : p.errorNoReason}</Pill>;
   const at = limitedUntil ?? Date.now();
   const sameDay = new Date(at).toDateString() === new Date().toDateString();
   const time = new Intl.DateTimeFormat(locale, sameDay ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' }).format(at);
