@@ -558,16 +558,19 @@ export class AgentLauncher {
       // A leased run gets its account's variables and none of the server's own Claude credentials.
       // Final review A-M5: every process (the first after a wait for an account, each one after a switch) is checked again:
       // the project must still be usable (not quarantined meanwhile) and the server's data is listed again for its policy.
+      // Without a lease the first process starts at once (no wait happened since the checks above): synchronously, so the
+      // caller gets its run in the same turn as before.
       let started = false;
-      const startProcess = async (request: LaunchInput['request']) => {
-        if (started || lease) {
+      const startProcess = (request: LaunchInput['request']): AgentRun | Promise<AgentRun> => {
+        if (!started && !lease) { started = true; return spawn(request); }
+        started = true;
+        return (async () => {
           await this.integrity.assertUsable(i.projectDir);
           serverDeny = await computeServerDeny();
           policy = policyFor(serverDeny);
-        }
-        started = true;
-        if (runSignal.aborted) throw cancelledError();
-        return spawn(request);
+          if (runSignal.aborted) throw cancelledError();
+          return spawn(request);
+        })();
       };
       const spawn = (request: LaunchInput['request']) => this.deps.runner.start({
         cwd: framesCwd ?? i.projectDir, ...request,
@@ -585,7 +588,8 @@ export class AgentLauncher {
       }, forward);
       // Cancelled while the run waited (or got ready): no `claude` is spawned for it.
       if (runSignal.aborted) throw cancelledError();
-      let run = await startProcess(firstRequest);
+      const first = startProcess(firstRequest);
+      let run = first instanceof Promise ? await first : first;
       /**
        * Server phase 4, Task 5: a process that failed on its account's limit (or a refused token) is started again on the
        * next account, before the post-run checks: resumed there when its session could be copied, else a new session with
