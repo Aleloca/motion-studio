@@ -14,39 +14,40 @@ What it does is described in `CONTRIBUTING.md` ("The live check of phase 5").
 
 ### Results
 
-Status: **NOT PASSED YET**. There were three runs, the cap set for Task 7. In all three, the failure came from the test harness, not the product.
+Status: **PASSED** on the 4th run (2026-12-11, macOS, system Chrome): `Tests 4 passed (4)`.
 
-What worked in every run, through HTTP only:
-- The account was added through the admin route; the server checked the token with one real turn.
-- The workspace was created and the account assigned to it.
-- The creative was created and its v1 (written by the test) rendered with Chrome.
-- The Italian link was created.
-- Round 1 was published through the team route: the `review-publish` job succeeded, the round was recorded, and its media copy was in the bucket (`MemoryObjectStore`).
-- The client read the state with its client key, and the signed media answered 206 to a Range request.
-- The client added two notes (one at 1.5 s and the point 50% × 25%, one on the whole video) and sent «Chiedi modifiche».
-- The creative turn started and ended `succeeded`.
+Output of the passing run:
 
-What failed:
-- Runs 2 and 3 were traced. In both, the agent called `check_feedback`, read both notes and planned the change (background `#000000` → blue).
-- To write the new version it needed two permission cards: Write of `outputs/v2/compositions/instagram-post-1x1/composition.json`, and a Bash `mkdir … && sed …`. The bridge's `approve` answered **500 «Errore interno di Motion Studio»** each time, so no card reached the starter (0 approval requests).
-- The agent then stopped on purpose without replying or publishing, and said why in the chat: «Se rispondessi alle note o pubblicassi adesso, il cliente riceverebbe come "v2" un video che ha ancora lo sfondo nero». So there was no round 2, no reply, and no `review.replied`.
+```
+live check: 1 approval requests; tools: use ToolSearch | use Bash | use mcp__studio__report_progress | use mcp__studio__check_feedback | use Read | use Bash | use mcp__studio__name_formats | use mcp__studio__validate_composition | use mcp__studio__preview_frames | use mcp__studio__reply | use mcp__studio__share_with_client; text: Ho finito la versione 2 e sta per essere pubblicata per il cliente.
+live check: round 2 = v2, changelog: "Versione 2: lo sfondo, prima nero, è ora blu (#1d4ed8), come richiesto. Il resto del video è invariato."
+live check: reply (resolved) "Fatto: lo sfondo nero è ora blu (#1d4ed8) per tutta la durata del video." — Anna Rossi (agente)
+live check: reply (resolved) "Grazie! Il resto del video è rimasto invariato." — Anna Rossi (agente)
+ ✓ test/platform-review-e2e.test.ts (4 tests)
+```
+
+What passed:
+- The agent followed the intended order: `check_feedback`, the change, `reply`, then `share_with_client`.
+- The one card was the publish card, and the starter approved it.
+- Round 2 was published when the turn ended. Its changelog is in Italian.
+- Both notes of round 1 got a reply (`resolved`, signed «Anna Rossi (agente)»), and round 1 is `imported`.
+- The audit holds `review.sent` (from the client), `review.published` twice and `review.replied`.
+- Neither the Claude token nor the link's token appears in the audit or the server log. No output showed either token.
+
+#### The first three runs (failed: a test-harness defect)
+
+The setup worked in every run: the account check, the v1 render, the link, round 1, the media (206), the client's notes and «Chiedi modifiche».
+
+In runs 2 and 3, which were traced, the agent read the notes with `check_feedback`. It could not write v2, because every permission card answered **500 «Errore interno di Motion Studio»** (0 cards reached the starter). It then stopped on purpose without replying or publishing.
 
 Cause:
-- Found in run 3, with a temporary log line in the bridge's catch (since removed): `Error: test isolation: defaultConfigDir() needs MOTION_STUDIO_CONFIG_DIR in the temp folder under vitest`.
-- The stack was `ApprovalBroker.request` → `ruleFor` → `safeDir` → `defaultConfigDir`.
-- `startPlatformServer` sets the process's `TMPDIR` to `<dataDir>/tmp`. After that, the test isolation's `MOTION_STUDIO_CONFIG_DIR` is no longer "in the temp folder", and the vitest-only guard throws.
-- Outside vitest, `defaultConfigDir()` does not throw.
+- `startPlatformServer` sets the process's `TMPDIR` to `<dataDir>/tmp`.
+- After that, the vitest-only guard of `defaultConfigDir()` rejects the isolation's `MOTION_STUDIO_CONFIG_DIR` and throws. The stack was `ApprovalBroker.request` → `ruleFor` → `safeDir` → `defaultConfigDir`.
+- Outside vitest it does not throw.
 
-Fix:
-- The test now sets `MOTION_STUDIO_CONFIG_DIR` inside the new temp folder right after the server starts, and puts it back afterwards.
-- Checked without Claude: after `startPlatformServer`, `ApprovalBroker.request` for that Write threw before the fix and does not throw after it.
-- The data folder is also taken by its real path. macOS's temp folder sits behind `/var` → `/private/var`, and the production server's data folder is a real path.
+Fix in the test: `MOTION_STUDIO_CONFIG_DIR` is moved into the new temp folder right after the start, and the data folder is taken by its real path.
 
-Still to do: **one more live run** with the fixed test. Expected: 4 passed.
-
-Run 1 had no trace of the agent's tool calls (the test added it for run 2). It ended the same way: the turn succeeded, no card was shown, and there was no round 2.
-
-No output showed the Claude token or the link's token. The tests count them in the audit and the server log, and mask them in every message.
+Open for the final review: on the server, the broker falls back to the single-user app's config folder.
 
 ## Manual check with `pnpm platform:dev` — da fare a mano
 
