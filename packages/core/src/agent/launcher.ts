@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { isStrictlyInside, relativeInside, type InsidePathModule } from '../path-inside.ts';
 import type { AgentEvent, PlatformActor, WorkspaceSettings } from '@motion-studio/shared';
@@ -9,7 +9,6 @@ import { SECRET_ENV } from '../secrets/vault.ts';
 import type { ApprovalBroker } from '../approvals/broker.ts';
 import { isAllowedRule, PermissionsStore } from '../approvals/permissions-store.ts';
 import type { AgentBridge, BridgeContext } from '../bridge/bridge.ts';
-import { claudeTmpRootFor } from '../bridge/claude-tmp.ts';
 import { codebaseHasGlobChars, findCodebaseSecrets, hasUnsafePathChars, ruleGlob } from '../codebases.ts';
 import { assertAgentFolders, CodedError } from '../workspace-store.ts';
 import { currentLocale, t } from '../i18n.ts';
@@ -357,18 +356,17 @@ export class AgentLauncher {
     const computeServerDeny = async (): Promise<NonNullable<Parameters<typeof buildAgentPolicy>[0]['serverDeny']> | null> => {
       const base = this.deps.isolation ? await this.deps.isolation(i.projectDir) : null;
       if (!this.deps.requireSandbox) return base;
-      // Final review A-C1/A-I4: Claude Code's shared per-user temp roots and the server user's own Claude Code files, and
-      // (A-I2) `/proc` for the file tools.
+      // Final review A-I4: the server user's own Claude Code files, and (A-I2) `/proc` for the file tools. Claude Code's
+      // per-user temp root `/tmp/claude-<uid>` is NOT denied: the sandboxed Bash always uses it (decision 2122).
       const own = await serverOwnDeny(home);
       return { dirs: [...(base?.dirs ?? []), ...own.dirs], files: [...(base?.files ?? []), ...own.files], toolDirs: [PROC_DIR] };
     };
     let serverDeny = await computeServerDeny();
     // Task 6: the platform's own TMPDIR is `<dataDir>/tmp`, which the run may not read: the run gets one in its project.
-    // Final review A-C1: its own folder (also Claude Code's CLAUDE_CODE_TMPDIR, so its sandboxed Bash never shares
-    // `/tmp/claude-<uid>` with another workspace's runs), removed when the run is over.
+    // Final review A-C1: its own folder (also CLAUDE_CODE_TMPDIR of the `claude` process), removed when the run is over.
+    // Measured live (decision 2122): Claude Code 2.1.341 still gives its sandboxed Bash `/tmp/claude-<uid>`, shared by
+    // every run of the server (accepted by the user, spec §5).
     const runTmp = this.deps.requireSandbox ? await makeRunTmp(i.projectDir, realDir) : null;
-    const uid = process.getuid?.();
-    const runClaudeRoot = runTmp ? claudeTmpRootFor({ CLAUDE_CODE_TMPDIR: runTmp }, uid) : undefined;
     const policyFor = (deny: typeof serverDeny) => buildAgentPolicy({
       kind: i.kind, sandbox, projectDir: i.projectDir, home, configDir,
       codebases, protectedFiles, protectedDirs, protectedGlobs: logGlobs, sandboxGlobs,
@@ -446,8 +444,9 @@ export class AgentLauncher {
           sandboxed: sandbox,
           // The same value as the policy's autoAllowBashIfSandboxed: a setting turned on later never reaches this job.
           autoApproveAtStart,
-          // Final review A-C1/A-I2: on the server, this run's own temp root and its denied server data.
-          ...(runTmp ? { claudeTmpRoot: runClaudeRoot ?? null, deniedRoots } : {}),
+          // Final review A-I2: on the server, this run's denied server data. The Read auto-approval keeps Claude Code's real
+          // temp root (the routes' default, decision 2122).
+          ...(runTmp ? { deniedRoots } : {}),
           emit: this.deps.runHooks ? observed : i.onEvent, signal: abort.signal, ...(live ? { toolSignal: () => toolSignal } : {}), ...(i.validateComposition ? { validateComposition: i.validateComposition } : {}), ...(i.previewFrames ? { previewFrames: i.previewFrames } : {}),
           ...(i.submitLocalization ? { submitLocalization: i.submitLocalization } : {}),
           ...(i.kind === 'variant-directions' && i.submitVariantDirections ? { submitVariantDirections: i.submitVariantDirections } : {}),
@@ -759,16 +758,11 @@ async function dropCcWrites(paths: string[]): Promise<string[]> {
 }
 
 /**
- * Final review A-C1/A-I4: what a server run is denied besides the server's data: Claude Code's per-user temp roots outside
- * the run (`/tmp/claude-<uid>`, the one the server's own environment and its os temp folder would give), where another
- * workspace's run (or the server's own `claude`) may have written, and the server user's own Claude Code files (`~/.claude`,
- * `~/.claude.json`). Listed whether they exist or not (as the sensitive home folders are), each also under its real path.
+ * Final review A-I4: what a server run is denied besides the server's data: the server user's own Claude Code files
+ * (`~/.claude`, `~/.claude.json`). Listed whether they exist or not (as the sensitive home folders are), each also under its
+ * real path. Not Claude Code's `/tmp/claude-<uid>`: its sandboxed Bash needs it (decision 2122).
  */
 async function serverOwnDeny(home: string): Promise<{ dirs: string[]; files: string[] }> {
-  const uid = process.getuid?.();
-  const roots = uid === undefined ? [] : [
-    claudeTmpRootFor({}, uid), claudeTmpRootFor(process.env, uid), claudeTmpRootFor({ CLAUDE_CODE_TMPDIR: tmpdir() }, uid),
-  ].filter((r): r is string => r !== null);
   const spell = async (ps: string[]) => {
     const out = new Set<string>();
     for (const p of ps) {
@@ -778,7 +772,7 @@ async function serverOwnDeny(home: string): Promise<{ dirs: string[]; files: str
     }
     return [...out];
   };
-  return { dirs: await spell([...roots, join(home, '.claude')]), files: await spell([join(home, '.claude.json')]) };
+  return { dirs: await spell([join(home, '.claude')]), files: await spell([join(home, '.claude.json')]) };
 }
 
 /** `p` is a real folder (made when missing), never a link: anything else refuses the run (final review A-C1). */

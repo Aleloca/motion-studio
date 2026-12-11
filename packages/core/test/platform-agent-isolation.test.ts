@@ -233,7 +233,7 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     expect(readdirSync(outside)).toEqual([]);
   });
 
-  it('A-C1/A-I2/A-I4: the policy denies the shared /tmp/claude-<uid>, the server user\'s ~/.claude and ~/.claude.json, and /proc to the file tools', async () => {
+  it('A-I2/A-I4: the policy denies the server user\'s ~/.claude and ~/.claude.json, and /proc to the file tools; never Claude Code\'s /tmp/claude-<uid> (decision 2122)', async () => {
     const { project } = layout();
     const home = join(dir, 'home');
     mkdirSync(home);
@@ -242,8 +242,12 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     const req = runner.calls[0]!;
     const denyRead = (req.settings as { sandbox: { filesystem: { denyRead: string[] } } }).sandbox.filesystem.denyRead;
     const uid = process.getuid!();
-    for (const d of [`/tmp/claude-${uid}`, join(home, '.claude'), join(home, '.claude.json')]) expect(denyRead, d).toContain(d);
-    expect(req.disallowedTools).toContain(`Read(//tmp/claude-${uid}/**)`);
+    for (const d of [join(home, '.claude'), join(home, '.claude.json')]) expect(denyRead, d).toContain(d);
+    // Measured live: the sandboxed Bash always works in /tmp/claude-<uid>; denying it breaks the agent's own temp files.
+    for (const d of [`/tmp/claude-${uid}`, `/private/tmp/claude-${uid}`]) {
+      expect(denyRead, d).not.toContain(d);
+      expect((req.disallowedTools ?? []).filter((r) => r.includes(`/tmp/claude-${uid}`)), d).toEqual([]);
+    }
     expect(req.disallowedTools).toContain(`Read(/${join(home, '.claude')}/**)`);
     expect(req.disallowedTools).toContain(`Read(/${join(home, '.claude.json')})`);
     for (const tool of ['Read', 'Grep', 'Glob']) expect(req.disallowedTools).toContain(`${tool}(//proc/**)`);
@@ -251,7 +255,7 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     expect(denyRead).not.toContain('/proc');
   });
 
-  it('A-C1/A-I2: the bridge context carries this run\'s own Claude temp root and its denied roots (with /proc)', async () => {
+  it('A-I2: the bridge context carries the run\'s denied roots (with /proc) and leaves the Read auto-approval on Claude Code\'s real temp root', async () => {
     const { project } = layout();
     const contexts: BridgeContext[] = [];
     const bridge = new AgentBridge();
@@ -260,8 +264,8 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     bridge.register = (ctx) => { contexts.push(ctx); return register(ctx); };
     const runner = new FakeRunner();
     const run = await isolatedLauncher(runner, AVAILABLE, { bridge, mcpCommand: ['node', 'mcp.mjs'] }).start(startInput(project));
-    const tmp = runner.calls[0]!.env!.CLAUDE_CODE_TMPDIR!;
-    expect(contexts[0]!.claudeTmpRoot).toBe(join(tmp, `claude-${process.getuid!()}`));
+    // No per-run root: the bridge routes' default (claude-tmp.ts) applies, as before A-C1 (decision 2122).
+    expect(contexts[0]!.claudeTmpRoot).toBeUndefined();
     const roots = contexts[0]!.deniedRoots!();
     expect(roots).toContain('/proc');
     expect(roots).toContain(join(dataDir, 'platform.sqlite'));

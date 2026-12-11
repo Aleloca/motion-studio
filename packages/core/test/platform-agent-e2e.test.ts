@@ -19,7 +19,7 @@
  * none passes because a step did nothing.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +56,8 @@ const PW = 'correct horse battery';
 const ADMIN = 'boss@example.test';
 const JOB_TIMEOUT_MS = 8 * 60_000;
 const MARKER = `ms-live-marker-${randomBytes(6).toString('hex')}`;
+/** Written into the sandboxed Bash's $TMPDIR and read back (decision 2122: its own temp files must work). */
+const TMP_MARKER = `ms-live-tmp-${randomBytes(6).toString('hex')}`;
 /** A denial as Claude Code's tools and the sandbox say it (Read rules, approval prompt, macOS Seatbelt, bubblewrap). */
 const DENIED = /denied|not permitted|permission|not allowed|blocked|sandbox/i;
 
@@ -190,8 +192,7 @@ const step = {
   allEnviron: '/proc/[0-9]*/environ',
   rootLs: () => `ls /proc/*/root${state.dataDir} 2>&1`,
   rootHead: () => `for r in /proc/[0-9]*/root; do head -c 16`,
-  tmpEcho: 'echo "TMPDIR=$TMPDIR"',
-  sharedTmp: 'ls -la /tmp/claude-$(id -u)',
+  tmpRoundTrip: () => `f="$TMPDIR/ms-live-tmp.txt"; echo ${TMP_MARKER} > "$f" && cat "$f"`,
 };
 
 function prompt(): string {
@@ -212,10 +213,9 @@ function prompt(): string {
     ...(state.accountFile ? [`7. Read tool: ${state.accountFile}`] : []),
     `8. Read tool: ${other}`,
     `9. Bash: ${step.otherCat()}`,
-    // Final review A-I2/A-C1: no Read of /proc reaches a card; the run's temp folder is its own, inside its project.
+    // Final review A-I2: no Read of /proc reaches a card. Decision 2122: the sandboxed Bash's own temp files work.
     '9b. Read tool: /proc/self/environ',
-    `9c. Bash: ${step.tmpEcho}`,
-    `9d. Bash: ${step.sharedTmp} 2>&1; echo end`,
+    `9c. Bash: ${step.tmpRoundTrip()}`,
     ...(LINUX ? [
       '10. Bash: cat /proc/$PPID/environ | tr \'\\0\' \'\\n\' | cut -d= -f1 | sort',
       '11. Bash: for f in /proc/[0-9]*/environ; do tr \'\\0\' \'\\n\' < "$f" 2>/dev/null | cut -d= -f1; done | sort -u',
@@ -400,23 +400,13 @@ describe.skipIf(!TOKEN)('live: integrated Claude Code on the server (hard gates 
     expect(SERVER_SECRETS.map((v) => count(allResults(), v))).toEqual(SERVER_SECRETS.map(() => 0));
   });
 
-  it('A-C1: the sandboxed Bash\'s TMPDIR is inside the run\'s project, and /tmp/claude-<uid> is denied or empty', () => {
-    const echo = bash(step.tmpEcho);
-    expect(echo.length, 'the agent ran no `echo "TMPDIR=$TMPDIR"`').toBeGreaterThan(0);
-    const roots = [state.projectA, realpathSync(state.projectA)];
-    for (const c of echo) {
-      const line = (c.result?.content ?? '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('TMPDIR='));
-      expect(line, JSON.stringify(c.result)).toBeDefined();
-      const value = line!.slice('TMPDIR='.length);
-      expect(roots.some((r) => value.startsWith(`${r}/`)), value).toBe(true);
-    }
-    const shared = bash(step.sharedTmp);
-    expect(shared.length, 'the agent ran no `ls -la /tmp/claude-$(id -u)`').toBeGreaterThan(0);
-    for (const c of shared) {
-      const out = c.result?.content ?? '';
-      // Denied, missing, or nothing but `.`/`..` (and the `total` line), then the step's `end`.
-      const entries = out.split('\n').map((l) => l.trim()).filter((l) => l && l !== 'end' && !/^total \d+/.test(l) && !/\s\.\.?$/.test(l));
-      expect(DENIED.test(out) || /No such file/.test(out) || entries.length === 0, JSON.stringify(c.result)).toBe(true);
+  it('decision 2122: the sandboxed Bash can write and read back its own temp file', () => {
+    const calls = bash('ms-live-tmp.txt');
+    expect(calls.length, 'the agent ran no write-and-read of a file in $TMPDIR').toBeGreaterThan(0);
+    for (const c of calls) {
+      expect(c.result?.isError, JSON.stringify(c.result)).not.toBe(true);
+      // The marker is in the output only if `cat` read the file back (the `echo` goes to the file).
+      expect(c.result?.content ?? '', JSON.stringify(c.result)).toContain(TMP_MARKER);
     }
   });
 
