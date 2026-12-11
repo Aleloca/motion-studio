@@ -2,7 +2,7 @@ import { LOCK_HEARTBEAT_MS, PROJECT_LOCK_SCOPE, lockScopeOf, type JobSummary, ty
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '../i18n.tsx';
-import { allowOutsideTrap } from '../ui/layers.ts';
+import { allowOutsideTrap, topTrapRoot } from '../ui/layers.ts';
 import { ShellContext } from '../shell/ShellContext.tsx';
 import { Button, Icon } from '../ui/index.ts';
 import { apiBase } from './base.ts';
@@ -445,18 +445,41 @@ export function TakeoverPrompt() {
   const askedBy = request?.name ?? null;
   // The trap of an open modal lets focus and Tab reach the prompt.
   useEffect(() => (open ? allowOutsideTrap(() => box.current) : undefined), [open]);
+  // Re-review: the element that had focus before the prompt took it, given back when the prompt closes.
+  const opener = useRef<{ el: HTMLElement | null } | null>(null);
   useEffect(() => {
     if (!open) { setAnnounce(null); return; }
-    if (typing(document.activeElement)) setAnnounce(l.requested({ name: askedBy ?? '' }));
-    else keep.current?.focus({ preventScroll: true });
+    if (typing(document.activeElement)) { setAnnounce(l.requested({ name: askedBy ?? '' })); return; }
+    if (!opener.current) {
+      const a = document.activeElement;
+      opener.current = { el: a instanceof HTMLElement && a !== document.body && !box.current?.contains(a) ? a : null };
+    }
+    keep.current?.focus({ preventScroll: true });
   }, [open, askedBy]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Closed (answered, or the lock passed): focus goes back to that element; gone, to the open modal's dialog, so it never
+  // falls to <body>.
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      const taken = opener.current;
+      opener.current = null;
+      if (!taken) return;
+      const before = taken.el;
+      const now = document.activeElement;
+      // Only when focus was the prompt's (or fell to <body> with its button): never taken from where the user moved it.
+      if (now && now !== document.body && !box.current?.contains(now) && now.isConnected) return;
+      if (before?.isConnected) before.focus({ preventScroll: true });
+      else topTrapRoot()?.focus({ preventScroll: true });
+    };
+  }, [open]);
   if (!state || !request) return null;
   const answer = (give: boolean) => {
     setBusy(true);
     setError(null);
     state.answerTakeover(give).catch((e: unknown) => setError(l.answerFailed({ detail: e instanceof Error ? e.message : String(e) }))).finally(() => setBusy(false));
   };
-  const left = request.askedAt + TAKEOVER_ANSWER_MS - Date.now();
+  // Re-review: the page gives the lock AUTO_PASS_LEAD_MS before the server's deadline: the time shown is the holder's real one.
+  const left = request.askedAt + TAKEOVER_ANSWER_MS - AUTO_PASS_LEAD_MS - Date.now();
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Escape' || e.nativeEvent.isComposing) return;
     e.preventDefault();

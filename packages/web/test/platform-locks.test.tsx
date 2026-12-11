@@ -215,7 +215,8 @@ describe('the holder', () => {
     // Marco asked 30 s ago (the live message carries the request).
     v.push({ 'acme/lancio': lockOf({ userId: 'u-bob', name: 'Bob' }, { since: Date.now(), takeover: { ...MARCO, askedAt: Date.now() - 30_000 } }) });
     const prompt = await screen.findByRole('alertdialog', { name: 'Marco chiede di subentrare' });
-    expect(prompt.textContent).toMatch(/Se non rispondi, tra 1:(30|29) passa a Marco/);
+    // Re-review: the time shown is the holder's (the page passes it AUTO_PASS_LEAD_MS before the server would).
+    expect(prompt.textContent).toMatch(/Se non rispondi, tra 1:(24|23) passa a Marco/);
     expect(screen.getByRole('button', { name: 'Tengo io' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Cedi' }));
     await waitFor(() => expect(lockCalls().some((c) => c.url.endsWith('/locks/takeover/answer'))).toBe(true));
@@ -630,6 +631,31 @@ describe('final review, part 2 (web)', () => {
     fireEvent.keyDown(keep, { key: 'Escape' });
     await waitFor(() => expect(lockCalls().some((c) => c.url.endsWith('/locks/takeover/answer'))).toBe(true));
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('re-review: focus goes back where it was when the prompt closes, or into the open modal when that is gone', async () => {
+    bobHolds();
+    const v = view(<LockProvider project="acme" scope="lancio"><Probe /><button type="button">Prima</button></LockProvider>, 'member');
+    await screen.findByText('editable');
+    const before = screen.getByRole('button', { name: 'Prima' });
+    before.focus();
+    v.push({ 'acme/lancio': bobsLock('lancio', { takeover: { ...MARCO, askedAt: Date.now() } }) });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tengo io' })));
+    // Marco's request withdrawn (the prompt closes, its focused button goes): focus back on "Prima".
+    v.push({ 'acme/lancio': bobsLock('lancio') });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(before);
+
+    // With a modal open, the element focused before is gone when the prompt closes: the modal's dialog takes focus.
+    function WithModal({ inner }: { inner: boolean }) { return <Modal open label="Esporta" onClose={() => {}}>{inner ? <button type="button">Dentro</button> : <p>vuoto</p>}</Modal>; }
+    v.show(<LockProvider project="acme" scope="lancio"><Probe /><WithModal inner /></LockProvider>);
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Dentro'));
+    v.push({ 'acme/lancio': bobsLock('lancio', { takeover: { ...MARCO, askedAt: Date.now() } }) });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tengo io' })));
+    v.show(<LockProvider project="acme" scope="lancio"><Probe /><WithModal inner={false} /></LockProvider>);
+    v.push({ 'acme/lancio': bobsLock('lancio') });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(document.querySelector('.ms-dialog'));
   });
 
   it('minors: an account in error with no reason, the locks after a snapshot, and the read-only variant card', () => {

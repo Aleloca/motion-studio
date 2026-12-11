@@ -116,6 +116,9 @@ export function pushLayer(layer: Layer): () => void {
 
 export const isTopLayer = (id: number): boolean => top()?.id === id;
 
+/** The dialog of the modal on top, if one traps focus now (where focus can go back to when something outside it closes). */
+export const topTrapRoot = (): HTMLElement | null => top()?.trap?.() ?? null;
+
 /** A popover or modal is open somewhere: something that opens by itself should not land on top of it. */
 export const anyLayerOpen = (): boolean => stack.length > 0;
 
