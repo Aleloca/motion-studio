@@ -468,6 +468,7 @@ export class LocalizeService {
           const sandboxed = await this.deps.launcher.sandboxed();
           const watch = await this.watchProject(ref, jobId, own);
           const run = await this.deps.launcher.start({
+            signal, // Task 5: a cancel while the run waits for a Claude account stops it
             kind: 'localize', jobId, projectSlug: ref.projectSlug, projectDir: ref.projectDir, creativeSlug: slug,
             // The version translated is not "earlier" for this turn: it and every other version folder are read-only for the agent,
             // and so are the subtitle sets (decision 1636: only the core writes them).

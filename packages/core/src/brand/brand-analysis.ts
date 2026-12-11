@@ -92,6 +92,7 @@ export class BrandService {
     const guard = await snapshotGuarded(ref.projectDir);
     try {
       const run = await this.deps.launcher.start({
+        signal, // Task 5: a cancel while the run waits for a Claude account stops it
         kind, jobId, projectSlug: ref.projectSlug, projectDir: ref.projectDir, sandboxed, locale, ...(addNotes ? { addNotes } : {}),
         ...(codebases?.length ? { codebases, brandWebsite } : {}),
         // The running proposal's log is passed explicitly: it may not exist yet at launch (it is created by the first event), so the launcher's directory scan could miss it.

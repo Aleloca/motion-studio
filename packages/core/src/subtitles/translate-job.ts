@@ -369,6 +369,7 @@ export class SubtitleTranslateService {
     const model = (await this.deps.model?.().catch(() => null)) ?? undefined;
     if (signal.aborted) return null;
     const run = await this.deps.launcher.start({
+      signal, // Task 5: a cancel while the run waits for a Claude account stops it
       kind: 'subtitles-translate', jobId, projectSlug: ref.projectSlug, projectDir: ref.projectDir, creativeSlug: ref.creativeSlug,
       subtitleTranslateScope: {
         root: ref.root, projectSlug: ref.projectSlug, projectDir: ref.projectDir, creativeSlug: ref.creativeSlug, target: plan.target, ids,

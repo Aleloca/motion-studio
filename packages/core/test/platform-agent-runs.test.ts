@@ -92,6 +92,7 @@ describe('PlatformAgentRuns.begin', () => {
     clock += 1000;
     const again = await runs.forWorkspace(ws).begin(req({ resumeSessionId: 'sess-1' }));
     expect(again.accountId).toBe(b);
+    expect(again.resumed).toBe(false); // B never wrote the file here: nothing to resume
     again.end({ status: 'succeeded' });
   });
 
@@ -106,8 +107,25 @@ describe('PlatformAgentRuns.begin', () => {
     accounts.markLimited(a, clock + 60_000);
     const again = await runs.forWorkspace(ws).begin(req({ resumeSessionId: 'sess-2' }));
     expect(again.accountId).toBe(b);
+    expect(again.resumed).toBe(true);
     expect(readFileSync(join(accounts.configDirOf(b), 'projects', '-x-acme', 'sess-2.jsonl'), 'utf8')).toBe('{"a":1}\n');
     again.end({ status: 'succeeded' });
+  });
+
+  it('fix round 1: a failed copy or a session the account lacks gives resumed false; a fresh request has no resumed', async () => {
+    const { a, b } = await three();
+    const first = await runs.forWorkspace(ws).begin(req());
+    expect(first.resumed).toBeUndefined();
+    first.end({ status: 'succeeded', sessionId: 'sess-4' });
+    accounts.markLimited(a, clock + 60_000);
+    const moved = await runs.forWorkspace(ws).begin(req({ resumeSessionId: 'sess-4' }));
+    expect(moved.accountId).toBe(b);
+    expect(moved.resumed).toBe(false);
+    expect(agentRuns().at(-1)).toMatchObject({ account_id: b, session_id: null });
+    moved.end({ status: 'succeeded' });
+    const legacy = await runs.forWorkspace(ws).begin(req({ resumeSessionId: 'never-recorded' }));
+    expect(legacy.resumed).toBe(false);
+    legacy.end({ status: 'succeeded' });
   });
 
   it('env carries CLAUDE_CONFIG_DIR of the account, the token var and the scrub flag', async () => {

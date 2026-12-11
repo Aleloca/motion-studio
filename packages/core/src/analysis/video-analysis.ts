@@ -626,6 +626,7 @@ export class VideoAnalysisService {
       transcriptNote: i.note, ...(i.timeline ? { timeline: i.timeline } : {}), ...(i.span ? { span: i.span } : {}),
     });
     const run = await this.deps.launcher.start({
+      signal: i.signal, // Task 5: a cancel while the run waits for a Claude account stops it
       kind: 'video-analysis', jobId: i.jobId, projectSlug: i.ref.projectSlug, projectDir: i.ref.projectDir, creativeSlug: null,
       readDirs: [i.framesDir],
       videoAnalysisScope: {

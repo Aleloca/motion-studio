@@ -152,6 +152,7 @@ export class VariantDirections {
       const prompt = buildDirectionsPrompt({ title: creative.title, brief: creative.brief, formats, count, missing, given, locale, ...(attempt > 1 ? { repair: refusals } : {}) });
       refusals = [];
       const run = await this.deps.launcher.start({
+        signal, // Task 5: a cancel while the run waits for a Claude account stops it
         kind: 'variant-directions', jobId, projectSlug: host.projectSlug, projectDir: host.projectDir, creativeSlug: host.creativeSlug,
         // Defence in depth: every editing tool and Bash are denied to this kind anyway.
         protectedDirs: [join(host.projectDir, 'creatives'), join(host.projectDir, 'assets')],

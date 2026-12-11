@@ -179,6 +179,11 @@ export interface LaunchInput {
    * (a hard link) before or after the run, which the launcher detached. Without it the warning is sent as a progress event.
    */
   onWarning?: (text: string) => void | Promise<void>;
+  /**
+   * Server phase 4, Task 5 (fix round 1): the job's own signal. Cancelling the job before `start` returns (while the run
+   * waits for a Claude account's reset) stops the wait and spawns nothing; `start` then rejects.
+   */
+  signal?: AbortSignal;
 }
 
 async function existingLogFiles(root: string, creativeSlug?: string | null): Promise<string[]> {
@@ -348,6 +353,9 @@ export class AgentLauncher {
     const list = (xs: string[]) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? ', …' : '');
     // Server phase 4, Task 5: the Claude account of this run (and of each `claude` process after a switch).
     let lease: RunLease | null = null;
+    // The job's cancel reaches the run before `start` returns (the caller wires `cancel` only after it).
+    const runSignal = i.signal ? AbortSignal.any([abort.signal, i.signal]) : abort.signal;
+    const cancelledError = () => Object.assign(new Error('cancelled'), { name: 'AbortError' });
     // Every event of the run reaches the lease: the runner's (forward) and the bridge's (approvals). Without run hooks the
     // bridge gets the caller's sink itself, as before.
     const observed = (e: AgentEvent) => {
@@ -360,7 +368,7 @@ export class AgentLauncher {
         lease = await this.deps.runHooks.begin({
           jobId: i.jobId, kind: i.kind, projectSlug: i.projectSlug, projectDir: i.projectDir, creativeSlug: i.creativeSlug ?? null,
           ...(i.request.resumeSessionId ? { resumeSessionId: i.request.resumeSessionId } : {}),
-          actor, signal: abort.signal,
+          actor, signal: runSignal,
           onWaiting: (until) => { void warn(t().jobs.claudeAccountsLimited({ time: clockTime(until) })); },
         });
       }
@@ -422,7 +430,13 @@ export class AgentLauncher {
         ...(resumeSessionId ? { resumeSessionId } : {}),
       }, this.usageLedger);
       // One tracker per `claude` process (a switch of account starts another one, metered on its own).
-      let tracker = newTracker(i.request.resumeSessionId);
+      // A session the chosen account does not hold cannot be resumed: a new session with the original request, after a notice.
+      let firstRequest: LaunchInput['request'] = i.request;
+      if (lease && i.request.resumeSessionId && lease.resumed === false) {
+        await warn(t().jobs.resumedWithoutHistory);
+        firstRequest = { prompt: i.request.prompt, ...(i.request.model ? { model: i.request.model } : {}) };
+      }
+      let tracker = newTracker(firstRequest.resumeSessionId);
       let lastSession: string | undefined;
       // The failed result of a process that hit its account's limit is held back while another account takes over.
       let heldResult: AgentEvent | null = null;
@@ -490,7 +504,9 @@ export class AgentLauncher {
         ...(capabilities ? { capabilities } : {}),
         ...(this.deps.userSettingsOnly ? { settingSources: ['user'] } : {}),
       }, forward);
-      let run = startProcess(i.request);
+      // Cancelled while the run waited (or got ready): no `claude` is spawned for it.
+      if (runSignal.aborted) throw cancelledError();
+      let run = startProcess(firstRequest);
       /**
        * Server phase 4, Task 5: a process that failed on its account's limit (or a refused token) is started again on the
        * next account, before the post-run checks: resumed there when its session could be copied, else a new session with
@@ -498,7 +514,7 @@ export class AgentLauncher {
        */
       const settle = async (): Promise<AgentRunResult> => {
         let r = await run.done;
-        for (let switches = 0; lease && lease.exhausted() && r.status === 'failed' && !abort.signal.aborted && switches < MAX_ACCOUNT_SWITCHES; switches++) {
+        for (let switches = 0; lease && lease.exhausted() && r.status === 'failed' && !runSignal.aborted && switches < MAX_ACCOUNT_SWITCHES; switches++) {
           const old = lease;
           const sessionId = r.sessionId ?? lastSession;
           if (i.kind !== 'console') run.killGroup?.();
@@ -510,14 +526,14 @@ export class AgentLauncher {
           } catch (err) {
             old.end({ ...r, usage: record });
             if (heldResult) { try { i.onEvent(heldResult); } catch { /* as above */ } heldResult = null; }
-            return abort.signal.aborted
+            return runSignal.aborted
               ? { status: 'cancelled', ...(sessionId ? { sessionId } : {}) }
               : { status: 'failed', error: err instanceof Error ? err.message : String(err), ...(sessionId ? { sessionId } : {}) };
           }
           old.end({ ...r, usage: record });
           lease = picked.lease;
           heldResult = null;
-          if (abort.signal.aborted) { lease.end({ status: 'cancelled' }); return { status: 'cancelled', ...(sessionId ? { sessionId } : {}) }; }
+          if (runSignal.aborted) { lease.end({ status: 'cancelled' }); return { status: 'cancelled', ...(sessionId ? { sessionId } : {}) }; }
           const { model } = i.request;
           let request: LaunchInput['request'];
           if (picked.resumed && sessionId) {
@@ -608,7 +624,7 @@ export class AgentLauncher {
         capabilities: capabilities ?? { liveInput: false, interrupt: false },
       };
     } catch (err) {
-      lease?.end({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
+      lease?.end(runSignal.aborted ? { status: 'cancelled' } : { status: 'failed', error: err instanceof Error ? err.message : String(err) });
       await releaseSettings();
       await release();
       throw err;

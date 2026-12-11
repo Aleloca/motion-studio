@@ -94,11 +94,11 @@ const two = async () => {
   return { a: a.id, b: b.id };
 };
 
-async function launch(runner: FakeRunner, over: { mcp?: boolean; resumeSessionId?: string } = {}) {
+async function launch(runner: FakeRunner, over: { mcp?: boolean; resumeSessionId?: string; signal?: AbortSignal; onWarning?: (w: string) => void; hooks?: PlatformAgentRuns } = {}) {
   const bridge = new AgentBridge();
   if (over.mcp) bridge.setOrigin('http://127.0.0.1:9');
   const launcher = testLauncher(runner, {
-    runHooks: runs.forWorkspace(ws), currentActor: () => ACTOR, bridge,
+    runHooks: (over.hooks ?? runs).forWorkspace(ws), currentActor: () => ACTOR, bridge,
     ...(over.mcp ? { mcpCommand: [process.execPath, '/nowhere/server.mjs'] } : {}),
   });
   const events: AgentEvent[] = [];
@@ -106,7 +106,8 @@ async function launch(runner: FakeRunner, over: { mcp?: boolean; resumeSessionId
   const started = launcher.start({
     kind: 'creative', jobId: 'j1', projectSlug: 'acme', projectDir, creativeSlug: 'promo', codebases: [],
     request: { prompt: 'make the video', ...(over.resumeSessionId ? { resumeSessionId: over.resumeSessionId } : {}) },
-    onEvent: (e) => events.push(e), onWarning: (w) => { warnings.push(w); },
+    onEvent: (e) => events.push(e), onWarning: (w) => { warnings.push(w); over.onWarning?.(w); },
+    ...(over.signal ? { signal: over.signal } : {}),
   });
   return { started, events, warnings };
 }
@@ -222,7 +223,11 @@ describe('AgentLauncher with run leases', () => {
   });
 
   it('fallback without session copy: a new session starts with t().jobs.resumedWithoutHistory and the original prompt', async () => {
-    await two();
+    const { a } = await two();
+    // The job resumes s-0, which account A holds; the limited run's own session (s-1) is never written, so it cannot be copied.
+    const folder = join(accounts.configDirOf(a), 'projects', projectDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 's-0.jsonl'), '{}\n');
     const runner = new FakeRunner([limited('s-1'), ok('s-2')]);
     const { started, warnings } = await launch(runner, { resumeSessionId: 's-0' });
     const r = await (await started).done;
@@ -252,5 +257,81 @@ describe('AgentLauncher with run leases', () => {
     const r = await (await (await launch(runner)).started).done;
     expect(runner.calls).toHaveLength(2);
     expect(r).toMatchObject({ status: 'failed', error: t().platform.noClaudeAccount });
+  });
+
+  it('fix round 1: cancelling the job while begin waits for a reset stops at once; nothing is spawned or recorded', async () => {
+    const solo = await accounts.add('Solo', 'oauth-token', TOKEN_A, ADMIN);
+    accounts.assign(ws, [solo.id], ADMIN);
+    accounts.markLimited(solo.id, clock + 3 * 3_600_000);
+    // A real wait: it ends only when the signal aborts (no clock moves).
+    const waiting = new PlatformAgentRuns({
+      store: p, accounts, audit: new AuditLog(p, now), now,
+      sleep: (_ms, signal) => new Promise((_resolve, reject) => {
+        if (signal.aborted) reject(new Error('aborted'));
+        else signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      }),
+    });
+    const job = new AbortController();
+    const runner = new FakeRunner([ok('s-1')]);
+    const { started, warnings } = await launch(runner, { hooks: waiting, signal: job.signal, onWarning: () => { setTimeout(() => job.abort(), 20); } });
+    const t0 = Date.now();
+    await expect(started).rejects.toThrow();
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(warnings).toContain(t().jobs.claudeAccountsLimited({ time: clockTime(clock + 3 * 3_600_000) }));
+    expect(runner.calls).toHaveLength(0);
+    expect(rows()).toHaveLength(0);
+    expect(accounts.get(solo.id).running).toBe(0);
+    expect(waiting.agentRunning(ws, 'acme', 'promo')).toBe(false);
+  });
+
+  it('fix round 1: a job cancelled before start ends spawns no claude (the lease ends cancelled)', async () => {
+    const { a } = await two();
+    const job = new AbortController();
+    job.abort();
+    const runner = new FakeRunner([ok('s-1')]);
+    const { started } = await launch(runner, { signal: job.signal });
+    await expect(started).rejects.toThrow();
+    expect(runner.calls).toHaveLength(0);
+    expect(accounts.get(a).running).toBe(0);
+    expect(rows().every((r) => r.outcome === 'cancelled')).toBe(true);
+  });
+
+  it('fix round 1: the session account is unusable and its file cannot be copied: no --resume, the notice and the original prompt', async () => {
+    const { a, b } = await two();
+    // A session recorded on A, whose file is not there (nothing to copy).
+    const first = await runs.forWorkspace(ws).begin({ jobId: 'j0', kind: 'creative', projectSlug: 'acme', projectDir, creativeSlug: 'promo', actor: null, signal: new AbortController().signal, onWaiting: () => {} });
+    expect(first.accountId).toBe(a);
+    first.end({ status: 'succeeded', sessionId: 's-old' });
+    accounts.markLimited(a, clock + 3_600_000);
+    const runner = new FakeRunner([ok('s-new')]);
+    const { started, warnings } = await launch(runner, { resumeSessionId: 's-old' });
+    const r = await (await started).done;
+    expect(r.status).toBe('succeeded');
+    expect(runner.calls[0]!.req.env!.CLAUDE_CONFIG_DIR).toBe(accounts.configDirOf(b));
+    expect(runner.calls[0]!.req.resumeSessionId).toBeUndefined();
+    expect(runner.calls[0]!.req.prompt).toBe('make the video');
+    expect(warnings).toContain(t().jobs.resumedWithoutHistory);
+  });
+
+  it('fix round 1: a session with no owner row is resumed only when the chosen account holds its file', async () => {
+    const { a } = await two();
+    const runner = new FakeRunner([ok('s-new')]);
+    const { started, warnings } = await launch(runner, { resumeSessionId: 's-legacy' });
+    await (await started).done;
+    expect(runner.calls[0]!.req.resumeSessionId).toBeUndefined();
+    expect(runner.calls[0]!.req.prompt).toBe('make the video');
+    expect(warnings).toContain(t().jobs.resumedWithoutHistory);
+    // The same request when the chosen account holds the file: resumed, no notice.
+    clock += 1000;
+    accounts.markLimited((await accounts.list()).find((x) => x.id !== a)!.id, clock + 3_600_000);
+    const folder = join(accounts.configDirOf(a), 'projects', projectDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 's-legacy2.jsonl'), '{}\n');
+    const again = new FakeRunner([ok('s-legacy2')]);
+    const second = await launch(again, { resumeSessionId: 's-legacy2' });
+    await (await second.started).done;
+    expect(again.calls[0]!.req.env!.CLAUDE_CONFIG_DIR).toBe(accounts.configDirOf(a));
+    expect(again.calls[0]!.req).toMatchObject({ resumeSessionId: 's-legacy2', prompt: 'make the video' });
+    expect(second.warnings).not.toContain(t().jobs.resumedWithoutHistory);
   });
 });

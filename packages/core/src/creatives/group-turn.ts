@@ -418,6 +418,7 @@ export class GroupTurnService implements GroupRouter {
       let sessionWrite: Promise<unknown> = Promise.resolve();
       const ids = group.members.map((m) => m.letter);
       const run = await this.deps.launcher.start({
+        signal, // Task 5: a cancel while the run waits for a Claude account stops it
         kind: 'creative-group', jobId: r.jobId, projectSlug: host.projectSlug, projectDir: host.projectDir, creativeSlug: host.creativeSlug,
         // Defence in depth: every editing tool and Bash are denied to this kind anyway.
         protectedDirs: [join(host.projectDir, 'creatives'), join(host.projectDir, 'assets')],

@@ -88,6 +88,7 @@ export class PlatformAgentRuns {
   async begin(workspaceId: string, req: RunLeaseRequest): Promise<RunLease> {
     const scope = req.creativeSlug ?? PROJECT_SCOPE;
     let account: Candidate | null = null;
+    let resumed: boolean | undefined;
     if (req.resumeSessionId) {
       const owner = this.opts.store.db.prepare(
         'SELECT account_id FROM agent_runs WHERE workspace_id = ? AND session_id = ? AND account_id IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1',
@@ -98,11 +99,15 @@ export class PlatformAgentRuns {
         account = await this.pick(workspaceId, req);
         if (owner && owner.account_id !== account.id) await this.copySession(owner.account_id, account.id, req.resumeSessionId);
       }
+      // Whatever happened (a failed copy, a session from before the leases, a folder emptied by a new token): the resume
+      // works only when the chosen account holds the session file. Otherwise the launcher starts a new session.
+      resumed = await this.holdsSession(account.id, req.resumeSessionId);
     } else {
       account = await this.pick(workspaceId, req);
     }
     const run: RunState = { key: runKey(workspaceId, req.projectSlug, scope), refs: 0 };
-    return this.lease(workspaceId, req, run, account, req.resumeSessionId ?? null);
+    const lease = this.lease(workspaceId, req, run, account, resumed ? req.resumeSessionId ?? null : null);
+    return resumed === undefined ? lease : { ...lease, resumed };
   }
 
   // ---- internals ----
@@ -137,6 +142,7 @@ export class PlatformAgentRuns {
       if (limited.length === 0) throw new NoClaudeAccountError();
       const until = Math.min(...limited);
       if (told !== until) { told = until; try { req.onWaiting(until); } catch { /* a faulty listener must not stop the wait */ } }
+      if (req.signal.aborted) throw req.signal.reason ?? new Error('aborted');
       await this.sleep(Math.max(1, Math.min(until - this.now(), WAIT_SLICE_MS)), req.signal);
     }
   }
@@ -247,6 +253,30 @@ export class PlatformAgentRuns {
     return lease;
   }
 
+  /** The session file is in the account's folder (`projects/*\/<id>.jsonl`, a real file, found without following links). */
+  private async holdsSession(accountId: string, sessionId: string): Promise<boolean> {
+    return (await this.findSession(accountId, sessionId)) !== null;
+  }
+
+  /** The newest `projects/<folder>/<sessionId>.jsonl` of the account, or null; links are never followed. */
+  private async findSession(accountId: string, sessionId: string): Promise<{ root: string; folder: string } | null> {
+    if (!isSessionId(sessionId)) return null;
+    try {
+      const root = join(this.opts.accounts.configDirOf(accountId), 'projects');
+      if (!isRealDir(await lstat(root).catch(() => null))) return null;
+      const file = `${sessionId}.jsonl`;
+      let best: { folder: string; mtime: number } | null = null;
+      for (const folder of await readdir(root)) {
+        if (!isRealDir(await lstat(join(root, folder)).catch(() => null))) continue;
+        const st = await lstat(join(root, folder, file)).catch(() => null);
+        if (st && st.isFile() && !st.isSymbolicLink() && (!best || st.mtimeMs > best.mtime)) best = { folder, mtime: st.mtimeMs };
+      }
+      return best ? { root, folder: best.folder } : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Copies `projects/<folder>/<sessionId>.jsonl` from one account's config folder to the same place in another's (probe
    * §2/§3). The source is found by its id (`projects/*\/<id>.jsonl`), never by recomputing the folder name; no link is
@@ -255,16 +285,10 @@ export class PlatformAgentRuns {
   private async copySession(fromId: string, toId: string, sessionId: string): Promise<boolean> {
     if (!isSessionId(sessionId)) return false;
     try {
-      const from = join(this.opts.accounts.configDirOf(fromId), 'projects');
-      if (!isRealDir(await lstat(from).catch(() => null))) return false;
-      const file = `${sessionId}.jsonl`;
-      let best: { folder: string; mtime: number } | null = null;
-      for (const folder of await readdir(from)) {
-        if (!isRealDir(await lstat(join(from, folder)).catch(() => null))) continue;
-        const st = await lstat(join(from, folder, file)).catch(() => null);
-        if (st && st.isFile() && !st.isSymbolicLink() && (!best || st.mtimeMs > best.mtime)) best = { folder, mtime: st.mtimeMs };
-      }
+      const best = await this.findSession(fromId, sessionId);
       if (!best) return false;
+      const from = best.root;
+      const file = `${sessionId}.jsonl`;
       const src = await open(join(from, best.folder, file), constants.O_RDONLY | constants.O_NOFOLLOW);
       let data: Buffer;
       try { data = await src.readFile(); } finally { await src.close(); }

@@ -17,6 +17,11 @@ export interface RunLeaseRequest {
 
 export interface RunLease {
   accountId: string; accountLabel: string;
+  /**
+   * Set by `begin` when the request resumes a session: true when the chosen account holds the session file (its own, or
+   * copied there). False: the resume would not find it, so the launcher starts a new session with the original request.
+   */
+  resumed?: boolean;
   /** For the `claude` process only: CLAUDE_CONFIG_DIR, the token variable, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1. */
   env: Record<string, string>;
   observe(e: AgentEvent): void;

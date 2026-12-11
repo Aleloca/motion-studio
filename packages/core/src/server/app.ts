@@ -924,6 +924,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
                   hub.broadcast({ type: 'agent', jobId: id, event: { kind: 'progress', text: line } });
                 }
                 run = await launcher.start({
+                  signal, // Task 5: a cancel while the run waits for a Claude account stops it
                   kind: 'console', jobId: id, projectSlug: slug, projectDir,
                   codebases: codebases.paths,
                   request: { prompt, resumeSessionId: resume, model: settings.model ?? undefined },

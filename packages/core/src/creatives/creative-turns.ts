@@ -1412,6 +1412,7 @@ export class CreativeTurnService {
           }
           const sessionBefore = live.sessionId;
           const run = await this.deps.launcher.start({
+            signal, // Task 5: a cancel while the run waits for a Claude account stops it
             kind: 'creative', jobId, projectSlug: ref.projectSlug, projectDir: ref.projectDir, creativeSlug: slug, codebases: existing,
             // The subtitle sets change only through the agent's subtitle tool (decision 1636), never by a file write.
             protectedDirs: [...earlier.map((d) => join(creativeDir, 'outputs', d)), subtitlesDir(creativeDir)],
