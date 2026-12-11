@@ -31,9 +31,18 @@
   background: var(--logoOnDark); border-radius: 10px; overflow: hidden; box-shadow: 0 2px 16px var(--shadow);
 }
 .ms-rv-stage video, .ms-rv-stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
-/* The click layer over the paused frame leaves the native controls (bottom strip) reachable. */
-.ms-rv-place { position: absolute; inset: 0; border: 0; padding: 0; background: transparent; cursor: crosshair; }
+/* The layer that takes a note's point: only in note mode (final review B-C1), so the video gets every other click and tap
+   (a phone's native play button sits in the centre). It leaves the native controls (bottom strip) reachable; a tap is a
+   click, and `manipulation` drops the double-tap zoom delay on touch screens. */
+.ms-rv-place {
+  position: absolute; inset: 0; border: 0; padding: 0; background: transparent; cursor: crosshair; touch-action: manipulation;
+  outline: 2px dashed var(--accent); outline-offset: -4px;
+}
 .ms-rv-place-video { bottom: 56px; }
+.ms-rv-noting {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px;
+  border-radius: 8px; background: var(--sel); border: 1px solid var(--accent); font-size: 13px; font-weight: 600;
+}
 .ms-rv-pin {
   position: absolute; transform: translate(-50%, -50%); min-width: 24px; height: 24px; padding: 0 6px;
   display: grid; place-items: center; border-radius: 12px; background: var(--accent); color: var(--onAccentStrong);

@@ -15,6 +15,7 @@ const saveBlob = vi.fn();
 vi.mock('../src/download.ts', () => ({ saveBlob }));
 const { ClientTab } = await import('../src/screens/creative/ClientTab.tsx');
 const { useReviewNotice } = await import('../src/shell/useAttention.ts');
+const { openNotesCount } = await import('../src/screens/creative/clientReview.ts');
 import { __resetToasts, getToasts } from '../src/ui/toast.tsx';
 
 const WS = '11111111-2222-4333-8444-555555555555';
@@ -170,15 +171,16 @@ describe('Client tab', () => {
 
   it('rounds show their status texts; an old open round reads «Non rivisto…»', async () => {
     current = link([
-      round(5, { viewedAt: Date.UTC(2026, 11, 9, 10) }),
+      round(5, { viewedAt: Date.UTC(2026, 11, 1, 10) }),
       round(4, { status: 'imported', decision: 'changes', message: 'x', sentBy: 'Anna', sentAt: 3 }),
       round(3, { status: 'sent', decision: 'approved', sentBy: 'Anna', sentAt: 2 }),
       round(2, { status: 'sent', decision: 'changes', message: 'Il logo più grande', sentBy: 'Marco', sentAt: 1 }),
       round(1, { creative: 'lancio~b' }),
     ]);
     view('viewer');
-    expect(await screen.findByText(/^Visto il /)).toBeTruthy();
-    expect(screen.getByText('Importata')).toBeTruthy();
+    // Final review B-M5: the elided article («l'1», «l'8», «l'11») and plain words.
+    expect(await screen.findByText('Vista l\'1 dicembre')).toBeTruthy();
+    expect(screen.getByText('Presa in carico')).toBeTruthy();
     expect(screen.getByText('Approvata da Anna')).toBeTruthy();
     expect(screen.getByText('Chiede modifiche: Il logo più grande')).toBeTruthy();
     expect(screen.getByText('Non rivisto: è uscita una versione più nuova')).toBeTruthy();
@@ -201,16 +203,19 @@ describe('Client tab', () => {
     const { container } = view('viewer');
     const transport = await screen.findByRole('region', { name: 'Riproduzione' });
     const marks = within(transport).getAllByRole('button', { name: /^Commento \d/ });
-    expect(marks.map((m) => m.textContent)).toEqual(['1', '3']);
+    // Final review B-I1: the client page's order (whole-video notes first, then by time): the whole-video note is 1.
+    expect(marks.map((m) => m.textContent)).toEqual(['2', '3']);
+    expect([...container.querySelectorAll('.ms-cr-notes > li')].map((li) => [li.querySelector('.ms-cr-num')!.textContent, li.querySelector('.ms-cr-text')!.textContent]))
+      .toEqual([['1', 'Musica più bassa'], ['2', 'testo n1'], ['3', 'testo n3']]);
     // The whole-video note is listed, with no marker.
     expect(screen.getByText('Musica più bassa')).toBeTruthy();
     expect(screen.getByText('Su tutto il video')).toBeTruthy();
     // The video plays the round's copy, through the creative files route.
     expect(container.querySelector('video')!.getAttribute('src')).toBe(`${BASE}/projects/acme/creatives/lancio/files/outputs/review/r1/story.mp4`);
     // Away from its time, the point is not drawn; a click on the marker seeks there and the point shows.
-    expect(screen.queryByRole('button', { name: 'Modifica il commento 1' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Modifica il commento 2' })).toBeNull();
     fireEvent.click(marks[0]!);
-    const pin = await screen.findByRole('button', { name: 'Modifica il commento 1' });
+    const pin = await screen.findByRole('button', { name: 'Modifica il commento 2' });
     expect((pin as HTMLElement).style.left).toBe('25%');
     expect(within(transport).getByRole('slider').getAttribute('aria-valuenow')).toBe('2');
   });
@@ -273,6 +278,34 @@ describe('Client tab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Scarica story.mp4' }));
     await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(expect.anything(), 'story.mp4'));
     expect(calls.some((c) => c.url === `${BASE}/projects/acme/creatives/lancio/files/outputs/review/r1/story.mp4`)).toBe(true);
+  });
+
+  it('final review B-I2: «Rispondi» only where the server takes it; the newest open round says the client is still writing', async () => {
+    current = link([
+      round(2, { notes: [note('n2', { t: 1, at: 5, text: 'Ancora in scrittura' })] }),
+      round(1, { notes: [note('n1', { t: 2, at: 1, text: 'Mai inviata' })] }),
+    ]);
+    view('member');
+    // The newest round, still open: no answer control, a short line instead.
+    const writing = (await screen.findByText('Ancora in scrittura')).closest('li')!;
+    expect(within(writing).queryByRole('button', { name: 'Rispondi' })).toBeNull();
+    expect(screen.getByText('Il cliente sta ancora scrivendo: potrai rispondere quando invia.')).toBeTruthy();
+    // The older round, superseded before the client sent it: it can be answered.
+    fireEvent.click(screen.getByRole('button', { name: /^Versione 1 · v1/ }));
+    const old = (await screen.findByText('Mai inviata')).closest('li')!;
+    expect(within(old).getByRole('button', { name: 'Rispondi' })).toBeTruthy();
+    expect(screen.queryByText('Il cliente sta ancora scrivendo: potrai rispondere quando invia.')).toBeNull();
+  });
+
+  it('final review B-I3: the tab counts open notes of every round the client sent, answered or not', () => {
+    const v = link([
+      round(3, { notes: [note('a'), note('b')] }),
+      round(2, { status: 'imported', notes: [note('c', { status: 'resolved' }), note('d'), note('e')] }),
+      round(1, { status: 'sent', notes: [note('f'), note('g', { status: 'answered' })] }),
+    ]);
+    // Round 3 is still being written (not counted); round 2 has 2 open after a first reply; round 1 has 1.
+    expect(openNotesCount(v)).toBe(3);
+    expect(openNotesCount(null)).toBe(0);
   });
 
   it('regenerate asks for confirmation and shows the new URL', async () => {

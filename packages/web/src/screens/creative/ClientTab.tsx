@@ -3,7 +3,7 @@
 // first with their status, and for the round opened its files: the client's notes as numbered markers on the video and as
 // points on the frame, the team's replies under each note, and a Download per file. Read-only (a viewer, or someone else
 // holds the creative's lock) hides every write control and keeps reading, playing and downloading.
-import { lockScopeOf, type CreativeDetail, type JobSummary, type Locale, type ReviewFile, type ReviewLinkView, type ReviewNoteView, type ReviewRoundView } from '@motion-studio/shared';
+import { lockScopeOf, reviewRoundTakesReplies, type CreativeDetail, type JobSummary, type Locale, type ReviewFile, type ReviewLinkView, type ReviewNoteView, type ReviewRoundView } from '@motion-studio/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api.ts';
 import { saveBlob } from '../../download.ts';
@@ -181,7 +181,7 @@ function Rounds({ project, scope, view, readOnly, variants, formatLabel, onChang
                 <b>{m.round({ n: r.number, version: r.version })}{variant ? ` · ${variant}` : ''}</b>
                 <Pill tone={roundTone(r, i === 0)}>{roundStatusText(r, i === 0, m, day)}</Pill>
               </button>
-              {on ? <RoundDetail project={project} scope={scope} round={r} readOnly={readOnly} formatLabel={formatLabel} onChanged={onChanged} /> : null}
+              {on ? <RoundDetail project={project} scope={scope} round={r} newestId={view.rounds[0]?.id ?? null} readOnly={readOnly} formatLabel={formatLabel} onChanged={onChanged} /> : null}
             </li>
           );
         })}
@@ -194,10 +194,12 @@ function fileName(f: ReviewFile, formatLabel: (id: string) => string): string {
   return f.locale ? `${formatLabel(f.format)} · ${f.locale}` : formatLabel(f.format);
 }
 
-function RoundDetail({ project, scope, round, readOnly, formatLabel, onChanged }: {
-  project: string; scope: string; round: ReviewRoundView; readOnly: boolean; formatLabel(id: string): string; onChanged(): void;
+function RoundDetail({ project, scope, round, newestId, readOnly, formatLabel, onChanged }: {
+  project: string; scope: string; round: ReviewRoundView; newestId: string | null; readOnly: boolean; formatLabel(id: string): string; onChanged(): void;
 }) {
   const m = useT().web.clientReview;
+  // Final review B-I2: «Rispondi» only where the server takes it (the same rule); the newest open round is still being written.
+  const canReply = reviewRoundTakesReplies(round, newestId);
   const [key, setKey] = useState(round.files[0]?.key ?? '');
   const file = round.files.find((f) => f.key === key) ?? round.files[0];
   const [open, setOpen] = useState<number | null>(null);
@@ -228,10 +230,11 @@ function RoundDetail({ project, scope, round, readOnly, formatLabel, onChanged }
           ) : null}
           <NotesPlayer key={`${round.id}/${file.key}`} url={reviewFileUrl(project, round, file)} file={file} notes={notes} open={open} onOpen={setOpen} seekTo={pick} />
           <h4 className="ms-cr-h">{m.notes}</h4>
+          {!readOnly && !canReply && notes.length ? <p className="ms-cr-none">{m.stillWriting}</p> : null}
           {notes.length ? (
             <ol className="ms-cr-notes">
               {notes.map(({ note, number }) => (
-                <NoteItem key={note.id} note={note} number={number} video={file.kind === 'video'} on={open === number} readOnly={readOnly}
+                <NoteItem key={note.id} note={note} number={number} video={file.kind === 'video'} on={open === number} readOnly={readOnly} canReply={canReply}
                   onPick={() => { setOpen(number); setPick((p) => ({ number, nonce: (p?.nonce ?? 0) + 1 })); }} project={project} scope={scope} onChanged={onChanged} />
               ))}
             </ol>
@@ -312,8 +315,8 @@ function NotesPlayer({ url, file, notes, open, onOpen, seekTo }: {
   );
 }
 
-function NoteItem({ note, number, video, on, readOnly, onPick, project, scope, onChanged }: {
-  note: ReviewNoteView; number: number; video: boolean; on: boolean; readOnly: boolean; onPick(): void; project: string; scope: string; onChanged(): void;
+function NoteItem({ note, number, video, on, readOnly, canReply, onPick, project, scope, onChanged }: {
+  note: ReviewNoteView; number: number; video: boolean; on: boolean; readOnly: boolean; canReply: boolean; onPick(): void; project: string; scope: string; onChanged(): void;
 }) {
   const m = useT().web.clientReview;
   const locale = useLocale();
@@ -348,7 +351,7 @@ function NoteItem({ note, number, video, on, readOnly, onPick, project, scope, o
           ))}
         </ul>
       ) : null}
-      {readOnly ? null : answering ? (
+      {readOnly || !canReply ? null : answering ? (
         <div className="ms-cr-answer">
           <Segmented label={m.answerKind} value={kind} onChange={setKind} options={[{ value: 'resolved', label: m.resolved }, { value: 'answered', label: m.answered }]} />
           <Textarea aria-label={m.answerText} value={text} maxLength={5000} rows={2} onChange={(e) => setText(e.target.value)} />

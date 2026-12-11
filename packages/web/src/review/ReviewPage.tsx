@@ -1,14 +1,15 @@
 /**
  * Server phase 5, Task 6 (spec §2.13): the page a client opens from a review link (`/r/<token>`). No account, no shell, no
  * session and no socket: a small `fetch` wrapper on the public review API, with this browser's client key. The client
- * watches the newest round, leaves notes on a time and a point of the picture, edits or deletes only their own, and
+ * watches the newest round, leaves notes on a time and a point of the picture (in note mode, so the frame never hides the
+ * player's own controls), edits or deletes only their own, and
  * approves or asks for changes. A round newer than the one this browser last showed opens «Novità» once, with the
  * previous round's notes and the team's replies (ruling T4-C: replies only on rounds older than the newest). Signed media
  * URLs expire after 6 h: a media error reads the state again and resumes at the same time, keeping the note being written.
  * Everything is in the link's language, never the browser's (which is used only before the state arrives, and on a 404).
  */
 import {
-  messages, resolveLocale, type Locale, type Messages, type ReviewPublicFile, type ReviewPublicNote, type ReviewPublicRound,
+  messages, orderReviewNotes, resolveLocale, type Locale, type Messages, type ReviewPublicFile, type ReviewPublicNote, type ReviewPublicRound,
   type ReviewPublicState,
 } from '@motion-studio/shared';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
@@ -64,9 +65,6 @@ function languageLabel(locale: Locale, code: string | null, copy: Copy): string 
   if (!code) return copy.noLanguage;
   try { return new Intl.DisplayNames([locale], { type: 'language' }).of(code) ?? code; } catch { return code; }
 }
-/** Whole-file notes first, then by time, then in the order they were written. */
-const byTime = (a: ReviewPublicNote, b: ReviewPublicNote) =>
-  (a.t ?? -1) - (b.t ?? -1) || a.at - b.at;
 
 type Load = { kind: 'loading' } | { kind: 'gone' } | { kind: 'failed' } | { kind: 'ready'; data: ReviewPublicState };
 interface Draft { file: string; t: number | null; x: number | null; y: number | null; text: string }
@@ -181,16 +179,28 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
   const restore = useRef<{ time: number; play: boolean } | null>(null);
   const renewals = useRef(0);
   const isVideo = file?.kind === 'video';
+  /**
+   * Final review B-C1: note mode. Only then does the layer that takes a point lie over the frame; otherwise the video (and a
+   * phone's native play button in its centre) gets every click and tap. Entered with «Lascia una nota su questo momento»
+   * (the video pauses), left by placing the point, «Annulla», Esc, or playing again.
+   */
+  const [noting, setNoting] = useState(false);
 
   useEffect(() => {
-    setPaused(true); setTime(0); setActive(null);
+    setPaused(true); setTime(0); setActive(null); setNoting(false);
     lastTime.current = 0; playingRef.current = false; restore.current = null; renewals.current = 0;
   }, [file?.key, round?.id]);
+  useEffect(() => {
+    if (!noting) return;
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setNoting(false); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, [noting]);
 
   const at = (v: HTMLVideoElement) => { lastTime.current = v.currentTime; setTime(v.currentTime); };
   const renew = () => {
     // The media still does not load after renewing it: say so rather than leave a dead player.
-    if (renewals.current >= MAX_RENEWALS) { setNotice(copy.loadFailed); return; }
+    if (renewals.current >= MAX_RENEWALS) { setNotice(isVideo ? copy.mediaFailedVideo : copy.mediaFailedImage); return; }
     renewals.current += 1;
     const v = media.current;
     if (v) restore.current = { time: v.currentTime > 0 ? v.currentTime : lastTime.current, play: playingRef.current };
@@ -238,7 +248,14 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
     if (!file) return;
     withName(() => setDraft((d) => ({ file: file.key, ...point, text: d?.text ?? '' })));
   };
+  /** Note mode on: the video stops where it is, the frame takes the next click or tap. The name is asked first. */
+  const startNoting = () => withName(() => {
+    const v = media.current;
+    if (v) { v.pause(); at(v); }
+    setNoting(true);
+  });
   const place = (e: MouseEvent<HTMLButtonElement>) => {
+    setNoting(false);
     const box = stage.current?.getBoundingClientRect();
     // A keyboard press has no pointer position: the centre of the picture.
     const keyboard = (e.detail === 0 && e.clientX === 0 && e.clientY === 0) || !box || box.width === 0 || box.height === 0;
@@ -296,7 +313,8 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
   };
 
   // ---- view ----
-  const notes = round && file ? round.notes.filter((n) => n.file === file.key).sort(byTime) : [];
+  // Final review B-I1: the shared order, so «Nota 2» is the same note here and in the team's Cliente tab.
+  const notes = round && file ? orderReviewNotes(round.notes.filter((n) => n.file === file.key), round.files) : [];
   const numberOf = new Map(notes.map((n, i) => [n.id, i + 1]));
   const near = (n: ReviewPublicNote) => n.t !== null && Math.abs(n.t - time) < 0.05;
   const pins = notes.filter((n) => n.x !== null && n.y !== null && (!isVideo || n.id === active || (paused && near(n))));
@@ -349,7 +367,7 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
               {isVideo ? (
                 <video
                   key={file.key} ref={media} src={file.url} controls playsInline preload="metadata"
-                  onPlay={() => { playingRef.current = true; setPaused(false); }}
+                  onPlay={() => { playingRef.current = true; setPaused(false); setNoting(false); }}
                   onPause={(e) => { playingRef.current = false; setPaused(true); at(e.currentTarget); }}
                   onSeeked={(e) => at(e.currentTarget)}
                   onTimeUpdate={(e) => at(e.currentTarget)}
@@ -367,7 +385,7 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
               {draft && draft.x !== null && draft.y !== null && draft.file === file.key && (
                 <span className="ms-rv-pin ms-rv-pin-new" aria-hidden="true" style={{ left: `${draft.x * 100}%`, top: `${draft.y * 100}%` }}>+</span>
               )}
-              {writable && (!isVideo || paused) && (
+              {writable && noting && (
                 <button type="button" className={isVideo ? 'ms-rv-place ms-rv-place-video' : 'ms-rv-place'} aria-label={copy.placePoint} onClick={place} />
               )}
             </div>
@@ -384,7 +402,17 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
               </div>
             )}
             {link.status === 'read-only' && <p className="ms-rv-line">{copy.readOnly}</p>}
-            {writable && <p className="ms-rv-hint">{isVideo ? copy.hintVideo : copy.hintImage}</p>}
+            {writable && (noting ? (
+              <div className="ms-rv-noting" role="status">
+                <span>{copy.notingHint}</span>
+                <button type="button" className="ms-rv-link" onClick={() => setNoting(false)}>{copy.cancel}</button>
+              </div>
+            ) : (
+              <>
+                <button type="button" className="ms-rv-btn ms-rv-primary" onClick={startNoting}>{isVideo ? copy.noteHere : copy.noteHereImage}</button>
+                <p className="ms-rv-hint">{isVideo ? copy.hintVideo : copy.hintImage}</p>
+              </>
+            ))}
           </section>
 
           <aside className="ms-rv-side">
@@ -555,7 +583,7 @@ function NewsDialog({ copy, round, previous, where, onClose }: {
   where(n: { t: number | null; x: number | null }): string; onClose(): void;
 }) {
   const close = useFocus<HTMLButtonElement>();
-  const notes = previous ? [...previous.notes].sort(byTime) : [];
+  const notes = previous ? orderReviewNotes(previous.notes, previous.files) : [];
   return (
     <Dialog title={copy.newsTitle({ n: round.number })} onClose={onClose}>
       <div className="ms-rv-news">

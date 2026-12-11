@@ -100,22 +100,68 @@ describe('client review page', () => {
     expect(document.body.textContent).not.toMatch(/Versione|Nota|Approva/);
   });
 
-  it('pausing and clicking places a point and opens the note form at the current time; the first note asks for the name', async () => {
+  it('final review B-C1: the first click on a fresh page reaches the video; no layer covers it until note mode', async () => {
+    render(<ReviewPage />);
+    await screen.findByRole('heading', { name: 'Lancio estivo' });
+    // Paused at first (as every video starts): nothing lies over the frame.
+    expect(screen.queryByRole('button', { name: 'Fai clic per lasciare una nota qui' })).toBeNull();
+    expect(document.querySelector('.ms-rv-place')).toBeNull();
+    fireEvent.click(video());
+    expect(screen.queryByRole('dialog', { name: 'Come ti chiami?' })).toBeNull();
+    expect(screen.queryByRole('form')).toBeNull();
+    // Paused again later: still nothing over the frame (the native play button stays reachable on a phone).
+    fireEvent.play(video());
+    fireEvent.pause(video());
+    expect(document.querySelector('.ms-rv-place')).toBeNull();
+  });
+
+  it('note mode: «Lascia una nota su questo momento» pauses, the next click places the point; Esc and «Annulla» leave it', async () => {
+    localStorage.setItem('ms-review-name', 'Anna');
+    render(<ReviewPage />);
+    await screen.findByRole('heading', { name: 'Lancio estivo' });
+    box();
+    fireEvent.play(video());
+    video().currentTime = 3;
+    fireEvent.click(screen.getByRole('button', { name: 'Lascia una nota su questo momento' }));
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Fai clic per lasciare una nota qui' })).toBeTruthy();
+    expect(screen.getByText('Tocca il punto dell\'immagine su cui vuoi lasciare la nota.')).toBeTruthy();
+    // Esc leaves note mode.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: 'Fai clic per lasciare una nota qui' })).toBeNull();
+    // «Annulla» too.
+    fireEvent.click(screen.getByRole('button', { name: 'Lascia una nota su questo momento' }));
+    fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Annulla' }));
+    expect(screen.queryByRole('button', { name: 'Fai clic per lasciare una nota qui' })).toBeNull();
+    // Playing again leaves it as well: the layer never covers a playing video.
+    fireEvent.click(screen.getByRole('button', { name: 'Lascia una nota su questo momento' }));
+    fireEvent.play(video());
+    expect(screen.queryByRole('button', { name: 'Fai clic per lasciare una nota qui' })).toBeNull();
+    // A placed point opens the form at the current time and ends note mode.
+    fireEvent.pause(video());
+    fireEvent.click(screen.getByRole('button', { name: 'Lascia una nota su questo momento' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fai clic per lasciare una nota qui' }), { clientX: 150, clientY: 300 });
+    expect(await screen.findByRole('form', { name: 'Nota a 00:03.00' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Fai clic per lasciare una nota qui' })).toBeNull();
+    expect(document.querySelector('.ms-rv-pin-new')!.getAttribute('style')).toContain('left: 75%');
+  });
+
+  it('note mode then a click places a point and opens the note form at the current time; the first note asks for the name', async () => {
     route = (method, url, body) => (method === 'POST' && url === `${API}/notes`
       ? reply(200, { ...note('n9'), ...body, id: 'n9', status: 'open', at: 2, replies: [], mine: true }) : undefined);
     render(<ReviewPage />);
     await screen.findByRole('heading', { name: 'Lancio estivo' });
     box();
     video().currentTime = 4.5;
-    fireEvent.pause(video());
-    fireEvent.click(screen.getByRole('button', { name: 'Fai clic per lasciare una nota qui' }), { clientX: 50, clientY: 100 });
-    // The first note asks for the name.
+    // The first note asks for the name, before the frame takes the click.
+    fireEvent.click(screen.getByRole('button', { name: 'Lascia una nota su questo momento' }));
     const ask = await screen.findByRole('dialog', { name: 'Come ti chiami?' });
     const name = within(ask).getByRole('textbox', { name: 'Nome' });
     expect(document.activeElement).toBe(name);
     fireEvent.change(name, { target: { value: '  Anna ' } });
     fireEvent.click(within(ask).getByRole('button', { name: 'Continua' }));
     expect(localStorage.getItem('ms-review-name')).toBe('Anna');
+    fireEvent.click(screen.getByRole('button', { name: 'Fai clic per lasciare una nota qui' }), { clientX: 50, clientY: 100 });
     const form = await screen.findByRole('form', { name: 'Nota a 00:04.50' });
     const text = within(form).getByRole('textbox', { name: 'La tua nota' });
     expect(document.activeElement).toBe(text);
@@ -143,6 +189,7 @@ describe('client review page', () => {
     current = state({ round: round(2, { notes: [
       note('n2', { author: 'Marco', t: 6, text: 'Musica più bassa' }),
       note('n1', { mine: true, t: 2, text: 'Logo più grande' }),
+      note('n0', { author: 'Marco', t: null, at: 9, text: 'Tutto un po\' più lento' }),
     ] }) });
     route = (method, url, body) => {
       if (method === 'PATCH' && url === `${API}/notes/n1`) return reply(200, note('n1', { mine: true, t: 2, text: String(body.text) }));
@@ -152,25 +199,26 @@ describe('client review page', () => {
     render(<ReviewPage />);
     const list = await screen.findByRole('list', { name: 'Note' });
     const items = within(list).getAllByRole('listitem');
-    // Listed by time, with their author.
-    expect(items.map((li) => li.querySelector('.ms-rv-notetext')!.textContent)).toEqual(['Logo più grande', 'Musica più bassa']);
-    expect(within(items[1]!).getByText('Marco')).toBeTruthy();
-    expect(within(items[1]!).queryByRole('button', { name: 'Modifica' })).toBeNull();
-    expect(within(items[1]!).queryByRole('button', { name: 'Elimina' })).toBeNull();
+    // Listed in the shared order (final review B-I1: whole-video notes first, then by time), with their author and number.
+    expect(items.map((li) => li.querySelector('.ms-rv-notetext')!.textContent)).toEqual(['Tutto un po\' più lento', 'Logo più grande', 'Musica più bassa']);
+    expect(items.map((li) => li.querySelector('.ms-rv-num')!.textContent)).toEqual(['1', '2', '3']);
+    expect(within(items[2]!).getByText('Marco')).toBeTruthy();
+    expect(within(items[2]!).queryByRole('button', { name: 'Modifica' })).toBeNull();
+    expect(within(items[2]!).queryByRole('button', { name: 'Elimina' })).toBeNull();
     // A click on a note seeks to it.
-    fireEvent.click(within(items[1]!).getByRole('button', { name: /00:06.00/ }));
+    fireEvent.click(within(items[2]!).getByRole('button', { name: /00:06.00/ }));
     expect(video().currentTime).toBe(6);
 
-    fireEvent.click(within(items[0]!).getByRole('button', { name: 'Modifica' }));
-    const edit = within(items[0]!).getByRole('textbox', { name: 'La tua nota' }) as HTMLTextAreaElement;
+    fireEvent.click(within(items[1]!).getByRole('button', { name: 'Modifica' }));
+    const edit = within(items[1]!).getByRole('textbox', { name: 'La tua nota' }) as HTMLTextAreaElement;
     expect(edit.value).toBe('Logo più grande');
     expect(document.activeElement).toBe(edit);
     fireEvent.change(edit, { target: { value: 'Logo molto più grande' } });
-    fireEvent.click(within(items[0]!).getByRole('button', { name: 'Salva' }));
+    fireEvent.click(within(items[1]!).getByRole('button', { name: 'Salva' }));
     expect(await within(list).findByText('Logo molto più grande')).toBeTruthy();
     expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ text: 'Logo molto più grande' });
 
-    fireEvent.click(within(within(list).getAllByRole('listitem')[0]!).getByRole('button', { name: 'Elimina' }));
+    fireEvent.click(within(within(list).getAllByRole('listitem')[1]!).getByRole('button', { name: 'Elimina' }));
     await waitFor(() => expect(within(list).queryByText('Logo molto più grande')).toBeNull());
     expect(calls.some((c) => c.method === 'DELETE' && c.url === `${API}/notes/n1`)).toBe(true);
     expect(within(list).getByText('Musica più bassa')).toBeTruthy();
@@ -279,7 +327,7 @@ describe('client review page', () => {
     const { unmount } = render(<ReviewPage />);
     expect(await screen.findByText('Puoi guardare, ma non lasciare note.')).toBeTruthy();
     expect(screen.getByText('Mia nota')).toBeTruthy();
-    for (const name of ['Nota su tutto il video', 'Approva', 'Chiedi modifiche', 'Modifica', 'Elimina', 'Fai clic per lasciare una nota qui']) {
+    for (const name of ['Nota su tutto il video', 'Approva', 'Chiedi modifiche', 'Modifica', 'Elimina', 'Fai clic per lasciare una nota qui', 'Lascia una nota su questo momento']) {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
     unmount();
@@ -306,6 +354,7 @@ describe('client review page', () => {
     // Paused at 7 s with a note being written on the frame.
     video().currentTime = 7;
     fireEvent.pause(video());
+    fireEvent.click(screen.getByRole('button', { name: 'Lascia una nota su questo momento' }));
     fireEvent.click(screen.getByRole('button', { name: 'Fai clic per lasciare una nota qui' }), { clientX: 100, clientY: 200 });
     const form = await screen.findByRole('form', { name: 'Nota a 00:07.00' });
     fireEvent.change(within(form).getByRole('textbox', { name: 'La tua nota' }), { target: { value: 'Bozza' } });
@@ -387,7 +436,9 @@ describe('client review page', () => {
       await waitFor(() => expect(gets()).toBe(before + 1));
     }
     await act(async () => { fireEvent.error(video()); });
-    expect(await screen.findByText('Non è stato possibile aprire la pagina. Controlla la connessione e riprova.')).toBeTruthy();
+    // Final review B-M4: a message about the video, not the page.
+    expect(await screen.findByText('Non riesco a caricare questo video. Riprova tra poco.')).toBeTruthy();
+    expect(screen.queryByText('Non è stato possibile aprire la pagina. Controlla la connessione e riprova.')).toBeNull();
     expect(gets()).toBe(3);
   });
 });

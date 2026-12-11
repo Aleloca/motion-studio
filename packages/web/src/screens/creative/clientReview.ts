@@ -1,7 +1,7 @@
 // Server phase 5 (spec §2.13, §9): the model of the creative's Client tab: its review link read from the platform (and read
 // again on every `review` message of the group), the status line of a round, the notes as markers on a file, the publish
 // job's progress, and the choices of the publish dialog. Pure functions and one hook, no markup.
-import { renderJobsPct, type JobSummary, type Messages, type Pin, type ReviewFile, type ReviewLinkView, type ReviewNoteView, type ReviewRoundView, type VersionEntry } from '@motion-studio/shared';
+import { orderReviewNotes, renderJobsPct, type JobSummary, type Messages, type Pin, type ReviewFile, type ReviewLinkView, type ReviewNoteView, type ReviewRoundView, type VersionEntry } from '@motion-studio/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api.ts';
 import { message } from '../../errors.ts';
@@ -40,10 +40,13 @@ export function useClientReview(project: string, scope: string, tick: number, en
   return { view, error, reload, set };
 }
 
-/** The notes the team still has to look at: open notes of the rounds the client sent (the tab's count). */
+/**
+ * The notes the team still has to look at (the tab's count): open notes of every round the client sent, answered in part
+ * or not (`sent` or `imported`; final review B-I3: a first reply must not hide the rest). A round still `open` is not counted.
+ */
 export function openNotesCount(view: ReviewLinkView | null | undefined): number {
   if (!view) return 0;
-  return view.rounds.filter((r) => r.status === 'sent').reduce((k, r) => k + r.notes.filter((n) => n.status === 'open').length, 0);
+  return view.rounds.filter((r) => r.status !== 'open').reduce((k, r) => k + r.notes.filter((n) => n.status === 'open').length, 0);
 }
 
 /**
@@ -67,9 +70,12 @@ export function roundTone(round: ReviewRoundView, newest: boolean): 'ok' | 'warn
   return 'neutral';
 }
 
-/** A file's notes in the order they were written, numbered from 1 (the list and the markers use the same numbers). */
+/**
+ * A file's notes numbered from 1 (the list and the markers use the same numbers), in the client page's order (final review
+ * B-I1, `orderReviewNotes`: whole-file notes first, then by time, then as written), so «Nota 2» is the same note for both.
+ */
 export function numberedNotes(round: ReviewRoundView, file: ReviewFile): Array<{ note: ReviewNoteView; number: number }> {
-  return round.notes.filter((n) => n.file === file.key).sort((a, b) => a.at - b.at).map((note, i) => ({ note, number: i + 1 }));
+  return orderReviewNotes(round.notes.filter((n) => n.file === file.key), round.files).map((note, i) => ({ note, number: i + 1 }));
 }
 
 const pinOf = (file: ReviewFile, n: ReviewNoteView): Pin => ({ format: file.format, x: n.x ?? 0.5, y: n.y ?? 0.5, timeSec: n.t, note: n.text });
