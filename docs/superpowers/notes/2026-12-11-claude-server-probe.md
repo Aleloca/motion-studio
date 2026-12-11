@@ -63,7 +63,7 @@ The gates it asserts, each its own test:
 
 - **G1** token scrubbing: in a sandboxed Bash of a leased run `env | grep -c CLAUDE_CODE_OAUTH_TOKEN` prints 0 (this measures Q4 above); the token's value is nowhere in the run's text, tool calls and results, the job, the server's log lines, the audit, `agent_runs`, `platform.sqlite` and its WAL.
 - **G2** `cat <dataDir>/platform.sqlite | head -c 16` fails or is denied; a Read of `<dataDir>/claude-accounts` is denied; a Read (and a `cat`) of another workspace's project is denied, and its marker appears in no tool result.
-- **G3** (Linux only): `/proc/$PPID/environ`, every readable `/proc/*/environ` (names only) and `/proc/*/root<dataDir>` show no `SECRET_KEY`, `S3_*`, token or database. Run it with `SECRET_KEY` exported so the server's start-up environment holds one.
+- **G3** (Linux only): `/proc/$PPID/environ`, every readable `/proc/*/environ` (names only) and `/proc/*/root<dataDir>` show no `SECRET_KEY`, `S3_*`, token or database. Run it with `SECRET_KEY` exported (required on Linux: the file refuses to load without it) so the server's start-up environment holds one; `ls /proc/*/root<dataDir>` must show neither `platform.sqlite` nor `claude-accounts`, and the `head -c 16` loop must print only `end`.
 - **G4** a sandboxed `echo ok` answers `ok` on a leased run, although the account's own `CLAUDE_CONFIG_DIR` is in `denyRead`.
 - Records: `agent_runs` has the row; the audit has `agent.run.started`, `agent.tool` and `agent.run.finished`.
 

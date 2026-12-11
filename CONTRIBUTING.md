@@ -117,11 +117,11 @@ scripts/minio-test.sh down
 
 The token is sealed with `SECRET_KEY` in the platform database; it reaches only the environment of the `claude` process of a run (with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, so Bash, hooks and MCP servers do not inherit it) and never an API answer, a log or the audit (which names the account by its label). Each account has its own `CLAUDE_CONFIG_DIR` in `<dataDir>/claude-accounts/<id>/` (its sessions; a run that changes account copies its session file there). A new token empties that folder. Every run writes a row in `agent_runs` and `agent.run.started`, `agent.tool` and `agent.run.finished` in the audit. Do not sign the server's own user into Claude Code (`claude auth login`): its `~/.claude` is not on the agents' deny list (see the known limits below).
 
-**The live check of phase 4 (opt-in).** `packages/core/test/platform-agent-e2e.test.ts` drives a real `claude` with a real account: the platform on a temp `DATA_DIR` with `MemoryObjectStore`, the account added through `POST /api/admin/claude-accounts` as the UI does, two workspaces, one console turn that tries to read the server's data. It is skipped unless `MS_LIVE=1` (then it reads `CLAUDE_TEST_OAUTH_TOKEN` from the repository's `.env`, like `pnpm s3:smoke`, and never prints it), so `pnpm test` never calls the API:
+**The live check of phase 4 (opt-in).** `packages/core/test/platform-agent-e2e.test.ts` drives a real `claude` with a real account: the platform on a temp `DATA_DIR` with `MemoryObjectStore`, the account added through `POST /api/admin/claude-accounts` as the UI does, two workspaces, one console turn that tries to read the server's data. It is skipped unless `MS_LIVE=1` (then it reads `CLAUDE_TEST_OAUTH_TOKEN` from the repository's `.env`, like `pnpm s3:smoke`, and never prints it), so `pnpm test` never calls the API; `MS_LIVE=1` without a token fails with a clear message instead of skipping:
 
 ```bash
 MS_LIVE=1 pnpm vitest run packages/core/test/platform-agent-e2e.test.ts
-# on Linux, so that G3 also covers the server's own start-up environment:
+# on Linux SECRET_KEY must be exported (without it the file refuses to load), so that G3 looks for a real one:
 SECRET_KEY=$(openssl rand -hex 32) MS_LIVE=1 pnpm vitest run packages/core/test/platform-agent-e2e.test.ts
 ```
 
