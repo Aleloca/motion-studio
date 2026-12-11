@@ -7,6 +7,10 @@ import { message } from '../errors.ts';
 import { exportRegistry } from '../screens/exportModel.ts';
 import { jobHref } from './ActivityCenter.tsx';
 import { go } from './ShellContext.tsx';
+import { requestCanvasTab } from './intents.ts';
+import { api } from '../api.ts';
+import { href } from '../routes.ts';
+import type { EventsState } from '../eventsReducer.ts';
 import { isMac } from '../platform.ts';
 import { APP_TITLE, appInBackground, notifyApprovalsEnabled, notifyReadyEnabled, onNotificationClick, setBadge, setDraftsUnsaved, setRendersRunning, showNotification } from './notify.ts';
 
@@ -172,4 +176,29 @@ export function useDraftCloseGuard(count: number): void {
     addEventListener('beforeunload', on);
     return () => removeEventListener('beforeunload', on);
   }, [count]);
+}
+
+/**
+ * Server phase 5: a client's decision (`review` `sent`) received live raises a toast, «Anna ha approvato Lancio» or «Anna ha
+ * chiesto modifiche a Lancio», with Open (the creative's Client tab). The message names nobody: the group's link and the
+ * creative are read first; if that fails, a plain «Il cliente ha risposto su …».
+ */
+export function useReviewNotice(sent: EventsState['reviewSent']): void {
+  const t = useT();
+  const last = useRef(0);
+  useEffect(() => {
+    const m = t.web.clientReview;
+    for (const s of sent ?? []) {
+      if (s.seq <= last.current) continue;
+      last.current = s.seq;
+      const open = { label: m.toastOpen, run: () => { requestCanvasTab(s.project, s.scope, 'client'); go(href.creative(s.project, s.scope)); } };
+      Promise.all([api.reviewLink(s.project, s.scope), api.getCreative(s.project, s.scope).then((d) => d.creative.title, () => s.scope)])
+        .then(([view, title]) => {
+          const round = [...(view?.rounds ?? [])].filter((r) => r.sentAt !== null).sort((a, b) => b.sentAt! - a.sentAt!)[0];
+          if (!round?.sentBy) { toast.show(m.toastGeneric({ title }), { action: open }); return; }
+          const text = round.decision === 'approved' ? m.toastApproved({ name: round.sentBy, title }) : m.toastChanges({ name: round.sentBy, title });
+          toast.show(text, { tone: round.decision === 'approved' ? 'ok' : 'neutral', action: open });
+        }, () => toast.show(m.toastGeneric({ title: s.scope }), { action: open }));
+    }
+  }, [sent, t]);
 }

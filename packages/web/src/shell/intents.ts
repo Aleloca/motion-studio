@@ -132,3 +132,30 @@ export function useAssetFocusIntent(slug: string, onFocus: (target: AssetFocus) 
     return () => { focusListeners.delete(take); };
   }, [slug]);
 }
+
+// Server phase 5: a toast's "Open" on a client's decision opens that creative's Client tab.
+const canvasTabs = new Map<string, 'client'>();
+const canvasTabListeners = new Set<() => void>();
+
+/** The next canvas of `slug`/`scope` (a creative or its variants) opens on `tab`; set it, then navigate to the creative. */
+export function requestCanvasTab(slug: string, scope: string, tab: 'client'): void {
+  canvasTabs.set(`${slug}/${scope}`, tab);
+  for (const l of canvasTabListeners) l();
+}
+
+/** Runs `onTab` with the tab asked for `slug`/`scope`, now if a request is pending or when one arrives while mounted. */
+export function useCanvasTabIntent(slug: string, scope: string, onTab: (tab: 'client') => void): void {
+  const cb = useRef(onTab);
+  cb.current = onTab;
+  useEffect(() => {
+    const take = () => {
+      const tab = canvasTabs.get(`${slug}/${scope}`);
+      if (!tab) return;
+      canvasTabs.delete(`${slug}/${scope}`);
+      cb.current(tab);
+    };
+    take();
+    canvasTabListeners.add(take);
+    return () => { canvasTabListeners.delete(take); };
+  }, [slug, scope]);
+}

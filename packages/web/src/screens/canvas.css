@@ -451,3 +451,57 @@
 .ms-cv-problem-list { margin: 0; padding-left: 16px; line-height: 1.5; overflow-wrap: anywhere; }
 .ms-cv-large-pop .ms-btn { align-self: flex-start; }
 .ms-exp-problem { font-size: 11px; color: var(--warn); overflow-wrap: anywhere; }
+
+/* Server phase 5: the Client tab (review links), behind the platform only. */
+.ms-cr { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px 16px; min-height: 0; overflow: auto; font-size: 12.5px; }
+.ms-cr-state { align-items: center; justify-content: center; padding: 32px 0; }
+.ms-cr-create { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.ms-cr-link { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.ms-cr-link.ms-off .ms-cr-url { opacity: 0.6; }
+.ms-cr-url { display: flex; gap: 6px; align-items: center; }
+.ms-cr-url .ms-input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11.5px; }
+.ms-cr-url a.ms-btn { text-decoration: none; }
+.ms-cr-state-line { margin: 0; color: var(--muted); }
+.ms-cr-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ms-cr-publish { align-self: flex-start; }
+.ms-cr-h { margin: 4px 0 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.ms-cr-none { margin: 0; color: var(--faint); }
+.ms-cr-roundlist, .ms-cr-files, .ms-cr-notes, .ms-cr-replies { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ms-cr-roundlist { gap: 8px; margin-top: 6px; }
+.ms-cr-round { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.ms-cr-round.ms-on { border-color: var(--line2); box-shadow: var(--shadow); }
+.ms-cr-roundhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 8px 10px;
+  border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ms-cr-roundhead .ms-pill { white-space: normal; text-align: left; }
+.ms-cr-detail { display: flex; flex-direction: column; gap: 10px; padding: 0 10px 10px; }
+.ms-cr-k { font-size: 11px; color: var(--muted); }
+.ms-cr-changelog p { margin: 2px 0 0; white-space: pre-wrap; }
+.ms-cr-files li { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.ms-cr-fname { flex: 1; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-cr-player { display: flex; flex-direction: column; gap: 6px; }
+.ms-cr-frame { position: relative; align-self: center; border-radius: 8px; overflow: hidden; background: var(--field); }
+.ms-cr-frame video, .ms-cr-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ms-cr-player .ms-fv-transport { padding: 0; }
+.ms-cr-note { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--field); }
+.ms-cr-note.ms-on { box-shadow: inset 0 0 0 1px var(--accent); }
+.ms-cr-notehead { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ms-cr-num { flex: none; width: 18px; height: 18px; border-radius: 9px; background: var(--accent); color: var(--onAccentStrong); font-size: 10px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center; }
+.ms-cr-when { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.ms-cr-author { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-cr-text { margin: 0; white-space: pre-wrap; }
+.ms-cr-replies { padding-left: 10px; border-left: 2px solid var(--line2); }
+.ms-cr-replies p { margin: 1px 0 0; white-space: pre-wrap; }
+.ms-cr-by { font-size: 11px; color: var(--muted); }
+.ms-cr-reply { align-self: flex-start; }
+.ms-cr-answer { display: flex; flex-direction: column; gap: 6px; }
+.ms-cr-confirm, .ms-cr-dialog { display: flex; flex-direction: column; gap: 12px; padding: 20px 22px; }
+.ms-cr-confirm h2, .ms-cr-dialog h2 { margin: 0; font-size: 15px; }
+.ms-cr-confirm p { margin: 0; color: var(--muted); }
+.ms-cr-confirm-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.ms-cr-row { display: flex; align-items: center; gap: 10px; }
+.ms-cr-group { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; border: 0; }
+.ms-cr-group legend { width: 100%; margin-bottom: 4px; padding: 0; font-size: 11px; color: var(--muted); }
+.ms-cr-opt { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ms-cr-hint { margin: -6px 0 0; font-size: 11.5px; color: var(--muted); }
+.ms-cr-hint.ms-warn { color: var(--warn); }

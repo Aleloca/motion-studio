@@ -32,7 +32,13 @@ export interface EventsState { jobUsage?: Record<string, JobUsage>; /** Jobs who
   analysisWaits?: Record<string, { files: string[]; seq: number }>;
   analysisSeq?: number;
   /** Server phase 4 (spec §11): the locks received live, per `project/scope` (a freed lock is removed). */
-  locks?: Record<string, LockView> }
+  locks?: Record<string, LockView>;
+  /** Server phase 5: `review` messages per `project/scope` (the Client tab reads its link again on a change). */
+  reviewTicks?: Record<string, number>;
+  /** Server phase 5: the client's decisions (`review` `sent`) received live, the last REVIEW_SENT_KEPT, `seq` growing (the toast). */
+  reviewSent?: Array<{ project: string; scope: string; seq: number }> }
+/** The client decisions kept (far more than can arrive between two renders). */
+export const REVIEW_SENT_KEPT = 20;
 /** The fills kept per project (far more than can arrive between two renders). */
 export const BRIEF_FILLS_KEPT = 20;
 export const initialEventsState: EventsState = { approvals: {}, jobs: {}, events: {}, creativeTicks: {}, projectTicks: {} };
@@ -133,9 +139,14 @@ export function eventsReducer(state: EventsState, msg: EventsAction): EventsStat
       const { [`${msg.project}/${msg.scope}`]: _old, ...rest } = state.locks ?? {};
       return { ...state, locks: msg.lock ? { ...rest, [`${msg.project}/${msg.scope}`]: msg.lock } : rest };
     }
-    case 'review':
-      // Server phase 5: the client review screens listen to these themselves; nothing global changes.
-      return state;
+    case 'review': {
+      // Server phase 5: the Client tab of that group reads its link again; a client's decision is also announced (a toast).
+      const key = `${msg.project}/${msg.scope}`;
+      const reviewTicks = { ...state.reviewTicks, [key]: (state.reviewTicks?.[key] ?? 0) + 1 };
+      if (msg.event !== 'sent') return { ...state, reviewTicks };
+      const seq = (state.reviewSent?.at(-1)?.seq ?? 0) + 1;
+      return { ...state, reviewTicks, reviewSent: [...(state.reviewSent ?? []), { project: msg.project, scope: msg.scope, seq }].slice(-REVIEW_SENT_KEPT) };
+    }
   }
 }
 

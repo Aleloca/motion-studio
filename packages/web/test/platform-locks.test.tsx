@@ -188,6 +188,8 @@ describe('the creative screen', () => {
     await banner('La sta modificando Marco · da 12 min');
     expect(editControls()).toEqual([]);
     expect(screen.queryByRole('button', { name: 'Chiedi di subentrare' })).toBeNull();
+    // Server phase 5: behind the platform the creative has a Client tab (a viewer reads it too).
+    expect(await screen.findByRole('tab', { name: /Cliente/ })).toBeTruthy();
     // Live updates still arrive.
     v.push({ 'acme/lancio': lockOf(LUCA, { since: Date.now() }) });
     await banner('La sta modificando Luca · da 0 min');

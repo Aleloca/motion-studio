@@ -1,4 +1,4 @@
-import type { CustomFormatInput, LocaleTag, Localization, LocalizationIssue, LocalizationRow, BrandFont, EditOp, EditorCompositionView, StagedAsset, StagedSvgEdit, StageRequest, ChromeDownloadOffer, OutputIssue, ExportPrepareResult, ExportFps, ExportQuality, PinFramesView, PreviewSessionInfo, RenderEngineStatus, StoryboardView, AgentCapabilities, ApprovalDecision, ApprovalRequest, QuestionAnswers, LiveMessageOutcome, RedirectOutcome, ProposalActivity, LanguageSetting, Locale, AssetEntry, CreativeReferenceEntry, BrandKit, BrandOverview, BrandProposal, BrandSource, Brief, LinkedCodebase, ReferenceEntry, ConversationEntry, CreativeDetail, CreativeFile, CreativeListItem, CreativeRemovalInfo, RecentCreative, DoctorCheck, SetupStatus, UpdatesState, FormatPreset, JobSummary, Pin, ProjectDetail, ProjectFile, ProjectIcon, ProjectIntegrity, PermissionsFile, ProjectListItem, SecretStatus, KeyCheckResult, ProviderId, UsageReport, VersionEntry, WorkspaceInfo, WorkspaceSettings, StorePack, VariantId, VariantPick, BriefContext, BriefField, BriefForm, BriefFormSave, BriefFormSaved, BriefMessageInput, BriefSendResult, BriefSessionRef, BriefSessionView, SubtitleCue, SubtitleSet, SubtitlesSummary, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettingsPatch, TranscriptionStatus, VideoAnalysisView, WhisperEngine, WhisperFound } from '@motion-studio/shared';
+import type { CustomFormatInput, LocaleTag, Localization, LocalizationIssue, LocalizationRow, BrandFont, EditOp, EditorCompositionView, StagedAsset, StagedSvgEdit, StageRequest, ChromeDownloadOffer, OutputIssue, ExportPrepareResult, ExportFps, ExportQuality, PinFramesView, PreviewSessionInfo, RenderEngineStatus, StoryboardView, AgentCapabilities, ApprovalDecision, ApprovalRequest, QuestionAnswers, LiveMessageOutcome, RedirectOutcome, ProposalActivity, LanguageSetting, Locale, AssetEntry, CreativeReferenceEntry, BrandKit, BrandOverview, BrandProposal, BrandSource, Brief, LinkedCodebase, ReferenceEntry, ConversationEntry, CreativeDetail, CreativeFile, CreativeListItem, CreativeRemovalInfo, RecentCreative, ReviewLinkStatus, ReviewLinkView, ReviewRoundView, DoctorCheck, SetupStatus, UpdatesState, FormatPreset, JobSummary, Pin, ProjectDetail, ProjectFile, ProjectIcon, ProjectIntegrity, PermissionsFile, ProjectListItem, SecretStatus, KeyCheckResult, ProviderId, UsageReport, VersionEntry, WorkspaceInfo, WorkspaceSettings, StorePack, VariantId, VariantPick, BriefContext, BriefField, BriefForm, BriefFormSave, BriefFormSaved, BriefMessageInput, BriefSendResult, BriefSessionRef, BriefSessionView, SubtitleCue, SubtitleSet, SubtitlesSummary, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettingsPatch, TranscriptionStatus, VideoAnalysisView, WhisperEngine, WhisperFound } from '@motion-studio/shared';
 import { PROJECT_LOCK_SCOPE } from '@motion-studio/shared';
 import { currentMessages } from './i18n.tsx';
 import { apiBase } from './platform/base.ts';
@@ -183,6 +183,8 @@ export interface CatalogState { presets: FormatPreset[]; error: string | null; p
 const p = (slug: string) => `${apiBase()}/projects/${encodeURIComponent(slug)}`;
 const c = (slug: string, creative: string) => `${p(slug)}/creatives/${encodeURIComponent(creative)}`;
 const subs = (slug: string, creative: string) => `${c(slug, creative)}/subtitles`;
+/** Server phase 5: the team's review routes of a creative group, under the workspace (`/api/w/:id/review/:project/:scope`). */
+const review = (slug: string, scope: string) => `${apiBase()}/review/${encodeURIComponent(slug)}/${encodeURIComponent(scope)}`;
 /** A subtitle set's file (decision 1702): its cues as `.srt` or `.vtt`, cut at the latest version's video duration. */
 export const subtitleFileUrl = (slug: string, creative: string, lang: LocaleTag, ext: 'srt' | 'vtt') => `${subs(slug, creative)}/${encodeURIComponent(lang)}/file.${ext}`;
 /** The subtitles job and its transcription question, as the subtitle routes answer them. */
@@ -537,6 +539,19 @@ export const api = {
   /** A subtitle set's `.srt` / `.vtt`, fetched with the UI token (the caller saves it). */
   subtitleFile: (slug: string, creative: string, lang: LocaleTag, ext: 'srt' | 'vtt') => fetchBlob(subtitleFileUrl(slug, creative, lang, ext)),
   fileUrl: (slug: string, creative: string, rel: string) => `${c(slug, creative)}/files/${rel.split('/').map(encodeURIComponent).join('/')}`,
+  // ---- Server phase 5: client review links (platform only; `scope` = `lockScopeOf(creative)`) ----
+  /** The creative group's review link with its rounds (newest first), or null when it has none. */
+  reviewLink: (slug: string, scope: string) => request<ReviewLinkView | null>('GET', review(slug, scope)),
+  createReviewLink: (slug: string, scope: string, locale: 'it' | 'en') => request<ReviewLinkView>('POST', `${review(slug, scope)}/link`, { locale }),
+  setReviewLinkStatus: (slug: string, scope: string, status: ReviewLinkStatus) => request<ReviewLinkView>('PATCH', `${review(slug, scope)}/link`, { status }),
+  regenerateReviewLink: (slug: string, scope: string) => request<ReviewLinkView>('POST', `${review(slug, scope)}/link/regenerate`),
+  replyToReviewNote: (slug: string, scope: string, note: string, body: { status: 'resolved' | 'answered'; text: string }) =>
+    request<ReviewRoundView>('POST', `${review(slug, scope)}/notes/${encodeURIComponent(note)}/replies`, body),
+  /** Starts the `review-publish` job (202); 409 `review-no-link` when the group has no link. */
+  publishForReview: (slug: string, creative: string, body: { version: number; formats: string[]; locales?: string[]; changelog?: string }) =>
+    request<JobSummary>('POST', `${c(slug, creative)}/review/publish`, body),
+  /** A round's copy (`outputs/review/<round>/<name>` of the round's creative), fetched with the session (the caller saves it). */
+  reviewFile: (slug: string, creative: string, round: string, name: string) => fetchBlob(api.fileUrl(slug, creative, `outputs/review/${round}/${name}`)),
   /** The size of a creative's file (a HEAD of its files URL: the record of a render has no size); null when unknown. */
   fileBytes: async (url: string): Promise<number | null> => {
     const res = await fetch(url, { method: 'HEAD' }).catch(() => null);
