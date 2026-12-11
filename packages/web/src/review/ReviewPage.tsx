@@ -189,13 +189,15 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
 
   const at = (v: HTMLVideoElement) => { lastTime.current = v.currentTime; setTime(v.currentTime); };
   const renew = () => {
-    if (renewals.current >= MAX_RENEWALS) return;
+    // The media still does not load after renewing it: say so rather than leave a dead player.
+    if (renewals.current >= MAX_RENEWALS) { setNotice(copy.loadFailed); return; }
     renewals.current += 1;
     const v = media.current;
     if (v) restore.current = { time: v.currentTime > 0 ? v.currentTime : lastTime.current, play: playingRef.current };
     void read(true);
   };
   const loaded = () => {
+    if (renewals.current >= MAX_RENEWALS) setNotice(null);
     renewals.current = 0;
     const v = media.current;
     const r = restore.current;

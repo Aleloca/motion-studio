@@ -10,9 +10,17 @@ export const NAME_MAX = 80;
 
 const memory = new Map<string, string>();
 
+/** Storage first; then memory, which holds what storage refused (some browsers read fine but throw on every write). */
 export function readStored(key: string): string | null {
-  try { return localStorage.getItem(key); } catch { return memory.get(key) ?? null; }
+  try {
+    const v = localStorage.getItem(key);
+    if (v !== null) return v;
+  } catch { /* storage off: memory only */ }
+  return memory.get(key) ?? null;
 }
+
+/** Tests: forget the in-memory values. */
+export function resetStoredMemoryForTests(): void { memory.clear(); }
 
 export function writeStored(key: string, value: string): void {
   try { localStorage.setItem(key, value); } catch { memory.set(key, value); }

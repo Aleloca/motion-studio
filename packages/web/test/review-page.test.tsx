@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ReviewPublicFile, ReviewPublicNote, ReviewPublicRound, ReviewPublicState } from '@motion-studio/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReviewPage } from '../src/review/ReviewPage.tsx';
+import { resetStoredMemoryForTests } from '../src/review/clientKey.ts';
 
 const TOKEN = 'T'.repeat(43);
 const API = `/api/review/${TOKEN}`;
@@ -44,6 +45,7 @@ beforeEach(() => {
   current = state();
   route = () => undefined;
   localStorage.clear();
+  resetStoredMemoryForTests();
   localStorage.setItem('ms-review-seen:L1', '2');
   history.replaceState(null, '', `/r/${TOKEN}`);
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve());
@@ -331,5 +333,61 @@ describe('client review page', () => {
     fireEvent.loadedMetadata(video());
     expect(video().currentTime).toBe(3);
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+  });
+
+  it('storage that reads but refuses writes keeps one client key, the name and the seen round for the visit', async () => {
+    localStorage.removeItem('ms-review-seen:L1');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError'); });
+    let posted: ReviewPublicNote | null = null;
+    // The server marks a note «mine» by the client key it was written with.
+    route = (method, url, body) => {
+      const client = calls.at(-1)!.client;
+      if (method === 'POST' && url === `${API}/notes`) {
+        posted = note('n9', { text: String(body.text), author: String(body.author), mine: true });
+        return reply(200, posted);
+      }
+      if (method === 'GET' && url === API) {
+        const first = calls.find((c) => c.method === 'GET')!.client;
+        return reply(200, state({ round: round(2, { notes: posted ? [{ ...posted, mine: client === first }] : [] }) }));
+      }
+      return undefined;
+    };
+    const { unmount } = render(<ReviewPage />);
+    // «Novità» opens once (round 2, nothing seen yet).
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Novità nella versione 2' })).getByRole('button', { name: 'Chiudi' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Nota su tutto il video' }));
+    const ask = await screen.findByRole('dialog', { name: 'Come ti chiami?' });
+    fireEvent.change(within(ask).getByRole('textbox', { name: 'Nome' }), { target: { value: 'Anna' } });
+    fireEvent.click(within(ask).getByRole('button', { name: 'Continua' }));
+    const form = await screen.findByRole('form', { name: 'Nota su tutto il video' });
+    fireEvent.change(within(form).getByRole('textbox', { name: 'La tua nota' }), { target: { value: 'Più luce' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Aggiungi nota' }));
+    await screen.findByText('Più luce');
+    unmount();
+
+    // The page opens again in the same visit: same key, so the note is still editable; no name asked, no «Novità».
+    render(<ReviewPage />);
+    const list = await screen.findByRole('list', { name: 'Note' });
+    expect(within(list).getByText('Più luce')).toBeTruthy();
+    expect(within(list).getByRole('button', { name: 'Modifica' })).toBeTruthy();
+    expect(within(screen.getByRole('banner')).getByText('Anna')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const keys = new Set(calls.map((c) => c.client));
+    expect(keys.size).toBe(1);
+    expect([...keys][0]).toMatch(KEY_RE);
+    expect(localStorage.getItem('ms-review-client')).toBeNull();
+  });
+
+  it('a media that still fails after renewing says so instead of leaving a dead player', async () => {
+    render(<ReviewPage />);
+    await screen.findByRole('heading', { name: 'Lancio estivo' });
+    for (let i = 0; i < 2; i++) {
+      const before = gets();
+      await act(async () => { fireEvent.error(video()); });
+      await waitFor(() => expect(gets()).toBe(before + 1));
+    }
+    await act(async () => { fireEvent.error(video()); });
+    expect(await screen.findByText('Non è stato possibile aprire la pagina. Controlla la connessione e riprova.')).toBeTruthy();
+    expect(gets()).toBe(3);
   });
 });
