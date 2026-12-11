@@ -2384,7 +2384,13 @@ export class CreativeTurnService {
       const store = new CreativeStore(ref.projectDir);
       const outcome = await redirectLive(live, m, {
         cancelApprovals: () => this.deps.cancelApprovals?.(jobId),
-        late: async (x) => (await this.queueRequest(ref, x, 'queued-after-finish', { limit: false })).outcome as RedirectOutcome,
+        // Final review B1-M2: queued as the turn's own actor (who started it), not as whoever redirected it (an admin may):
+        // the next turn then starts under the same lock as this one, instead of being refused by it.
+        late: async (x) => {
+          const owner = this.deps.queue.actorOf(jobId);
+          const as = owner === undefined ? this.deps.queue.currentActor() : owner;
+          return (await this.deps.queue.runAs(as, () => this.queueRequest(ref, x, 'queued-after-finish', { limit: false }))).outcome as RedirectOutcome;
+        },
         record: async (msg, count) => {
           const entry: ConversationEntry = { type: 'user', at: now(), text: msg.text, pins: msg.pins, attachments: [], jobId, mode: 'redirect', clientId: msg.clientId };
           await (live.write ? live.write(entry) : store.appendConversation(ref.creativeSlug, entry));

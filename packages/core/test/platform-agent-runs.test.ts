@@ -10,7 +10,7 @@ import { Git } from '../src/git.ts';
 import type { ServerDeps } from '../src/server/app.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { NoClaudeAccountError, type RunLeaseRequest } from '../src/agent/run-hooks.ts';
-import { DEFAULT_LIMIT_MS, PlatformAgentRuns } from '../src/platform/agent-runs.ts';
+import { DEFAULT_LIMIT_MS, MIN_LIMIT_MS, PlatformAgentRuns } from '../src/platform/agent-runs.ts';
 import { AuditLog } from '../src/platform/audit.ts';
 import { ClaudeAccounts } from '../src/platform/claude-accounts.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
@@ -295,6 +295,64 @@ describe('RunLease', () => {
     expect(hooks.agentRunning('acme', 'promo')).toBe(false);
     brand.end({ status: 'cancelled' });
     expect(hooks.agentRunning('acme', '@project')).toBe(false);
+  });
+});
+
+describe('final review fixes (A-M6, A-M7, T5)', () => {
+  const sessionFile = (accountId: string, sessionId: string) => {
+    const folder = join(accounts.configDirOf(accountId), 'projects', '-x-acme');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${sessionId}.jsonl`), '{"a":1}\n');
+  };
+
+  it('A-M6: a session is resumed only when a run of this workspace and project recorded it', async () => {
+    const { a } = await three();
+    const other = new Workspaces(p, dir, now).create('Two', 'u-admin').id;
+    accounts.assign(other, [a], ADMIN);
+    accounts.assign(ws, [a], ADMIN);
+    // Workspace Two's run on the shared account A leaves its session file in A's folder.
+    const theirs = await runs.forWorkspace(other).begin(req());
+    expect(theirs.accountId).toBe(a);
+    theirs.observe({ kind: 'session', sessionId: 'sess-theirs' });
+    sessionFile(a, 'sess-theirs');
+    theirs.end({ status: 'succeeded', sessionId: 'sess-theirs' });
+    clock += 1000;
+    const here = await runs.forWorkspace(ws).begin(req({ resumeSessionId: 'sess-theirs' }));
+    expect(here.accountId).toBe(a);
+    expect(here.resumed).toBe(false);
+    here.end({ status: 'succeeded' });
+    // The same workspace, another project: not resumed either.
+    const mine = await runs.forWorkspace(ws).begin(req({ projectSlug: 'beta' }));
+    mine.observe({ kind: 'session', sessionId: 'sess-beta' });
+    sessionFile(mine.accountId, 'sess-beta');
+    mine.end({ status: 'succeeded', sessionId: 'sess-beta' });
+    clock += 1000;
+    const elsewhere = await runs.forWorkspace(ws).begin(req({ resumeSessionId: 'sess-beta' }));
+    expect(elsewhere.resumed).toBe(false);
+    elsewhere.end({ status: 'succeeded' });
+    // Its own project: resumed.
+    const again = await runs.forWorkspace(ws).begin(req({ projectSlug: 'beta', resumeSessionId: 'sess-beta' }));
+    expect(again.resumed).toBe(true);
+    again.end({ status: 'succeeded' });
+  });
+
+  it('A-M7: agent_runs.error never holds the account\'s secret', async () => {
+    await three();
+    const l = await runs.forWorkspace(ws).begin(req());
+    l.end({ status: 'failed', error: `spawn failed with CLAUDE_CODE_OAUTH_TOKEN=${TOKEN_A} in its env` });
+    const row = agentRuns().at(-1)!;
+    expect(String(row.error)).not.toContain(TOKEN_A);
+    expect(String(row.error)).toContain('CLAUDE_CODE_OAUTH_TOKEN=•••');
+  });
+
+  it('T5: a reset time already past still limits the account for at least a minute', async () => {
+    const { a } = await three();
+    const l = await runs.forWorkspace(ws).begin(req());
+    l.observe({ kind: 'rate_limit', status: 'rejected', resetsAt: Math.floor(clock / 1000) - 3600 });
+    expect(l.exhausted()).toBe(true);
+    l.end({ status: 'failed', error: 'limit' });
+    expect(MIN_LIMIT_MS).toBe(60_000);
+    expect(accounts.get(a)).toMatchObject({ status: 'limited', limitedUntil: clock + 60_000 });
   });
 });
 

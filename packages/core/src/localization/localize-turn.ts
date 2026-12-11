@@ -18,6 +18,7 @@ import { checkedPreviewTimes, type PreviewService } from '../creatives/previews.
 import { buildLocalizePrompt, type LocalizeRequestEntry } from '../creatives/prompt.ts';
 import { currentLocale, t } from '../i18n.ts';
 import type { JobQueue } from '../jobs/job-queue.ts';
+import { RunLockedError } from '../agent/run-hooks.ts';
 import type { MediaTools } from '../media/media-tools.ts';
 import type { InstallIo } from '../providers/google-fonts.ts';
 import type { HttpDeps } from '../providers/http.ts';
@@ -538,6 +539,14 @@ export class LocalizeService {
     } catch (err) {
       await lastWrite.catch(() => {});
       if (signal.aborted) return await this.cancelled(ref, store);
+      // Final review B1-M1 (ruling T8-B): the creative's lock is someone else's: a warning, and the job ends cancelled with
+      // the same message (never wrapped as a failure).
+      if (err instanceof RunLockedError) {
+        await say('warning', err.message).catch(() => {});
+        await this.deps.turns.commitState(ref, t().jobs.stateCommit({ title: slug })).catch(() => {});
+        this.deps.turns.changed(ref);
+        throw err;
+      }
       const text = err instanceof Error ? err.message : String(err);
       await say('error', t().jobs.generationFailed({ text })).catch(() => {});
       await this.deps.turns.commitState(ref, t().jobs.stateCommit({ title: slug }));

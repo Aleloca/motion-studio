@@ -32,7 +32,8 @@ export interface ServerJobGateOptions {
 }
 
 interface Waiting { workspaceId: string; resource: GateResource }
-interface Running { workspaceId: string; resource: GateResource; startedAt: number }
+/** `paused` (ruling F-B): the job waits for a Claude account's reset and does not count meanwhile. */
+interface Running { workspaceId: string; resource: GateResource; startedAt: number; paused?: boolean }
 
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 16;
 
@@ -135,6 +136,30 @@ export class ServerJobGate {
     return Math.min(own ?? this.current.workspaceDefault[resource], this.current.server[resource]);
   }
 
+  /**
+   * Ruling F-B: a running job waits for a Claude account's reset (all of its workspace's accounts hit the limit mid-run): it
+   * stops counting against the limits until `resume`, so other jobs may start. A job that is not running here: nothing.
+   */
+  pause(workspaceId: string, id: string): void {
+    const r = this.running.get(keyOf(workspaceId, id));
+    if (!r || r.paused) return;
+    r.paused = true;
+    this.notify();
+  }
+
+  /** Ruling F-B: the job goes on and counts again, even when that briefly exceeds a limit (accepted). */
+  resume(workspaceId: string, id: string): void {
+    const r = this.running.get(keyOf(workspaceId, id));
+    if (!r || !r.paused) return;
+    r.paused = false;
+    this.notify();
+  }
+
+  /** How many jobs of `resource` count against the limits now (a paused one does not); the workspace's, or the server's. */
+  runningCount(resource: GateResource, workspaceId?: string): number {
+    return this.count(resource, workspaceId);
+  }
+
   /** Stops the reset timer and the accounts' listener, and forgets the queues (the cores have closed first). */
   close(): void {
     this.closed = true;
@@ -197,7 +222,7 @@ export class ServerJobGate {
 
   private count(resource: GateResource, workspaceId?: string): number {
     let n = 0;
-    for (const r of this.running.values()) if (r.resource === resource && (workspaceId === undefined || r.workspaceId === workspaceId)) n++;
+    for (const r of this.running.values()) if (!r.paused && r.resource === resource && (workspaceId === undefined || r.workspaceId === workspaceId)) n++;
     return n;
   }
 

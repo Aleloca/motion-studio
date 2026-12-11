@@ -11,6 +11,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { messages, type ConversationEntry, type JobSummary } from '@motion-studio/shared';
 import { MCP_TOOLS } from '../src/agent/launcher.ts';
+import { RunLockedError, type RunLease } from '../src/agent/run-hooks.ts';
+import { t } from '../src/i18n.ts';
 import { buildAgentPolicy } from '../src/agent/policy.ts';
 import { GROUP_BLOCK } from '../src/creatives/coordinator-prompt.ts';
 import { CreativeSideStateStore } from '../src/creatives/creative-side-state.ts';
@@ -43,6 +45,25 @@ async function setup(directions: Array<string | null> = ['Audace', 'Calma', 'Ret
   const slug = await v.group(directions);
   return slug;
 }
+
+describe('a group turn refused by the lock (final review B1-M1)', () => {
+  it('ends cancelled with the holder named and a warning line, not a failure', async () => {
+    const lease: RunLease = { accountId: 'a', accountLabel: 'A', env: {}, observe() {}, exhausted: () => false, next: () => Promise.reject(new Error('no next')), end() {} };
+    v = await variantApp({
+      settings: { singleAgent: true, confirmPaidProviders: false },
+      runHooks: { begin: async (r) => { if (r.kind === 'creative-group') throw new RunLockedError('Bob'); return lease; }, agentRunning: () => false },
+    });
+    const slug = await v.group(['Audace', 'Calma', 'Retro']);
+    const res = await send(slug, 'Rendi il titolo più grande');
+    expect(res.statusCode, res.body).toBe(202);
+    const message = t().jobs.runLockedBy({ name: 'Bob' });
+    await vi.waitFor(async () => expect(await groupJob()).toMatchObject({ state: 'cancelled', error: message }), { timeout: 10_000 });
+    const lines = (await conversation(slug)).filter((e) => e.type === 'system');
+    expect(lines).toContainEqual(expect.objectContaining({ level: 'warning', text: message }));
+    expect(lines.some((e) => e.type === 'system' && e.level === 'error')).toBe(false);
+    expect(coordinatorRuns()).toHaveLength(0);
+  });
+});
 
 describe('the coordinator\'s tools and permissions', () => {
   it('reads and asks only: no edit tool, no Bash, no paid tool, no project "Always" rules, with and without the sandbox', () => {

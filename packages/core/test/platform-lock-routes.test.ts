@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { FormatPreset, JobSummary, LockView, ServerMessage } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, type FormatPreset, type JobSummary, type LockView, type ServerMessage } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
@@ -133,6 +133,24 @@ describe('locks behind the platform', () => {
     expect(brandAnn.statusCode).toBe(423);
     expect(brandAnn.json().error).toBe(t().platform.lockedBy({ name: 'Bob' }));
     expect((await callAnn('PUT', `${w}/projects/acme/creatives/${slug}`, { title: 'Promo 4' })).statusCode).toBeLessThan(300);
+  });
+
+  it('final review B1: "Use as brand logo" also needs the project lock (it writes the brand kit)', async () => {
+    const { w, slug, callAnn, callBob } = await setup();
+    const url = `${w}/projects/acme/creatives/${slug}/versions/1/formats/instagram-post-1x1/use-as-brand-logo`;
+    // Bob holds the brand kit; Ann holds her creative.
+    expect((await callBob('POST', `${w}/locks`, { project: 'acme', scope: PROJECT_LOCK_SCOPE })).statusCode).toBe(200);
+    expect((await callAnn('POST', `${w}/locks`, { project: 'acme', scope: slug })).statusCode).toBe(200);
+    const refused = await callAnn('POST', url, {});
+    expect(refused.statusCode).toBe(423);
+    expect(refused.json()).toMatchObject({ code: 'locked', error: t().platform.lockedBy({ name: 'Bob' }), lock: { scope: PROJECT_LOCK_SCOPE } });
+    // Bob holds the brand kit but not the creative: refused by Ann's creative lock.
+    expect((await callBob('POST', url, {})).json()).toMatchObject({ code: 'locked', lock: { scope: slug } });
+    // Once the brand kit is free, Ann passes the policy (the core answers: there is no version 1 here) and takes it.
+    expect((await callBob('DELETE', `${w}/locks`, { project: 'acme', scope: PROJECT_LOCK_SCOPE })).statusCode).toBeLessThan(300);
+    expect((await callAnn('POST', url, {})).statusCode).not.toBe(423);
+    const locks = (await callAnn('GET', `${w}/locks`)).json() as LockView[];
+    expect(locks).toEqual(expect.arrayContaining([expect.objectContaining({ scope: PROJECT_LOCK_SCOPE, holder: expect.objectContaining({ name: 'Ann' }) })]));
   });
 
   it('GET routes are never blocked; viewers never take locks', async () => {

@@ -10,6 +10,7 @@ import { clockTime, MAX_ACCOUNT_SWITCHES } from '../src/agent/launcher.ts';
 import type { AgentRunner, AgentRunResult, AgentTurnRequest } from '../src/agent/runner.ts';
 import { AgentBridge } from '../src/bridge/bridge.ts';
 import { t } from '../src/i18n.ts';
+import { RunLockedError, type RunLease } from '../src/agent/run-hooks.ts';
 import { PlatformAgentRuns } from '../src/platform/agent-runs.ts';
 import { AuditLog } from '../src/platform/audit.ts';
 import { ClaudeAccounts } from '../src/platform/claude-accounts.ts';
@@ -224,7 +225,11 @@ describe('AgentLauncher with run leases', () => {
 
   it('fallback without session copy: a new session starts with t().jobs.resumedWithoutHistory and the original prompt', async () => {
     const { a } = await two();
-    // The job resumes s-0, which account A holds; the limited run's own session (s-1) is never written, so it cannot be copied.
+    // The job resumes s-0, which account A holds (a run of this project recorded it, final review A-M6); the limited run's
+    // own session (s-1) is never written, so it cannot be copied.
+    const owner = await runs.forWorkspace(ws).begin({ jobId: 'j0', kind: 'creative', projectSlug: 'acme', projectDir, creativeSlug: 'promo', actor: null, signal: new AbortController().signal, onWaiting: () => {} });
+    expect(owner.accountId).toBe(a);
+    owner.end({ status: 'succeeded', sessionId: 's-0' });
     const folder = join(accounts.configDirOf(a), 'projects', projectDir.replace(/[^a-zA-Z0-9]/g, '-'));
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, 's-0.jsonl'), '{}\n');
@@ -313,7 +318,7 @@ describe('AgentLauncher with run leases', () => {
     expect(warnings).toContain(t().jobs.resumedWithoutHistory);
   });
 
-  it('fix round 1: a session with no owner row is resumed only when the chosen account holds its file', async () => {
+  it('final review A-M6: a session with no owner row of this workspace and project is never resumed; with one, when the chosen account holds its file', async () => {
     const { a } = await two();
     const runner = new FakeRunner([ok('s-new')]);
     const { started, warnings } = await launch(runner, { resumeSessionId: 's-legacy' });
@@ -327,11 +332,38 @@ describe('AgentLauncher with run leases', () => {
     const folder = join(accounts.configDirOf(a), 'projects', projectDir.replace(/[^a-zA-Z0-9]/g, '-'));
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, 's-legacy2.jsonl'), '{}\n');
+    // The account holds the file, but no run of this workspace and project names the session: not resumed.
+    const legacy = new FakeRunner([ok('s-x')]);
+    const third = await launch(legacy, { resumeSessionId: 's-legacy2' });
+    await (await third.started).done;
+    expect(legacy.calls[0]!.req.resumeSessionId).toBeUndefined();
+    expect(third.warnings).toContain(t().jobs.resumedWithoutHistory);
+    // Once a run of this project recorded it: resumed, no notice.
+    clock += 1000;
+    const owner = await runs.forWorkspace(ws).begin({ jobId: 'j0', kind: 'creative', projectSlug: 'acme', projectDir, creativeSlug: 'promo', actor: null, signal: new AbortController().signal, onWaiting: () => {} });
+    owner.end({ status: 'succeeded', sessionId: 's-legacy2' });
     const again = new FakeRunner([ok('s-legacy2')]);
     const second = await launch(again, { resumeSessionId: 's-legacy2' });
     await (await second.started).done;
     expect(again.calls[0]!.req.env!.CLAUDE_CONFIG_DIR).toBe(accounts.configDirOf(a));
     expect(again.calls[0]!.req).toMatchObject({ resumeSessionId: 's-legacy2', prompt: 'make the video' });
     expect(second.warnings).not.toContain(t().jobs.resumedWithoutHistory);
+  });
+
+  it('ruling F-B: a run whose lock passed while it waited for an account ends with RunLockedError (job cancelled), nothing more spawned', async () => {
+    const ended: AgentRunResult[] = [];
+    const lease: RunLease = {
+      accountId: 'a', accountLabel: 'A', env: { CLAUDE_CODE_OAUTH_TOKEN: TOKEN_A }, observe() {}, exhausted: () => true,
+      next: () => Promise.reject(new RunLockedError('Bob', { whileWaiting: true })), end(r) { ended.push(r); },
+    };
+    const runner = new FakeRunner([limited('s-1')]);
+    const launcher = testLauncher(runner, { runHooks: { begin: async () => lease, agentRunning: () => false }, currentActor: () => ACTOR });
+    const events: AgentEvent[] = [];
+    const run = await launcher.start({ kind: 'creative', jobId: 'j1', projectSlug: 'acme', projectDir, creativeSlug: 'promo', codebases: [], request: { prompt: 'x' }, onEvent: (e) => events.push(e) });
+    const err = await run.done.then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(RunLockedError);
+    expect((err as Error).message).toBe(t().jobs.runLockLostBy({ name: 'Bob' }));
+    expect(runner.calls).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ status: 'failed' });
   });
 });

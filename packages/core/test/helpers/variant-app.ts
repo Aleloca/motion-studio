@@ -10,7 +10,7 @@ import { ApprovalBroker } from '../../src/approvals/broker.ts';
 import { AgentBridge } from '../../src/bridge/bridge.ts';
 import { Git } from '../../src/git.ts';
 import { MemoryVault } from '../../src/secrets/vault.ts';
-import { buildServer } from '../../src/server/app.ts';
+import { buildServer, type ServerDeps } from '../../src/server/app.ts';
 import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
 
 /**
@@ -41,7 +41,7 @@ export interface VariantApp {
 export const variantBrief = { goal: 'Lancio app', message: 'Scarica oggi', formats: ['instagram-post-1x1', 'web-banner-300x250'], durationSec: 10, assets: [], notes: '' };
 const P = '/api/projects/acme/creatives';
 
-export async function variantApp(o: { keys?: Record<string, string>; settings?: Record<string, unknown>; approvalTimeoutMs?: number; trash?: (p: string) => Promise<void>; claudeVersion?: string; /** The app's side store, shared with the test (report 79, round 2). */ sideState?: CreativeSideStateStore } = {}): Promise<VariantApp> {
+export async function variantApp(o: { keys?: Record<string, string>; settings?: Record<string, unknown>; approvalTimeoutMs?: number; trash?: (p: string) => Promise<void>; claudeVersion?: string; /** The app's side store, shared with the test (report 79, round 2). */ sideState?: CreativeSideStateStore; runHooks?: ServerDeps['runHooks'] } = {}): Promise<VariantApp> {
   const base = await mkdtemp(join(tmpdir(), 'ms-variants-'));
   const runner = new ControlledRunner();
   const bridge = new AgentBridge();
@@ -62,6 +62,7 @@ export async function variantApp(o: { keys?: Record<string, string>; settings?: 
     vault: new MemoryVault(o.keys ?? {}),
     ...(o.trash ? { trash: o.trash } : {}),
     ...(o.sideState ? { sideState: o.sideState } : {}),
+    ...(o.runHooks ? { runHooks: o.runHooks } : {}),
     providerHttp: { fetch: fakeFetch, lookup: async () => [{ address: '93.184.216.34', family: 4 as const }] },
   });
   await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });

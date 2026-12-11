@@ -13,6 +13,7 @@ import type { CreativeRef, CreativeTurnService } from '../creatives/creative-tur
 import { defuseTags } from '../creatives/prompt.ts';
 import { t } from '../i18n.ts';
 import { JobConflictError, JobFailedError, type JobQueue } from '../jobs/job-queue.ts';
+import { RunLockedError } from '../agent/run-hooks.ts';
 import { CodedError } from '../workspace-store.ts';
 import { listSubtitleSets, readSubtitleSet, speechSourceSet, type SubtitleCommits, subtitlePath, subtitleSetLocks, writeSubtitleSet } from './store.ts';
 import { languageName } from './subtitles-job.ts';
@@ -300,7 +301,7 @@ export class SubtitleTranslateService {
     return { ref, target: o.target, title: creative.title, source, asked: source.cues.filter((c) => explicit.has(c.id)), explicit, listed };
   }
 
-  private async note(jobId: string, ref: CreativeRef, level: 'info' | 'error', text: string, state: 'ready' | 'failed', lang: LocaleTag): Promise<void> {
+  private async note(jobId: string, ref: CreativeRef, level: 'info' | 'warning' | 'error', text: string, state: 'ready' | 'failed', lang: LocaleTag): Promise<void> {
     await this.deps.turns.noteFromTurn(jobId, ref, { type: 'system', at: new Date().toISOString(), level, text, subtitles: { state, lang } }).catch(() => {});
   }
 
@@ -352,6 +353,12 @@ export class SubtitleTranslateService {
       await this.note(jobId, ref, 'info', toCheck > 0 ? t().subtitles.translatedStale({ lang, count: toCheck }) : t().subtitles.translated({ lang }), 'ready', target);
     } catch (err) {
       if (signal.aborted || (err as Error).name === 'AbortError') return 'cancelled';
+      // Final review B1-M1 (ruling T8-B): the creative's lock is someone else's: a warning, and the job ends cancelled with
+      // the same message (never wrapped as a failure).
+      if (err instanceof RunLockedError) {
+        await this.note(jobId, ref, 'warning', err.message, 'failed', target);
+        throw err;
+      }
       const text = t().subtitles.translateFailed({ lang, reason: errText(err) });
       await this.note(jobId, ref, 'error', text, 'failed', target);
       throw new JobFailedError(text);

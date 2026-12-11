@@ -20,6 +20,9 @@ import { t } from '../src/i18n.ts';
 import { RunLockedError, type RunLeaseRequest } from '../src/agent/run-hooks.ts';
 import { AuditLog } from '../src/platform/audit.ts';
 import { ClaudeAccounts } from '../src/platform/claude-accounts.ts';
+import { PlatformAgentRuns } from '../src/platform/agent-runs.ts';
+import { ServerJobGate } from '../src/platform/server-job-gate.ts';
+import { JobCancelledError } from '../src/jobs/job-queue.ts';
 import {
   CreativeLocks, LockError, LOCK_EXPIRY_MS, LOCK_IDLE_MS, LOCK_SWEEP_MS, TAKEOVER_ANSWER_MS,
 } from '../src/platform/creative-locks.ts';
@@ -392,6 +395,141 @@ describe('the lock of an agent run (rulings T8-A, T8-B, T8-C)', () => {
     expect(() => host.locks.requestTakeover(ws, 'acme', 'promo~b', bob)).toThrow(t().platform.lockAgentRunning);
     lease.end({ status: 'succeeded' });
     expect(hooks.agentRunning('acme', 'promo')).toBe(false);
+  });
+});
+
+describe('a run waiting for a Claude account mid-run (ruling F-B)', () => {
+  const ADMIN = { userId: 'u-admin', label: 'boss@x.test' };
+  let ws: string;
+  let accountId: string;
+  let accounts: ClaudeAccounts;
+  let gate: ServerJobGate;
+  let runs: PlatformAgentRuns;
+  let l2: CreativeLocks;
+  /** The first sleep of a wait holds until `wake`; then the clock runs on by itself. */
+  let wake: () => void;
+  let asleep: Promise<void>;
+  beforeEach(async () => {
+    const audit = new AuditLog(p, now);
+    accounts = new ClaudeAccounts(p, randomBytes(32), dir, { verify: async () => ({ ok: true }), now, audit });
+    ws = new Workspaces(p, dir, now).create('One', 'u-admin').id;
+    accountId = (await accounts.add('A', 'oauth-token', 'sk-ant-oat01-AAAAsecret_0123456789abcdef', ADMIN)).id;
+    accounts.assign(ws, [accountId], ADMIN);
+    gate = new ServerJobGate({ store: p, accounts, now });
+    let held: Promise<void> | null = new Promise<void>((r) => { wake = r; });
+    let fellAsleep!: () => void;
+    asleep = new Promise<void>((r) => { fellAsleep = r; });
+    // As WorkspaceHost wires them.
+    runs = new PlatformAgentRuns({
+      store: p, accounts, audit, now,
+      sleep: async (ms) => { fellAsleep(); if (held) { await held; held = null; } clock += ms; },
+      onRunningChange: (w, project, scope) => l2.agentChanged(w, project, scope),
+      claimLock: (w, project, scope, actor, o) => l2.claimForRun(w, project, scope, actor, o),
+      onWaiting: (w, jobId) => gate.pause(w, jobId),
+      onResumed: (w, jobId) => gate.resume(w, jobId),
+    });
+    l2 = new CreativeLocks(p, { now, audit, agentRunning: (w, project, scope) => runs.agentRunning(w, project, scope), onChange: () => {} });
+  });
+  afterEach(() => { gate.close(); });
+  const req = (): RunLeaseRequest => ({
+    jobId: 'j1', kind: 'creative', projectSlug: 'acme', projectDir: '/x/acme', creativeSlug: 'promo',
+    actor: ann, signal: new AbortController().signal, onWaiting: () => {},
+  });
+
+  /** A started run whose account hits its limit, and the `next` that waits for the reset (10 min). */
+  async function waiting() {
+    expect(gate.forWorkspace(ws).admit({ id: 'j1', kind: 'creative' }).ok).toBe(true);
+    const lease = await runs.forWorkspace(ws).begin(req());
+    expect(gate.runningCount('agent', ws)).toBe(1);
+    expect(runs.agentRunning(ws, 'acme', 'promo')).toBe(true);
+    lease.observe({ kind: 'rate_limit', status: 'rejected', resetsAt: Math.floor(clock / 1000) + 600 });
+    const next = lease.next(undefined);
+    next.catch(() => {});
+    await asleep;
+    return { lease, next };
+  }
+
+  it('while it waits the run counts neither in the queue gate nor for agentRunning; it counts again once it goes on', async () => {
+    const { lease, next } = await waiting();
+    expect(gate.runningCount('agent', ws)).toBe(0);
+    expect(gate.runningCount('agent')).toBe(0);
+    expect(runs.agentRunning(ws, 'acme', 'promo')).toBe(false);
+    // Its place is free meanwhile: with a server limit of 1, another workspace's run (with its own account) may start.
+    const ws2 = new Workspaces(p, dir, now).create('Two', 'u-admin').id;
+    const b = await accounts.add('B', 'oauth-token', 'sk-ant-oat01-BBBBsecret_0123456789abcdef', { userId: 'u-admin', label: 'boss@x.test' });
+    accounts.assign(ws2, [b.id], { userId: 'u-admin', label: 'boss@x.test' });
+    gate.setLimits({ server: { agent: 1, render: 1 }, workspaceDefault: { agent: 1, render: 1 } });
+    expect(gate.forWorkspace(ws2).admit({ id: 'k1', kind: 'creative' }).ok).toBe(true);
+    wake();
+    // Free lock on resume (Ann's own, expired meanwhile): taken again for her, and the run goes on.
+    const { lease: after } = await next;
+    lease.end({ status: 'failed', error: 'limit' });
+    expect(after.accountId).toBe(accountId);
+    expect(runs.agentRunning(ws, 'acme', 'promo')).toBe(true);
+    expect(gate.runningCount('agent', ws)).toBe(1);
+    expect(gate.runningCount('agent')).toBe(2); // a brief overshoot of the server limit on resume is accepted
+    expect(l2.list(ws)).toEqual([expect.objectContaining({ scope: 'promo', holder: { userId: 'u-ann', name: 'Ann' }, agentRunning: true })]);
+    after.end({ status: 'succeeded' });
+    expect(runs.agentRunning(ws, 'acme', 'promo')).toBe(false);
+  });
+
+  it('its lock may pass meanwhile: resumed with the lock someone else holds, the run is cancelled with RunLockedError', async () => {
+    const { lease, next } = await waiting();
+    // Ann's tab is gone: no heartbeat, and no agent running holds the lock now: it expires and Bob takes the creative
+    // shortly before the reset (the wait's last slice).
+    clock += 600_000;
+    l2.sweep();
+    expect(l2.check(ws, 'acme', 'promo', bob)).toBeNull();
+    wake();
+    const err = await next.then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(RunLockedError);
+    expect(err).toBeInstanceOf(JobCancelledError);
+    expect((err as Error).message).toBe(t().jobs.runLockLostBy({ name: 'Bob' }));
+    lease.end({ status: 'cancelled' });
+    expect(runs.agentRunning(ws, 'acme', 'promo')).toBe(false);
+    expect(l2.list(ws)).toEqual([expect.objectContaining({ holder: { userId: 'u-bob', name: 'Bob' } })]);
+    // No process was recorded for the new account.
+    expect((p.db.prepare('SELECT COUNT(*) AS n FROM agent_runs').get() as { n: number }).n).toBe(1);
+  });
+
+  it('a brand analysis refused by the project lock says so (not "this creative")', async () => {
+    l2.acquire(ws, 'acme', PROJECT_LOCK_SCOPE, bob);
+    const err = await runs.forWorkspace(ws).begin({ ...req(), kind: 'brand-analysis', creativeSlug: null }).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(RunLockedError);
+    expect((err as Error).message).toBe(t().jobs.runLockedProjectBy({ name: 'Bob' }));
+  });
+});
+
+describe('WorkspaceHost wires the wait to the queue gate (ruling F-B)', () => {
+  it('a run waiting in begin for an account leaves the gate\'s count until it goes on', async () => {
+    const ADMIN = { userId: 'u-admin', label: 'boss@x.test' };
+    const audit = new AuditLog(p, now);
+    const accounts = new ClaudeAccounts(p, randomBytes(32), dir, { verify: async () => ({ ok: true }), now: Date.now, audit });
+    const ws = new Workspaces(p, dir, now).create('One', 'u-admin').id;
+    const a = await accounts.add('A', 'oauth-token', 'sk-ant-oat01-AAAAsecret_0123456789abcdef', ADMIN);
+    accounts.assign(ws, [a.id], ADMIN);
+    const gate = new ServerJobGate({ store: p, accounts });
+    const seen: Array<ServerDeps['runHooks']> = [];
+    const build = async (deps: ServerDeps) => { seen.push(deps.runHooks); deps.onRoute?.({ method: 'GET', url: '/api/x' }); return Fastify(); };
+    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null };
+    const host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never, claudeAccounts: accounts, jobGate: gate, now });
+    try {
+      await host.get(ws);
+      expect(gate.forWorkspace(ws).admit({ id: 'j1', kind: 'creative' }).ok).toBe(true);
+      expect(gate.runningCount('agent', ws)).toBe(1);
+      accounts.markLimited(a.id, Date.now() + 150);
+      let waitingSeen = -1;
+      const lease = await seen[0]!.begin({
+        jobId: 'j1', kind: 'creative', projectSlug: 'acme', projectDir: '/x/acme', creativeSlug: 'promo', actor: ann,
+        signal: new AbortController().signal, onWaiting: () => { queueMicrotask(() => { waitingSeen = gate.runningCount('agent', ws); }); },
+      });
+      expect(waitingSeen).toBe(0);
+      expect(gate.runningCount('agent', ws)).toBe(1);
+      lease.end({ status: 'succeeded' });
+    } finally {
+      await host.close();
+      gate.close();
+    }
   });
 });
 

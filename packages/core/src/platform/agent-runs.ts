@@ -5,12 +5,15 @@ import { join } from 'node:path';
 import { isSessionId, lockScopeOf, type AgentEvent, type PlatformActor } from '@motion-studio/shared';
 import { NoClaudeAccountError, PROJECT_SCOPE, runLockScope, type AgentRunHooks, type RunLease, type RunLeaseRequest } from '../agent/run-hooks.ts';
 import type { AgentRunResult } from '../agent/runner.ts';
+import { redact } from '../secrets/vault.ts';
 import type { AuditLog } from './audit.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
 import type { PlatformDb } from './db.ts';
 
 /** A usage limit without a reset time lasts this long (probe §6 fallback). */
 export const DEFAULT_LIMIT_MS = 3_600_000;
+/** Final review T5: a reset time already past (or about to be) still holds the account this long. */
+export const MIN_LIMIT_MS = 60_000;
 /** While every account is limited, the wait re-checks at least this often (an admin may add or fix an account meanwhile). */
 const WAIT_SLICE_MS = 60_000;
 /** The Bash command kept in the audit. */
@@ -37,13 +40,23 @@ export interface PlatformAgentRunsOptions {
    * Ruling T8-B: called once per run, right before its first `claude` process is recorded, with the run's lock scope (none:
    * not called). Takes a free lock for the run's actor; throws (RunLockedError) when someone else holds it.
    */
-  claimLock?: (workspaceId: string, projectSlug: string, scope: string, actor: PlatformActor | null) => void;
+  claimLock?: (workspaceId: string, projectSlug: string, scope: string, actor: PlatformActor | null, opts?: { whileWaiting?: boolean }) => void;
+  /**
+   * Ruling F-B: told when a run starts waiting for an account's reset (at its start or after its account hit the limit) and
+   * when the wait is over (an account was found, or the wait failed): the server's queue gate does not count the job meanwhile.
+   */
+  onWaiting?: (workspaceId: string, jobId: string) => void;
+  onResumed?: (workspaceId: string, jobId: string) => void;
 }
 
 interface Candidate { id: string; label: string; status: 'active' | 'error'; limited_until: number | null; last_used_at: number | null; position: number }
 
-/** One agent run (one launcher start): its leases share it, so `agentRunning` holds across an account switch. */
-interface RunState { key: string | null; refs: number; workspaceId: string; projectSlug: string; scope: string | null }
+/**
+ * One agent run (one launcher start): its leases share it, so `agentRunning` holds across an account switch. `counted`: the
+ * run is in `running` (it has a lease and is not waiting); `waiting` (ruling F-B): it waits for an account's reset after its
+ * account hit the limit, and does not count meanwhile (its lock may expire or pass; it is claimed again on resume).
+ */
+interface RunState { key: string | null; refs: number; counted: boolean; waiting: boolean; workspaceId: string; projectSlug: string; scope: string | null }
 
 const defaultSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
   if (signal.aborted) { reject(signal.reason ?? new Error('aborted')); return; }
@@ -101,25 +114,27 @@ export class PlatformAgentRuns {
     let account: Candidate | null = null;
     let resumed: boolean | undefined;
     if (req.resumeSessionId) {
+      // Final review A-M6: only a session a run of THIS workspace and project recorded (an account shared with another
+      // workspace may hold that workspace's sessions too: never resumed here).
       const owner = this.opts.store.db.prepare(
-        'SELECT account_id FROM agent_runs WHERE workspace_id = ? AND session_id = ? AND account_id IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1',
-      ).get(workspaceId, req.resumeSessionId) as { account_id: string } | undefined;
+        'SELECT account_id FROM agent_runs WHERE workspace_id = ? AND project = ? AND session_id = ? AND account_id IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1',
+      ).get(workspaceId, req.projectSlug, req.resumeSessionId) as { account_id: string } | undefined;
       if (owner) account = this.candidates(workspaceId).find((c) => c.id === owner.account_id && this.usable(c)) ?? null;
       // Another account than the session's: its file is copied over first, so the resume finds it (probe §3).
       if (!account) {
-        account = await this.pick(workspaceId, req);
+        account = await this.pickFor(workspaceId, req, null);
         if (owner && owner.account_id !== account.id) await this.copySession(owner.account_id, account.id, req.resumeSessionId);
       }
       // Whatever happened (a failed copy, a session from before the leases, a folder emptied by a new token): the resume
       // works only when the chosen account holds the session file. Otherwise the launcher starts a new session.
-      resumed = await this.holdsSession(account.id, req.resumeSessionId);
+      resumed = owner ? await this.holdsSession(account.id, req.resumeSessionId) : false;
     } else {
-      account = await this.pick(workspaceId, req);
+      account = await this.pickFor(workspaceId, req, null);
     }
     // Ruling T8-B: once the account is chosen and before anything is recorded or spawned, the run takes its scope's lock
     // (free: for its actor) or is cancelled (someone else edits there now).
     if (scope !== null) this.opts.claimLock?.(workspaceId, req.projectSlug, scope, req.actor);
-    const run: RunState = { key: scope === null ? null : runKey(workspaceId, req.projectSlug, scope), refs: 0, workspaceId, projectSlug: req.projectSlug, scope };
+    const run: RunState = { key: scope === null ? null : runKey(workspaceId, req.projectSlug, scope), refs: 0, counted: false, waiting: false, workspaceId, projectSlug: req.projectSlug, scope };
     const lease = this.lease(workspaceId, req, run, account, resumed ? req.resumeSessionId ?? null : null);
     return resumed === undefined ? lease : { ...lease, resumed };
   }
@@ -129,6 +144,43 @@ export class PlatformAgentRuns {
   private runningChanged(run: RunState): void {
     if (run.scope === null) return;
     try { this.opts.onRunningChange?.(run.workspaceId, run.projectSlug, run.scope); } catch { /* never stops a run */ }
+  }
+
+  /** Puts the run in `running` or takes it out (once each way); the first in or last out on its scope tells the locks. */
+  private setCounted(run: RunState, on: boolean): void {
+    if (run.key === null || run.counted === on) return;
+    run.counted = on;
+    const before = this.running.get(run.key) ?? 0;
+    const n = Math.max(0, before + (on ? 1 : -1));
+    if (n > 0) this.running.set(run.key, n);
+    else this.running.delete(run.key);
+    if ((before === 0) !== (n === 0)) this.runningChanged(run);
+  }
+
+  /**
+   * `pick`, and ruling F-B around its wait: the job leaves the queue gate while it waits (`onWaiting`/`onResumed`), and a
+   * started run (`run`) stops counting for `agentRunning`. On resume such a run claims its lock again (someone else's:
+   * RunLockedError, the run is cancelled) and counts again.
+   */
+  private async pickFor(workspaceId: string, req: RunLeaseRequest, run: RunState | null): Promise<Candidate> {
+    let waited = false;
+    const onWait = () => {
+      waited = true;
+      try { this.opts.onWaiting?.(workspaceId, req.jobId); } catch { /* never stops a run */ }
+      if (run) { run.waiting = true; this.setCounted(run, false); }
+    };
+    let picked: Candidate;
+    try {
+      picked = await this.pick(workspaceId, req, onWait);
+    } finally {
+      if (waited) { try { this.opts.onResumed?.(workspaceId, req.jobId); } catch { /* never stops a run */ } }
+    }
+    if (waited && run) {
+      if (run.scope !== null) this.opts.claimLock?.(workspaceId, req.projectSlug, run.scope, req.actor, { whileWaiting: true });
+      run.waiting = false;
+      if (run.refs > 0) this.setCounted(run, true);
+    }
+    return picked;
   }
 
   private candidates(workspaceId: string): Candidate[] {
@@ -143,8 +195,9 @@ export class PlatformAgentRuns {
   }
 
   /** The next free account, waiting (and saying so once per reset time) while every one is limited. */
-  private async pick(workspaceId: string, req: RunLeaseRequest): Promise<Candidate> {
+  private async pick(workspaceId: string, req: RunLeaseRequest, onWait?: () => void): Promise<Candidate> {
     let told: number | null = null;
+    let waiting = false;
     for (;;) {
       const all = this.candidates(workspaceId);
       if (all.length === 0) throw new NoClaudeAccountError();
@@ -162,6 +215,7 @@ export class PlatformAgentRuns {
       const until = Math.min(...limited);
       if (told !== until) { told = until; try { req.onWaiting(until); } catch { /* a faulty listener must not stop the wait */ } }
       if (req.signal.aborted) throw req.signal.reason ?? new Error('aborted');
+      if (!waiting) { waiting = true; onWait?.(); }
       await this.sleep(Math.max(1, Math.min(until - this.now(), WAIT_SLICE_MS)), req.signal);
     }
   }
@@ -179,11 +233,7 @@ export class PlatformAgentRuns {
     accounts.runStarted(account.id);
     accounts.markUsed(account.id);
     run.refs += 1;
-    if (run.key !== null) {
-      const before = this.running.get(run.key) ?? 0;
-      this.running.set(run.key, before + 1);
-      if (before === 0) this.runningChanged(run);
-    }
+    if (!run.waiting) this.setCounted(run, true);
     const target = `${req.projectSlug}/${req.creativeSlug ?? PROJECT_SCOPE}`;
     const log = (action: string, details: Record<string, unknown>, costUsd?: number | null) => {
       try {
@@ -200,6 +250,8 @@ export class PlatformAgentRuns {
     let released = false;
     let ended = false;
     const self = this;
+    // Final review T5: a reset time in the past (a stale event, a skewed clock) still holds the account a minute.
+    const limitFrom = (at: number | null) => (at !== null ? Math.max(at, self.now() + MIN_LIMIT_MS) : self.now() + DEFAULT_LIMIT_MS);
     const setSession = (s: string) => {
       if (s === session) return;
       session = s;
@@ -226,13 +278,13 @@ export class PlatformAgentRuns {
           if (e.kind === 'session') setSession(e.sessionId);
           else if (e.kind === 'rate_limit') {
             if (typeof e.resetsAt === 'number') resetsAt = e.resetsAt * 1000;
-            if (e.status === 'rejected') limitedUntil ??= resetsAt ?? self.now() + DEFAULT_LIMIT_MS;
+            if (e.status === 'rejected') limitedUntil ??= limitFrom(resetsAt);
           } else if (e.kind === 'result') {
             if (e.sessionId) setSession(e.sessionId);
             if (!e.ok) {
               const text = `${e.error ?? ''}\n${e.text ?? ''}`;
-              if (LIMIT_TEXT.test(text)) limitedUntil ??= resetsAt ?? self.now() + DEFAULT_LIMIT_MS;
-              else if (AUTH_TEXT.test(text)) authError ??= (e.error ?? e.text ?? 'authentication failed').trim();
+              if (LIMIT_TEXT.test(text)) limitedUntil ??= limitFrom(resetsAt);
+              else if (AUTH_TEXT.test(text)) authError ??= redact((e.error ?? e.text ?? 'authentication failed').trim(), [secret]);
             }
           } else if (e.kind === 'tool_use') {
             const input = (e.input && typeof e.input === 'object' ? e.input : {}) as Record<string, unknown>;
@@ -248,7 +300,7 @@ export class PlatformAgentRuns {
       async next(sid) {
         mark();
         release();
-        const nextAccount = await self.pick(workspaceId, req);
+        const nextAccount = await self.pickFor(workspaceId, req, run);
         let resumed = false;
         if (sid !== undefined && isSessionId(sid)) {
           resumed = nextAccount.id === account.id || await self.copySession(account.id, nextAccount.id, sid);
@@ -264,15 +316,12 @@ export class PlatformAgentRuns {
         if (r.sessionId) setSession(r.sessionId);
         const outcome = limitedUntil !== null ? 'limited' : authError !== null ? 'auth-error' : r.status;
         const cost = r.usage?.costUsd ?? null;
-        const error = r.error ? r.error.slice(0, 500) : null;
+        // Final review A-M7: never the account's secret, whatever the error says.
+        const error = r.error ? redact(r.error, [secret]).slice(0, 500) : null;
         store.db.prepare('UPDATE agent_runs SET ended_at = ?, outcome = ?, cost_usd = ?, error = ? WHERE id = ?').run(self.now(), outcome, cost, error, id);
         log('agent.run.finished', { account: account.label, outcome, costUsd: cost, runId: id }, cost);
         run.refs -= 1;
-        if (run.key !== null) {
-          const n = (self.running.get(run.key) ?? 1) - 1;
-          if (n > 0) self.running.set(run.key, n);
-          else { self.running.delete(run.key); self.runningChanged(run); }
-        }
+        if (run.refs <= 0) self.setCounted(run, false);
       },
     };
     return lease;

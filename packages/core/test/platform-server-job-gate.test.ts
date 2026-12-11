@@ -81,6 +81,27 @@ describe('ServerJobGate', () => {
     expect(gate.limits()).toEqual(DEFAULT_QUEUE_LIMITS);
   });
 
+  it('ruling F-B: a paused job (waiting for a Claude account) leaves its place; on resume it counts again, briefly over the limit', async () => {
+    gate = new ServerJobGate({ store: p });
+    gate.setLimits({ server: { agent: 4, render: 1 }, workspaceDefault: { agent: 2, render: 1 } }, ADMIN);
+    const wa = ws('A');
+    const a = core(wa);
+    a.add('render', 'a1'); a.add('render', 'a2');
+    await tick();
+    expect(['a1', 'a2'].map(a.state)).toEqual(['running', 'queued']);
+    const id = a.job('a1').id;
+    gate!.pause(wa, id);
+    await tick();
+    expect(a.state('a2')).toBe('running');
+    expect(gate!.runningCount('render')).toBe(1);
+    gate!.resume(wa, id);
+    expect(gate!.runningCount('render')).toBe(2);
+    a.end('a1');
+    a.end('a2');
+    await tick();
+    expect(gate!.runningCount('render')).toBe(0);
+  });
+
   it('a job beyond the server limit waits with server-queue and position, and starts when one ends', async () => {
     gate = new ServerJobGate({ store: p });
     gate.setLimits({ server: { agent: 4, render: 2 }, workspaceDefault: { agent: 2, render: 2 } }, ADMIN);
@@ -303,7 +324,7 @@ describe('ClaudeAccounts.availability', () => {
 });
 
 describe('queue limit routes', () => {
-  async function setup() {
+  async function setup(withGate = true) {
     const acc = new Accounts(p, key);
     const id = ws('Acme');
     const mk = async (email: string, isAdmin = false) => {
@@ -315,11 +336,20 @@ describe('queue limit routes', () => {
     wss.setMember(id, wa.id, 'admin', { isServerAdmin: true });
     const wm = await mk('wm@x.test');
     wss.setMember(id, wm.id, 'member', { isServerAdmin: true });
-    app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, logError: () => {}, claudeAccounts: { verify } });
+    app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, logError: () => {}, claudeAccounts: { verify }, ...(withGate ? { jobGate: new ServerJobGate({ store: p, audit: new AuditLog(p) }) } : {}) });
     const login = async (email: string, ip: string) =>
       String((await app!.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: ip })).headers['set-cookie']).split(';')[0]!;
     return { id, login };
   }
+
+  it('final review B1-M4: without a gate the cores wait at, the limit routes are not there (404)', async () => {
+    const { id, login } = await setup(false);
+    const root = await login('root@x.test', '10.8.0.1');
+    const wa = await login('wa@x.test', '10.8.0.2');
+    expect((await app!.inject({ method: 'GET', url: '/api/admin/queue-limits', headers: { cookie: root } })).statusCode).toBe(404);
+    expect((await app!.inject({ method: 'PUT', url: `/api/w/${id}/queue-limits`, payload: { agent: 1, render: null }, headers: { cookie: wa } })).statusCode).not.toBe(200);
+    expect(p.db.prepare('SELECT COUNT(*) AS n FROM workspace_limits').get()).toEqual({ n: 0 });
+  });
 
   it('PUT /api/w/:id/queue-limits above the server limit answers 400 limit-above-server', async () => {
     const { id, login } = await setup();

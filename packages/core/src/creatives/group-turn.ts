@@ -13,6 +13,7 @@ import type { AgentRun } from '../agent/runner.ts';
 import type { ApprovalBroker } from '../approvals/broker.ts';
 import type { GroupTools } from '../bridge/bridge.ts';
 import { JobFailedError, type JobQueue } from '../jobs/job-queue.ts';
+import { RunLockedError } from '../agent/run-hooks.ts';
 import { stopJob } from '../jobs/stop.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
 import { currentLocale, t } from '../i18n.ts';
@@ -299,6 +300,12 @@ export class GroupTurnService implements GroupRouter {
       if (report === 'cancelled') { await this.write(r, this.groupLine('info', t().jobs.cancelledNote)); return 'cancelled'; }
     } catch (err) {
       if (signal.aborted) return await this.stopped(r, []);
+      // Final review B1-M1 (ruling T8-B): someone else holds the creative's lock: said as a warning, and the job ends
+      // cancelled with the same message (never wrapped as a failure).
+      if (err instanceof RunLockedError) {
+        await this.write(r, this.groupLine('warning', err.message)).catch(() => {});
+        throw err;
+      }
       const text = err instanceof Error ? err.message : String(err);
       await this.write(r, this.groupLine('error', t().jobs.groupFailed({ text })));
       throw new JobFailedError(text);

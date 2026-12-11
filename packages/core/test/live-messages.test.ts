@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_FORMATS, LIVE_LIMITS, messages, type Brief } from '@motion-studio/shared';
+import { DEFAULT_FORMATS, LIVE_LIMITS, messages, type Brief, type PlatformActor } from '@motion-studio/shared';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { CreativeTurnService } from '../src/creatives/creative-turns.ts';
 import { buildCreativePrompt, USER_REQUEST_CLOSE, USER_REQUEST_OPEN } from '../src/creatives/prompt.ts';
@@ -416,6 +417,45 @@ describe('a message while the version is being saved (Review Focus 1)', () => {
     await queue.whenIdle();
     expect(await store.readVersions(ref.creativeSlug)).toHaveLength(2);
     expect((await store.readConversation(ref.creativeSlug)).some((e) => e.type === 'system' && e.text === it_.queuedAfterFinish)).toBe(true);
+  });
+});
+
+describe('an admin\'s redirect while the version is being saved (final review B1-M2)', () => {
+  it('is queued as the turn\'s own actor, so the next turn starts as the person who started this one', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'ms-fin-actor-'));
+    const git = new GatedGit();
+    const ws = await WorkspaceStore.open(join(base, 'ws'), git);
+    const { slug } = await ws.createProject({ name: 'Acme' });
+    const projectDir = ws.projectDir(slug);
+    const store = new CreativeStore(projectDir);
+    const brief: Brief = { goal: 'Lancio', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' };
+    const created = await store.create({ title: 'Lancio', brief });
+    const ref = { root: ws.root, projectSlug: slug, projectDir, creativeSlug: created.slug };
+    const runner = new ControlledRunner();
+    const queue = new JobQueue({ concurrency: 2, actorScope: new AsyncLocalStorage<PlatformActor | null>() });
+    const service = new CreativeTurnService({
+      agentContract: 'media', queue, git, media: NoMediaTools, vault: new MemoryVault(),
+      launcher: testLauncher(runner, { claudeVersion: async () => '2.1.301', settings: { agentLiveInput: true, agentInterrupt: true } }),
+      presets: async () => DEFAULT_FORMATS, model: async () => null, broadcast: () => {},
+    });
+    const ANN: PlatformActor = { userId: 'u-ann', label: 'ann@x.test', role: 'member' };
+    const BOSS: PlatformActor = { userId: 'u-boss', label: 'boss@x.test', role: 'admin' };
+    let open!: () => void;
+    git.gate = new Promise((r) => { open = r; });
+    const job = await queue.runAs(ANN, () => service.start(ref, { text: 'Primo', pins: [] }));
+    const run = await runner.next(0);
+    run.finish();
+    await vi.waitFor(() => expect(git.reached).toBe(true));
+    const answer = await queue.runAs(BOSS, () => service.redirect(job.id, { clientId: cid(), text: 'Cambia il titolo', pins: [] }));
+    expect(answer.outcome).toBe('queued-after-finish');
+    git.gate = null;
+    open();
+    const next = await runner.next(1);
+    expect(next.req.prompt).toContain('Cambia il titolo');
+    const nextJob = queue.list().find((j) => j.id !== job.id)!;
+    expect(queue.actorOf(nextJob.id)).toEqual(ANN);
+    next.finish();
+    await queue.whenIdle();
   });
 });
 

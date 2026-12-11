@@ -31,6 +31,10 @@ const BRIDGE_ROUTE = '/api/bridge/:tool';
 /** Task 8: the routes that change a creative (its lock, scope = the creative's slug) and the brand kit (the project lock). */
 const CREATIVE_ROUTE = /\/creatives\/:c(?:\/|$)/;
 const BRAND_ROUTE = /^\/api\/projects\/:slug\/brand(?:\/|$)/;
+/** Final review B1: changes under a creative that also write the brand kit: they need the project lock as well. */
+const BRAND_WRITE_UNDER_CREATIVE = new Set([
+  'POST /api/projects/:slug/creatives/:c/versions/:n/formats/:f/use-as-brand-logo',
+]);
 /**
  * Ruling T8-D: changes under a creative that only look at it, neither checked nor taking its lock: the live preview's
  * session (§11 "sola lettura dal vivo"). `export/prepare` is not here: it starts the renders an export needs (writes
@@ -158,7 +162,10 @@ export class WorkspaceHost {
     this.agentRuns = opts.claudeAccounts ? new PlatformAgentRuns({
       store: opts.store, accounts: opts.claudeAccounts, audit: this.audit,
       onRunningChange: (ws, project, scope) => this.locks.agentChanged(ws, project, scope),
-      claimLock: (ws, project, scope, actor) => this.locks.claimForRun(ws, project, scope, actor),
+      claimLock: (ws, project, scope, actor, o) => this.locks.claimForRun(ws, project, scope, actor, o),
+      // Ruling F-B: a run waiting for an account's reset does not hold a place in the queue limits meanwhile.
+      onWaiting: (ws, jobId) => this.jobGate?.pause(ws, jobId),
+      onResumed: (ws, jobId) => this.jobGate?.resume(ws, jobId),
     }) : null;
     this.locks = new CreativeLocks(opts.store, {
       ...(opts.now ? { now: opts.now } : {}), audit: this.audit,
@@ -358,8 +365,10 @@ export class WorkspaceHost {
     if (req.method !== 'GET' && req.method !== 'HEAD' && !LOCK_EXEMPT.has(`${req.method} ${pattern}`)) {
       const params = this.matched.get(raw)!.params;
       const scope = CREATIVE_ROUTE.test(pattern) ? params.c : BRAND_ROUTE.test(pattern) ? PROJECT_LOCK_SCOPE : undefined;
-      if (scope !== undefined && params.slug !== undefined) {
-        const held = this.locks.check(workspaceId, params.slug, scope, actor);
+      // Final review B1: "Use as brand logo" writes the brand kit too: the project lock is checked (and taken) first.
+      const scopes = scope === undefined ? [] : BRAND_WRITE_UNDER_CREATIVE.has(`${req.method} ${pattern}`) ? [PROJECT_LOCK_SCOPE, scope] : [scope];
+      for (const s of params.slug !== undefined ? scopes : []) {
+        const held = this.locks.check(workspaceId, params.slug!, s, actor);
         // Task 9: with the holder's view (`lock`), so the page names who edits and since when (as the lock routes' 423).
         if (held) return refuse(423, 'locked', t().platform.lockedBy({ name: held.holder.name }), { lock: held });
       }

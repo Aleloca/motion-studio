@@ -14,7 +14,8 @@ import { MCP_TOOLS } from '../src/agent/launcher.ts';
 import { buildAgentPolicy } from '../src/agent/policy.ts';
 import { ProjectActivity } from '../src/localization/localize-turn.ts';
 import { AgentBridge } from '../src/bridge/bridge.ts';
-import { currentLocale } from '../src/i18n.ts';
+import { currentLocale, t } from '../src/i18n.ts';
+import { RunLockedError, type RunLease } from '../src/agent/run-hooks.ts';
 import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
 import { LibraryStore } from '../src/library/library-store.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
@@ -96,6 +97,30 @@ describe('localize: route and job', { timeout: 120_000 }, () => {
     // The agent ran once, with the localize prompt; no new version.
     expect(env.promptTexts().at(-1)).toContain('```motion-studio-localize');
     expect((await env.store().readVersions(slug)).map((x) => x.n)).toEqual([1]);
+  });
+});
+
+describe('localize: refused by the lock (final review B1-M1)', { timeout: 120_000 }, () => {
+  it('a translation turn whose creative someone else holds ends cancelled with the holder named and a warning in the chat', async () => {
+    sent = [];
+    const bridge = new AgentBridge();
+    const lease: RunLease = { accountId: 'a', accountLabel: 'A', env: {}, observe() {}, exhausted: () => false, next: () => Promise.reject(new Error('no next')), end() {} };
+    env = await startInstanceEnv('ms-test-localize-lock-', {
+      bridge, media, vault: new MemoryVault({ OPENAI_API_KEY: 'sk-test-0123456789' }),
+      localizeHttp: { fetch: fakeFetch, lookup: async () => [{ address: '93.184.216.34', family: 4 as const }] },
+      runHooks: { begin: async (r) => { if (r.kind === 'localize') throw new RunLockedError('Bob'); return lease; }, agentRunning: () => false },
+    });
+    bridge.setOrigin(await env.app.listen({ port: 0, host: '127.0.0.1' }));
+    log = join(env.base, 'bridge.jsonl');
+    process.env.FAKE_CLAUDE_BRIDGE_LOG = log;
+    const slug = await create();
+    const id = await start(slug, 1, { locales: ['de'] });
+    const done = await env.waitJob(id);
+    const message = t().jobs.runLockedBy({ name: 'Bob' });
+    expect(done).toMatchObject({ state: 'cancelled', error: message });
+    const chat = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/conversation`, headers: H })).json() as Array<{ type: string; level?: string; text?: string }>;
+    expect(chat).toContainEqual(expect.objectContaining({ type: 'system', level: 'warning', text: message }));
+    expect(chat.some((e) => e.level === 'error')).toBe(false);
   });
 });
 

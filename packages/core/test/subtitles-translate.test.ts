@@ -18,6 +18,7 @@ import { readSubtitleSet, removeSubtitleSet, writeSubtitleSet } from '../src/sub
 import { SubtitleTranslateService, subtitleTranslateTools } from '../src/subtitles/translate-job.ts';
 import { languageName } from '../src/subtitles/subtitles-job.ts';
 import { t } from '../src/i18n.ts';
+import { RunLockedError } from '../src/agent/run-hooks.ts';
 import { ControlledRunner, type ControlledRun } from './helpers/controlled-runner.ts';
 import { testLauncher } from './helpers/launcher.ts';
 
@@ -85,6 +86,25 @@ async function translate(o: Parameters<SubtitleTranslateService['start']>[1], te
   run.finish({ write: false });
   return { run, mcpTools: config.mcpServers.studio.env.MOTION_STUDIO_TOOLS, job: await queue.whenSettled(job.id) };
 }
+
+describe('SubtitleTranslateService refused by the lock (final review B1-M1)', () => {
+  it('a translation whose creative someone else holds ends cancelled with the holder named, as a warning note', async () => {
+    const locked = testLauncher(runner, {
+      bridge, mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')],
+      runHooks: { begin: async () => { throw new RunLockedError('Bob'); }, agentRunning: () => false },
+    });
+    const svc = new SubtitleTranslateService({
+      queue, launcher: locked, commits: { touch }, broadcast: (m) => { sent.push(m); },
+      turns: { noteFromTurn: async (_job, _ref, e) => { notes.push(e); } },
+    });
+    const job = await svc.start(ref, { target: 'en' });
+    const done = await queue.whenSettled(job.id);
+    const message = t().jobs.runLockedBy({ name: 'Bob' });
+    expect(done).toMatchObject({ state: 'cancelled', error: message });
+    expect(notes.at(-1)).toMatchObject({ type: 'system', level: 'warning', text: message });
+    expect(runner.runs).toHaveLength(0);
+  });
+});
 
 describe('SubtitleTranslateService', () => {
   it('a full translation writes en.json with the source ids, times and source.text; the run is read-only and lists the cues defused', async () => {
