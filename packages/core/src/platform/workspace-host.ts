@@ -12,7 +12,9 @@ import { LanguageController, t } from '../i18n.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
+import { PlatformAgentRuns } from './agent-runs.ts';
 import { AuditLog } from './audit.ts';
+import type { ClaudeAccounts } from './claude-accounts.ts';
 import { Budgets } from './budgets.ts';
 import type { PlatformDb } from './db.ts';
 import { allows, needFor } from './route-policy.ts';
@@ -30,7 +32,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -47,6 +49,11 @@ export interface WorkspaceHostOptions {
    * that may change them marks them dirty once answered. Absent: nothing mirrored.
    */
   storage?: Pick<StorageService, 'hydrateWorkspace' | 'markDirty'>;
+  /**
+   * Server phase 4, Task 5: the server's Claude accounts. Given: every agent run of a workspace leases one of the accounts
+   * assigned to it (PlatformAgentRuns, one for the server). Absent: the server's own Claude login.
+   */
+  claudeAccounts?: ClaudeAccounts;
 }
 
 interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge; routes: CoreRoute[] }
@@ -102,6 +109,8 @@ export class WorkspaceHost {
    */
   readonly integrity: IntegrityStore;
   readonly language: LanguageController;
+  /** Server phase 4, Task 5: the agent runs' accounts, records and audit (null without `claudeAccounts`). */
+  readonly agentRuns: PlatformAgentRuns | null;
   private platformPort: number | null = null;
   private closed = false;
 
@@ -112,6 +121,7 @@ export class WorkspaceHost {
     this.integrity = new IntegrityStore(opts.dataDir).activate();
     // Not applied here: building the host (or a core) never changes the current locale.
     this.language = opts.baseDeps.language ?? new LanguageController('system', []);
+    this.agentRuns = opts.claudeAccounts ? new PlatformAgentRuns({ store: opts.store, accounts: opts.claudeAccounts, audit: this.audit }) : null;
   }
 
   /** The port the platform listens on (Task 9 calls it right after `listen`): the agents' bridge goes through it. */
@@ -186,6 +196,8 @@ export class WorkspaceHost {
       agentSecurityServerAdminOnly: true,
       // Decision 2066, point 3: the agent loads the account's user settings only, never a project's or a nested `.claude`.
       userSettingsOnly: true,
+      // Task 5: each run uses one of the workspace's Claude accounts (rotation, fallback, run records and audit).
+      ...(this.agentRuns ? { runHooks: this.agentRuns.forWorkspace(id) } : {}),
       // Whisper models are the server's: one folder, `<dataDir>/whisper/`, for every workspace; method and model are the
       // workspace's, the program (`custom`) a server admin's alone.
       whisperModelsDir: this.opts.dataDir, serverOnlyTranscription: true,

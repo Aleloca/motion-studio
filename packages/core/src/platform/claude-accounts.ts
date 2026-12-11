@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ClaudeAccountKind, ClaudeAccountView, WorkspaceClaudeAccount } from '@motion-studio/shared';
@@ -191,6 +191,8 @@ export class ClaudeAccounts {
       this.store.db.exec('ROLLBACK');
       throw err;
     }
+    // A new token may be another identity: the old one's sessions and settings must not carry over to it.
+    if (value !== undefined) this.emptyFolder(id);
     if (fields.length) this.audit(actor, 'claude.account.changed', name ?? row.label, { fields, ...(fields.includes('label') ? { from: row.label } : {}) });
     return this.get(id);
   }
@@ -269,9 +271,41 @@ export class ClaudeAccounts {
     ).run(this.now(), id);
   }
 
-  /** Turns in flight on the account (0 until Task 5's lease counts them). */
+  /** A run used the account now (the rotation picks the least recently used first); its status is left alone. */
+  markUsed(id: string): void {
+    this.store.db.prepare('UPDATE claude_accounts SET last_used_at = ? WHERE id = ?').run(this.now(), id);
+  }
+
+  /** Turns in flight on the account (Task 5's leases count them, in memory). */
   runningOf(id: string): number {
     return this.inFlight.get(id) ?? 0;
+  }
+
+  /** A `claude` process started on the account (Task 5's lease). */
+  runStarted(id: string): void {
+    this.inFlight.set(id, this.runningOf(id) + 1);
+  }
+
+  /** A `claude` process of the account ended (or moved to another account). */
+  runEnded(id: string): void {
+    const n = this.runningOf(id) - 1;
+    if (n > 0) this.inFlight.set(id, n);
+    else this.inFlight.delete(id);
+  }
+
+  /**
+   * The account's config folder, ready for a run: made when missing (0700, a restored database may name an account whose
+   * folder this disk lacks), replaced when it is a link or not a folder (never followed). Returns its path.
+   */
+  prepareFolder(id: string): string {
+    const parent = join(this.dataDir, 'claude-accounts');
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+    const folder = this.configDirOf(id);
+    const st = (() => { try { return lstatSync(folder); } catch { return null; } })();
+    if (st && !(st.isDirectory() && !st.isSymbolicLink())) rmSync(folder, { force: true, recursive: true });
+    if (!st || !st.isDirectory() || st.isSymbolicLink()) mkdirSync(folder, { mode: 0o700 });
+    chmodSync(folder, 0o700);
+    return folder;
   }
 
   // ---- internals ----
@@ -309,6 +343,12 @@ export class ClaudeAccounts {
     const folder = this.configDirOf(id);
     mkdirSync(folder, { mode: 0o700 });
     chmodSync(folder, 0o700);
+  }
+
+  /** Removes everything inside the account's folder (links are removed, never followed); the folder itself stays. */
+  private emptyFolder(id: string): void {
+    const folder = this.prepareFolder(id);
+    for (const name of readdirSync(folder)) rmSync(join(folder, name), { recursive: true, force: true });
   }
 
   private audit(actor: ClaudeAccountActor, action: string, target: string | null, details?: Record<string, unknown>, workspaceId?: string): void {

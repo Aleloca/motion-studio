@@ -208,8 +208,14 @@ export async function startPlatformServer(
       if (unverified === null) begin();
       else storage.holdUntilVerified(() => ensureBucketMarker(objectStore, secretKey), unverified, begin, opts.storageRetryBaseMs);
     }
+    // The server's Claude accounts, made once (the agent runs of every workspace lease from the same instance). Only the
+    // admin screen creates or changes one: no environment variable or file does.
+    const mirror = storage;
+    const claudeAccounts = new ClaudeAccounts(store, secretKey, opts.dataDir, {
+      audit, claudeCommand, onChanged: () => mirror.scheduleBackup(),
+    });
     host = new WorkspaceHost({
-      dataDir: opts.dataDir, store, secretKey, storage,
+      dataDir: opts.dataDir, store, secretKey, storage, claudeAccounts,
       baseDeps: {
         ...shared.deps,
         language,
@@ -219,12 +225,6 @@ export async function startPlatformServer(
         logError: (err: unknown) => console.error(err),
       },
       ...(opts.buildCore ? { build: opts.buildCore } : {}),
-    });
-    // The server's Claude accounts, made once (the agent runs of every workspace lease from the same instance). Only the
-    // admin screen creates or changes one: no environment variable or file does.
-    const mirror = storage;
-    const claudeAccounts = new ClaudeAccounts(store, secretKey, opts.dataDir, {
-      audit, claudeCommand, onChanged: () => mirror.scheduleBackup(),
     });
     app = await buildPlatformApp({
       dataDir: opts.dataDir, secretKey, store, workspaceHost: host, storage, log, claudeAccounts,

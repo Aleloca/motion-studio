@@ -24,6 +24,7 @@ import { FormatCatalog } from '../formats/format-catalog.ts';
 import { NoMediaTools, type MediaTools } from '../media/media-tools.ts';
 import { shownSizeReader } from '../library/shown-size.ts';
 import { AgentLauncher } from '../agent/launcher.ts';
+import type { AgentRunHooks } from '../agent/run-hooks.ts';
 import { resolveProjectIcon } from '../project-icon.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import type { AgentRunner } from '../agent/runner.ts';
@@ -187,6 +188,11 @@ export interface ServerDeps {
    * WorkspaceHost. Default (absent or false): all setting sources, today's behaviour.
    */
   userSettingsOnly?: boolean;
+  /**
+   * Server phase 4, Task 5: the Claude account of every agent run (LauncherDeps.runHooks), with the job's actor from the
+   * queue. Set by the platform's WorkspaceHost. Absent: the server's own Claude login, today's behaviour.
+   */
+  runHooks?: AgentRunHooks;
   /**
    * Server phase 2: the folder whose `whisper/` subfolder holds the Whisper models (behind the platform, one shared folder
    * for every workspace). Absent: `configDir`, as before.
@@ -539,6 +545,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     ...(deps.mcpEnv ? { mcpEnv: deps.mcpEnv } : {}),
     claudeVersion,
     ...(deps.userSettingsOnly ? { userSettingsOnly: true } : {}),
+    ...(deps.runHooks ? { runHooks: deps.runHooks } : {}),
+    currentActor: () => queue.currentActor(),
     // Final wave P9: the workspace settings are held while an agent runs without the sandbox.
     guardSettings: async () => (workspace ? workspace.guardSettings() : null),
   });

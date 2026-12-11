@@ -1,0 +1,48 @@
+import type { AgentEvent, PlatformActor } from '@motion-studio/shared';
+import { t } from '../i18n.ts';
+import { CodedError } from '../workspace-store.ts';
+import type { AgentJobKind } from './policy.ts';
+import type { AgentRunResult } from './runner.ts';
+
+/**
+ * Server phase 4, Task 5: the Claude account of an agent run (spec §10). Core types only: the platform implements them
+ * (`platform/agent-runs.ts`); without them (single-user, tests) the launcher runs as before.
+ */
+export interface RunLeaseRequest {
+  jobId: string; kind: AgentJobKind; projectSlug: string; projectDir: string;
+  creativeSlug: string | null; resumeSessionId?: string; actor: PlatformActor | null; signal: AbortSignal;
+  /** Every account of the workspace is at its limit until `until` (ms): the run waits; the core says so in the run's chat. */
+  onWaiting(until: number): void;
+}
+
+export interface RunLease {
+  accountId: string; accountLabel: string;
+  /** For the `claude` process only: CLAUDE_CONFIG_DIR, the token variable, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1. */
+  env: Record<string, string>;
+  observe(e: AgentEvent): void;
+  /** True once the run hit the account's usage limit (rate_limit "rejected", or the limit result text) or its auth failed. */
+  exhausted(): boolean;
+  /** Marks this account, picks the next (waiting via onWaiting when none is free), copies the session into it. */
+  next(sessionId: string | undefined): Promise<{ lease: RunLease; resumed: boolean }>;
+  end(r: AgentRunResult): void;
+}
+
+export interface AgentRunHooks {
+  begin(req: RunLeaseRequest): Promise<RunLease>;
+  /** True while an agent runs on the project's `scope`: the creative's slug, or `'@project'` (brand analysis, brief). */
+  agentRunning(projectSlug: string, scope: string): boolean;
+}
+
+/** The scope `agentRunning` uses for the runs that belong to the whole project. */
+export const PROJECT_SCOPE = '@project';
+
+/** The workspace has no Claude account it can use (none assigned, or every one in error): 409 `no-claude-account`. */
+export class NoClaudeAccountError extends CodedError {
+  constructor() {
+    super(409, t().platform.noClaudeAccount, 'no-claude-account');
+    this.name = 'NoClaudeAccountError';
+  }
+}
+
+/** The variables that carry Claude credentials or its config folder: a leased run gets only its own. */
+export const CLAUDE_AUTH_ENV = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CONFIG_DIR'] as const;

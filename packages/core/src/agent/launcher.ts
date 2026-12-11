@@ -4,20 +4,21 @@ import { chmod, lstat, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/p
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { isStrictlyInside, relativeInside, type InsidePathModule } from '../path-inside.ts';
-import type { AgentEvent, WorkspaceSettings } from '@motion-studio/shared';
+import type { AgentEvent, PlatformActor, WorkspaceSettings } from '@motion-studio/shared';
 import { SECRET_ENV } from '../secrets/vault.ts';
 import type { ApprovalBroker } from '../approvals/broker.ts';
 import { isAllowedRule, PermissionsStore } from '../approvals/permissions-store.ts';
 import type { AgentBridge, BridgeContext } from '../bridge/bridge.ts';
 import { codebaseHasGlobChars, findCodebaseSecrets, hasUnsafePathChars, ruleGlob } from '../codebases.ts';
 import { assertAgentFolders } from '../workspace-store.ts';
-import { t } from '../i18n.ts';
+import { currentLocale, t } from '../i18n.ts';
 import { buildAgentPolicy, sandboxPath, type AgentJobKind } from './policy.ts';
 import { CREATIVE_CORE_COPY_GLOB, CREATIVE_CORE_FILES, creativeCoreFiles, detachProtectedLinks, PROPOSAL_LOG } from './protected-links.ts';
 import { armTripwire, isEmptyCcWrites } from './run-tripwire.ts';
 import { findNestedAgentConfig, NESTED_AGENT_NAMES, NESTED_SCAN_LIMIT, neutralizeNestedAgentConfig } from './nested-config.ts';
 import { IntegrityStore, ProjectQuarantinedError, snapshotDiff } from '../project-integrity.ts';
-import type { AgentRun, AgentRunner, AgentTurnRequest } from './runner.ts';
+import type { AgentRun, AgentRunner, AgentRunResult, AgentTurnRequest } from './runner.ts';
+import { CLAUDE_AUTH_ENV, type AgentRunHooks, type RunLease } from './run-hooks.ts';
 import { capabilitiesFor } from './agent-capabilities.ts';
 import type { SandboxSupport } from './sandbox.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
@@ -75,6 +76,13 @@ export const RENAME_JOURNAL_FILE = '.studio/rename-journal.json';
  */
 /** Secrets the core reads from its own environment: never inherited by the agent (nor by the MCP server it starts). */
 const AGENT_UNSET_ENV = [...SECRET_ENV];
+/** Server phase 4, Task 5: how many times one run may move to another Claude account (limit or refused token). */
+export const MAX_ACCOUNT_SWITCHES = 5;
+
+/** `HH:MM` of `at` (ms) in the app's language, for "the work continues at …". */
+export function clockTime(at: number): string {
+  return new Date(at).toLocaleTimeString(currentLocale(), { hour: '2-digit', minute: '2-digit' });
+}
 
 export interface LauncherDeps {
   runner: AgentRunner; bridge: AgentBridge; approvals: ApprovalBroker;
@@ -113,6 +121,13 @@ export interface LauncherDeps {
   userSettingsOnly?: boolean;
   /** Test seam: the entry budget of the nested agent configuration scan (default NESTED_SCAN_LIMIT, 200,000). */
   nestedScanLimit?: number;
+  /**
+   * Server phase 4, Task 5: the Claude account of each run (the platform's leases: rotation, fallback, run records, audit).
+   * Absent (single-user, tests): the `claude` process runs with the server's own login, as before.
+   */
+  runHooks?: AgentRunHooks;
+  /** Who started the job being launched (the queue's actor scope); absent or null: nobody (single-user, a system job). */
+  currentActor?: () => PlatformActor | null;
 }
 
 /** Phase 13: the jobs whose turns can take messages or an interrupt while they run (spec §2; never brand analysis, describe, localize). */
@@ -212,6 +227,8 @@ export class AgentLauncher {
   }
 
   async start(i: LaunchInput): Promise<AgentRun> {
+    // Read first, inside the job's actor scope (the queue runs each job in it).
+    const actor = this.deps.currentActor?.() ?? null;
     // Decision 790, last line: every caller refuses a project or workspace folder whose path (or real path) has glob
     // characters before it gets here; with one, the protected-file rules below would not match (decision 780).
     await assertAgentFolders(i.projectDir, dirname(i.projectDir));
@@ -322,7 +339,31 @@ export class AgentLauncher {
     // change is undone (or, if it cannot be, ignored until the user saves them) and reported after it.
     let settingsGuard: (() => Promise<{ changed: boolean; reverted: boolean; holdBroken?: boolean }>) | null = null;
     const releaseSettings = () => (settingsGuard ? settingsGuard().catch(() => null) : Promise.resolve(null));
+    const warn = async (text: string) => {
+      try {
+        if (i.onWarning) await i.onWarning(text);
+        else i.onEvent({ kind: 'progress', text });
+      } catch { /* a faulty listener must not stop the run */ }
+    };
+    const list = (xs: string[]) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? ', …' : '');
+    // Server phase 4, Task 5: the Claude account of this run (and of each `claude` process after a switch).
+    let lease: RunLease | null = null;
+    // Every event of the run reaches the lease: the runner's (forward) and the bridge's (approvals). Without run hooks the
+    // bridge gets the caller's sink itself, as before.
+    const observed = (e: AgentEvent) => {
+      if (lease) lease.observe(e);
+      i.onEvent(e);
+    };
     try {
+      // Before anything is held for the run (settings, bridge token): the lease may wait for an account's reset.
+      if (this.deps.runHooks) {
+        lease = await this.deps.runHooks.begin({
+          jobId: i.jobId, kind: i.kind, projectSlug: i.projectSlug, projectDir: i.projectDir, creativeSlug: i.creativeSlug ?? null,
+          ...(i.request.resumeSessionId ? { resumeSessionId: i.request.resumeSessionId } : {}),
+          actor, signal: abort.signal,
+          onWaiting: (until) => { void warn(t().jobs.claudeAccountsLimited({ time: clockTime(until) })); },
+        });
+      }
       // An unreliable hold refuses the run (Ruling AA: translated 409 `settings-hold-broken`); any other guard error is not
       // the run's problem.
       if (!sandbox) {
@@ -338,7 +379,7 @@ export class AgentLauncher {
           sandboxed: sandbox,
           // The same value as the policy's autoAllowBashIfSandboxed: a setting turned on later never reaches this job.
           autoApproveAtStart,
-          emit: i.onEvent, signal: abort.signal, ...(live ? { toolSignal: () => toolSignal } : {}), ...(i.validateComposition ? { validateComposition: i.validateComposition } : {}), ...(i.previewFrames ? { previewFrames: i.previewFrames } : {}),
+          emit: this.deps.runHooks ? observed : i.onEvent, signal: abort.signal, ...(live ? { toolSignal: () => toolSignal } : {}), ...(i.validateComposition ? { validateComposition: i.validateComposition } : {}), ...(i.previewFrames ? { previewFrames: i.previewFrames } : {}),
           ...(i.submitLocalization ? { submitLocalization: i.submitLocalization } : {}),
           ...(i.kind === 'variant-directions' && i.submitVariantDirections ? { submitVariantDirections: i.submitVariantDirections } : {}),
           ...(i.locale ? { locale: i.locale } : {}), ...(i.addNotes ? { addNotes: i.addNotes } : {}),
@@ -368,7 +409,7 @@ export class AgentLauncher {
         mcp = { mcpConfigPath: files.config, permissionPromptTool: `mcp__${MCP_SERVER}__approve` };
       }
       // Every run is metered here, whatever the job: the final usage is held back and re-emitted with per-run values.
-      const tracker = new UsageTracker({
+      const newTracker = (resumeSessionId: string | undefined) => new UsageTracker({
         // A translation turn is metered with the creative's turns (the usage report has no kind of its own for it).
         // Phase 15: a variant group's directions turn is metered with the creative's turns (the report has no kind for it).
         // Phase 3: so is the coordinator of a group (its runs are part of the group's turn). Decision 1421: a brief session's
@@ -378,20 +419,23 @@ export class AgentLauncher {
         kind: i.kind === 'variant-directions' || i.kind === 'creative-group' || i.kind === 'brief' ? 'creative' : i.kind === 'subtitles-translate' ? 'localize' : i.kind,
         creativeSlug: i.kind === 'brief' ? null : i.creativeSlug ?? null,
         version: i.usage?.version ?? null, attempt: i.usage?.attempt ?? null,
-        ...(i.request.resumeSessionId ? { resumeSessionId: i.request.resumeSessionId } : {}),
+        ...(resumeSessionId ? { resumeSessionId } : {}),
       }, this.usageLedger);
+      // One tracker per `claude` process (a switch of account starts another one, metered on its own).
+      let tracker = newTracker(i.request.resumeSessionId);
+      let lastSession: string | undefined;
+      // The failed result of a process that hit its account's limit is held back while another account takes over.
+      let heldResult: AgentEvent | null = null;
       // The session event carries the job's sandbox decision: a finished turn says "ran in the sandbox" only when it did.
       const forward = (e: AgentEvent) => {
+        if (e.kind === 'session') lastSession = e.sessionId;
+        if (lease) {
+          try { lease.observe(e); } catch { /* observing never stops a run */ }
+        }
         const out = tracker.observe(e);
+        if (out && out.kind === 'result' && !out.ok && lease?.exhausted()) { heldResult = out; return; }
         if (out) i.onEvent(out.kind === 'session' ? { ...out, sandboxed: sandbox } : out);
       };
-      const warn = async (text: string) => {
-        try {
-          if (i.onWarning) await i.onWarning(text);
-          else i.onEvent({ kind: 'progress', text });
-        } catch { /* a faulty listener must not stop the run */ }
-      };
-      const list = (xs: string[]) => xs.slice(0, 5).join(', ') + (xs.length > 5 ? ', …' : '');
       // Protected files with a second name (a hard link) are detached before and after every run, with a warning.
       const detachLinks = async () => {
         const found = await detachProtectedLinks(i.projectDir).catch(() => [] as string[]);
@@ -436,15 +480,60 @@ export class AgentLauncher {
       // Decision 1976: inside the project as the platform reads paths (a Windows project's frames are `C:\…\proj\assets\…`).
       const framesCwd = i.kind === 'video-analysis' ? (i.readDirs ?? []).find((d) => isStrictlyInside(d, i.projectDir, this.deps.pathModule)) : undefined;
       if (i.kind === 'video-analysis' && !framesCwd) throw new Error('a video analysis needs its frames folder inside the project');
-      const run = this.deps.runner.start({
-        cwd: framesCwd ?? i.projectDir, ...i.request,
+      // A leased run gets its account's variables and none of the server's own Claude credentials.
+      const startProcess = (request: LaunchInput['request']) => this.deps.runner.start({
+        cwd: framesCwd ?? i.projectDir, ...request,
         addDirs: policy.addDirs, allowedTools: policy.allowedTools, disallowedTools: policy.disallowedTools,
         ...(policy.settings ? { settings: policy.settings } : {}), ...mcp,
-        env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env }, unsetEnv: AGENT_UNSET_ENV,
+        env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env, ...lease?.env },
+        unsetEnv: lease ? [...AGENT_UNSET_ENV, ...CLAUDE_AUTH_ENV.filter((k) => !(k in lease!.env))] : AGENT_UNSET_ENV,
         ...(capabilities ? { capabilities } : {}),
         ...(this.deps.userSettingsOnly ? { settingSources: ['user'] } : {}),
       }, forward);
-      const done = run.done.then(async (r) => {
+      let run = startProcess(i.request);
+      /**
+       * Server phase 4, Task 5: a process that failed on its account's limit (or a refused token) is started again on the
+       * next account, before the post-run checks: resumed there when its session could be copied, else a new session with
+       * the original request after a notice. At most MAX_ACCOUNT_SWITCHES times; then the last failure stands.
+       */
+      const settle = async (): Promise<AgentRunResult> => {
+        let r = await run.done;
+        for (let switches = 0; lease && lease.exhausted() && r.status === 'failed' && !abort.signal.aborted && switches < MAX_ACCOUNT_SWITCHES; switches++) {
+          const old = lease;
+          const sessionId = r.sessionId ?? lastSession;
+          if (i.kind !== 'console') run.killGroup?.();
+          const { record } = await tracker.finish(r.status).catch(() => ({ record: null }));
+          tracker = newTracker(undefined);
+          let picked: { lease: RunLease; resumed: boolean };
+          try {
+            picked = await old.next(sessionId);
+          } catch (err) {
+            old.end({ ...r, usage: record });
+            if (heldResult) { try { i.onEvent(heldResult); } catch { /* as above */ } heldResult = null; }
+            return abort.signal.aborted
+              ? { status: 'cancelled', ...(sessionId ? { sessionId } : {}) }
+              : { status: 'failed', error: err instanceof Error ? err.message : String(err), ...(sessionId ? { sessionId } : {}) };
+          }
+          old.end({ ...r, usage: record });
+          lease = picked.lease;
+          heldResult = null;
+          if (abort.signal.aborted) { lease.end({ status: 'cancelled' }); return { status: 'cancelled', ...(sessionId ? { sessionId } : {}) }; }
+          const { model } = i.request;
+          let request: LaunchInput['request'];
+          if (picked.resumed && sessionId) {
+            request = { prompt: t().jobs.continueAfterAccountSwitch, resumeSessionId: sessionId, ...(model ? { model } : {}) };
+          } else {
+            await warn(t().jobs.resumedWithoutHistory);
+            request = { prompt: i.request.prompt, ...(model ? { model } : {}) };
+          }
+          tracker = newTracker(request.resumeSessionId);
+          run = startProcess(request);
+          r = await run.done;
+        }
+        if (heldResult) { try { i.onEvent(heldResult); } catch { /* a faulty listener must not lose the outcome */ } heldResult = null; }
+        return r;
+      };
+      const checked = settle().then(async (r) => {
         // Leftover processes are killed before the checks, so nothing can make a link or move a folder after them. Console
         // turns are the exception (decisions log 141): the user's own agent may leave a dev server or preview running on
         // purpose, so their group is left alone; the detach and the tripwire still run.
@@ -501,6 +590,11 @@ export class AgentLauncher {
         if (event) { try { i.onEvent(event); } catch { /* a faulty listener must not lose the outcome */ } }
         return { ...r, usage: record };
       });
+      // The last process's record: once, whatever the checks said (`end` ignores a second call).
+      const done = checked.then(
+        (res) => { lease?.end(res); return res; },
+        (err: unknown) => { lease?.end({ status: 'failed', error: err instanceof Error ? err.message : String(err) }); throw err; },
+      );
       return {
         done: done.finally(async () => { await releaseSettings(); await release(); }),
         // Revoked before the process is told to stop: it may keep calling the bridge until it exits.
@@ -514,6 +608,7 @@ export class AgentLauncher {
         capabilities: capabilities ?? { liveInput: false, interrupt: false },
       };
     } catch (err) {
+      lease?.end({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
       await releaseSettings();
       await release();
       throw err;
