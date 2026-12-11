@@ -290,11 +290,15 @@ describe('a composition turn', { timeout: 120_000 }, () => {
     expect((await systemTexts(slug)).some((x) => x.includes('.claude'))).toBe(false);
   });
 
-  it('a .claude folder holding anything else is still reported', async () => {
+  it('a .claude folder holding anything else fails the turn as nested agent configuration (decision 2069)', async () => {
     process.env.FAKE_CLAUDE_DIRS = JSON.stringify(['compositions/.claude/settings']);
-    const slug = await create(['test-wide']);
-    expect(readdirSync(join(store().dir(slug), 'outputs', 'v1', 'compositions'))).toEqual(['test-wide']);
-    expect((await systemTexts(slug)).some((x) => x.includes('compositions/.claude'))).toBe(true);
+    const r = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: {
+      title: 'Launch', generate: true, brief: { goal: 'g', message: '', formats: ['test-wide'], durationSec: 4, assets: [], notes: '' },
+    } });
+    expect(r.statusCode, r.body).toBe(201);
+    const done = await waitJob((r.json().job as JobSummary).id);
+    expect(done.state).toBe('failed');
+    expect(done.error).toContain('outputs/v1/compositions/.claude');
   });
 
   it('an invalid composition gets its problems and a fix attempt', async () => {

@@ -15,6 +15,7 @@ import { fileLock } from '../file-locks.ts';
 import type { MediaTools } from '../media/media-tools.ts';
 import { WorkspaceError } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
+import { isAgentConfigName } from '../agent/nested-config.ts';
 import { moveSidecar, removeSidecar, sidecarPathOf, trashSidecar } from '../analysis/sidecar.ts';
 import type { TrashFn } from '../trash.ts';
 
@@ -173,6 +174,8 @@ export class LibraryStore {
       const i = assets.findIndex((a) => a.file === file);
       if (i < 0) throw new WorkspaceError(404, t().errors.assetNotFound({ file }));
       if (!name.trim() || /[\\/\0]/.test(name)) throw new WorkspaceError(400, t().errors.assetRenameInvalid);
+      // Decision 2066: never a name the agent would read as its own instructions or settings.
+      if (isAgentConfigName(name.trim()) || isAgentConfigName(sanitizeFileName(name.trim()))) throw new WorkspaceError(400, t().errors.agentConfigFileName({ name: name.trim() }));
       const clean = sanitizeFileName(name.trim());
       const slash = file.lastIndexOf('/');
       const folder = slash < 0 ? '' : file.slice(0, slash);

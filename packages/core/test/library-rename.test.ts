@@ -18,6 +18,7 @@ import { NoMediaTools } from '../src/media/media-tools.ts';
 import { WorkspaceStore } from '../src/workspace-store.ts';
 import { recoverWorkspace } from '../src/server/creative-routes.ts';
 import { buildServer } from '../src/server/app.ts';
+import { t } from '../src/i18n.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const brief = (assets: string[]) => ({ goal: 'g', message: '', formats: ['16x9'], durationSec: null, assets, notes: '' });
@@ -35,6 +36,15 @@ describe('renaming an asset (store)', () => {
     await writeFile(join(project, 'assets', 'brand', 'mark.svg'), '<svg/>');
     await writeFile(join(project, 'assets', 'font.woff2'), 'f');
     await lib.registerAssets([{ file: 'logo.png', origin: 'upload' }, { file: 'other.png', origin: 'upload' }, { file: 'brand/mark.svg', origin: 'upload' }, { file: 'font.woff2', origin: 'upload' }]);
+  });
+
+  it('refuses a new name the agent would read as its configuration (decision 2066)', async () => {
+    await writeFile(join(project, 'assets', 'notes.md'), 'n');
+    await lib.registerAssets([{ file: 'notes.md', origin: 'upload' }]);
+    for (const name of ['CLAUDE.md', 'claude.local.md', '.mcp.json', '.claude']) {
+      await expect(lib.renameAsset('notes.md', name)).rejects.toMatchObject({ status: 400, message: t().errors.agentConfigFileName({ name }) });
+    }
+    expect(await readdir(join(project, 'assets'))).toContain('notes.md');
   });
 
   it('open brand-analysis proposals follow a rename; applied ones stay as they were (M5)', async () => {

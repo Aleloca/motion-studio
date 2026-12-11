@@ -4,6 +4,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { assertNotRealUserData } from './app-config.ts';
 import { t } from './i18n.ts';
 import { KeyedMutex } from './keyed-mutex.ts';
+import { findNestedAgentConfig } from './agent/nested-config.ts';
 import { hashRegularFile, readRegularFile } from './safe-read.ts';
 
 /**
@@ -155,7 +156,16 @@ export class ProjectQuarantinedError extends Error {
   }
 }
 
-export type QuarantineReason = 'tampered' | 'check-failed' | 'between-runs';
+/**
+ * `nested-config` (decision 2066, point 3): a run left agent configuration (`CLAUDE.md`, `.claude`, …) in a sub-folder. Besides
+ * the snapshot, such a quarantine lasts while any nested configuration is there (`nestedStill`).
+ */
+export type QuarantineReason = 'tampered' | 'check-failed' | 'between-runs' | 'nested-config';
+/** The nested agent configuration still in `projectDir` (relative, `/`-separated), for a `nested-config` quarantine; none otherwise. */
+async function nestedStill(projectDir: string, reason: QuarantineReason): Promise<string[]> {
+  if (reason !== 'nested-config') return [];
+  return [...await findNestedAgentConfig(projectDir)].map((p) => relative(projectDir, p).split(sep).join('/')).sort();
+}
 interface IntegrityRecord {
   schemaVersion: 1;
   projectDir: string;
@@ -278,7 +288,7 @@ export class IntegrityStore {
       try { current = await snapshotProtected(projectDir); } catch {
         throw new ProjectQuarantinedError(t().errors.projectQuarantined({ list: rec.quarantine.files.join(', ') }), rec.quarantine.files);
       }
-      const still = snapshotDiff(projectDir, rec.quarantine.expected, current);
+      const still = [...snapshotDiff(projectDir, rec.quarantine.expected, current), ...await nestedStill(projectDir, rec.quarantine.reason)];
       if (still.length === 0) {
         await this.save(key, { schemaVersion: 1, projectDir: key, lastGood: current });
         return;
@@ -304,6 +314,7 @@ export class IntegrityStore {
       const files = snapshotDiff(projectDir, expected, snapshot).map((path): IntegrityChange => ({
         path, change: expected[path] === undefined ? 'added' : snapshot[path] === undefined ? 'removed' : 'changed',
       }));
+      for (const path of await nestedStill(projectDir, rec.quarantine.reason)) files.push({ path, change: 'added' });
       if (files.length === 0) {
         await this.save(key, { schemaVersion: 1, projectDir: key, lastGood: snapshot });
         return { quarantined: false, files, snapshot };

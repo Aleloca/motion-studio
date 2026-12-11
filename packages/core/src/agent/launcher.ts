@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { isStrictlyInside, relativeInside, type InsidePathModule } from '../path-inside.ts';
 import type { AgentEvent, WorkspaceSettings } from '@motion-studio/shared';
 import { SECRET_ENV } from '../secrets/vault.ts';
@@ -14,7 +14,8 @@ import { assertAgentFolders } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
 import { buildAgentPolicy, sandboxPath, type AgentJobKind } from './policy.ts';
 import { CREATIVE_CORE_COPY_GLOB, CREATIVE_CORE_FILES, creativeCoreFiles, detachProtectedLinks, PROPOSAL_LOG } from './protected-links.ts';
-import { armTripwire } from './run-tripwire.ts';
+import { armTripwire, isEmptyCcWrites } from './run-tripwire.ts';
+import { findNestedAgentConfig, NESTED_AGENT_NAMES, neutralizeNestedAgentConfig } from './nested-config.ts';
 import { IntegrityStore, ProjectQuarantinedError, snapshotDiff } from '../project-integrity.ts';
 import type { AgentRun, AgentRunner, AgentTurnRequest } from './runner.ts';
 import { capabilitiesFor } from './agent-capabilities.ts';
@@ -104,6 +105,12 @@ export interface LauncherDeps {
    * no workspace (nothing to guard).
    */
   guardSettings?: () => Promise<(() => Promise<{ changed: boolean; reverted: boolean; holdBroken?: boolean }>) | null>;
+  /**
+   * Decision 2066, point 3: every run loads the user's settings only (`--setting-sources user`), never the project's nor a
+   * nested `.claude` in its working folder. Set by the platform (ServerDeps.userSettingsOnly); absent or false: all sources,
+   * the single-user desktop behaviour.
+   */
+  userSettingsOnly?: boolean;
 }
 
 /** Phase 13: the jobs whose turns can take messages or an interrupt while they run (spec §2; never brand analysis, describe, localize). */
@@ -260,6 +267,11 @@ export class AgentLauncher {
       `${sandboxPath(join(d, 'creatives'))}/*/${CREATIVE_CORE_COPY_GLOB}`,
       `${sandboxPath(join(d, 'brand', 'proposals'))}/*/${PROPOSAL_LOG}`,
     ]);
+    // Decision 2066, point 3: no agent configuration anywhere below the root either (the root's own are protected above). The
+    // Edit/Write rules hold on every platform; the sandbox's denyWrite globs only on macOS (Linux/WSL skip globs), where the
+    // scan after the run is what catches one.
+    logGlobs.push(...roots.flatMap((d) => NESTED_AGENT_NAMES.flatMap((n) => [`${ruleGlob(d)}/**/${n}`, `${ruleGlob(d)}/**/${n}/**`])));
+    sandboxGlobs.push(...roots.flatMap((d) => NESTED_AGENT_NAMES.flatMap((n) => [`${sandboxPath(d)}/**/${n}`, `${sandboxPath(d)}/**/${n}/**`])));
     const logFiles = (await Promise.all(roots.map((d) => existingLogFiles(d, i.creativeSlug)))).flat();
     protectedFiles.push(...logFiles);
     const mcpOn = this.mcpActive();
@@ -384,6 +396,16 @@ export class AgentLauncher {
         if (found.length > 0) await warn(t().jobs.protectedLinksDetached({ list: list(found) }));
       };
       await detachLinks();
+      // Decision 2066, point 3: agent configuration below the root (a `CLAUDE.md` in an asset folder, a `.claude` in the
+      // frames a video analysis runs in) is renamed before the run, with one warning; never read as the agent's own.
+      const nestedRel = (ps: string[]) => ps.map((p) => relative(i.projectDir, p).split(sep).join('/')).sort();
+      const nested = await findNestedAgentConfig(i.projectDir);
+      const toDisable = await dropCcWrites(nested);
+      if (toDisable.length > 0) {
+        await neutralizeNestedAgentConfig(toDisable);
+        await warn(t().jobs.nestedAgentConfigDisabled({ list: list(nestedRel(toDisable)) }));
+      }
+      if (nested.truncated) await warn(t().jobs.nestedAgentConfigScanTruncated);
       if (secretsScan?.truncated) await warn(t().jobs.codebaseSecretScanTruncated);
       // Under a path with `[ ] * ?` the sandbox cannot pin the record folders (decisions log 141): said once per job,
       // and the logs' history is checked too. Since decision 790 such a root is refused above (GLOB_PATH_CHARS holds these
@@ -416,6 +438,7 @@ export class AgentLauncher {
         ...(policy.settings ? { settings: policy.settings } : {}), ...mcp,
         env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env }, unsetEnv: AGENT_UNSET_ENV,
         ...(capabilities ? { capabilities } : {}),
+        ...(this.deps.userSettingsOnly ? { settingSources: ['user'] } : {}),
       }, forward);
       const done = run.done.then(async (r) => {
         // Leftover processes are killed before the checks, so nothing can make a link or move a folder after them. Console
@@ -426,6 +449,17 @@ export class AgentLauncher {
         if (settingsCheck?.changed) await warn(settingsCheck.reverted ? t().jobs.workspaceSettingsReverted : t().jobs.workspaceSettingsNotReverted);
         if (settingsCheck?.holdBroken) await warn(t().jobs.settingsHoldBroken);
         await detachLinks();
+        // Decision 2066, point 3: agent configuration that appeared below the root during the run is a tamper. The project is
+        // quarantined against the pre-run state and stays so while any nested configuration is there (`nested-config`).
+        const added = await dropCcWrites(await findNestedAgentConfig(i.projectDir));
+        if (added.length > 0) {
+          const files = nestedRel(added);
+          await this.integrity.quarantine(i.projectDir, 'nested-config', files, tripwire.armed);
+          const detail = t().jobs.nestedAgentConfigAdded({ list: list(files) });
+          await warn(detail);
+          await tracker.finish(r.status).catch(() => {});
+          throw new Error(detail);
+        }
         // The check fails closed: if it cannot run, the project is quarantined against the pre-run state.
         const tw = await tripwire.check().catch(() => null);
         if (tw === null) {
@@ -494,6 +528,20 @@ async function codebaseSecrets(codebases: string[]): Promise<{ files: string[]; 
     }
   }
   return { files: [...files], dirs: [...dirs], truncated };
+}
+
+/**
+ * Claude Code's own bookkeeping, an empty `.claude/.cc-writes/` left in a folder a Bash command `cd`s into (decisions log 259):
+ * removed without a warning, never taken for agent configuration (it holds nothing Claude Code loads). The other paths are
+ * returned as they are.
+ */
+async function dropCcWrites(paths: string[]): Promise<string[]> {
+  const keep: string[] = [];
+  for (const p of paths) {
+    if (basename(p) === '.claude' && await isEmptyCcWrites(dirname(p))) await rm(p, { recursive: true, force: true }).catch(() => {});
+    else keep.push(p);
+  }
+  return keep;
 }
 
 /** Private paths for one job's MCP config and token file (same base name; the folder is 0700). */

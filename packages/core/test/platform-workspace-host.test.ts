@@ -177,6 +177,14 @@ describe('workspace host', () => {
     expect(builds).toEqual([]);
   });
 
+  it('every workspace core loads the user settings only (decision 2066, point 3)', async () => {
+    const seen: Array<boolean | undefined> = [];
+    await boot(async (deps) => { seen.push(deps.userSettingsOnly); return buildServer(deps); });
+    const { admin, wsA } = await setup();
+    expect((await (await as(admin.email))('GET', `/api/w/${wsA.id}/projects`)).statusCode).toBe(200);
+    expect(seen).toEqual([true]);
+  });
+
   it('two concurrent first requests build one instance; a failed build is retried by the next request', async () => {
     await boot();
     const { admin, wsA, wsB } = await setup();

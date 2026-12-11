@@ -8,6 +8,7 @@ import type {} from '@fastify/multipart';
 import type { FastifyRequest } from 'fastify';
 import { WorkspaceError } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
+import { isAgentConfigName } from '../agent/nested-config.ts';
 
 export const UPLOAD_LIMITS = { fileSize: 200 * 1024 * 1024, files: 50 };
 
@@ -73,6 +74,12 @@ export async function saveUploads(req: FastifyRequest, targetDir: string): Promi
   let tmp: string | null = null;
   try {
     for await (const part of req.files()) {
+      // Decision 2066: never a name the agent would read as its own instructions or settings (the name sent, or the saved one).
+      const sent = part.filename.split(/[\\/]/).pop() ?? '';
+      if (isAgentConfigName(sent) || isAgentConfigName(sanitizeFileName(part.filename))) {
+        part.file.resume();
+        throw new WorkspaceError(400, t().errors.agentConfigFileName({ name: sent }));
+      }
       tmp = join(targetDir, `.${randomBytes(6).toString('hex')}.part`);
       await pipeline(part.file, createWriteStream(tmp, { flags: 'wx' }));
       if (part.file.truncated) throw new WorkspaceError(413, t().errors.fileTooLarge({ name: part.filename }));

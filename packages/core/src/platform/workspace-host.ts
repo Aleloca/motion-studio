@@ -30,7 +30,7 @@ export interface CoreRoute { method: string; url: string }
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
 /** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -184,6 +184,8 @@ export class WorkspaceHost {
       codebaseRoots: [codebases],
       // The settings that loosen the agent's containment (sandbox, auto-approval, extra domains): a server admin's alone.
       agentSecurityServerAdminOnly: true,
+      // Decision 2066, point 3: the agent loads the account's user settings only, never a project's or a nested `.claude`.
+      userSettingsOnly: true,
       // Whisper models are the server's: one folder, `<dataDir>/whisper/`, for every workspace; method and model are the
       // workspace's, the program (`custom`) a server admin's alone.
       whisperModelsDir: this.opts.dataDir, serverOnlyTranscription: true,

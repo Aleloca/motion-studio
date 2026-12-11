@@ -182,6 +182,12 @@ export interface ServerDeps {
    */
   agentSecurityServerAdminOnly?: boolean;
   /**
+   * Server phase 4 (decision 2066, point 3): every agent run loads the user's settings only (`--setting-sources user`): no
+   * project settings, no nested `.claude` in its working folder (LauncherDeps.userSettingsOnly). Set by the platform's
+   * WorkspaceHost. Default (absent or false): all setting sources, today's behaviour.
+   */
+  userSettingsOnly?: boolean;
+  /**
    * Server phase 2: the folder whose `whisper/` subfolder holds the Whisper models (behind the platform, one shared folder
    * for every workspace). Absent: `configDir`, as before.
    */
@@ -532,6 +538,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     mcpCommand: deps.mcpCommand ?? null,
     ...(deps.mcpEnv ? { mcpEnv: deps.mcpEnv } : {}),
     claudeVersion,
+    ...(deps.userSettingsOnly ? { userSettingsOnly: true } : {}),
     // Final wave P9: the workspace settings are held while an agent runs without the sandbox.
     guardSettings: async () => (workspace ? workspace.guardSettings() : null),
   });

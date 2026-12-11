@@ -6,6 +6,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { claimName, sanitizeFileName, saveUploads } from '../src/library/upload.ts';
 import { WorkspaceError } from '../src/workspace-store.ts';
+import { t } from '../src/i18n.ts';
 import { multipart } from './helpers/multipart.ts';
 
 let app: FastifyInstance;
@@ -74,6 +75,17 @@ describe('saveUploads', () => {
     expect(await readdir(dir)).toEqual([]);
     const none = await app.inject({ method: 'POST', url: '/up', ...multipart([]) });
     expect(none.statusCode).toBe(400);
+  });
+});
+
+describe('agent configuration names (decision 2066)', () => {
+  it('asset upload refuses the names CLAUDE.md, CLAUDE.local.md, .mcp.json and .claude', async () => {
+    for (const name of ['CLAUDE.md', 'CLAUDE.local.md', '.mcp.json', '.claude', 'Claude.MD']) {
+      const r = await app.inject({ method: 'POST', url: '/up', ...multipart([{ name: 'ok.png', content: 'a' }, { name, content: 'b' }]) });
+      expect(r.statusCode, name).toBe(400);
+      expect(r.json(), name).toEqual({ error: t().errors.agentConfigFileName({ name }) });
+      expect(await readdir(dir), name).toEqual([]);
+    }
   });
 });
 

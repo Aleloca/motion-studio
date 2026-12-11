@@ -8,6 +8,12 @@ export interface AgentTurnRequest {
   forkSession?: boolean;
   addDirs?: string[];
   model?: string;
+  /**
+   * Decision 2066, point 3: the setting sources Claude Code loads (`--setting-sources`, comma-joined). Absent: all of them,
+   * as before. Platform runs pass `['user']`: no project or local settings, so a nested `.claude/settings.json` in the
+   * working folder never loads (measured, probe question 5). Memory files (`CLAUDE.md`) are not settings.
+   */
+  settingSources?: string[];
   /** Claude Code settings for this turn (e.g. the sandbox), passed as --settings <json>. */
   settings?: Record<string, unknown>;
   /** Path of a private MCP configuration file ({ mcpServers: … }), passed with --strict-mcp-config. Never inline: it holds secrets. */
