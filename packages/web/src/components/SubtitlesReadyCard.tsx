@@ -5,6 +5,7 @@ import { saveBlob } from '../download.ts';
 import { message } from '../errors.ts';
 import { useLocale, useT } from '../i18n.tsx';
 import { href } from '../routes.ts';
+import { useReadOnly } from '../platform/role.tsx';
 import { localeName } from '../screens/creative/languagesModel.ts';
 import { go, ShellContext } from '../shell/ShellContext.tsx';
 import { Button, Icon, Pill } from '../ui/index.ts';
@@ -68,6 +69,8 @@ function TimingChangedCard({ slug, creative, lang }: { slug: string; creative: s
   const t = useT();
   const locale = useLocale();
   const tick = useContext(ShellContext)?.live.creativeTicks[`${slug}/${creative}`] ?? 0;
+  // Server phase 4, final review B2-I2: read-only, nothing is started from here (the editor still opens, to look).
+  const readOnly = useReadOnly();
   // 'follows': the set is a translation (an older notice may name one, Task 25): it follows its source, never retimed itself.
   const [changed, setChanged] = useState<boolean | 'follows' | null>(null);
   useEffect(() => {
@@ -84,7 +87,7 @@ function TimingChangedCard({ slug, creative, lang }: { slug: string; creative: s
       <Pill>{localeName(lang, locale)}</Pill>
       <span className="ms-grow" />
       <a className="ms-btn ms-sm ms-outline" href={href.subtitles(slug, creative, lang)}>{t.subtitles.openEditor}</a>
-      {changed === true ? <RetimeAction slug={slug} creative={creative} lang={lang} className="ms-convo-version-summary" /> : null}
+      {changed === true && !readOnly ? <RetimeAction slug={slug} creative={creative} lang={lang} className="ms-convo-version-summary" /> : null}
       {changed === false ? <span className="ms-convo-version-summary">{t.subtitles.timingAligned}</span> : null}
     </div>
   );
@@ -130,6 +133,7 @@ export function SubtitlesReadyCard({ slug, creative, entry }: { slug: string; cr
   const locale = useLocale();
   const [busy, setBusy] = useState<'srt' | 'vtt' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const readOnly = useReadOnly();
   const s = entry.subtitles;
   const lang = s?.lang;
   if (s?.state === 'timing-changed' && lang) return <TimingChangedCard slug={slug} creative={creative} lang={lang} />;
@@ -161,7 +165,7 @@ export function SubtitlesReadyCard({ slug, creative, entry }: { slug: string; cr
       {s.briefLang && s.briefLang !== lang ? (
         <>
           <span className="ms-convo-version-summary">{t.subtitles.readyOtherLang({ lang: inlineName(lang, locale), brief: inlineName(s.briefLang, locale) })}</span>
-          <TranslateInto slug={slug} creative={creative} lang={s.briefLang} />
+          {readOnly ? null : <TranslateInto slug={slug} creative={creative} lang={s.briefLang} />}
         </>
       ) : null}
       {error ? <span className="ms-convo-version-summary ms-convo-error" role="alert">{error}</span> : null}

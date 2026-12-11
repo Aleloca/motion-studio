@@ -1,4 +1,4 @@
-import { useReadOnly } from '../platform/role.tsx';
+import { useIsViewer, useReadOnly } from '../platform/role.tsx';
 import { QUESTION_DISPLAY } from '@motion-studio/shared';
 import { compareVariantIds } from '@motion-studio/shared';
 import type { AgentEvent, ApprovalRequest, Brief, ConversationEntry, ExplainContext, GroupTurnOutcome, JobSummary, LiveMessageOutcome, Pin, QueuedRequest, RedirectOutcome, UsageSummary, VariantGroup, VariantId } from '@motion-studio/shared';
@@ -377,6 +377,7 @@ export function Conversation({ slug, creative, entries, approvals, job, live = [
   const t = useT();
   const waitText = useJobWaitText();
   const readOnly = useReadOnly();
+  const viewer = useIsViewer();
   const c = t.web.chat;
   const working = active(job);
   const [outbox, setOutbox] = useState<Outgoing[]>([]);
@@ -728,7 +729,9 @@ export function Conversation({ slug, creative, entries, approvals, job, live = [
         <QueuedRequests slug={slug} creative={creative} queued={queued ?? []} working={working} onChanged={() => onQueueChanged?.()} {...(queueOps ? { ops: queueOps } : {})} />
         {/* Server phase 4, Task 9 (spec §11): read-only, an admin (or who started it) can still stop the agent at work. */}
         {readOnly && working && job ? <div className="ms-convo-stoponly"><StopMenu job={job} /></div> : null}
-        {readOnly ? null : <Composer transport={transport} top={composerTop} tools={composerTools} label={composerLabel} placeholderText={placeholder} draft={draft} extraContent={extraContent} sendOff={composerDisabled} outbox={outboxApi} onQueueChanged={onQueueChanged} slug={slug} creative={creative} job={working && (single || !variants?.all) ? job : undefined} fanout={variants?.all && !single ? variants.runAll : undefined} latestJobId={job?.id} snapshots={snapshots} pins={pins} onRemovePin={onRemovePin} onEditPin={onEditPin} formatName={formatName} canGenerate={canGenerate && !working && !(memberJobs ?? []).some((m) => active(m.job))} onSent={onSent} beforeSend={beforeSend} appliesTo={single ? undefined : appliesTo} brief={brief} onBriefSaved={onBriefSaved}
+        {/* Final review B2-I1 (c): someone else's lock keeps the composer on screen, off, with what the user was writing; a
+            viewer (who never writes) has none. */}
+        {viewer ? null : <Composer off={readOnly} transport={transport} top={composerTop} tools={composerTools} label={composerLabel} placeholderText={placeholder} draft={draft} extraContent={extraContent} sendOff={composerDisabled || readOnly} outbox={outboxApi} onQueueChanged={onQueueChanged} slug={slug} creative={creative} job={!readOnly && working && (single || !variants?.all) ? job : undefined} fanout={variants?.all && !single ? variants.runAll : undefined} latestJobId={job?.id} snapshots={snapshots} pins={pins} onRemovePin={onRemovePin} onEditPin={onEditPin} formatName={formatName} canGenerate={!readOnly && canGenerate && !working && !(memberJobs ?? []).some((m) => active(m.job))} onSent={onSent} beforeSend={beforeSend} appliesTo={single ? undefined : appliesTo} brief={brief} onBriefSaved={onBriefSaved}
           {...(single ? { single: { others: otherPins ?? [], ...(onRemoveOtherPin ? { onRemoveOther: onRemoveOtherPin } : {}) } } : {})} />}
         {composerBelow}
       </div>
@@ -1118,7 +1121,7 @@ const SEND_CODES = new Set(['formats-not-in-brief', 'job-running']);
 /** Longest wait for the job a send started before the composer unlocks anyway. */
 export const AWAIT_JOB_MS = 10_000;
 
-function Composer({ transport, top, tools, label, placeholderText, draft, extraContent, sendOff, outbox, onQueueChanged, slug, creative, job, fanout, latestJobId, snapshots, pins: ownPins, onRemovePin, onEditPin, formatName, canGenerate, onSent, beforeSend, appliesTo, brief, onBriefSaved, single }: {
+function Composer({ off = false, transport, top, tools, label, placeholderText, draft, extraContent, sendOff, outbox, onQueueChanged, slug, creative, job, fanout, latestJobId, snapshots, pins: ownPins, onRemovePin, onEditPin, formatName, canGenerate, onSent, beforeSend, appliesTo, brief, onBriefSaved, single }: {
   outbox: OutboxApi; onQueueChanged?(): void;
   /** Phase 3 of the single agent: the composer is the group's; `others`: the other variants' pending comments, sent too. */
   single?: { others: Pin[]; onRemoveOther?(p: Pin): void };
@@ -1126,6 +1129,8 @@ function Composer({ transport, top, tools, label, placeholderText, draft, extraC
   appliesTo?: AppliesTo; brief?: Brief; onBriefSaved?(): void;
   /** Decision 1422 (the brief session): see ConversationProps. */
   transport?: ConversationTransport; top?: ReactNode; tools?: ReactNode; label?: string; placeholderText?: string; draft?: { text: string; nonce: number }; extraContent?: boolean; sendOff?: boolean;
+  /** Server phase 4, final review B2-I1 (c): read-only (someone else's lock): every control off, the text kept. */
+  off?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -1361,6 +1366,7 @@ function Composer({ transport, top, tools, label, placeholderText, draft, extraC
 
   return (
     <form className="ms-composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <fieldset className="ms-composer-off" disabled={off}>
       <div className="ms-composer-box">
         {top}
         {pins.length > 0 && (
@@ -1438,6 +1444,7 @@ function Composer({ transport, top, tools, label, placeholderText, draft, extraC
           )}
         </div>
       </div>
+      </fieldset>
     </form>
   );
 }

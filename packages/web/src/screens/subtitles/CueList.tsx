@@ -3,6 +3,7 @@
 import { SUBTITLE_RULES, type CueWarning, type LocaleTag, type SubtitleCue } from '@motion-studio/shared';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useT } from '../../i18n.tsx';
+import { useReadOnly } from '../../platform/role.tsx';
 import { Button, Chip, Icon, Input, Tooltip, cx } from '../../ui/index.ts';
 import { NEW_CUE_TEXT, normalizeCueText, type EditorOp } from './subtitlesModel.ts';
 
@@ -56,19 +57,21 @@ export interface CueListProps {
 
 export function CueList({ cues, lang, warnings, selected, now, dispatch, onPick, sources, sourceLang, retranslating, onRetranslate }: CueListProps) {
   const t = useT();
+  // Server phase 4, final review B2-I2: read-only (a viewer, someone else's lock): the lines are read, never typed into.
+  const readOnly = useReadOnly();
   return (
     <ol className="ms-subs-list" aria-label={t.subtitles.listLabel}>
       {cues.map((cue, i) => (
         <CueRow key={cue.id} cue={cue} n={i + 1} last={i === cues.length - 1} lang={lang} selected={cue.id === selected} now={cue.id === now}
           warnings={[...(warnings.get(cue.id) ?? []), ...(cue.text === NEW_CUE_TEXT ? ['placeholder' as const] : [])]} dispatch={dispatch} onPick={onPick}
-          source={sources?.get(cue.id)} sourceLang={sourceLang} retranslating={retranslating === true} onRetranslate={onRetranslate} />
+          source={sources?.get(cue.id)} sourceLang={sourceLang} retranslating={retranslating === true} onRetranslate={readOnly ? undefined : onRetranslate} readOnly={readOnly} />
       ))}
     </ol>
   );
 }
 
-function CueRow({ cue, n, last, lang, selected, now, warnings, dispatch, onPick, source, sourceLang, retranslating, onRetranslate }: {
-  cue: SubtitleCue; n: number; last: boolean; lang: LocaleTag; selected: boolean; now: boolean; warnings: RowWarning[];
+function CueRow({ cue, n, last, lang, selected, now, warnings, dispatch, onPick, source, sourceLang, retranslating, onRetranslate, readOnly }: {
+  cue: SubtitleCue; n: number; last: boolean; lang: LocaleTag; selected: boolean; now: boolean; warnings: RowWarning[]; readOnly: boolean;
   dispatch(op: EditorOp): void; onPick(cue: SubtitleCue): void;
   source: CueSource | undefined; sourceLang: LocaleTag | undefined; retranslating: boolean; onRetranslate: ((id: string) => void) | undefined;
 }) {
@@ -109,10 +112,10 @@ function CueRow({ cue, n, last, lang, selected, now, warnings, dispatch, onPick,
     <li className={cx('ms-subs-row', selected && 'ms-on', now && 'ms-now')} data-cue={cue.id} aria-current={selected || undefined} onClick={click}>
       <div className="ms-subs-row-head">
         <span className="ms-subs-num" aria-hidden="true">{n}</span>
-        <TimeField label={s.start({ n })} value={cue.start} onCommit={(v) => dispatch({ type: 'times', id: cue.id, start: v })} />
+        <TimeField label={s.start({ n })} value={cue.start} readOnly={readOnly} onCommit={(v) => dispatch({ type: 'times', id: cue.id, start: v })} />
         <span className="ms-subs-arrow" aria-hidden="true">→</span>
-        <TimeField label={s.end({ n })} value={cue.end} onCommit={(v) => dispatch({ type: 'times', id: cue.id, end: v })} />
-        <span className="ms-subs-row-actions">
+        <TimeField label={s.end({ n })} value={cue.end} readOnly={readOnly} onCommit={(v) => dispatch({ type: 'times', id: cue.id, end: v })} />
+        {readOnly ? null : <span className="ms-subs-row-actions">
           <Tooltip label={s.split}>
             <Button size="sm" variant="ghost" icon aria-label={s.split} onClick={split}><Icon name="scissors" size={13} /></Button>
           </Tooltip>
@@ -122,11 +125,11 @@ function CueRow({ cue, n, last, lang, selected, now, warnings, dispatch, onPick,
           <Tooltip label={s.remove}>
             <Button size="sm" variant="ghost" icon aria-label={s.remove} onClick={() => dispatch({ type: 'delete', id: cue.id })}><Icon name="trash" size={13} /></Button>
           </Tooltip>
-        </span>
+        </span>}
       </div>
-      <textarea ref={box} className="ms-input ms-textarea ms-subs-text" rows={2} aria-label={s.text({ n })} spellCheck lang={lang}
-        value={draft ?? cue.text}
-        onChange={(e) => { setDraft(e.target.value); dispatch({ type: 'text', id: cue.id, text: e.target.value }); }}
+      <textarea ref={box} className="ms-input ms-textarea ms-subs-text" rows={2} aria-label={s.text({ n })} spellCheck={!readOnly} lang={lang}
+        readOnly={readOnly} value={draft ?? cue.text}
+        onChange={(e) => { if (readOnly) return; setDraft(e.target.value); dispatch({ type: 'text', id: cue.id, text: e.target.value }); }}
         onFocus={() => { if (!selected) onPick(cue); }}
         onBlur={() => { setDraft(null); dispatch({ type: 'endTyping' }); }} />
       {source ? <p className={cx('ms-subs-source', source.state !== 'current' && 'ms-stale')} aria-label={s.sourceText} lang={sourceLang}>{source.text}</p> : null}
@@ -148,7 +151,7 @@ function CueRow({ cue, n, last, lang, selected, now, warnings, dispatch, onPick,
 }
 
 /** A time typed as `mm:ss.mmm`: applied on Enter or when the field is left; a time that does not read goes back. */
-function TimeField({ label, value, onCommit }: { label: string; value: number; onCommit(ms: number): void }) {
+function TimeField({ label, value, onCommit, readOnly = false }: { label: string; value: number; onCommit(ms: number): void; readOnly?: boolean }) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
   // The time changed from elsewhere (undo, a merge): what was being typed goes.
@@ -165,8 +168,8 @@ function TimeField({ label, value, onCommit }: { label: string; value: number; o
   };
   return (
     <Input className="ms-subs-time" aria-label={label} title={t.subtitles.timeHint} inputMode="decimal" spellCheck={false}
-      value={draft ?? msText(value)} aria-invalid={draft !== null && parseMs(draft) === null ? true : undefined}
-      onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={key} />
+      value={draft ?? msText(value)} aria-invalid={draft !== null && parseMs(draft) === null ? true : undefined} readOnly={readOnly}
+      onChange={(e) => { if (!readOnly) setDraft(e.target.value); }} onBlur={commit} onKeyDown={key} />
   );
 }
 

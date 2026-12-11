@@ -107,9 +107,12 @@ export function VariantCard({ member, state, focused, discardBlock, hasVersions,
           readOnly ? null : <Button size="sm" variant="outline" className="ms-vrow-restore" disabled={busy} onClick={actions.onRestore}>{vg.restore}</Button>
         ) : missing ? null : (
           <>
-            <Button ref={more} size="sm" variant="ghost" icon className="ms-vrow-more" aria-label={vg.rowMenu({ letter })} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-              <Icon name="more" size={14} />
-            </Button>
+            {/* Final review: read-only, the menu would be empty: no "…" button. */}
+            {readOnly ? null : (
+              <Button ref={more} size="sm" variant="ghost" icon className="ms-vrow-more" aria-label={vg.rowMenu({ letter })} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+                <Icon name="more" size={14} />
+              </Button>
+            )}
             <Popover open={open} onClose={() => setOpen(false)} anchor={more} placement="bottom-end" width={290}>
               <div ref={menu} role="menu" aria-label={vg.rowMenu({ letter })} onKeyDown={onKeyDown}>
                 {readOnly ? null : <NavItem data-row="" role="menuitem" icon="star" aria-disabled={!hasVersions || undefined} onClick={hasVersions ? pick(actions.onUseForAll) : undefined}>{vg.useForAllFormats}</NavItem>}

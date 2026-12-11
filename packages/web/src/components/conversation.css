@@ -180,6 +180,9 @@
     .ms-composer-box { background: var(--glassField); box-shadow: inset 0 0 0 1px var(--glassLine); }
   }
 }
+/* Server phase 4, final review B2-I1 (c): the fieldset that turns the composer off (someone else's lock) adds no box. */
+.ms-composer-off { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }
+.ms-composer-off:disabled .ms-composer-box { opacity: .6; }
 .ms-composer-box {
   display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 14px; background: var(--panel);
   box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow var(--d-s) var(--e-std);
