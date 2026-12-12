@@ -1,14 +1,13 @@
 // @vitest-environment node
 /**
- * The UI window's preview filter (phase 10a Task 7): a frame of the composition server (the live preview and its layers)
- * may reach only the composition server. The real-Electron check with the hostile layers is in
- * render-window.electron.test.ts.
+ * The UI window's preview filter (phase 10a Task 7; server phase 6 Task 5): the window shows the server's origin, and a
+ * frame of the preview origin (PREVIEW_ORIGIN from `/api/server-info`: the live preview and its layers) may reach only it.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { compositionOriginOf, hardenUiWindow, installPreviewFilter, pollCompositionOrigin, previewRequestBlocked, requestSource, subframeNavigationBlocked, type FilterContext, type PreviewRequest } from '../src/preview-filter.ts';
+import { hardenUiWindow, installPreviewFilter, previewRequestBlocked, requestSource, subframeNavigationBlocked, type FilterContext, type PreviewRequest } from '../src/preview-filter.ts';
 
-const APP = 'http://127.0.0.1:4318';
-const COMP = 'http://127.0.0.1:50001';
+const APP = 'https://studio.example.com';
+const COMP = 'https://preview.studio.example.com';
 const LAYER = `${COMP}/tok0123456789abcdef/layers/a.html`;
 
 const CTX: FilterContext = { appOrigin: APP, compositionOrigin: () => COMP };
@@ -62,13 +61,13 @@ describe('preview request source', () => {
 describe('preview filter decision', () => {
   it.each<[string, Partial<PreviewRequest>, boolean]>([
     ['a layer fetching the composition server', { frameUrls: [LAYER, APP + '/'], url: `${COMP}/tok0123456789abcdef/assets/a.png` }, false],
-    ['a layer fetching the core API (canary)', { frameUrls: [LAYER, APP + '/'], url: `${APP}/api/health` }, true],
+    ['a layer fetching the server API (canary)', { frameUrls: [LAYER, APP + '/'], url: `${APP}/api/health` }, true],
     ['a layer fetching the internet', { frameUrls: [LAYER, APP + '/'], url: 'https://example.com/' }, true],
-    ['a layer opening a WebSocket elsewhere', { frameUrls: [LAYER, APP + '/'], url: 'ws://127.0.0.1:4318/api/events', resourceType: 'webSocket' }, true],
-    ['a WebSocket to the composition server itself', { frameUrls: [LAYER, APP + '/'], url: 'ws://127.0.0.1:50001/tok0123456789abcdef/x', resourceType: 'webSocket' }, false],
+    ['a layer opening a WebSocket elsewhere', { frameUrls: [LAYER, APP + '/'], url: 'wss://studio.example.com/api/events', resourceType: 'webSocket' }, true],
+    ['a WebSocket to the composition server itself', { frameUrls: [LAYER, APP + '/'], url: 'wss://preview.studio.example.com/tok0123456789abcdef/x', resourceType: 'webSocket' }, false],
     ['a layer reaching ANOTHER session\'s token path on the composition server (M9)', { frameUrls: [LAYER, APP + '/'], url: `${COMP}/othertoken9999/assets/a.png` }, true],
     ['a layer reaching the composition server outside any token path (M9)', { frameUrls: [LAYER, APP + '/'], url: `${COMP}/` }, true],
-    ['a layer navigating itself out (href, meta, anchor, replace, open _self)', { frameUrls: [LAYER, APP + '/'], url: 'http://127.0.0.1:4318/selfnav-href', resourceType: 'subFrame' }, true],
+    ['a layer navigating itself out (href, meta, anchor, replace, open _self)', { frameUrls: [LAYER, APP + '/'], url: 'https://studio.example.com/selfnav-href', resourceType: 'subFrame' }, true],
     ['a nested iframe of a layer', { frameUrls: ['about:blank', LAYER, APP + '/'], url: 'http://127.0.0.1:9999/selfnav-iframe', resourceType: 'subFrame' }, true],
     ['a worker of a layer (no frame, referrer)', { referrer: LAYER, url: 'http://127.0.0.1:9999/worker-fetch', resourceType: 'other' }, true],
     ['an opaque initiator with nothing else', { initiatorOrigin: 'null', url: `${COMP}/x` }, true],
@@ -79,7 +78,7 @@ describe('preview filter decision', () => {
     ['a composition blob: document fetching its server', { frameUrls: [`blob:${COMP}/1`, APP + '/'], url: `${COMP}/a.png` }, false],
     ['an opaque initiator under an app frame chain', { frameUrls: ['', APP + '/'], initiatorOrigin: 'null', url: 'http://127.0.0.1:9999/x', resourceType: 'subFrame' }, true],
     ['another foreign origin (not the composition server) fetching itself', { frameUrls: ['http://127.0.0.1:7777/a.html', APP + '/'], url: 'http://127.0.0.1:7777/b' }, true],
-    ['the UI framing the core port (its own origin)', { frameUrls: ['', `${APP}/`], initiatorOrigin: APP, url: `${APP}/api/health`, resourceType: 'subFrame' }, true],
+    ['the UI framing the server itself (its own origin)', { frameUrls: ['', `${APP}/`], initiatorOrigin: APP, url: `${APP}/api/health`, resourceType: 'subFrame' }, true],
     ['the UI framing another loopback port', { frameUrls: ['', `${APP}/`], initiatorOrigin: APP, url: 'http://127.0.0.1:9999/', resourceType: 'subFrame' }, true],
     ['the UI itself calling its API', { frameUrls: [`${APP}/#/p/x`], url: `${APP}/api/projects` }, false],
     ['the UI framing the preview', { frameUrls: ['', `${APP}/`], initiatorOrigin: APP, url: `${COMP}/tok/runtime/index.html`, resourceType: 'subFrame' }, false],
@@ -89,28 +88,26 @@ describe('preview filter decision', () => {
     expect(previewRequestBlocked(req(r), CTX)).toBe(blocked);
   });
 
-  it('reads the composition origin live: none yet refuses composition frames and UI frames alike; a restart on a new port moves the allowance', () => {
-    let comp: string | null = null;
-    const ctx: FilterContext = { appOrigin: APP, compositionOrigin: () => comp };
-    const frame = req({ frameUrls: ['', `${APP}/`], initiatorOrigin: APP, url: `${COMP}/tok/runtime/index.html`, resourceType: 'subFrame' });
-    expect(previewRequestBlocked(frame, ctx)).toBe(true);
-    expect(previewRequestBlocked(req({ frameUrls: [LAYER, APP + '/'], url: `${COMP}/a.png` }), ctx)).toBe(true);
-    comp = COMP;
-    expect(previewRequestBlocked(frame, ctx)).toBe(false);
-    comp = 'http://127.0.0.1:50002';
-    expect(previewRequestBlocked(frame, ctx)).toBe(true);
-    // The UI's own requests are never affected.
-    expect(previewRequestBlocked(req({ frameUrls: [`${APP}/`], url: `${APP}/api/projects` }), ctx)).toBe(false);
+  it('the trusted origin is the server\'s; frames pinned to previewOrigin', () => {
+    const ctx: FilterContext = { appOrigin: APP, compositionOrigin: () => COMP };
+    const frame = (url: string) => req({ frameUrls: ['', `${APP}/`], initiatorOrigin: APP, url, resourceType: 'subFrame' });
+    expect(previewRequestBlocked(frame(`${COMP}/tok/runtime/index.html`), ctx)).toBe(false);
+    // Same host on another scheme or port, another subdomain, the server itself, a loopback composition server: refused.
+    for (const url of ['http://preview.studio.example.com/tok/x', 'https://preview.studio.example.com:8443/tok/x', 'https://other.studio.example.com/tok/x',
+      `${APP}/tok/x`, 'http://127.0.0.1:50001/tok/x']) expect(previewRequestBlocked(frame(url), ctx), url).toBe(true);
+    // The server's own page reaches its API; a page of another origin is foreign.
+    expect(previewRequestBlocked(req({ frameUrls: [`${APP}/w/1/`], url: `${APP}/api/projects` }), ctx)).toBe(false);
+    expect(previewRequestBlocked(req({ frameUrls: ['http://127.0.0.1:4318/', `${APP}/`], url: `${APP}/api/projects` }), ctx)).toBe(true);
   });
 });
 
 describe('subframe navigation guard (will-frame-navigate)', () => {
-  it('a UI frame may show only the active composition server: never the core port, never another port (I2)', () => {
+  it('a UI frame may show only the active composition server: never the server itself, never another host or port (I2)', () => {
     const ui = ['', `${APP}/`];
     expect(subframeNavigationBlocked({ url: `${COMP}/tok/runtime/index.html`, frameUrls: ui }, CTX)).toBe(false);
-    expect(subframeNavigationBlocked({ url: `${APP}/#/x`, frameUrls: ui }, CTX)).toBe(true); // the core's port
+    expect(subframeNavigationBlocked({ url: `${APP}/#/x`, frameUrls: ui }, CTX)).toBe(true); // the server itself
     expect(subframeNavigationBlocked({ url: 'http://127.0.0.1:9999/', frameUrls: ui }, CTX)).toBe(true); // a random port
-    expect(subframeNavigationBlocked({ url: 'http://localhost:50001/', frameUrls: ui }, CTX)).toBe(true);
+    expect(subframeNavigationBlocked({ url: 'https://preview.studio.example.com:8443/', frameUrls: ui }, CTX)).toBe(true);
     expect(subframeNavigationBlocked({ url: 'https://example.com/', frameUrls: ui }, CTX)).toBe(true);
     expect(subframeNavigationBlocked({ url: 'file:///etc/hosts', frameUrls: ui }, CTX)).toBe(true);
     expect(subframeNavigationBlocked({ url: 'about:blank', frameUrls: ui }, CTX)).toBe(false);
@@ -123,22 +120,6 @@ describe('subframe navigation guard (will-frame-navigate)', () => {
     expect(subframeNavigationBlocked({ url: 'data:text/html,x', frameUrls: [LAYER, `${APP}/`] }, CTX)).toBe(true);
     expect(subframeNavigationBlocked({ url: 'blob:null/1', frameUrls: [LAYER, `${APP}/`] }, CTX)).toBe(true);
     expect(subframeNavigationBlocked({ url: 'about:blank', frameUrls: ['data:text/html,x', `${APP}/`] }, CTX)).toBe(true);
-  });
-});
-
-describe('composition origin of an attached core', () => {
-  it('accepts only http://127.0.0.1:<port>, keeps the last good answer on a failure, and follows a restart', async () => {
-    expect(compositionOriginOf('http://127.0.0.1:50001')).toBe('http://127.0.0.1:50001');
-    for (const bad of ['http://localhost:50001', 'https://127.0.0.1:50001', 'http://127.0.0.1', 'http://127.0.0.1:50001/x', 5, null]) expect(compositionOriginOf(bad)).toBeNull();
-    const answers: Array<() => unknown> = [() => 'http://127.0.0.1:50001', () => { throw new Error('down'); }, () => 'http://127.0.0.1:50002'];
-    const poll = pollCompositionOrigin({ fetchOrigin: async () => answers.shift()!(), intervalMs: 60_000 });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(poll.get()).toBe('http://127.0.0.1:50001');
-    await poll.refresh();
-    expect(poll.get()).toBe('http://127.0.0.1:50001');
-    await poll.refresh();
-    expect(poll.get()).toBe('http://127.0.0.1:50002');
-    poll.stop();
   });
 });
 

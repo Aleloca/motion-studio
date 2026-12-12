@@ -1,4 +1,4 @@
-import { t } from '@motion-studio/core';
+import { t } from './i18n.ts';
 
 export interface UpdaterLike {
   checkForUpdates(): Promise<unknown> | null | undefined;

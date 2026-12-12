@@ -4,10 +4,12 @@ export type DesktopNotifyOutcome = { shown: true } | { shown: false; reason: 'fa
 export interface DesktopBridge {
   isDesktop: true;
   platform: string;
-  pickFolder(title: string, defaultPath?: string): Promise<string | null>;
+  /** Server phase 6: the server shell drops it (Task 11 removes it here); older single-user builds still have it. */
+  pickFolder?(title: string, defaultPath?: string): Promise<string | null>;
   /** A file chosen in the system dialog (Settings → Trascrizione video); null when cancelled. Missing in older desktop builds. */
   pickFile?(title: string, defaultPath?: string): Promise<string | null>;
-  revealPath(path: string): Promise<void>;
+  /** Server phase 6: the server shell drops it (Task 11 removes it here). */
+  revealPath?(path: string): Promise<void>;
   /** Opens a folder itself in the file manager (user report 21; a plain folder only). Missing in older desktop builds. */
   openFolder?(path: string): Promise<void>;
   /**
@@ -27,7 +29,7 @@ export interface DesktopBridge {
   notifyStatus?(): Promise<{ supported: boolean }>;
   /** Dock badge with the pending approvals (0 clears it); the Dock bounces once when it grows. */
   setBadge?(n: number): Promise<void>;
-  /** How many renders are queued or running: closing the window with one asks first (Task 8). Missing before Phase 10. */
+  /** Single-user builds only (renders run on the server now): the page no longer calls it. Task 11 removes it here. */
   setRendersRunning?(n: number): Promise<void>;
   /** How many editor drafts have edits not saved yet: closing the window with one asks first (Phase 10b). Missing before Phase 10b. */
   setDraftsUnsaved?(n: number): Promise<void>;
@@ -56,9 +58,12 @@ export function externalLinkRel(): string {
   return desktop() ? 'noopener' : 'noopener noreferrer';
 }
 
-/** The Electron preload bridge, or null in a plain browser (or when the bridge is malformed). */
+/**
+ * The Electron preload bridge, or null in a plain browser. Only `isDesktop === true` is required (server phase 6: the shell
+ * exposes no folder or file members); every other member is optional and checked where it is used.
+ */
 export function desktop(): DesktopBridge | null {
   const b = (window as unknown as { motionStudio?: Partial<DesktopBridge> }).motionStudio;
-  return b?.isDesktop === true && typeof b.pickFolder === 'function' && typeof b.revealPath === 'function' ? (b as DesktopBridge) : null;
+  return b?.isDesktop === true ? (b as DesktopBridge) : null;
 }
 

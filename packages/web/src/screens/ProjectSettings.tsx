@@ -524,7 +524,7 @@ function CodeCard({ slug, linked, checks, onLinked }: { slug: string; linked: Li
     if (await store([...current.current, entry])) { setPath(''); setNote(''); setAdding(false); }
   };
   const start = async () => {
-    if (!bridge) { setAdding(true); return; }
+    if (!bridge?.pickFolder) { setAdding(true); return; }
     try { const picked = await bridge.pickFolder(c.pickTitle); if (picked) await link(picked); }
     catch (e) { setError(message(e)); }
   };

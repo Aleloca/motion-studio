@@ -135,12 +135,6 @@ export function setBadge(n: number): void {
   if (typeof d?.setBadge === 'function') quietly(() => d.setBadge!(Math.max(0, Math.min(MAX_BADGE, Math.trunc(n)))));
 }
 
-/** Desktop: the renders queued or running, so closing the window asks first (Task 8, carry 11); nothing on the web. */
-export function setRendersRunning(n: number): void {
-  const d = desktop();
-  if (typeof d?.setRendersRunning === 'function') quietly(() => d.setRendersRunning!(Math.max(0, Math.min(1000, Math.trunc(n)))));
-}
-
 /** Desktop: the editor drafts with edits not saved yet, so closing the window asks first (Phase 10b); nothing on the web. */
 export function setDraftsUnsaved(n: number): void {
   const d = desktop();

@@ -44,6 +44,18 @@ describe('apiBase', () => {
 });
 
 describe('platform mode', () => {
+  it('the desktop shell is not single-user any more: it asks /api/auth/me like a browser (server phase 6)', async () => {
+    (window as unknown as { motionStudio?: unknown }).motionStudio = { isDesktop: true, platform: 'darwin' };
+    try {
+      const calls = stubFetch((url) => (url === '/api/auth/me' ? reply(401, { code: 'signed-out', error: 'Signed out' }) : undefined));
+      const { useSession } = await import('../src/platform/session.ts');
+      function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'single'}</p>; }
+      render(<Probe />);
+      await screen.findByText('platform');
+      expect(calls).toContain('GET /api/auth/me');
+    } finally { delete (window as unknown as { motionStudio?: unknown }).motionStudio; }
+  });
+
   it('api.listProjects calls /api/w/<id>/projects, with no UI token', async () => {
     history.replaceState(null, '', `/w/${WS}/`);
     const headers: Array<Record<string, string> | undefined> = [];

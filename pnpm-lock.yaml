@@ -61,9 +61,9 @@ importers:
         specifier: ^6.8.9
         version: 6.8.9
     devDependencies:
-      '@motion-studio/core':
+      '@motion-studio/shared':
         specifier: workspace:*
-        version: link:../../packages/core
+        version: link:../../packages/shared
       electron:
         specifier: ^44.7.0
         version: 44.7.0

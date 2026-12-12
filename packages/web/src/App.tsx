@@ -27,7 +27,7 @@ import { go, ShellContext, type ActivityTab, type Shell } from './shell/ShellCon
 import { isMac } from './platform.ts';
 import { TopBar } from './shell/TopBars.tsx';
 import { sharedElement } from './shell/sharedElement.ts';
-import { useAttention, useDraftCloseGuard, useExportNotice, useReviewNotice, useReadyNotice, useRenderCloseGuard } from './shell/useAttention.ts';
+import { useAttention, useDraftCloseGuard, useExportNotice, useReviewNotice, useReadyNotice } from './shell/useAttention.ts';
 import { installMenuZoom } from './shell/menuZoom.ts';
 import { applyTheme } from './theme.ts';
 import { Spinner, Toasts } from './ui/index.ts';
@@ -142,7 +142,6 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   // Server phase 5: a client's decision on a review link (approved, changes asked) is announced on every screen.
   useReviewNotice(live.reviewSent);
   // Desktop: closing the window while a render runs asks first.
-  useRenderCloseGuard(live.jobs);
   // Desktop: the View menu's zoom goes to the creative canvas when it is shown, else zooms the window (decision 1055).
   useEffect(() => installMenuZoom(), []);
   // ...and while an editor draft has edits not saved: the desktop asks too; a browser asks before a reload or a tab close.

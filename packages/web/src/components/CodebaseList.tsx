@@ -26,7 +26,7 @@ export function CodebaseList({ value, checks, onChange, disabled }: { value: Lin
   };
   const bridge = desktop();
   const choose = async () => {
-    try { const picked = await bridge?.pickFolder(c.pickTitle, path.trim() || undefined); if (picked) { setPath(picked); setError(null); } }
+    try { const picked = await bridge?.pickFolder?.(c.pickTitle, path.trim() || undefined); if (picked) { setPath(picked); setError(null); } }
     catch (e) { setError(message(e)); }
   };
   const onEnter = (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
@@ -50,7 +50,7 @@ export function CodebaseList({ value, checks, onChange, disabled }: { value: Lin
       <div className="ms-cbl-add">
         <Input className="ms-cbl-input ms-cbl-mono" aria-label={c.pathAria} placeholder={c.pathPlaceholder} value={path} disabled={disabled} onChange={(e) => setPath(e.target.value)} onKeyDown={onEnter} />
         <Input className="ms-cbl-input" aria-label={c.noteAria} placeholder={c.notePlaceholder} value={note} disabled={disabled} onChange={(e) => setNote(e.target.value)} onKeyDown={onEnter} />
-        {bridge ? <Button size="sm" variant="outline" disabled={disabled} onClick={() => void choose()}><Icon name="folder" size={12} />{t.web.common.chooseFolder}</Button> : null}
+        {bridge?.pickFolder ? <Button size="sm" variant="outline" disabled={disabled} onClick={() => void choose()}><Icon name="folder" size={12} />{t.web.common.chooseFolder}</Button> : null}
         <Button size="sm" variant="ink" disabled={disabled} onClick={add}>{c.link}</Button>
       </div>
       )}

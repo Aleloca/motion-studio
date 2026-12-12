@@ -1,56 +1,61 @@
 import { describe, expect, it, vi } from 'vitest';
-import { setLocale, t } from '@motion-studio/core';
-import { CONFIRM_TTL_MS, DRAFTS_UNSAVED, createRenderGuard, registerRenderGuard, reloadPrompt, rendersArg, renderRunningPrompt, unloadWithoutAsking } from '../src/render-guard.ts';
+import { setLocale, t } from '../src/i18n.ts';
+import { CONFIRM_TTL_MS, DRAFTS_UNSAVED, countArg, createDraftGuard, draftsPrompt, registerDraftGuard, reloadPrompt, unloadWithoutAsking } from '../src/render-guard.ts';
 
-// Closing the UI window (or quitting) while a render runs asks first (Task 8, carry 11): the quit itself cancels the
-// renders cleanly (render-window.ts shutdownForQuit), this is only the confirmation.
+// Server phase 6: renders run on the server, so only the editor's unsaved drafts (Phase 10b) make a close, a quit or a
+// change of server ask first.
 
-describe('render guard IPC', () => {
+describe('draft guard IPC', () => {
   const setup = (trusted = true) => {
     const handlers: Record<string, (e: unknown, arg: unknown) => unknown> = {};
-    const guard = createRenderGuard({ ask: vi.fn(async () => true) });
-    registerRenderGuard({ handle: (ch, fn) => { handlers[ch] = fn as never; } }, { trusted: () => trusted, guard, invalid: () => new Error('Invalid request') });
-    return { call: (arg: unknown) => handlers['ms:renders-running']!({ sender: 'win' }, arg), guard };
+    const guard = createDraftGuard({ ask: vi.fn(async () => true) });
+    registerDraftGuard({ handle: (ch, fn) => { handlers[ch] = fn as never; } }, { trusted: () => trusted, guard, invalid: () => new Error('Invalid request') });
+    return { handlers, call: (arg: unknown) => handlers[DRAFTS_UNSAVED]!({ sender: 'win' }, arg), guard };
   };
   it('accepts a whole count from 0 to 1000 only', () => {
-    expect(rendersArg(0)).toBe(0);
-    expect(rendersArg(3)).toBe(3);
-    for (const bad of [-1, 1.5, 1001, Number.NaN, '2', null, undefined, {}, [2], true]) expect(rendersArg(bad)).toBeNull();
+    expect(countArg(0)).toBe(0);
+    expect(countArg(3)).toBe(3);
+    for (const bad of [-1, 1.5, 1001, Number.NaN, '2', null, undefined, {}, [2], true]) expect(countArg(bad)).toBeNull();
   });
-  it('records the count from the app page, refuses others', () => {
+  it('the page reports a whole count over its own channel, from the app page only', () => {
     const s = setup();
     s.call(2);
-    expect(s.guard.running()).toBe(2);
-    expect(() => s.call('9')).toThrow('Invalid request');
-    expect(s.guard.running()).toBe(2);
+    expect(s.guard.drafts()).toBe(2);
+    expect(() => s.call(-1)).toThrow('Invalid request');
+    expect(s.guard.drafts()).toBe(2);
     const u = setup(false);
-    expect(() => u.call(4)).toThrow('Invalid request');
-    expect(u.guard.running()).toBe(0);
+    expect(() => u.call(1)).toThrow('Invalid request');
+    expect(u.guard.drafts()).toBe(0);
+  });
+  it('only drafts ask: there is no render channel any more', () => {
+    const s = setup();
+    expect(Object.keys(s.handlers)).toEqual([DRAFTS_UNSAVED]);
+    expect(DRAFTS_UNSAVED).toBe('ms:drafts-unsaved');
   });
 });
 
-describe('createRenderGuard', () => {
-  it('no render: closes without asking', async () => {
+describe('createDraftGuard', () => {
+  it('no draft: closes without asking', async () => {
     const ask = vi.fn(async () => true);
-    const g = createRenderGuard({ ask });
+    const g = createDraftGuard({ ask });
     expect(await g.mayClose()).toBe(true);
     expect(ask).not.toHaveBeenCalled();
   });
-  it('a render running: asks, and remembers a yes for the rest of the quit', async () => {
+  it('a draft: asks with the count, and remembers a yes for the rest of the quit', async () => {
     const ask = vi.fn(async () => true);
-    const g = createRenderGuard({ ask });
-    g.set(1);
+    const g = createDraftGuard({ ask });
+    g.setDrafts(1);
     expect(g.confirmed()).toBe(false);
     expect(await g.mayClose()).toBe(true);
-    expect(ask).toHaveBeenCalledWith(1, 0);
+    expect(ask).toHaveBeenCalledWith(1);
     expect(g.confirmed()).toBe(true);
     expect(await g.mayClose()).toBe(true);
     expect(ask).toHaveBeenCalledTimes(1);
   });
   it('a no keeps the window, and asks again next time', async () => {
     const ask = vi.fn(async () => false);
-    const g = createRenderGuard({ ask });
-    g.set(2);
+    const g = createDraftGuard({ ask });
+    g.setDrafts(2);
     expect(await g.mayClose()).toBe(false);
     expect(await g.mayClose()).toBe(false);
     expect(ask).toHaveBeenCalledTimes(2);
@@ -58,8 +63,8 @@ describe('createRenderGuard', () => {
   it('one question at a time (a close and a quit together)', async () => {
     let answer: (v: boolean) => void = () => {};
     const ask = vi.fn(() => new Promise<boolean>((r) => { answer = r; }));
-    const g = createRenderGuard({ ask });
-    g.set(1);
+    const g = createDraftGuard({ ask });
+    g.setDrafts(1);
     const a = g.mayClose();
     const b = g.mayClose();
     answer(true);
@@ -67,87 +72,40 @@ describe('createRenderGuard', () => {
     expect(await b).toBe(true);
     expect(ask).toHaveBeenCalledTimes(1);
   });
-  it('renders that ended while the question was open: the window closes whatever the answer', async () => {
+  it('drafts saved while the question was open: the window closes whatever the answer', async () => {
     let answer: (v: boolean) => void = () => {};
-    const g = createRenderGuard({ ask: () => new Promise<boolean>((r) => { answer = r; }) });
-    g.set(1);
+    const g = createDraftGuard({ ask: () => new Promise<boolean>((r) => { answer = r; }) });
+    g.setDrafts(1);
     const closing = g.mayClose();
-    g.set(0);
+    g.setDrafts(0);
     answer(false);
     expect(await closing).toBe(true);
     expect(g.confirmed()).toBe(false);
   });
-  it('a yes is forgotten when the quit did not happen: a new render, or after a minute', async () => {
-    let t = 1000;
+  it('a yes is forgotten when the quit did not happen: another draft, or after a minute', async () => {
+    let now = 1000;
     const ask = vi.fn(async () => true);
-    const g = createRenderGuard({ ask, now: () => t });
-    g.set(1);
+    const g = createDraftGuard({ ask, now: () => now });
+    g.setDrafts(1);
     expect(await g.mayClose()).toBe(true);
     expect(g.confirmed()).toBe(true);
-    g.set(2);
+    g.setDrafts(2);
     expect(g.confirmed()).toBe(false);
     expect(await g.mayClose()).toBe(true);
     expect(ask).toHaveBeenCalledTimes(2);
-    t += CONFIRM_TTL_MS;
+    now += CONFIRM_TTL_MS;
     expect(g.confirmed()).toBe(false);
     expect(await g.mayClose()).toBe(true);
     expect(ask).toHaveBeenCalledTimes(3);
   });
-  it('the prompt names the renders and keeps rendering as the default', () => {
+  it('the prompt asks about the edits, keeping the editor as the default and Escape', () => {
     setLocale('en');
-    const p = renderRunningPrompt(t().desktop, 2);
-    expect(p.message).toContain('2');
-    expect(p.buttons).toHaveLength(2);
+    const p = draftsPrompt(t().desktop, 2);
+    expect(p.message).toBe('You have unsaved edits in 2 editors');
+    expect(p.buttons).toEqual(['Discard and quit', 'Keep editing']);
     expect(p.defaultId).toBe(1);
     expect(p.cancelId).toBe(1);
-  });
-});
-
-// The editor's unsaved drafts (Phase 10b) use the same guard and dialog path as running renders.
-describe('unsaved editor drafts', () => {
-  it('the page reports a whole count over its own channel, from the app page only', () => {
-    const handlers: Record<string, (e: unknown, arg: unknown) => unknown> = {};
-    const guard = createRenderGuard({ ask: vi.fn(async () => true) });
-    let trusted = true;
-    registerRenderGuard({ handle: (ch, fn) => { handlers[ch] = fn as never; } }, { trusted: () => trusted, guard, invalid: () => new Error('Invalid request') });
-    handlers[DRAFTS_UNSAVED]!({ sender: 'win' }, 2);
-    expect(guard.drafts()).toBe(2);
-    expect(guard.pending()).toBe(2);
-    expect(guard.running()).toBe(0);
-    expect(() => handlers[DRAFTS_UNSAVED]!({ sender: 'win' }, -1)).toThrow('Invalid request');
-    trusted = false;
-    expect(() => handlers[DRAFTS_UNSAVED]!({ sender: 'x' }, 0)).toThrow('Invalid request');
-    expect(guard.drafts()).toBe(2);
-  });
-  it('a draft alone makes the close ask, with the draft question', async () => {
-    const ask = vi.fn(async () => false);
-    const g = createRenderGuard({ ask });
-    g.setDrafts(1);
-    expect(await g.mayClose()).toBe(false);
-    expect(ask).toHaveBeenCalledWith(0, 1);
-    g.setDrafts(0);
-    expect(await g.mayClose()).toBe(true);
-  });
-  it('a yes is forgotten when another draft appears', async () => {
-    const ask = vi.fn(async () => true);
-    const g = createRenderGuard({ ask });
-    g.setDrafts(1);
-    await g.mayClose();
-    expect(g.confirmed()).toBe(true);
-    g.setDrafts(2);
-    expect(g.confirmed()).toBe(false);
-  });
-  it('the prompt: drafts only asks about the edits, keeping the editor as the default; with renders it names both', () => {
-    setLocale('en');
-    const only = renderRunningPrompt(t().desktop, 0, 2);
-    expect(only.message).toContain('2');
-    expect(only.buttons).toEqual([t().desktop.draftUnsavedQuit, t().desktop.draftUnsavedKeep]);
-    expect(only.defaultId).toBe(1);
-    expect(only.cancelId).toBe(1);
-    const both = renderRunningPrompt(t().desktop, 1, 1);
-    expect(both.message).toBe(t().desktop.renderRunningMessage({ count: 1 }));
-    expect(both.detail).toContain(t().desktop.draftUnsavedMessage({ count: 1 }));
-    expect(both.buttons).toEqual([t().desktop.renderRunningQuit, t().desktop.renderRunningKeep]);
+    setLocale('it');
   });
 });
 
@@ -160,14 +118,23 @@ describe('reload with unsaved drafts (final review I3)', () => {
     expect(en.detail).toMatch(/Reloading discards/);
     setLocale('it');
     expect(reloadPrompt(t().desktop, 1).buttons).toEqual(['Scarta e ricarica', 'Continua a modificare']);
-    setLocale('en');
   });
   it('an unload goes on without asking only when quitting, already confirmed, or no draft is left', () => {
-    const g = createRenderGuard({ ask: async () => true });
+    const g = createDraftGuard({ ask: async () => true });
     expect(unloadWithoutAsking(g, false)).toBe(true); // no draft
     g.setDrafts(1);
     expect(unloadWithoutAsking(g, false)).toBe(false);
     expect(unloadWithoutAsking(g, true)).toBe(true);
     return g.mayClose().then(() => { expect(unloadWithoutAsking(g, false)).toBe(true); });
+  });
+});
+
+describe('«Cambia server…» with unsaved drafts', () => {
+  it('asks through the drafts question: discard and change server, or keep editing (the default and Escape)', async () => {
+    const { changeServerPrompt } = await import('../src/render-guard.ts');
+    setLocale('it');
+    expect(changeServerPrompt(t().desktop, 1)).toMatchObject({
+      message: "Hai modifiche non salvate nell'editor", buttons: ['Scarta e cambia server', 'Continua a modificare'], defaultId: 1, cancelId: 1,
+    });
   });
 });

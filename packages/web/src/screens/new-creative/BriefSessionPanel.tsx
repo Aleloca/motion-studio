@@ -80,7 +80,7 @@ export function BriefSessionPanel({ slug, projectName, brief, live, snapshot, on
   };
   const onFolder = async () => {
     const bridge = desktop();
-    if (!bridge || isPlatformMode()) { setFolderOpen(true); setProblem(null); return; }
+    if (!bridge?.pickFolder || isPlatformMode()) { setFolderOpen(true); setProblem(null); return; }
     try { const picked = await bridge.pickFolder(b.folder.title); if (picked) linkFolder(picked); }
     catch (e) { setProblem(errText(e)); }
   };

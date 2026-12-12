@@ -15,19 +15,13 @@ describe('preload', () => {
     await import('../src/preload.ts');
     const expose = vi.mocked(electron.contextBridge.exposeInMainWorld);
     expect(expose).toHaveBeenCalledWith('motionStudio', expect.any(Object));
-    const bridge = expose.mock.calls[0]![1] as { notify(p: { title: string; body: string }): Promise<void>; setBadge(n: number): Promise<void>; pickFolder: unknown; revealPath: unknown; openFolder(p: string): Promise<void> };
-    expect(typeof bridge.pickFolder).toBe('function');
-    expect(typeof bridge.revealPath).toBe('function');
-    // User report 21: the folder itself, opened in the file manager.
-    await bridge.openFolder('/Users/x/Desktop');
-    expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('ms:open-folder', '/Users/x/Desktop');
+    const bridge = expose.mock.calls[0]![1] as { notify(p: { title: string; body: string }): Promise<void>; setBadge(n: number): Promise<void> } & Record<string, unknown>;
+    // Server phase 6: nothing that reads or opens local files or folders, and no render count (renders run on the server).
+    for (const gone of ['pickFolder', 'pickFile', 'revealPath', 'openFolder', 'uiToken', 'setRendersRunning']) expect(bridge[gone], gone).toBeUndefined();
     await bridge.notify({ title: 'Motion Studio', body: 'Run a command' });
     expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('ms:notify', { title: 'Motion Studio', body: 'Run a command' });
     await bridge.setBadge(3);
     expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('ms:badge', 3);
-    // Task 8: the renders queued or running, for the confirmation on close.
-    await (bridge as unknown as { setRendersRunning(n: number): Promise<void> }).setRendersRunning(2);
-    expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('ms:renders-running', 2);
   });
 });
 

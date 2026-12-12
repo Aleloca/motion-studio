@@ -160,7 +160,7 @@ describe('setupUpdates offers a downloaded update', () => {
     expect(u.quitAndInstall).toHaveBeenCalled();
   });
   it('words the notification in the current language', async () => {
-    const { setLocale } = await import('@motion-studio/core');
+    const { setLocale } = await import('../src/i18n.ts');
     const u = fake();
     const { opts, notify } = base({ load: async () => ({ autoUpdater: u }) });
     await setupUpdates(opts);

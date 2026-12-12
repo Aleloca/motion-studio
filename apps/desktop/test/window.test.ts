@@ -13,13 +13,23 @@ describe('window security', () => {
     const o = windowOptions('/p/preload.cjs');
     expect(o.webPreferences).toMatchObject({ contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, preload: '/p/preload.cjs' });
   });
-  it('keeps navigation on the core origin', () => {
-    expect(isAppUrl('http://127.0.0.1:4318/#/p/acme', 'http://127.0.0.1:4318')).toBe(true);
-    expect(isAppUrl('http://127.0.0.1:4318/#t=abc', 'http://127.0.0.1:4318/#t=abc')).toBe(true);
-    expect(isAppUrl('http://127.0.0.1:9999/', 'http://127.0.0.1:4318')).toBe(false);
-    expect(isAppUrl('https://evil.example/', 'http://127.0.0.1:4318')).toBe(false);
-    expect(isAppUrl('file:///etc/passwd', 'http://127.0.0.1:4318')).toBe(false);
-    expect(isAppUrl('not a url', 'http://127.0.0.1:4318')).toBe(false);
+  it('locks down the address page window too, on a session of its own', async () => {
+    const { addressWindowOptions } = await import('../src/window.ts');
+    const ses = { id: 'address' };
+    const o = addressWindowOptions('/p/address-preload.cjs', ses);
+    expect(o.webPreferences).toMatchObject({ contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, preload: '/p/address-preload.cjs' });
+    expect(o.webPreferences?.session).toBe(ses);
+  });
+  it("keeps navigation on the server's origin", () => {
+    const server = 'https://studio.example.com';
+    expect(isAppUrl('https://studio.example.com/w/1/#/p/acme', server)).toBe(true);
+    expect(isAppUrl('https://studio.example.com:443/', server)).toBe(true);
+    expect(isAppUrl('http://studio.example.com/', server)).toBe(false);
+    expect(isAppUrl('https://studio.example.com:8443/', server)).toBe(false);
+    expect(isAppUrl('https://preview.studio.example.com/tok/runtime/index.html', server)).toBe(false);
+    expect(isAppUrl('https://evil.example/', server)).toBe(false);
+    expect(isAppUrl('file:///etc/passwd', server)).toBe(false);
+    expect(isAppUrl('not a url', server)).toBe(false);
   });
   it('opens only web and mail links externally', () => {
     expect(externalUrlAllowed('https://github.com/Aleloca/motion-studio')).toBe(true);
@@ -29,35 +39,67 @@ describe('window security', () => {
   });
   it("hands a link to the system browser only when the app's own page opened it (M3)", async () => {
     const { windowOpenToBrowser } = await import('../src/window.ts');
-    const app = 'http://127.0.0.1:4318';
+    const app = 'https://studio.example.com';
     expect(windowOpenToBrowser({ url: 'https://example.com/', referrer: { url: `${app}/` } }, app)).toBe(true);
-    // A preview frame (composition server: no-referrer), a noreferrer link, another origin: refused.
+    // A preview frame (the preview origin: no-referrer), a noreferrer link, another origin: refused.
     expect(windowOpenToBrowser({ url: 'https://example.com/', referrer: { url: '' } }, app)).toBe(false);
     expect(windowOpenToBrowser({ url: 'https://example.com/' }, app)).toBe(false);
-    expect(windowOpenToBrowser({ url: 'https://example.com/', referrer: { url: 'http://127.0.0.1:50001/tok/runtime/index.html' } }, app)).toBe(false);
+    expect(windowOpenToBrowser({ url: 'https://example.com/', referrer: { url: 'https://preview.studio.example.com/tok/runtime/index.html' } }, app)).toBe(false);
     expect(windowOpenToBrowser({ url: 'file:///etc/hosts', referrer: { url: `${app}/` } }, app)).toBe(false);
   });
 });
 
 describe('IPC sender guard', () => {
-  it("accepts only the window's main frame on the core origin (dev and packaged load the same http origin)", async () => {
+  it("the trusted origin is the server's: only the window's main frame showing it", async () => {
     const { ipcSenderTrusted } = await import('../src/window.ts');
-    const main = { url: 'http://127.0.0.1:64278/#/p/acme' };
+    const server = 'https://studio.example.com';
+    const main = { url: 'https://studio.example.com/w/1/#/p/acme' };
     const wc = { mainFrame: main };
-    expect(ipcSenderTrusted({ sender: wc, senderFrame: main } as never, wc, 'http://127.0.0.1:64278')).toBe(true);
-    expect(ipcSenderTrusted({ sender: wc, senderFrame: main } as never, wc, 'http://127.0.0.1:4318')).toBe(false);
-    expect(ipcSenderTrusted({ sender: wc, senderFrame: { url: main.url } } as never, wc, 'http://127.0.0.1:64278')).toBe(false); // a subframe
-    expect(ipcSenderTrusted({ sender: { mainFrame: main }, senderFrame: main } as never, wc, 'http://127.0.0.1:64278')).toBe(false); // another webContents
-    expect(ipcSenderTrusted({ sender: wc, senderFrame: null } as never, wc, 'http://127.0.0.1:64278')).toBe(false);
+    expect(ipcSenderTrusted({ sender: wc, senderFrame: main } as never, wc, server)).toBe(true);
+    expect(ipcSenderTrusted({ sender: wc, senderFrame: main } as never, wc, 'https://other.example.com')).toBe(false);
+    expect(ipcSenderTrusted({ sender: wc, senderFrame: { url: main.url } } as never, wc, server)).toBe(false); // a subframe
+    expect(ipcSenderTrusted({ sender: { mainFrame: main }, senderFrame: main } as never, wc, server)).toBe(false); // another webContents
+    expect(ipcSenderTrusted({ sender: wc, senderFrame: null } as never, wc, server)).toBe(false);
+    // The preview origin, even in the main frame, is never trusted.
+    const preview = { url: 'https://preview.studio.example.com/tok/runtime/index.html' };
+    expect(ipcSenderTrusted({ sender: { mainFrame: preview }, senderFrame: preview } as never, { mainFrame: preview }, server)).toBe(false);
   });
 
   it('rejects a missing sender frame (null or undefined) without throwing, even when mainFrame is missing too', async () => {
     const { ipcSenderTrusted } = await import('../src/window.ts');
     const bare = { mainFrame: undefined };
-    expect(() => ipcSenderTrusted({ sender: bare, senderFrame: undefined }, bare, 'http://127.0.0.1:64278')).not.toThrow();
-    expect(ipcSenderTrusted({ sender: bare, senderFrame: undefined }, bare, 'http://127.0.0.1:64278')).toBe(false);
+    expect(() => ipcSenderTrusted({ sender: bare, senderFrame: undefined }, bare, 'https://studio.example.com')).not.toThrow();
+    expect(ipcSenderTrusted({ sender: bare, senderFrame: undefined }, bare, 'https://studio.example.com')).toBe(false);
     const gone = { mainFrame: null };
-    expect(ipcSenderTrusted({ sender: gone, senderFrame: null }, gone, 'http://127.0.0.1:64278')).toBe(false);
+    expect(ipcSenderTrusted({ sender: gone, senderFrame: null }, gone, 'https://studio.example.com')).toBe(false);
+  });
+
+  it("the address page's channel: only its own window's main frame, on the address page itself", async () => {
+    const { addressSenderTrusted } = await import('../src/window.ts');
+    const page = 'file:///Applications/Motion%20Studio.app/Contents/Resources/app.asar/dist/address-page/address.html';
+    const main = { url: page };
+    const wc = { mainFrame: main };
+    expect(addressSenderTrusted({ sender: wc, senderFrame: main }, wc, page)).toBe(true);
+    expect(addressSenderTrusted({ sender: wc, senderFrame: { url: `${page}#x` } }, { mainFrame: { url: `${page}#x` } }, page)).toBe(false);
+    expect(addressSenderTrusted({ sender: wc, senderFrame: { url: page } }, wc, page)).toBe(false); // a subframe
+    expect(addressSenderTrusted({ sender: { mainFrame: main }, senderFrame: main }, wc, page)).toBe(false); // another webContents
+    const other = { url: 'file:///tmp/evil.html' };
+    expect(addressSenderTrusted({ sender: { mainFrame: other }, senderFrame: other }, { mainFrame: other }, page)).toBe(false);
+    const server = { url: 'https://studio.example.com/' };
+    expect(addressSenderTrusted({ sender: { mainFrame: server }, senderFrame: server }, { mainFrame: server }, page)).toBe(false);
+    expect(addressSenderTrusted({ sender: wc, senderFrame: null }, wc, page)).toBe(false);
+  });
+});
+
+describe('address page session', () => {
+  it("lets through only the page's own files", async () => {
+    const { addressPageRequestAllowed } = await import('../src/window.ts');
+    const dir = 'file:///A/Motion%20Studio.app/Contents/Resources/app.asar/dist/address-page';
+    expect(addressPageRequestAllowed(`${dir}/address.html`, dir)).toBe(true);
+    expect(addressPageRequestAllowed(`${dir}/address.js`, dir)).toBe(true);
+    for (const bad of [`${dir}/../main.cjs`, `${dir}-x/a.js`, 'file:///etc/passwd', 'https://studio.example.com/', 'http://127.0.0.1:4400/', `${dir}/address.js?x=1`, 'data:text/html,x', 'nope']) {
+      expect(addressPageRequestAllowed(bad, dir), bad).toBe(false);
+    }
   });
 });
 
@@ -192,24 +234,6 @@ describe('ms:fullscreen-now', () => {
   });
 });
 
-describe('ms:ui-token-now (final wave B3)', () => {
-  it('answers the token of the core the window was opened for, to the app only, as a 64-hex string', async () => {
-    const { UI_TOKEN_NOW, registerUiTokenQuery } = await import('../src/titlebar.ts');
-    const handlers: Record<string, (e: { returnValue: unknown }) => void> = {};
-    let trusted = true;
-    let token: string | null = 'ab'.repeat(32);
-    registerUiTokenQuery({ on: (ch, fn) => { handlers[ch] = fn; } }, { trusted: () => trusted, token: () => token });
-    const ask = () => { const e = { returnValue: undefined as unknown }; handlers[UI_TOKEN_NOW]!(e); return e.returnValue; };
-    expect(UI_TOKEN_NOW).toBe('ms:ui-token-now');
-    expect(ask()).toBe('ab'.repeat(32));
-    token = 'not a token';
-    expect(ask()).toBeNull();
-    token = 'ab'.repeat(32);
-    trusted = false;
-    expect(ask()).toBeNull();
-  });
-});
-
 describe('preload: title bar', () => {
   afterEach(() => { vi.resetModules(); vi.clearAllMocks(); });
   async function bridge() {
@@ -268,16 +292,10 @@ describe('preload: title bar', () => {
     expect(b.isFullscreen()).toBe(false);
   });
 
-  it('uiToken asks the main process synchronously and passes on only a 64-hex token (B3)', async () => {
-    const { b, ipc } = await bridge();
-    const bt = b as unknown as { uiToken(): string | null };
-    ipc.sendSync.mockReturnValueOnce('cd'.repeat(32));
-    expect(bt.uiToken()).toBe('cd'.repeat(32));
-    expect(ipc.sendSync).toHaveBeenLastCalledWith('ms:ui-token-now');
-    ipc.sendSync.mockReturnValueOnce({ token: 'x' });
-    expect(bt.uiToken()).toBeNull();
-    ipc.sendSync.mockImplementationOnce(() => { throw new Error('no handler'); });
-    expect(bt.uiToken()).toBeNull();
+  it('the shell preload keeps the page-facing members and drops the local-machine ones (server phase 6)', async () => {
+    const { b } = await bridge();
+    expect(Object.keys(b).sort()).toEqual(['isDesktop', 'isFullscreen', 'notify', 'notifyStatus', 'onAttentionClick', 'onFullscreenChange', 'onZoom',
+      'platform', 'setBadge', 'setDraftsUnsaved', 'setTitleBarTheme', 'zoomWindow'].sort());
   });
 
   it('isFullscreen is false when the main process cannot answer', async () => {

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- The shell's own page (server phase 6): its own script and style only, nothing from the network. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Motion Studio</title>
+  <link rel="stylesheet" href="address.css">
+  <script src="address.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <h1 class="brand">Motion Studio</h1>
+    <form id="form" novalidate>
+      <label id="label" for="address"></label>
+      <input id="address" name="address" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false">
+      <p id="message" role="alert" hidden></p>
+      <div class="actions">
+        <button id="retry" type="button" class="secondary" hidden></button>
+        <button id="connect" type="submit"></button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

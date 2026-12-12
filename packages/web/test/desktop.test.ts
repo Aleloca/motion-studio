@@ -3,7 +3,7 @@ import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { desktop } from '../src/desktop.ts';
 import { I18nProvider } from '../src/i18n.tsx';
-import { useExportNotice, useRenderCloseGuard } from '../src/shell/useAttention.ts';
+import { useExportNotice } from '../src/shell/useAttention.ts';
 import { __resetToasts, getToasts } from '../src/ui/toast.tsx';
 import { exportRegistry } from '../src/screens/exportModel.ts';
 
@@ -15,26 +15,13 @@ describe('desktop()', () => {
     (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => '/x', revealPath: async () => {} };
     expect(desktop()?.platform).toBe('darwin');
   });
-  it('ignores a malformed bridge', () => {
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true };
-    expect(desktop()).toBeNull();
-  });
-});
-
-describe('render close guard (Task 8, carry 11)', () => {
-  it('tells the desktop app how many renders are queued or running, and 0 when the page goes', () => {
-    const setRendersRunning = vi.fn(async () => {});
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {}, setRendersRunning };
-    const job = (id: string, kind: string, state: string) => ({ id, key: id, kind, label: id, state, createdAt: '2026-10-08T10:00:00.000Z' });
-    const jobs = (list: ReturnType<typeof job>[]) => Object.fromEntries(list.map((j) => [j.id, j])) as never;
-    const h = renderHook(({ j }) => useRenderCloseGuard(j), { initialProps: { j: jobs([job('a', 'render', 'running'), job('b', 'render', 'queued'), job('c', 'creative', 'running'), job('d', 'render', 'succeeded')]) } });
-    expect(setRendersRunning).toHaveBeenLastCalledWith(2);
-    h.rerender({ j: jobs([job('a', 'render', 'succeeded')]) });
-    expect(setRendersRunning).toHaveBeenLastCalledWith(0);
-    h.rerender({ j: jobs([job('a', 'render', 'running')]) });
-    expect(setRendersRunning).toHaveBeenLastCalledWith(1);
-    h.unmount();
-    expect(setRendersRunning).toHaveBeenLastCalledWith(0);
+  it('requires only isDesktop === true (server phase 6: the shell has no folder or file members)', () => {
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin' };
+    expect(desktop()?.platform).toBe('darwin');
+    for (const bad of [{ isDesktop: 'true' }, { isDesktop: 1 }, {}]) {
+      (window as unknown as { motionStudio: unknown }).motionStudio = bad;
+      expect(desktop()).toBeNull();
+    }
   });
 });
 
@@ -95,12 +82,5 @@ describe('export notice (decision 974, user report 20)', () => {
     h.rerender({ jobs: job('failed', refused) });
     expect(getToasts()).toEqual([]);
     stop();
-  });
-
-  it('a running export keeps the desktop app from closing without asking, like a render', () => {
-    const setRendersRunning = vi.fn(async () => {});
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {}, setRendersRunning };
-    renderHook(() => useRenderCloseGuard(job('running')));
-    expect(setRendersRunning).toHaveBeenLastCalledWith(1);
   });
 });

@@ -18,7 +18,7 @@ export function windowOptions(preloadPath: string, dark = true, platform: string
   };
 }
 
-/** Same origin only (protocol + host + port); the fragment never matters, so `#t=` and `#/p/acme` navigation stays allowed. */
+/** Same origin only (protocol + host + port): the server's origin; the path and fragment never matter. */
 export function isAppUrl(url: string, origin: string): boolean {
   try { return new URL(url).origin === new URL(origin).origin; } catch { return false; }
 }
@@ -26,8 +26,8 @@ export function isAppUrl(url: string, origin: string): boolean {
 export interface IpcSender { sender: unknown; senderFrame: { url: string } | null | undefined }
 
 /**
- * The IPC origin guard: only `wc`'s own main frame, showing the core's origin, may call the app's handlers. Dev and
- * packaged builds both load the UI from the core's http origin (http://127.0.0.1:<port>), so one check covers both.
+ * The IPC origin guard: only `wc`'s own main frame, showing the server's origin (the saved one, server phase 6), may call
+ * the app's handlers. A preview frame (PREVIEW_ORIGIN, another host) never can.
  */
 export function ipcSenderTrusted(e: IpcSender, wc: { mainFrame: unknown }, origin: string): boolean {
   return e.sender === wc && e.senderFrame != null && e.senderFrame === wc.mainFrame && isAppUrl(e.senderFrame.url, origin);
@@ -45,4 +45,34 @@ export function externalUrlAllowed(url: string): boolean {
  */
 export function windowOpenToBrowser(details: { url: string; referrer?: { url?: string } | null }, origin: string): boolean {
   return externalUrlAllowed(details.url) && isAppUrl(details.referrer?.url ?? '', origin);
+}
+
+/**
+ * The address page's own channel (ms-shell:*): only `wc`'s own main frame, showing exactly the shell's address page
+ * (`pageUrl`, a file: URL of the app; no query or fragment), may call it.
+ */
+export function addressSenderTrusted(e: IpcSender, wc: { mainFrame: unknown }, pageUrl: string): boolean {
+  if (e.sender !== wc || e.senderFrame == null || e.senderFrame !== wc.mainFrame) return false;
+  try {
+    const u = new URL(e.senderFrame.url);
+    return u.protocol === 'file:' && u.search === '' && u.hash === '' && u.href === new URL(pageUrl).href;
+  } catch { return false; }
+}
+
+/** The address page's window: small, sandboxed, its own preload and its own in-memory session (never the server's). */
+export function addressWindowOptions(preloadPath: string, ses: unknown, dark = true): BrowserWindowConstructorOptions {
+  return {
+    width: 520, height: 400, resizable: false, maximizable: false, fullscreenable: false, title: 'Motion Studio', show: false,
+    backgroundColor: TITLEBAR_COLORS[dark ? 'dark' : 'light'].background,
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, preload: preloadPath, session: ses as never },
+  };
+}
+
+/** The address page's session lets through only the page's own files (its folder, a file: URL); nothing else, no network. */
+export function addressPageRequestAllowed(url: string, pageDirUrl: string): boolean {
+  const dir = pageDirUrl.endsWith('/') ? pageDirUrl : `${pageDirUrl}/`;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'file:' && u.search === '' && u.href.startsWith(dir);
+  } catch { return false; }
 }

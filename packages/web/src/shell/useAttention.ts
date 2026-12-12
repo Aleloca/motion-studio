@@ -10,7 +10,7 @@ import { requestCanvasTab, requestExportResult } from './intents.ts';
 import { api } from '../api.ts';
 import { href } from '../routes.ts';
 import type { EventsState } from '../eventsReducer.ts';
-import { APP_TITLE, appInBackground, notifyApprovalsEnabled, notifyReadyEnabled, onNotificationClick, setBadge, setDraftsUnsaved, setRendersRunning, showNotification } from './notify.ts';
+import { APP_TITLE, appInBackground, notifyApprovalsEnabled, notifyReadyEnabled, onNotificationClick, setBadge, setDraftsUnsaved, showNotification } from './notify.ts';
 
 export interface AttentionOptions {
   /** "Review" on a toast. */
@@ -150,16 +150,6 @@ export function useExportNotice(jobs: Readonly<Record<string, JobSummary>>): voi
       }
     }
   }, [jobs, t]);
-}
-
-/**
- * The desktop app learns how many renders (and exports, decision 974) are queued or running (its close confirmation,
- * Task 8); 0 when the page goes.
- */
-export function useRenderCloseGuard(jobs: Record<string, JobSummary>): void {
-  const count = Object.values(jobs).filter((j) => (j.kind === 'render' || j.kind === 'export') && (j.state === 'queued' || j.state === 'running')).length;
-  useEffect(() => { setRendersRunning(count); }, [count]);
-  useEffect(() => () => setRendersRunning(0), []);
 }
 
 /**

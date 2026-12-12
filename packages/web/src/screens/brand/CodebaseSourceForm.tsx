@@ -27,7 +27,7 @@ export function CodebaseSourceForm({ suggestions, taken, submitLabel, onSubmit, 
   const bridge = desktop();
   const offered = suggestions.filter((p) => !taken.includes(p));
   const choose = async () => {
-    try { const picked = await bridge?.pickFolder(t.web.codebase.pickTitle, path.trim() || undefined); if (picked) { setPath(picked); setError(null); } }
+    try { const picked = await bridge?.pickFolder?.(t.web.codebase.pickTitle, path.trim() || undefined); if (picked) { setPath(picked); setError(null); } }
     catch (e) { setError(message(e)); }
   };
   const submit = async (e: FormEvent) => {
@@ -51,7 +51,7 @@ export function CodebaseSourceForm({ suggestions, taken, submitLabel, onSubmit, 
       ) : null}
       {isPlatformMode() ? null : <div className="ms-cbl-add">
         <Input className="ms-cbl-input ms-cbl-mono" aria-label={c.pathAria} placeholder={c.pathPlaceholder} value={path} autoFocus={autoFocus} aria-invalid={error ? true : undefined} aria-describedby={error ? errorId : undefined} onChange={(e) => { setPath(e.target.value); setError(null); }} />
-        {bridge ? <Button size="sm" variant="outline" onClick={() => void choose()}><Icon name="folder" size={12} />{t.web.common.chooseFolder}</Button> : null}
+        {bridge?.pickFolder ? <Button size="sm" variant="outline" onClick={() => void choose()}><Icon name="folder" size={12} />{t.web.common.chooseFolder}</Button> : null}
       </div>}
       <Input className="ms-cbl-input" aria-label={c.noteAria} placeholder={c.notePlaceholder} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
       <p className="ms-cbl-hint">{c.hint}</p>

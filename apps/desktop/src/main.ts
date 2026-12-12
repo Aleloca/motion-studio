@@ -1,30 +1,35 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, session, shell, type IpcMainInvokeEvent } from 'electron';
+// The desktop shell (server phase 6): a window around a Motion Studio server. No core inside: the address of the server
+// is typed once on the shell's own page (address-page/), kept in `<userData>/shell.json`, and the window then shows only
+// that server's origin; the live preview's frames only its PREVIEW_ORIGIN (from `GET <server>/api/server-info`).
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, session, shell, type IpcMainInvokeEvent, type Session } from 'electron';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { AlreadyRunningError, answersHealth, defaultConfigDir, resolveLocale, resolveLoginShellPath, setLocale, startServer, t } from '@motion-studio/core';
-import { absolutePathArg, openableFolder, attachedGone, attachedGoneAction, attachedLocale, bootLocale, focusOnReady, readSavedLanguage, watchAttached, loginShellOptions, pickFolderArgs, serverOptions, whisperDirOf, tokenFromAppUrl, USER_DATA_ENV, userDataDir, userDataOverride } from './helpers.ts';
+import { focusOnReady, shellLocale, USER_DATA_ENV, userDataDir, userDataOverride } from './helpers.ts';
+import { currentLocale, setLocale, t } from './i18n.ts';
+import { bootStep, connectStep } from './main-flow.ts';
 import { menuTemplate } from './menu.ts';
 import { applyWindowZoom, registerZoomWindow, sendZoom, type ZoomKind } from './zoom.ts';
 import { notificationOptions, registerAttention, sendAttentionClick, showKept } from './notify.ts';
 import { appSigned, setupUpdates } from './updater.ts';
-import { registerFullscreenQuery, registerTitleBar, registerUiTokenQuery, sendFullscreen } from './titlebar.ts';
-import { ipcSenderTrusted, isAppUrl, windowOpenToBrowser, windowOptions, type IpcSender } from './window.ts';
-import { desktopRenderOptions, shutdownForQuit } from './render-window.ts';
-import { createRenderGuard, registerRenderGuard, reloadPrompt, renderRunningPrompt, unloadWithoutAsking } from './render-guard.ts';
-import { frameChain, hardenUiWindow, installPreviewFilter, pollCompositionOrigin, subframeNavigationBlocked, type FilterContext } from './preview-filter.ts';
+import { registerFullscreenQuery, registerTitleBar, sendFullscreen } from './titlebar.ts';
+import { addressPageRequestAllowed, addressSenderTrusted, addressWindowOptions, ipcSenderTrusted, isAppUrl, windowOpenToBrowser, windowOptions, type IpcSender } from './window.ts';
+import { changeServerPrompt, createDraftGuard, draftsPrompt, registerDraftGuard, reloadPrompt, unloadWithoutAsking } from './render-guard.ts';
+import { frameChain, hardenUiWindow, installPreviewFilter, subframeNavigationBlocked, type FilterContext } from './preview-filter.ts';
+import { readServerAddress, writeServerAddress } from './server-address.ts';
+import { fetchServerInfo } from './server-info.ts';
 
 const execFileAsync = promisify(execFile);
 const REPO_URL = 'https://github.com/Aleloca/motion-studio';
-const smokeArg = process.argv.find((a) => a === '--smoke-test' || a.startsWith('--smoke-test='));
+const smokeRun = process.argv.some((a) => a === '--smoke-test' || a.startsWith('--smoke-test='));
 
-// Electron's data folder, set before anything reads it (the single-instance lock lives there too): a throwaway one for a smoke
-// run, removed on exit; otherwise a folder of its own beside (never inside) the Motion Studio config folder.
-// `MOTION_STUDIO_USER_DATA_DIR` (checks, tests: final wave B1) moves it, sessionData and the logs elsewhere; one that is,
-// contains or is inside a real Motion Studio folder stops the app before anything is written.
+// Electron's data folder, set before anything reads it (the single-instance lock and shell.json live there): a throwaway
+// one for a smoke run, removed on exit; otherwise a folder of its own. `MOTION_STUDIO_USER_DATA_DIR` (checks, tests: final
+// wave B1) moves it, sessionData and the logs elsewhere; one that is, contains or is inside a real Motion Studio folder
+// stops the app before anything is written.
 const override = userDataOverride(process.env, app.getPath('appData'));
 if (override && 'error' in override) {
   process.stderr.write(`Motion Studio: ${override.error}\n`);
@@ -32,7 +37,7 @@ if (override && 'error' in override) {
   process.exit(2);
 }
 const overrideDir = override && 'dir' in override ? override.dir : null;
-const smokeUserData = smokeArg && !overrideDir ? mkdtempSync(join(tmpdir(), 'motion-studio-smoke-electron-')) : null;
+const smokeUserData = smokeRun && !overrideDir ? mkdtempSync(join(tmpdir(), 'motion-studio-smoke-electron-')) : null;
 const removeSmokeUserData = () => { if (smokeUserData) rmSync(smokeUserData, { recursive: true, force: true }); };
 process.on('exit', removeSmokeUserData);
 app.setPath('userData', overrideDir ?? smokeUserData ?? userDataDir(app.getPath('appData')));
@@ -43,282 +48,285 @@ if (overrideDir) {
   console.log(`Motion Studio: ${USER_DATA_ENV} set, Electron data in ${app.getPath('userData')}`);
 }
 
-/**
- * Dev: the source tree (dist/main.cjs is two levels under apps/desktop). Packaged: extraResources. `runtimeDir` is the
- * built composition runtime (the bundled core cannot find it next to its own file).
- */
-function resourcePaths() {
-  const root = join(__dirname, '..', '..', '..');
-  // Spec §7: the bundled whisper-cli (video analysis); none in a dev tree where scripts/build-whisper.sh did not run.
-  const whisperDir = whisperDirOf({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: root, arch: process.arch, exists: existsSync });
-  const whisper = whisperDir ? { whisperDir } : {};
-  if (app.isPackaged) {
-    // extraResources: outside the asar so the MCP server can be run by plain node.
-    return { webDir: join(process.resourcesPath, 'web'), mcpServerPath: join(process.resourcesPath, 'mcp-studio.mjs'), runtimeDir: join(process.resourcesPath, 'runtime'), ...whisper };
-  }
-  return {
-    webDir: join(root, 'packages', 'web', 'dist'), mcpServerPath: join(root, 'packages', 'mcp-studio', 'src', 'server.mjs'),
-    runtimeDir: join(root, 'packages', 'composition-runtime', 'dist'), ...whisper,
-  };
-}
+const ADDRESS_DIR = join(__dirname, 'address-page');
+const ADDRESS_DIR_URL = pathToFileURL(ADDRESS_DIR).href;
+const ADDRESS_PAGE_URL = pathToFileURL(join(ADDRESS_DIR, 'address.html')).href;
+/** The filter's app origin while no server is open (nothing loads in the server window then): matches no real page. */
+const NO_SERVER = 'https://no-server.invalid';
 
-/** Decision 802: set by `setupUpdates` once it has decided; read by the core (Settings → Updates, Doctor). */
-let updatesState: 'active' | 'off' | 'unknown' = 'unknown';
+/** The server the window shows (null while the address page is the only window). */
+let server: { origin: string; previewOrigin: string } | null = null;
+let mainWin: BrowserWindow | null = null;
+let addrWin: BrowserWindow | null = null;
+/** What the address page shows when it opens (ms-shell:init). */
+let addrState: { address?: string; message?: string; retry?: true } = {};
+let quitting = false;
+const focus = focusOnReady();
+const userData = () => app.getPath('userData');
+const live = (w: BrowserWindow | null): w is BrowserWindow => w !== null && !w.isDestroyed();
+const isServerPage = (url: string) => server !== null && isAppUrl(url, server.origin);
+/** Only the server window's main frame, showing the server's origin, may call the page handlers. */
+const trusted = (e: IpcSender) => live(mainWin) && server !== null && ipcSenderTrusted(e, mainWin.webContents, server.origin);
+/** Only the address window's main frame, on the address page itself, may call ms-shell:*. */
+const addressTrusted = (e: IpcSender) => live(addrWin) && addressSenderTrusted(e, addrWin.webContents, ADDRESS_PAGE_URL);
+const invalid = () => new Error(t().desktop.invalidRequest);
+/** Chromium's network stack (the system's certificates and proxy, as the window itself), on the server window's session. */
+const serverInfo = (origin: string) => fetchServerInfo(origin, (url, init) => net.fetch(url as string, init));
 
-async function boot(configDir?: string) {
-  // Errors shown before the core is up (dialogs, logs) already speak the saved or system language.
-  setLocale(bootLocale(await readSavedLanguage(configDir ?? defaultConfigDir()), app.getPreferredSystemLanguages()));
-  const shellPath = await resolveLoginShellPath(loginShellOptions());
-  process.env.PATH = shellPath.path;
-  console.log(`PATH source: ${shellPath.source}`);
-  const { runtimeDir, ...resources } = resourcePaths();
-  return startServer({
-    ...serverOptions({ resources, shellPath, ...(configDir ? { configDir } : {}) }),
-    systemLocales: app.getPreferredSystemLanguages(),
-    updatesState: () => updatesState,
-    // Decision 915: a deleted creative goes to the system Trash through Electron (any disk, "Put Back" in the Finder).
-    trash: (p: string) => shell.trashItem(p),
-    // Electron's own Chromium renders (hidden offscreen windows), never a Chrome found on disk.
-    ...desktopRenderOptions(runtimeDir),
-  });
-}
+// Unsaved editor drafts make a close, a quit or a change of server ask first (the only thing left to ask about: renders run
+// on the server and go on without this window).
+const drafts = createDraftGuard({
+  ask: async (n) => {
+    if (!live(mainWin)) return true;
+    const { response } = await dialog.showMessageBox(mainWin, { type: 'warning', ...draftsPrompt(t().desktop, n) });
+    return response === 0;
+  },
+});
 
-/** Our own core, or the address of the Motion Studio (desktop or CLI) already serving the same config folder. */
-async function bootOrAttach(): Promise<{ url: string; appUrl: string; close: () => Promise<void>; onLocaleChange: (cb: () => void) => void; compositionOrigin: () => string | null; attached?: { port: number; pid: number } }> {
-  try {
-    const server = await boot();
-    return { url: server.url, appUrl: server.appUrl, close: server.close, onLocaleChange: (cb) => { server.onLocaleChange(cb); }, compositionOrigin: server.compositionOrigin };
-  } catch (err) {
-    if (!(err instanceof AlreadyRunningError)) throw err;
-    const { port, pid, appUrl } = err.alreadyRunning;
-    // Before the first message: no core of our own, so the system language until the live instance is asked.
-    setLocale(resolveLocale('system', app.getPreferredSystemLanguages()));
-    console.log(t().desktop.alreadyRunning({ port }));
-    // The live instance's composition server, asked over its API (with the UI token) and kept fresh.
-    const origin = new URL(appUrl).origin;
-    const token = tokenFromAppUrl(appUrl) ?? '';
-    const poll = pollCompositionOrigin({
-      fetchOrigin: async () => {
-        const res = await fetch(`${origin}/api/preview/origin`, { headers: { 'x-motion-studio-ui': token } });
-        return res.ok ? ((await res.json()) as { origin?: unknown }).origin : undefined;
-      },
-    });
-    return { url: origin, appUrl, close: async () => { poll.stop(); }, onLocaleChange: () => {}, compositionOrigin: poll.get, attached: { port, pid } };
-  }
-}
-
-/** Attached window: when the other instance goes away, offer to restart (with an own core) or close. */
-function watchAttachedInstance(win: BrowserWindow, target: { port: number; pid: number }) {
-  const watch = watchAttached({
-    check: () => answersHealth(target.port, 3000, target.pid),
-    onGone: () => {
-      const prompt = attachedGone(t().desktop);
-      void dialog.showMessageBox(win, { type: 'warning', message: prompt.message, buttons: prompt.buttons, defaultId: 0, cancelId: 1 })
-        .then(({ response }) => {
-          if (attachedGoneAction(response) === 'relaunch') { app.relaunch(); app.exit(0); } else app.quit();
-        });
-    },
-  });
-  // -3 (ERR_ABORTED) is a navigation replaced by another one, not a dead server.
-  win.webContents.on('did-fail-load', (_e, code, _desc, _url, isMainFrame) => { if (isMainFrame && code !== -3) watch.failed(); });
-  win.on('closed', () => watch.stop());
-}
-
-/** The smoke output never contains the token. */
-async function smoke(mode: string) {
-  // Throwaway config: a smoke run never touches the user's real Motion Studio folder.
-  const configDir = await mkdtemp(join(tmpdir(), 'motion-studio-smoke-'));
-  const server = await boot(configDir);
-  try {
-    // Only resolves the native module (no keychain call): proves it is reachable from the bundle.
-    await import('@napi-rs/keyring');
-    console.log('KEYRING_OK');
-    if (mode === 'doctor') {
-      const res = await fetch(`${server.url}/api/doctor`, { headers: { 'x-motion-studio-ui': tokenFromAppUrl(server.appUrl) ?? '' } });
-      if (!res.ok) throw new Error(`doctor HTTP ${res.status}`);
-      const checks = (await res.json()) as { id: string; ok: boolean }[];
-      console.log(`DOCTOR_OK ${checks.filter((c) => c.ok).map((c) => c.id).join(',')}`);
-    } else {
-      const res = await fetch(`${server.url}/api/health`);
-      if (!res.ok) throw new Error(`health HTTP ${res.status}`);
-      const page = await fetch(`${server.url}/`);
-      if (!page.ok || !(await page.text()).includes('id="root"')) throw new Error('index.html not served at /');
-      console.log(`SMOKE_OK ${server.url}`);
-    }
-  } finally { await server.close(); await rm(configDir, { recursive: true, force: true }); }
-}
-
-let menuRestart: (() => void) | undefined;
-/** Whether a URL is the app's own page (set once the core's origin is known): the menu's zoom goes to it first. */
-let menuIsApp: (url: string) => boolean = () => false;
-/** Decision 1055: the View menu's zoom goes to the app's page (its canvas zooms itself); any other window zooms as before. */
+/** Decision 1055: the View menu's zoom goes to the server's page (its canvas zooms itself); any other window zooms as before. */
 function menuZoom(kind: ZoomKind) {
   const w = BrowserWindow.getFocusedWindow();
-  if (w && !sendZoom(w.webContents, kind, menuIsApp)) applyWindowZoom(w.webContents, kind);
+  if (w && !sendZoom(w.webContents, kind, isServerPage)) applyWindowZoom(w.webContents, kind);
 }
+let menuRestart: (() => void) | undefined;
 function buildMenu(restart?: () => void) {
   if (restart) menuRestart = restart;
   Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(t(), {
     mac: process.platform === 'darwin', ...(menuRestart ? { restart: menuRestart } : {}), openRepo: () => void shell.openExternal(REPO_URL), zoom: menuZoom,
+    ...(live(mainWin) ? { changeServer: () => void changeServer() } : {}),
   })));
 }
 
-const focus = focusOnReady();
+function devIcon(win: BrowserWindow) {
+  // Development only: a packaged app takes its icon from the bundle (electron-builder: build/icon.icns, .ico, .png).
+  if (app.isPackaged || process.platform === 'darwin') return;
+  win.setIcon(join(__dirname, '..', 'build', 'icon.png'));
+}
 
-async function run() {
-  const server = await bootOrAttach();
-  const origin = new URL(server.url).origin;
-  if (server.attached) {
-    // No in-process core: speak the live instance's language (read once), else the system one.
-    setLocale(await attachedLocale({ origin, token: tokenFromAppUrl(server.appUrl), fallback: resolveLocale('system', app.getPreferredSystemLanguages()) }));
-  } else {
-    // The in-process core owns the language: rebuild the menu when it changes in Settings.
-    server.onLocaleChange(() => buildMenu());
+/** The address page's own session: in memory, no permission, nothing but the page's own files. */
+let addrSession: Session | null = null;
+function addressSession(): Session {
+  if (addrSession) return addrSession;
+  const ses = session.fromPartition('ms-shell-address', { cache: false });
+  ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !addressPageRequestAllowed(details.url, ADDRESS_DIR_URL) }));
+  addrSession = ses;
+  return ses;
+}
+
+/** Opens (or refreshes) the address page with `state`: the address filled in, a message, «Riprova». */
+function openAddressPage(state: typeof addrState): BrowserWindow {
+  addrState = state;
+  if (live(addrWin)) {
+    addrWin.webContents.reload();
+    addrWin.focus();
+    return addrWin;
   }
-  let closing = false;
+  const win = new BrowserWindow(addressWindowOptions(join(__dirname, 'address-preload.cjs'), addressSession(), nativeTheme.shouldUseDarkColors));
+  addrWin = win;
+  devIcon(win);
+  void win.webContents.setVisualZoomLevelLimits(1, 1);
+  // The page never navigates nor opens anything.
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('will-redirect', (e) => e.preventDefault());
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (!smokeRun) win.once('ready-to-show', () => { win.show(); focus.ready(win); });
+  win.on('closed', () => { if (addrWin === win) addrWin = null; });
+  void win.loadURL(ADDRESS_PAGE_URL).catch((err: unknown) => console.error(`Address page not loaded: ${String(err)}`));
+  buildMenu();
+  return win;
+}
+
+/** Opens the server in the main window (a new one each time: a change of server starts clean). */
+function openServer(origin: string, previewOrigin: string): BrowserWindow {
+  const previous = mainWin;
+  server = { origin, previewOrigin };
+  drafts.setDrafts(0);
   const win = new BrowserWindow(windowOptions(join(__dirname, 'preload.cjs'), nativeTheme.shouldUseDarkColors));
+  mainWin = win;
+  // Never two server windows (the handlers trust one): an earlier one goes, without asking (its server is no longer the one).
+  if (live(previous)) previous.destroy();
+  devIcon(win);
   // A trackpad pinch never zooms the whole page: the canvas reads it (ctrl+wheel) as its own zoom (decision 973).
   void win.webContents.setVisualZoomLevelLimits(1, 1);
-  // Development only: a packaged app takes its icon from the bundle (electron-builder: build/icon.icns, .ico, .png).
-  if (!app.isPackaged) {
-    const dev = join(__dirname, '..', 'build', process.platform === 'darwin' ? 'icon-mac.png' : 'icon.png');
-    if (process.platform === 'darwin') app.dock?.setIcon(dev); else win.setIcon(dev);
-  }
+  hardenUiWindow(win.webContents);
+  const isApp = (url: string) => isAppUrl(url, origin);
 
-  const trusted = (e: IpcMainInvokeEvent) => ipcSenderTrusted(e, win.webContents, origin);
-  ipcMain.handle('ms:pick-folder', async (e, arg: unknown) => {
-    const args = trusted(e) ? pickFolderArgs(arg) : null;
-    if (!args) throw new Error(t().desktop.invalidRequest);
-    const r = await dialog.showOpenDialog({ ...args, properties: ['openDirectory', 'createDirectory'] });
-    return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+  // Integrated title bar: full-screen state to the page (no traffic lights there, so no room kept for them).
+  const fullscreen = () => { if (!win.isDestroyed()) sendFullscreen(win.webContents, win.isFullScreen(), isApp); };
+  win.on('enter-full-screen', fullscreen);
+  win.on('leave-full-screen', fullscreen);
+  win.webContents.on('dom-ready', fullscreen);
+
+  // A reload (⌘R, View → Reload) with unsaved drafts: the page's `beforeunload` holds the unload back and the answer is asked
+  // here (final review I3). `preventDefault()` here lets the unload go on; a close the user already agreed to is not asked twice.
+  win.webContents.on('will-prevent-unload', (e) => {
+    if (win.isDestroyed()) return;
+    if (unloadWithoutAsking(drafts, quitting)) { e.preventDefault(); return; }
+    const response = dialog.showMessageBoxSync(win, { type: 'warning', ...reloadPrompt(t().desktop, drafts.drafts()) });
+    if (response === 0) e.preventDefault();
   });
-  // Settings → Trascrizione video: a file (a Whisper program, a ggml model). Hidden files shown: programs live in /opt, /usr/local.
-  ipcMain.handle('ms:pick-file', async (e, arg: unknown) => {
-    const args = trusted(e) ? pickFolderArgs(arg) : null;
-    if (!args) throw new Error(t().desktop.invalidRequest);
-    const r = await dialog.showOpenDialog({ ...args, properties: ['openFile', 'showHiddenFiles', 'treatPackageAsDirectory'] });
-    return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+  win.on('close', (e) => {
+    if (quitting || drafts.drafts() === 0 || drafts.confirmed()) return;
+    e.preventDefault();
+    void drafts.mayClose().then((yes) => { if (yes && !win.isDestroyed()) win.close(); });
   });
-  ipcMain.handle('ms:reveal', (e, arg: unknown) => {
-    const p = trusted(e) ? absolutePathArg(arg) : null;
-    if (!p) throw new Error(t().desktop.invalidPath);
-    shell.showItemInFolder(p);
+  win.on('closed', () => {
+    if (mainWin !== win) return;
+    mainWin = null;
+    server = null;
+    if (!quitting) buildMenu();
   });
-  // User report 21: a folder opened in the file manager itself (not shown in its parent). Only a plain folder: anything the
-  // system would run or install (an app, a package) or a link is revealed in its parent instead.
-  ipcMain.handle('ms:open-folder', async (e, arg: unknown) => {
-    const p = trusted(e) ? absolutePathArg(arg) : null;
-    if (!p) throw new Error(t().desktop.invalidPath);
-    if (!(await openableFolder(p))) { shell.showItemInFolder(p); return; }
-    const failed = await shell.openPath(p);
-    if (failed) throw new Error(failed);
+  win.once('ready-to-show', () => { win.show(); focus.ready(win); });
+
+  // Only the server's own pages may hand a link to the system browser: a preview frame (no-referrer) never can.
+  win.webContents.setWindowOpenHandler((details) => { if (windowOpenToBrowser(details, origin)) void shell.openExternal(details.url); return { action: 'deny' }; });
+  const guard = (e: { preventDefault: () => void }, url: string) => { if (!isApp(url)) e.preventDefault(); };
+  win.webContents.on('will-navigate', (e, url) => guard(e, url));
+  win.webContents.on('will-redirect', (e, url) => guard(e, url));
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  win.webContents.on('will-frame-navigate', (e) => {
+    if (e.isMainFrame) guard(e, e.url);
+    // A frame of the UI may show the server or the preview origin; a preview frame stays on its origin.
+    else if (subframeNavigationBlocked({ url: e.url, frameUrls: frameChain(e.frame) }, filterContext)) e.preventDefault();
   });
+  // The server went away while loading (-3, ERR_ABORTED, is a navigation replaced by another one): back to the address
+  // page, the address filled in, with «Riprova».
+  win.webContents.on('did-fail-load', (_e, code, _desc, _url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || win.isDestroyed()) return;
+    openAddressPage({ address: origin, message: t().desktop.address.unreachableAtStart({ address: origin }), retry: true });
+    win.destroy();
+  });
+  buildMenu();
+  void win.loadURL(origin).catch(() => { /* did-fail-load handles it */ });
+  return win;
+}
+
+/** «Cambia server…»: unsaved drafts ask first; then the address page, the current address filled in. */
+async function changeServer(): Promise<void> {
+  const win = mainWin;
+  const address = server?.origin ?? readServerAddress(userData()) ?? undefined;
+  if (live(win) && drafts.drafts() > 0 && !drafts.confirmed()) {
+    const { response } = await dialog.showMessageBox(win, { type: 'warning', ...changeServerPrompt(t().desktop, drafts.drafts()) });
+    if (response !== 0) return;
+  }
+  // The address window first: closing the server window must not leave the app without a window (it would quit).
+  openAddressPage(address ? { address } : {});
+  if (live(win)) win.destroy();
+}
+
+// The preview filter of the server window's session, pinned to the open server and its preview origin (preview-filter.ts).
+const filterContext: FilterContext = {
+  get appOrigin() { return server?.origin ?? NO_SERVER; },
+  compositionOrigin: () => server?.previewOrigin ?? null,
+};
+
+let connecting = false;
+function registerIpc() {
+  // The address page: its state, and «Collega».
+  ipcMain.handle('ms-shell:init', (e) => {
+    if (!addressTrusted(e)) throw invalid();
+    const a = t().desktop.address;
+    return {
+      locale: currentLocale(),
+      strings: { label: a.label, placeholder: a.placeholder, connect: a.connect, connecting: a.connecting, retry: a.retry },
+      ...addrState,
+    };
+  });
+  ipcMain.handle('ms-shell:connect', async (e, arg: unknown) => {
+    if (!addressTrusted(e) || typeof arg !== 'string' || arg.length > 2048) throw invalid();
+    if (connecting) return { ok: false, message: '' };
+    connecting = true;
+    try {
+      const r = await connectStep(arg, serverInfo, t().desktop);
+      if (!r.ok) return r;
+      try { writeServerAddress(userData(), r.origin); } catch (err) { console.error(`shell.json not written: ${String(err)}`); }
+      const page = addrWin;
+      openServer(r.origin, r.previewOrigin);
+      // After the answer reaches the page.
+      setImmediate(() => { if (live(page)) page.close(); });
+      return { ok: true };
+    } finally { connecting = false; }
+  });
+
   // Approval signals: native notification (also with the window visible) with one Dock bounce, and the Dock badge.
   const notifications = new Set<Notification>();
   registerAttention(ipcMain, {
     trusted,
     isSupported: () => Notification.isSupported(),
     showNotification: async (args) => {
-      // Kept alive until clicked or closed. A click brings the window back and asks the page to run its "Review"
-      // (the request's creative, or the activity center), as the toast does.
+      // Kept alive until clicked or closed. A click brings the window back and asks the page to run its "Review".
       const outcome = await showKept(notifications, new Notification(notificationOptions(args, process.platform)), () => {
-        if (win.isDestroyed()) return;
+        const win = mainWin;
+        if (!live(win)) return;
         if (win.isMinimized()) win.restore();
         win.show(); win.focus();
-        sendAttentionClick(win.webContents, (url) => isAppUrl(url, origin));
+        sendAttentionClick(win.webContents, isServerPage);
       });
-      // A refusal by the system is otherwise invisible (macOS refuses an unsigned development Electron).
       if (!outcome.shown) console.warn(`Notification not shown (${outcome.reason})${outcome.detail ? `: ${outcome.detail}` : ''}`);
       return outcome;
     },
     dock: app.dock,
-    invalid: () => new Error(t().desktop.invalidRequest),
+    invalid,
   });
-  // Integrated title bar: the page reports its resolved theme (overlay and background colours), and learns when the
-  // window enters or leaves full screen (no traffic lights there, so no room kept for them).
   registerTitleBar(ipcMain, {
     trusted,
     platform: process.platform,
-    setOverlay: (o) => { if (!win.isDestroyed()) win.setTitleBarOverlay(o); },
-    setBackground: (c) => { if (!win.isDestroyed()) win.setBackgroundColor(c); },
-    invalid: () => new Error(t().desktop.invalidRequest),
+    setOverlay: (o) => { if (live(mainWin)) mainWin.setTitleBarOverlay(o); },
+    setBackground: (c) => { if (live(mainWin)) mainWin.setBackgroundColor(c); },
+    invalid,
   });
-  const fullscreen = () => { if (!win.isDestroyed()) sendFullscreen(win.webContents, win.isFullScreen(), (url) => isAppUrl(url, origin)); };
-  // The menu's zoom reaches the app's page; the page hands back what it does not zoom itself (decision 1055).
-  menuIsApp = (url) => isAppUrl(url, origin);
-  registerZoomWindow(ipcMain, { trusted: (e) => ipcSenderTrusted(e as IpcSender, win.webContents, origin), apply: (kind) => applyWindowZoom(win.webContents, kind) });
-  win.on('enter-full-screen', fullscreen);
-  win.on('leave-full-screen', fullscreen);
-  // A (re)loaded page starts from the current state (the preload remembers it until the page subscribes).
-  win.webContents.on('dom-ready', fullscreen);
-  // ...and a page that renders before that message can ask synchronously (its first frame).
+  registerZoomWindow(ipcMain, { trusted: (e) => trusted(e as IpcSender), apply: (kind) => { if (live(mainWin)) applyWindowZoom(mainWin.webContents, kind); } });
   registerFullscreenQuery(ipcMain as unknown as Parameters<typeof registerFullscreenQuery>[0], {
-    trusted: (e) => ipcSenderTrusted(e as IpcSender, win.webContents, origin),
-    isFullScreen: () => !win.isDestroyed() && win.isFullScreen(),
+    trusted: (e) => trusted(e as IpcSender),
+    isFullScreen: () => live(mainWin) && mainWin.isFullScreen(),
   });
-  // The page's token after a reload or a refused one (B3): the one of the core this window was opened for.
-  registerUiTokenQuery(ipcMain as unknown as Parameters<typeof registerUiTokenQuery>[0], {
-    trusted: (e) => ipcSenderTrusted(e as IpcSender, win.webContents, origin),
-    token: () => tokenFromAppUrl(server.appUrl),
-  });
+  registerDraftGuard(ipcMain, { trusted: (e: IpcMainInvokeEvent) => trusted(e), guard: drafts, invalid });
+}
 
-  // The live preview's frames (composition server) may reach only the composition server (preview-filter.ts).
-  // Pinned to the active composition server's exact origin, read live (it starts lazily and may move to another port).
-  const filterContext: FilterContext = { appOrigin: origin, compositionOrigin: server.compositionOrigin };
+function hardenSession() {
   installPreviewFilter(session.defaultSession, filterContext);
-  hardenUiWindow(win.webContents);
-  const allowed = (permission: string, requestingUrl: string) => permission === 'notifications' && isAppUrl(requestingUrl, origin);
+  // Notifications only, and only for the server's own pages.
+  const allowed = (permission: string, requestingUrl: string) => permission === 'notifications' && isServerPage(requestingUrl);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb, details) => cb(allowed(permission, details.requestingUrl)));
   session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => allowed(permission, requestingOrigin));
-  // A render running when the window closes or the app quits: ask first (carry 11). Attached, the renders belong to the
-  // other instance and go on without this window: nothing to ask.
-  const renders = createRenderGuard({
-    ask: async (count, drafts) => {
-      // Unsaved drafts live in this window: attached or not, closing loses them. Renders belong to the other instance then.
-      if (win.isDestroyed() || (server.attached && drafts === 0)) return true;
-      const { response } = await dialog.showMessageBox(win, { type: 'warning', ...renderRunningPrompt(t().desktop, server.attached ? 0 : count, drafts) });
-      return response === 0;
-    },
-  });
-  registerRenderGuard(ipcMain, { trusted, guard: renders, invalid: () => new Error(t().desktop.invalidRequest) });
-  // A reload (⌘R, View → Reload) with unsaved drafts: the page's `beforeunload` holds the unload back and the answer is asked
-  // here (final review I3). `preventDefault()` here lets the unload go on; a close the user already agreed to is not asked twice.
-  win.webContents.on('will-prevent-unload', (e) => {
-    if (win.isDestroyed()) return;
-    if (unloadWithoutAsking(renders, closing)) { e.preventDefault(); return; }
-    const response = dialog.showMessageBoxSync(win, { type: 'warning', ...reloadPrompt(t().desktop, renders.drafts()) });
-    if (response === 0) e.preventDefault();
-  });
-  win.on('close', (e) => {
-    if (closing || renders.pending() === 0 || renders.confirmed()) return;
-    e.preventDefault();
-    void renders.mayClose().then((yes) => { if (yes && !win.isDestroyed()) win.close(); });
-  });
+}
+
+function setupShell() {
+  // Before any page: dialogs and the address page speak the system's language.
+  setLocale(shellLocale(app.getPreferredSystemLanguages()));
+  if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(join(__dirname, '..', 'build', 'icon-mac.png'));
+  hardenSession();
+  registerIpc();
   app.on('before-quit', (e) => {
-    if (closing) return;
-    e.preventDefault();
-    if (renders.pending() > 0 && !renders.confirmed()) {
-      void renders.mayClose().then((yes) => { if (yes) app.quit(); });
+    if (quitting) return;
+    if (live(mainWin) && drafts.drafts() > 0 && !drafts.confirmed()) {
+      e.preventDefault();
+      void drafts.mayClose().then((yes) => { if (yes) app.quit(); });
       return;
     }
-    closing = true;
-    // Jobs first (the core cancels them and each render removes its temp files), then any render window left.
-    void shutdownForQuit({ closeServer: server.close }).finally(() => app.quit());
+    quitting = true;
   });
-  // Deliberate on macOS too: closing the window ends the app, which also stops the in-process core. Hidden render windows
-  // are windows too, so "all closed" would wait for them: closing the UI window is what ends the app.
+  // Deliberate on macOS too: closing the last window ends the app.
   app.on('window-all-closed', () => app.quit());
-  win.on('closed', () => app.quit());
+}
 
-  buildMenu();
-  // Not awaited and never rejecting: an updater failure is a log line, never run()'s fatal error box. Lazy: development and
+async function run() {
+  setupShell();
+  const saved = readServerAddress(userData());
+  const info = saved ? await serverInfo(saved) : null;
+  const step = bootStep({ saved, info }, t().desktop);
+  if (step.kind === 'load') openServer(step.origin, step.previewOrigin);
+  else openAddressPage({ ...(step.address ? { address: step.address } : {}), ...(step.message ? { message: step.message } : {}), ...(step.retry ? { retry: step.retry } : {}) });
+  // Not awaited and never rejecting: an updater failure is a log line, never a fatal error box. Lazy: development and
   // smoke runs never load electron-updater.
   void setupUpdates({
     isPackaged: app.isPackaged,
     signed: () => appSigned({ platform: process.platform, execPath: process.execPath, codesign: async (bundle) => (await execFileAsync('/usr/bin/codesign', ['-dv', '--verbose=2', bundle], { timeout: 5000 })).stderr }),
     load: () => import('electron-updater'),
     log: (m) => console.log(m),
-    state: (s) => { updatesState = s; },
     notify: (message, onRestart) => {
       buildMenu(onRestart);
       const n = new Notification({ title: 'Motion Studio', body: message });
@@ -326,24 +334,30 @@ async function run() {
       n.show();
     },
   }).catch((e: unknown) => console.log(`Automatic updates off: ${String(e)}`));
-  win.once('ready-to-show', () => { win.show(); focus.ready(win); });
-  // Only the app's own pages may hand a link to the system browser: a preview frame (no-referrer) never can.
-  win.webContents.setWindowOpenHandler((details) => { if (windowOpenToBrowser(details, origin)) void shell.openExternal(details.url); return { action: 'deny' }; });
-  const guard = (e: { preventDefault: () => void }, url: string) => { if (!isAppUrl(url, origin)) e.preventDefault(); };
-  win.webContents.on('will-navigate', (e, url) => guard(e, url));
-  win.webContents.on('will-redirect', (e, url) => guard(e, url));
-  win.webContents.on('will-frame-navigate', (e) => {
-    if (e.isMainFrame) guard(e, e.url);
-    // A frame of the UI may show the app or the composition server; a composition frame stays on its server.
-    else if (subframeNavigationBlocked({ url: e.url, frameUrls: frameChain(e.frame) }, filterContext)) e.preventDefault();
-  });
-  if (server.attached) watchAttachedInstance(win, server.attached);
-  // Attached: a failed load is handled by the restart prompt (did-fail-load), not by the fatal error box.
-  await win.loadURL(server.appUrl).catch((err: unknown) => { if (!server.attached) throw err; });
 }
 
-if (smokeArg) {
-  void app.whenReady().then(() => smoke(smokeArg.split('=')[1] ?? 'health')).then(
+/** `--smoke-test`: the shell boots with a throwaway data folder and shows its address page; no server, no network. */
+async function smoke() {
+  setupShell();
+  const win = openAddressPage({});
+  if (win.webContents.isLoading()) await new Promise<void>((resolve, reject) => {
+    win.webContents.once('did-finish-load', () => resolve());
+    win.webContents.once('did-fail-load', (_e, code, desc) => reject(new Error(`address page not loaded (${code} ${desc})`)));
+  });
+  // The page's own script fills the label through ms-shell:init: proves the preload, the IPC check and the CSP together.
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const ok = (await win.webContents.executeJavaScript(
+      "!!document.querySelector('#address') && (document.getElementById('label')?.textContent ?? '') !== ''", true)) as boolean;
+    if (ok) break;
+    if (Date.now() > deadline) throw new Error('#address missing or the address page script did not run');
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  console.log('SMOKE_OK');
+}
+
+if (smokeRun) {
+  void app.whenReady().then(smoke).then(
     () => { removeSmokeUserData(); app.exit(0); },
     (err) => { console.error(`SMOKE_FAIL ${(err as Error).message}`); removeSmokeUserData(); app.exit(1); },
   );

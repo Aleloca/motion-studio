@@ -1,8 +1,10 @@
 import type { Session, WebContents } from 'electron';
 
 /**
- * The UI window's preview filter (spec §5.2; phase 10a Task 7, orchestrator decision). The live preview is the composition
- * server's runtime page in a sandboxed iframe of the UI, and its html layers are agent-written code. The runtime page's
+ * The UI window's preview filter (spec §5.2; phase 10a Task 7, orchestrator decision; server phase 6: the app is the saved
+ * server's origin, the composition server is PREVIEW_ORIGIN from `GET <server>/api/server-info`, on another host). The
+ * live preview is the composition server's runtime page in a sandboxed iframe of the UI, and its html layers are
+ * agent-written code. The runtime page's
  * CSP keeps its layers in, but a layer URL framed directly by a page without that CSP (Task 3's known residual) could
  * navigate itself, or fetch, anywhere. This filter does not depend on the CSP:
  *
@@ -14,9 +16,10 @@ import type { Session, WebContents } from 'electron';
  *   `data:`, an opaque `blob:`, an error page or any other non-web URL is an **opaque** source, and a `blob:` URL counts
  *   by its inner origin. An opaque (`'null'`) initiator is opaque too, whatever the frame chain says (the UI is never
  *   opaque). When the frame is gone (or for workers, which have none), the referrer, then the initiator origin, decide;
- * - the active composition server's exact origin is read live (`FilterContext.compositionOrigin`): a request from it may
- *   go only to it (http or ws); an opaque source, or any other foreign one, is cancelled outright;
- * - a frame of the UI itself may show only that composition server (never the core's own port, never another port);
+ * - the composition server's exact origin is read at every decision (`FilterContext.compositionOrigin`: the preview
+ *   origin): a request from it may go only to it (http or ws); an opaque source, or any other foreign one, is cancelled
+ *   outright;
+ * - a frame of the UI itself may show only that composition server (never the server's own origin, never another one);
  * - navigations count (a layer's `location.href`, meta refresh, anchor, `location.replace`, `open(url, '_self')`, a nested
  *   iframe, a self-navigation to `data:` or `blob:`); the main frame is excluded (the window's `will-navigate` guard keeps
  *   it on the app).
@@ -48,8 +51,8 @@ export interface PreviewRequest {
 }
 
 /**
- * What the filter knows: the app's origin (the core server, which serves the UI) and the **active** composition server's
- * exact origin, read at every decision (it starts lazily and may restart on another port); null while there is none.
+ * What the filter knows: the app's origin (the server, which serves the UI) and the composition server's exact origin
+ * (the preview origin), read at every decision; null while there is none (every frame is then refused).
  */
 export interface FilterContext {
   appOrigin: string;
@@ -155,34 +158,6 @@ export function subframeNavigationBlocked(n: { url: string; frameUrls: string[] 
   if (classify(n.url).kind === 'inherit') return requestSource({ frameUrls: n.frameUrls }, ctx.appOrigin) === 'null';
   if (webOrigin(n.url) === null) return true; // data:, file:, javascript:, blob:null…
   return previewRequestBlocked({ url: n.url, resourceType: 'subFrame', frameUrls: n.frameUrls }, ctx);
-}
-
-/** Only a loopback composition server origin is accepted from the core (`http://127.0.0.1:<port>`). */
-export function compositionOriginOf(v: unknown): string | null {
-  if (typeof v !== 'string') return null;
-  try {
-    const u = new URL(v);
-    return u.protocol === 'http:' && u.hostname === '127.0.0.1' && u.port !== '' && u.origin === v ? v : null;
-  } catch { return null; }
-}
-
-/**
- * The composition origin of a core in another process (attached window): asked at once and then every `intervalMs`
- * (asking starts the core's composition server, so it is known before the UI frames a preview); a failed answer keeps
- * the last known origin until the next one.
- */
-export function pollCompositionOrigin(o: { fetchOrigin: () => Promise<unknown>; intervalMs?: number }): { get(): string | null; refresh(): Promise<void>; stop(): void } {
-  let current: string | null = null;
-  let stopped = false;
-  const refresh = async () => {
-    const v = await o.fetchOrigin().catch(() => undefined);
-    if (stopped || v === undefined) return;
-    current = compositionOriginOf(v);
-  };
-  void refresh();
-  const timer = setInterval(() => { void refresh(); }, o.intervalMs ?? 5_000);
-  timer.unref?.();
-  return { get: () => current, refresh, stop: () => { stopped = true; clearInterval(timer); } };
 }
 
 interface FrameLike { url: string; parent: FrameLike | null }

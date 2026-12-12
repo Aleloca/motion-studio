@@ -423,7 +423,7 @@ function WorkspaceStep({ workspace, checks, onRecheck, onBack, onSaved, primary 
   const bridge = desktop();
   const choose = async () => {
     try {
-      const picked = await bridge?.pickFolder(w.pickFolderTitle, trimmed || undefined);
+      const picked = await bridge?.pickFolder?.(w.pickFolderTitle, trimmed || undefined);
       if (picked) { setPath(picked); setError(null); }
     } catch (e) { setError(message(e)); }
   };
@@ -470,7 +470,7 @@ function WorkspaceStep({ workspace, checks, onRecheck, onBack, onSaved, primary 
               aria-invalid={error ? true : undefined}
               onChange={(e) => { setPath(e.target.value); setError(null); }} />
           </div>
-          {bridge ? <Button variant="outline" size="lg" disabled={busy} onClick={() => void choose()}>{t.web.common.chooseFolder}</Button> : null}
+          {bridge?.pickFolder ? <Button variant="outline" size="lg" disabled={busy} onClick={() => void choose()}>{t.web.common.chooseFolder}</Button> : null}
         </div>
         {status}
       </div>

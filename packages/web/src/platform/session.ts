@@ -32,17 +32,13 @@ export async function call<T>(method: string, url: string, body?: unknown): Prom
 
 export const isPlatformMode = (): boolean => snap.mode === 'platform';
 
-/** The desktop app always runs the single-user core: no need to ask. */
-const isDesktop = (): boolean => (window as unknown as { motionStudio?: { isDesktop?: unknown } }).motionStudio?.isDesktop === true;
-
 /**
- * Asks `/api/auth/me` and records the answer. 200 and 401 `signed-out` are the platform; 404 and a 401 with another code
+ * Asks `/api/auth/me` and records the answer (the desktop shell too, server phase 6: it shows a server's pages). 200 and 401 `signed-out` are the platform; 404 and a 401 with another code
  * (the single-user core's `ui-token`) are the single-user core. Anything else (5xx, a network error) leaves an undecided
  * mode `unreachable`, so a platform never falls back to single-user. Once the platform is known it stays: a later 404 or
  * odd 401 (a proxy hiccup, a restart) never flips the page to the single-user UI.
  */
 async function load(): Promise<void> {
-  if (isDesktop()) { set({ mode: 'single', me: null, loading: false, unreachable: false }); return; }
   const undecided = () => set(snap.mode === 'unknown' ? { loading: false, unreachable: true } : { loading: false });
   const single = () => (snap.mode === 'platform' ? undecided() : set({ mode: 'single', me: null, loading: false, unreachable: false }));
   try {
