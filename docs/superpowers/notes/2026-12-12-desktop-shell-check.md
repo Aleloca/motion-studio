@@ -26,12 +26,12 @@ DATA_DIR=/tmp/ms-check SECRET_KEY=$(openssl rand -hex 32) ADMIN_EMAIL=admin@exam
 - [ ] Negli strumenti per sviluppatori, l'indirizzo della cornice dell'anteprima è su `preview.localhost` (non su `127.0.0.1` né su `localhost:5173`).
 
 ### 3. Eliminare una creatività
-- [ ] Dal menu **…** di una creatività, **Elimina**: la creatività sparisce dalla lista.
+- [ ] Dal menu **…** di una creatività, «Elimina…», poi «Sposta nel Cestino»: la creatività sparisce dalla lista.
 - [ ] La sua cartella compare in `<DATA_DIR>/trash/<id dello spazio>/<data>-<8 caratteri>/`.
 
 ### 4. Esportare e scaricare
 - [ ] Esporta due formati. A fine esportazione il messaggio dice quanti file sono pronti.
-- [ ] «Scarica lo zip» salva uno zip che si apre e contiene i due file.
+- [ ] «Scarica lo zip (…)» (con la dimensione) salva uno zip che si apre e contiene i due file.
 - [ ] «Scarica» su una riga salva un solo file.
 
 ### 5. App desktop
@@ -49,7 +49,7 @@ pnpm --filter motion-studio-desktop dev
 - [ ] L'anteprima dal vivo di una creatività parte anche nell'app.
 - [ ] Dopo un'esportazione, «Salva in una cartella…» chiede una cartella e ci scrive i file. Un secondo salvataggio nella stessa cartella aggiunge ` (2)` ai nomi, senza sovrascrivere.
 - [ ] Nello spazio di lavoro, «Importa una cartella» importa la cartella di un progetto fatto con l'app 0.1.x (con `project.json` e `.git`): il progetto compare nella lista.
-- [ ] Dal menu, «Cambia server…» torna alla pagina dell'indirizzo.
+- [ ] «Cambia server…» (nel menu dell'app su macOS, nel menu «Aiuto» su Windows e Linux) torna alla pagina dell'indirizzo.
 
 ### 6. Il pacchetto npm
 - [ ] `pnpm --filter @motion-studio/cli build`, poi `node apps/cli/dist/main.js`: stampa che Motion Studio ora funziona su un server ed esce. Con `LANG=it_IT.UTF-8` il messaggio è in italiano. (Dopo la pubblicazione della fase 8: `npx @motion-studio/cli`.)
