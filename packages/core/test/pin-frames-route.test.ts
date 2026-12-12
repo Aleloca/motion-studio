@@ -14,6 +14,7 @@ import { AppConfigStore } from '../src/app-config.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const TOKEN = 'cd'.repeat(32);
 const H = { 'x-motion-studio-ui': TOKEN };
@@ -27,7 +28,7 @@ const framesDir = (n: number) => join(ws, 'acme', '.studio', 'cache', 'pin-frame
 
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-pinframes-'));
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [], chromeInstaller: null,

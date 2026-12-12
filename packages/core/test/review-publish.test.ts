@@ -27,6 +27,7 @@ import { RenderError } from '../src/render/errors.ts';
 import { sweepProjectRenders } from '../src/render/render-sweep.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
 import { buildServer } from '../src/server/app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const ACTOR: PlatformActor = { userId: 'u-ann', label: 'Ann', role: 'member' };
 const PRESETS: FormatPreset[] = [
@@ -98,7 +99,7 @@ let ws: string;
 async function boot(review: ReviewHooks | null) {
   await app?.close();
   fake = fakeEngine();
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [], render: fake.engine,

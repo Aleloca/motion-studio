@@ -24,6 +24,12 @@ import { RenderError } from '../src/render/errors.ts';
 import { MediaNormalizer } from '../src/render/media-normalize.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
 import { buildServer } from '../src/server/app.ts';
+import { stagedFolders, testDownloads } from './helpers/downloads.ts';
+
+/** Server phase 6: the files a finished export job wrote, in its download, and that folder. */
+const outOf = (j: JobSummary) => j.export!.destination;
+const filesOf = (j: JobSummary) => readdirSync(outOf(j)).filter((f) => f !== 'meta.json').sort();
+const staged = () => stagedFolders(testDownloads(join(base, 'downloads')));
 
 const TOKEN = 'cd'.repeat(32);
 const H = { 'x-motion-studio-ui': TOKEN };
@@ -87,7 +93,7 @@ let ws: string;
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-export-jobs-'));
   fake = fakeEngine();
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [], render: fake.engine,
@@ -153,18 +159,18 @@ const renderVersion = async (slug: string, formats?: string[]) => {
 describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
   it('answers with the job at once; the job renders what is missing, copies, and reports the files; the render records quality, size and encoder', async () => {
     const { slug, store, dir } = await v2Creative();
-    const dest = join(base, 'out');
-    const job = await startExport(slug, { destination: dest, picks: { 'test-wide': 1, 'test-still': 1 }, follow: { 'test-wide-b': 1 } });
+    const job = await startExport(slug, { picks: { 'test-wide': 1, 'test-still': 1 }, follow: { 'test-wide-b': 1 } });
     expect(job).toMatchObject({ kind: 'export', label: 'Export · Launch' });
     expect(job.key).toMatch(new RegExp(`^export:.*:acme:${slug}:[0-9a-f]{8}$`));
     const done = await waitJob(job.id);
     expect(done.state, done.error).toBe('succeeded');
-    expect(done.export).toMatchObject({ stage: 'done', pct: 100, destination: dest });
+    expect(done.export).toMatchObject({ stage: 'done', pct: 100, destination: join(base, 'downloads', done.export!.download!.id) });
+    expect(done.export!.download).toMatchObject({ files: ['launch-test-still-v1.png', 'launch-test-wide-b-v1.mp4', 'launch-test-wide-v1.mp4'] });
     expect(done.export!.files!.map((f) => basename(f)).sort()).toEqual(['launch-test-still-v1.png', 'launch-test-wide-b-v1.mp4', 'launch-test-wide-v1.mp4']);
     expect(done.export!.renders).toHaveLength(1);
     const render = (await jobs()).find((j) => j.id === done.export!.renders![0])!;
     expect(render).toMatchObject({ kind: 'render', state: 'succeeded' });
-    expect(readdirSync(dest).sort()).toEqual(['launch-test-still-v1.png', 'launch-test-wide-b-v1.mp4', 'launch-test-wide-v1.mp4']);
+    expect(filesOf(done)).toEqual(['launch-test-still-v1.png', 'launch-test-wide-b-v1.mp4', 'launch-test-wide-v1.mp4']);
     // The version's render is at the default quality, recorded with its encoder (the follower carries its primary's).
     expect(fake.calls.map((c) => [c.format.id, c.quality, c.short])).toEqual([['test-wide', 'high', undefined], ['test-still', 'high', undefined]]);
     const v = (await store.readVersions(slug))[0]!;
@@ -179,29 +185,28 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
 
   it('a bad request is refused at once, never as a failed job', async () => {
     const { slug } = await v2Creative();
-    const rel = await app.inject({ method: 'POST', url: exportUrl(slug), headers: H, payload: { background: true, destination: 'relative/out', picks: { 'test-wide': 1 } } });
-    expect(rel.statusCode).toBe(400);
-    const nofile = await app.inject({ method: 'POST', url: exportUrl(slug), headers: H, payload: { background: true, destination: join(base, 'o'), picks: { 'test-wide': 7 } } });
+    const nofile = await app.inject({ method: 'POST', url: exportUrl(slug), headers: H, payload: { background: true, picks: { 'test-wide': 7 } } });
     expect(nofile.statusCode).toBe(400);
     expect(nofile.json().code).toBe('export-pick-no-file');
-    const profile = await app.inject({ method: 'POST', url: exportUrl(slug), headers: H, payload: { background: true, destination: join(base, 'o'), picks: { 'test-wide': 1 }, resolution: 900 } });
+    const profile = await app.inject({ method: 'POST', url: exportUrl(slug), headers: H, payload: { background: true, picks: { 'test-wide': 1 }, resolution: 900 } });
     expect(profile.statusCode).toBe(400);
     expect((await jobs()).filter((j) => j.kind === 'export')).toEqual([]);
+    // A refusal leaves no download behind.
+    expect(staged()).toEqual([]);
   });
 
   it('cancel: the export and the render it started stop, nothing is written', async () => {
     const { slug } = await v2Creative();
     let release!: () => void;
     fake.gate = new Promise((r) => { release = r; });
-    const dest = join(base, 'out');
-    const job = await startExport(slug, { destination: dest, picks: { 'test-wide': 1 } });
+    const job = await startExport(slug, { picks: { 'test-wide': 1 } });
     const waiting = await waitJob(job.id, (j) => (j.export?.renders?.length ?? 0) > 0);
     const renderId = waiting.export!.renders![0]!;
     await waitJob(renderId, (j) => j.state === 'running');
     expect((await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel`, headers: H })).json()).toEqual({ cancelled: true });
     expect((await waitJob(job.id)).state).toBe('cancelled');
     expect((await waitJob(renderId)).state).toBe('cancelled');
-    expect(existsSync(dest)).toBe(false);
+    expect(staged()).toEqual([]);
     release();
   });
 
@@ -211,7 +216,7 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     fake.gate = new Promise((r) => { release = r; });
     const agent = await renderVersion(slug, ['test-wide']);
     await waitJob(agent.id, (j) => j.state === 'running');
-    const job = await startExport(slug, { destination: join(base, 'out'), picks: { 'test-wide': 1 } });
+    const job = await startExport(slug, { picks: { 'test-wide': 1 } });
     await waitJob(job.id, (j) => (j.export?.renders ?? []).includes(agent.id));
     await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel`, headers: H });
     expect((await waitJob(job.id)).state).toBe('cancelled');
@@ -225,8 +230,7 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     await waitJob((await renderVersion(slug)).id);
     const before = (await store.readVersions(slug))[0]!.outputs;
     const calls = fake.calls.length;
-    const dest = join(base, 'out');
-    const job = await startExport(slug, { destination: dest, picks: { 'test-wide': 1, 'test-still': 1 }, follow: { 'test-wide-b': 1 }, resolution: 480, quality: 'max', pattern: '{format}' });
+    const job = await startExport(slug, { picks: { 'test-wide': 1, 'test-still': 1 }, follow: { 'test-wide-b': 1 }, resolution: 480, quality: 'max', pattern: '{format}' });
     const done = await waitJob(job.id);
     expect(done.state, done.error).toBe('succeeded');
     // One render for the export (the follower takes its primary's file); the still is copied as it is.
@@ -236,14 +240,14 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     const exportRender = (await jobs()).find((j) => j.id === done.export!.renders![0])!;
     expect(exportRender.key).toMatch(new RegExp(`^render-export:.*:acme:${slug}:v1:[0-9a-f]{8}$`));
     expect(exportRender.label).toMatch(/ · Launch v1 \(480p · /);
-    expect(readdirSync(dest).sort()).toEqual(['test-still.png', 'test-wide-b.mp4', 'test-wide.mp4']);
-    expect(readFileSync(join(dest, 'test-wide.mp4'), 'utf8')).toContain('854x480 max');
-    expect(readFileSync(join(dest, 'test-wide-b.mp4'), 'utf8')).toContain('854x480 max');
+    expect(filesOf(done)).toEqual(['test-still.png', 'test-wide-b.mp4', 'test-wide.mp4']);
+    expect(readFileSync(join(outOf(done), 'test-wide.mp4'), 'utf8')).toContain('854x480 max');
+    expect(readFileSync(join(outOf(done), 'test-wide-b.mp4'), 'utf8')).toContain('854x480 max');
     // Nothing recorded in the version, and the export's temp folder is gone.
     expect((await store.readVersions(slug))[0]!.outputs).toEqual(before);
     expect(existsSync(dirname(dirname(made[0]!.out)))).toBe(false);
     // The default export again uses the version's own render (no new render): a render at another size never stands in.
-    const again = await startExport(slug, { destination: join(base, 'out2'), picks: { 'test-wide': 1 } });
+    const again = await startExport(slug, { picks: { 'test-wide': 1 } });
     expect((await waitJob(again.id)).state).toBe('succeeded');
     expect(fake.calls.length).toBe(calls + 1);
   });
@@ -255,8 +259,7 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     const before = (await store.readVersions(slug))[0]!.outputs;
     expect(fake.calls.map((c) => [c.fps, c.composition.fps])).toEqual([[undefined, 30]]);
     const calls = fake.calls.length;
-    const dest = join(base, 'out');
-    const job = await startExport(slug, { destination: dest, picks: { 'test-wide': 1 }, fps: 60, pattern: '{format}' });
+    const job = await startExport(slug, { picks: { 'test-wide': 1 }, fps: 60, pattern: '{format}' });
     const done = await waitJob(job.id);
     expect(done.state, done.error).toBe('succeeded');
     expect(fake.calls.slice(calls).map((c) => [c.format.id, c.quality, c.short, c.composition.fps])).toEqual([['test-wide', 'high', undefined, 60]]);
@@ -265,15 +268,15 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     expect(prepare.mock.calls.map(([a]) => a.composition.fps)).toEqual([30, 60]);
     prepare.mockRestore();
     expect((await jobs()).find((j) => j.id === done.export!.renders![0])!.label).toMatch(/ · Launch v1 \(60 fps · /);
-    expect(readFileSync(join(dest, 'test-wide.mp4'), 'utf8')).toContain('320x180 high 60fps');
+    expect(readFileSync(join(outOf(done), 'test-wide.mp4'), 'utf8')).toContain('320x180 high 60fps');
     expect((await store.readVersions(slug))[0]!.outputs).toEqual(before);
     // 30 fps, the composition's own: the version's render (recorded at 30 fps) is copied, nothing rendered.
-    const own = await startExport(slug, { destination: join(base, 'own'), picks: { 'test-wide': 1 }, fps: 30 });
+    const own = await startExport(slug, { picks: { 'test-wide': 1 }, fps: 30 });
     expect((await waitJob(own.id)).state).toBe('succeeded');
     expect(fake.calls.length).toBe(calls + 1);
     // A version render recorded before the frame rate choice is not known to be at 30 fps: rendered for the export.
     await store.updateVersion(slug, 1, (v) => ({ ...v, outputs: v.outputs.map((o) => ({ ...o, render: { quality: 'high', width: 320, height: 180, encoder: 'libx264' } })) }));
-    const old = await startExport(slug, { destination: join(base, 'old'), picks: { 'test-wide': 1 }, fps: 30 });
+    const old = await startExport(slug, { picks: { 'test-wide': 1 }, fps: 30 });
     expect((await waitJob(old.id)).state).toBe('succeeded');
     expect(fake.calls.slice(calls + 1).map((c) => c.composition.fps)).toEqual([30]);
   });
@@ -283,17 +286,17 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     await waitJob((await renderVersion(slug)).id);
     rmSync(join(dir, 'outputs', 'v1', 'test-wide.mp4'));
     const calls = fake.calls.length;
-    const job = await startExport(slug, { destination: join(base, 'gone'), picks: { 'test-wide': 1 }, fps: 30, pattern: '{format}' });
+    const job = await startExport(slug, { picks: { 'test-wide': 1 }, fps: 30, pattern: '{format}' });
     const done = await waitJob(job.id);
     expect(done.state, done.error).toBe('succeeded');
     expect(fake.calls.slice(calls).map((c) => [c.format.id, c.composition.fps, c.out.includes(join('outputs', 'v1'))])).toEqual([['test-wide', 30, false]]);
-    expect(readdirSync(join(base, 'gone'))).toEqual(['test-wide.mp4']);
+    expect(filesOf(done)).toEqual(['test-wide.mp4']);
   });
 
   it('report 39: a frame rate outside 24, 25, 30, 50, 60 is refused at once', async () => {
     const { slug } = await v2Creative(['test-wide'], {});
     for (const fps of [48, 0, '60', 29.97]) {
-      const r = await app.inject({ method: 'POST', url: exportUrl(slug), headers: H, payload: { background: true, destination: join(base, 'o'), picks: { 'test-wide': 1 }, fps } });
+      const r = await app.inject({ method: 'POST', url: exportUrl(slug), headers: H, payload: { background: true, picks: { 'test-wide': 1 }, fps } });
       expect(r.statusCode, String(fps)).toBe(400);
     }
     expect((await jobs()).filter((j) => j.kind === 'export')).toEqual([]);
@@ -305,10 +308,10 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     // As a render made before decision 974: no record of its quality.
     await store.updateVersion(slug, 1, (v) => ({ ...v, outputs: v.outputs.map(({ render: _r, ...o }) => o) }));
     const calls = fake.calls.length;
-    const standard = await startExport(slug, { destination: join(base, 's'), picks: { 'test-wide': 1 }, quality: 'standard' });
+    const standard = await startExport(slug, { picks: { 'test-wide': 1 }, quality: 'standard' });
     expect((await waitJob(standard.id)).state).toBe('succeeded');
     expect(fake.calls.length).toBe(calls);
-    const high = await startExport(slug, { destination: join(base, 'h'), picks: { 'test-wide': 1 } });
+    const high = await startExport(slug, { picks: { 'test-wide': 1 } });
     expect((await waitJob(high.id)).state).toBe('succeeded');
     expect(fake.calls.slice(calls).map((c) => [c.format.id, c.quality, c.out.includes(join('outputs', 'v1'))])).toEqual([['test-wide', 'high', true]]);
     expect((await store.readVersions(slug))[0]!.outputs[0]!.render?.quality).toBe('high');
@@ -319,7 +322,7 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     await waitJob((await renderVersion(slug)).id);
     await store.updateVersion(slug, 1, (v) => ({ ...v, outputs: v.outputs.map(({ render: _r, ...o }) => o) }));
     const calls = fake.calls.length;
-    const job = await startExport(slug, { destination: join(base, 'g'), picks: {}, follow: { 'test-wide-b': 1 } });
+    const job = await startExport(slug, { picks: {}, follow: { 'test-wide-b': 1 } });
     const done = await waitJob(job.id);
     expect(done.state, done.error).toBe('succeeded');
     expect(fake.calls.slice(calls).map((c) => c.format.id)).toEqual(['test-wide']);
@@ -331,7 +334,7 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     let release!: () => void;
     fake.gate = new Promise((r) => { release = r; });
     fake.stubborn = true;
-    const job = await startExport(slug, { destination: join(base, 'out'), picks: { 'test-wide': 1 }, resolution: 480 });
+    const job = await startExport(slug, { picks: { 'test-wide': 1 }, resolution: 480 });
     const waiting = await waitJob(job.id, (j) => (j.export?.renders?.length ?? 0) > 0);
     const renderId = waiting.export!.renders![0]!;
     await waitJob(renderId, (j) => j.state === 'running');
@@ -340,29 +343,30 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     expect((await waitJob(job.id)).state).toBe('cancelled');
     expect((await jobs()).find((j) => j.id === renderId)!.state).toBe('cancelled');
     expect(existsSync(dirname(dirname(fake.calls.at(-1)!.out)))).toBe(false);
-    expect(existsSync(join(base, 'out'))).toBe(false);
+    expect(staged()).toEqual([]);
   });
 
   it('review #7: two exports waiting for the same render: cancelling one leaves it to the other; cancelling both stops it', async () => {
     const { slug } = await v2Creative(['test-wide'], {});
     let release!: () => void;
     fake.gate = new Promise((r) => { release = r; });
-    const a = await startExport(slug, { destination: join(base, 'a'), picks: { 'test-wide': 1 } });
+    const a = await startExport(slug, { picks: { 'test-wide': 1 } });
     const renderId = (await waitJob(a.id, (j) => (j.export?.renders?.length ?? 0) > 0)).export!.renders![0]!;
-    const b = await startExport(slug, { destination: join(base, 'b'), picks: { 'test-wide': 1 } });
+    const b = await startExport(slug, { picks: { 'test-wide': 1 } });
     await waitJob(b.id, (j) => (j.export?.renders ?? []).includes(renderId));
     await app.inject({ method: 'POST', url: `/api/jobs/${a.id}/cancel`, headers: H });
     expect((await waitJob(a.id)).state).toBe('cancelled');
     expect((await jobs()).find((j) => j.id === renderId)!.state).toBe('running');
     release();
-    expect((await waitJob(b.id)).state).toBe('succeeded');
-    expect(readdirSync(join(base, 'b'))).toHaveLength(1);
+    const doneB = await waitJob(b.id);
+    expect(doneB.state).toBe('succeeded');
+    expect(filesOf(doneB)).toHaveLength(1);
     // Both cancelled: nobody waits any more, the render stops.
     await store().updateVersion(slug, 1, (v) => ({ ...v, outputs: [] }));
     fake.gate = new Promise(() => {});
-    const c = await startExport(slug, { destination: join(base, 'c'), picks: { 'test-wide': 1 } });
+    const c = await startExport(slug, { picks: { 'test-wide': 1 } });
     const r2 = (await waitJob(c.id, (j) => (j.export?.renders?.length ?? 0) > 0)).export!.renders![0]!;
-    const d = await startExport(slug, { destination: join(base, 'd'), picks: { 'test-wide': 1 } });
+    const d = await startExport(slug, { picks: { 'test-wide': 1 } });
     await waitJob(d.id, (j) => (j.export?.renders ?? []).includes(r2));
     await app.inject({ method: 'POST', url: `/api/jobs/${c.id}/cancel`, headers: H });
     await app.inject({ method: 'POST', url: `/api/jobs/${d.id}/cancel`, headers: H });
@@ -371,11 +375,10 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
 
   it('review #4: a render made for the export is checked like a version render: one with problems is left out and listed', async () => {
     const { slug } = await v2Creative(['test-wide', 'test-tiny'], {});
-    const dest = join(base, 'out');
-    const job = await startExport(slug, { destination: dest, picks: { 'test-wide': 1, 'test-tiny': 1 }, resolution: 480, pattern: '{format}' });
+    const job = await startExport(slug, { picks: { 'test-wide': 1, 'test-tiny': 1 }, resolution: 480, pattern: '{format}' });
     const done = await waitJob(job.id);
     expect(done.state, done.error).toBe('succeeded');
-    expect(readdirSync(dest)).toEqual(['test-wide.mp4']);
+    expect(filesOf(done)).toEqual(['test-wide.mp4']);
     expect(done.export!.excluded).toEqual([expect.objectContaining({ format: 'test-tiny', version: 1, issues: [expect.objectContaining({ code: 'tooLarge' })] })]);
   });
 });

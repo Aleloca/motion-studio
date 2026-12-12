@@ -18,6 +18,7 @@ import { AgentBridge } from '../src/bridge/bridge.ts';
 import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
 import { CreativeSideStateStore } from '../src/creatives/creative-side-state.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
@@ -38,7 +39,7 @@ beforeEach(async () => {
   process.env.FAKE_CLAUDE_BRIDGE_LOG = log;
   process.env.FAKE_CLAUDE_PROMPT_FILE = prompts;
   const bridge = new AgentBridge();
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {},
@@ -131,7 +132,7 @@ describe('the group turn with the fake CLI', () => {
     const projectDir = join(base, 'ws', 'acme');
     await side.updateGroup(projectDir, slug, () => ({ turn: { jobId: 'cut', at: new Date().toISOString() }, session: { sessionId: 'coord-1', at: new Date().toISOString() } }));
     const bridge = new AgentBridge();
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
       agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {},

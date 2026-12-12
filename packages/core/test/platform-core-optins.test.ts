@@ -22,6 +22,7 @@ import { frameTime, type RenderFramesOptions, type RenderFramesResult } from '..
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
 import { buildServer } from '../src/server/app.ts';
 import { apiUrl } from '../src/server/api-base.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const TOKEN = 'ab'.repeat(32);
@@ -66,7 +67,7 @@ afterEach(async () => { await app?.close(); rmSync(base, { recursive: true, forc
 async function boot(trusted: boolean | 'without-authorize') {
   const vault = new MemoryVault();
   await vault.set('elevenlabs', 'xi-secret-key-0123456789');
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
     git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, render: engine,
     mcpCommand: [process.execPath, '-e', ''], chromeInstaller: null,

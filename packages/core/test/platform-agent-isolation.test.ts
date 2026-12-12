@@ -26,6 +26,7 @@ import { WorkspaceHost, type WorkspaceBaseDeps } from '../src/platform/workspace
 import { snapshotProtected } from '../src/project-integrity.ts';
 import { buildServer, type ServerDeps } from '../src/server/app.ts';
 import { testLauncher } from './helpers/launcher.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const WS = '0b6f1c1e-6f0a-4a43-9d1a-3f6a7d9b2c11';
 const OTHER_WS = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
@@ -358,7 +359,7 @@ describe('approvals on the platform (final review A-I2)', () => {
   it('a Read of /proc/self/environ is refused outright on the platform, with no card', async () => {
     const config = join(dir, 'config');
     const bridge = new AgentBridge();
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(),
       uiToken: null, sandbox: async () => AVAILABLE, appConfig: new AppConfigStore(config), configDir: config,
       git: new Git(), doctor: async () => [], runner: new FakeRunner(), mcpCommand: null, chromeInstaller: null,
       render: {} as never, requireSandbox: true, bridge,
@@ -384,7 +385,7 @@ describe('settings route with requireSandbox', () => {
   it('PUT /api/settings with sandboxMode off answers 400 when requireSandbox', async () => {
     const config = join(dir, 'config');
     const actor = () => ({ userId: 'u1', label: 'Boss', role: 'server-admin' as const });
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(),
       uiToken: null, sandbox: async () => AVAILABLE, appConfig: new AppConfigStore(config), configDir: config,
       git: new Git(), doctor: async () => [], runner: new FakeRunner(), mcpCommand: null, chromeInstaller: null,
       render: {} as never, requireSandbox: true,

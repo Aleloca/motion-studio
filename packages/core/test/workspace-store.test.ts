@@ -9,6 +9,7 @@ import { Git } from '../src/git.ts';
 import { defaultWorkspacePath, slugify, WorkspaceError, WorkspaceStore } from '../src/workspace-store.ts';
 import { SettingsHoldStore } from '../src/settings-hold.ts';
 import { setLocale, t } from '../src/i18n.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 let base: string;
 beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'ms-ws-')); });
@@ -627,7 +628,7 @@ describe('GET /api/workspace suggestion (decision 1962)', () => {
     const { ClaudeCodeRunner } = await import('../src/agent/claude-code-runner.ts');
     const { homedir } = await import('node:os');
     const { defaultWorkspacePath } = await import('../src/workspace-store.ts');
-    const app = await buildServer({ uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
+    const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
     try {
       const info = (await app.inject('/api/workspace')).json() as { path: string | null; suggestedPath?: string };
       expect(info.path).toBeNull();

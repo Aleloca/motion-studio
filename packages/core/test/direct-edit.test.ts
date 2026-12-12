@@ -35,6 +35,7 @@ import { FONT } from './helpers/render-env.ts';
 import { findFfmpeg } from '../src/render/encode.ts';
 import { stagingIdOf } from '../src/creatives/editor-staging.ts';
 import { audioFingerprint, writeSubtitleSet } from '../src/subtitles/store.ts';
+import { testDownloads } from './helpers/downloads.ts';
 const ffmpegInfo = await findFfmpeg();
 
 // A crash between the copy and the manifest: `assembleCompositions` throws while `crash.on` is set.
@@ -112,7 +113,7 @@ beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-direct-edit-'));
   fake = fakeEngine();
   crash.on = false;
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

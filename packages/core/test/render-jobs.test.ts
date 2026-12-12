@@ -29,6 +29,7 @@ import { RenderError } from '../src/render/errors.ts';
 import { sweepProjectRenders, sweepRenderTempDirs } from '../src/render/render-sweep.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
 import { buildServer } from '../src/server/app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const TOKEN = 'ab'.repeat(32);
 const H = { 'x-motion-studio-ui': TOKEN };
@@ -99,7 +100,7 @@ let app: FastifyInstance;
 let fake: Fake;
 let ws: string;
 
-const build = (o: { engine?: RenderEngine | null } = {}) => buildServer({
+const build = (o: { engine?: RenderEngine | null } = {}) => buildServer({ downloads: testDownloads(join(base, 'downloads')),
   uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
   appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
   runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],
@@ -629,7 +630,7 @@ describe('a turn and a render on the same creative (M9)', { timeout: 180_000 }, 
     process.env.FAKE_CLAUDE_SCENARIO = 'composition';
     process.env.FAKE_CLAUDE_WAIT_FILE_CREATIVE = wait;
     try {
-      app = await buildServer({
+      app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
         uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
         appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
         runner: new ClaudeCodeRunner([process.execPath, join(import.meta.dirname, 'fixtures', 'fake-claude.mjs')], { killGraceMs: 200 }), doctor: async () => [],

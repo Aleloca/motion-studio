@@ -34,6 +34,7 @@ import {
 } from './guards.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
+import { DOWNLOAD_ROUTES } from '../server/download-routes.ts';
 import { WorkspaceAccessError, Workspaces } from './workspaces.ts';
 
 /** Registers routes inside a guarded scope (its prefix already applied). */
@@ -334,6 +335,32 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     reply.raw.once('close', write);
   };
 
+  /**
+   * Server phase 6: `export.downloaded`, once a download's file or zip is answered from its start (200, or 206 from byte 0: a
+   * later range of a resumed download is not a new download). The download id, the file's name (or `zip`) and the status:
+   * never a path of the server.
+   */
+  const auditDownloadWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, user: User) => {
+    let written = false;
+    const write = () => {
+      if (written || !host) return;
+      written = true;
+      const m = host.matched.get(req.raw);
+      if (!m || m.method !== 'GET' || (m.pattern !== DOWNLOAD_ROUTES.file && m.pattern !== DOWNLOAD_ROUTES.zip)) return;
+      const status = reply.raw.statusCode;
+      if (status !== 200 && !(status === 206 && /^bytes=0-/.test(String(req.headers.range ?? '').trim()))) return;
+      try {
+        ctx.audit.append({
+          actorType: 'user', actorId: user.id, actorLabel: user.email, workspaceId, action: 'export.downloaded', target: m.params.id ?? null,
+          details: { project: m.params.slug, download: m.params.id, file: m.pattern === DOWNLOAD_ROUTES.zip ? 'zip' : m.params.name, status },
+          ip: req.ip, client: clientOf(req.headers['user-agent']),
+        });
+      } catch (err) { logError(err); }
+    };
+    reply.raw.once('finish', write);
+    reply.raw.once('close', write);
+  };
+
   // Workspace and admin paths need a complete sign-in, whether a route exists there or not (Review Focus 5). The guards are
   // hooks of encapsulated scopes, so they follow the router's match (percent-encoded paths included), not a URL string test;
   // each scope's not-found handler keeps unmatched paths inside the scope, behind its hooks.
@@ -379,6 +406,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
           host.policyRoles.set(req.raw, s.user.isAdmin ? 'server-admin' : actor.role);
           // State-changing requests only: reads and CORS preflights (OPTIONS) change nothing.
           if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, s.user);
+          else if (req.method === 'GET') auditDownloadWhenAnswered(req, reply, id, s.user);
           reply.hijack();
           await host.forward(id, req.raw, reply.raw).catch((err: unknown) => {
             // The reply is the core's now: an unexpected failure is answered by hand, never by Fastify a second time.

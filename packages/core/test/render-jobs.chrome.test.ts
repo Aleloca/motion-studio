@@ -31,6 +31,7 @@ import { buildServer } from '../src/server/app.ts';
 import { readIco } from '../src/identity/ico.ts';
 import { decodePng } from '../src/identity/png.ts';
 import { buildRuntime, decodeStrips, frameCodedVideo, framePts, leftovers, readCode, renderTools } from './helpers/render-env.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const tools = await renderTools('render job tests');
 const TOKEN = 'cd'.repeat(32);
@@ -64,7 +65,7 @@ describe.skipIf(!tools.ok)('render jobs in real Chrome', () => {
   let app: FastifyInstance;
   const providers: ChromeProvider[] = [];
 
-  const build = async () => buildServer({
+  const build = async () => buildServer({ downloads: testDownloads(),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],

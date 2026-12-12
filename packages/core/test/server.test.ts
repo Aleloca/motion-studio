@@ -12,6 +12,7 @@ import { Git } from '../src/git.ts';
 import { runDoctor } from '../src/doctor.ts';
 import { buildServer } from '../src/server/app.ts';
 import { chatReplyInstruction, setLocale, t } from '../src/i18n.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 let app: FastifyInstance;
@@ -19,7 +20,7 @@ let base: string;
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-srv-'));
-  app = await buildServer({ uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')),
     git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
@@ -28,7 +29,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await app.close(); delete process.env.FAKE_CLAUDE_SCENARIO; delete process.env.FAKE_CLAUDE_ARGS_FILE; });
 
-const buildWith = (opts: Partial<Parameters<typeof buildServer>[0]> = {}) => buildServer({ uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+const buildWith = (opts: Partial<Parameters<typeof buildServer>[0]> = {}) => buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
   appConfig: new AppConfigStore(join(base, 'config')),
   git: new Git(),
   runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),

@@ -10,8 +10,7 @@ import type { WorkspaceRole } from '@motion-studio/shared';
  *   language, and whatever points the core at a program of the server (a custom Whisper). Linked codebases are, inside
  *   the core behind the platform, only the workspace's own codebase store (`codebaseRoots`, phase 2), whatever the route:
  *   any other folder of the server answers 400 `codebase-not-allowed`.
- * - `blocked`: meaningless or unsafe on a server, for everyone: choosing the workspace folder, writing exports to a server
- *   folder, revealing in the Finder, the desktop's setup and updater, and the agent's bridge (the agent reaches it only
+ * - `blocked`: meaningless or unsafe on a server, for everyone: choosing the workspace folder, revealing in the Finder, the desktop's setup and updater, and the agent's bridge (the agent reaches it only
  *   through the loopback-only `/w/<id>/api/bridge/<tool>`).
  *
  * Keyed on `METHOD pattern` exactly as the core registers the route (the pattern its router matched for the request,
@@ -155,6 +154,10 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`PUT ${C}`]: 'member',
   [`DELETE ${C}`]: 'member',
   [`PUT ${C}/export-picks`]: 'member',
+  // Phase 6: the export downloads (24 h). Members only, as the exports that make them (R5: viewers not yet).
+  [`GET ${P}/downloads/:id`]: 'member',
+  [`GET ${P}/downloads/:id/files/:name`]: 'member',
+  [`GET ${P}/downloads/:id/zip`]: 'member',
   [`PUT ${C}/links`]: 'member',
   [`GET ${C}/removal`]: 'viewer',
   [`POST ${C}/archive`]: 'member',
@@ -174,9 +177,9 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`PUT ${C}/queue/:clientId`]: 'member',
   [`PUT ${C}/queue`]: 'member',
   [`POST ${C}/queue/run-next`]: 'member',
-  [`POST ${C}/export`]: 'blocked', // copies the files into `destination`, a folder of the server
+  [`POST ${C}/export`]: 'member', // phase 6: into a new download of the server (`destination` ignored)
   [`GET ${C}/export-group`]: 'viewer',
-  [`POST ${C}/export-group`]: 'blocked', // same: `destination` is a folder of the server
+  [`POST ${C}/export-group`]: 'member', // phase 6: into a new download
   [`POST ${C}/export/prepare`]: 'member', // renders what an export needs, writes nowhere else
   [`POST ${C}/review/publish`]: 'member', // phase 5: renders and copies for the client review link (`outputs/review/`)
   [`POST ${C}/editor/stage`]: 'member',
@@ -187,7 +190,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`GET ${C}/pin-frame-files/:n/:file`]: 'viewer',
   [`GET ${C}/files/*`]: 'viewer',
   [`GET ${C}/store-pack/group-files`]: 'viewer',
-  [`POST ${C}/store-pack/export-group`]: 'blocked', // `destination` is a folder of the server
+  [`POST ${C}/store-pack/export-group`]: 'member', // phase 6: into a new download
   [`GET ${C}/analysis-wait`]: 'viewer',
   [`POST ${C}/analysis-wait/skip`]: 'member',
   [`GET ${C}/subtitles`]: 'viewer',
@@ -208,14 +211,14 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`POST ${V}/restore`]: 'member',
   [`POST ${V}/render`]: 'member',
   [`POST ${V}/reveal`]: 'blocked', // opens the Finder on the server
-  [`POST ${V}/export`]: 'blocked', // `destination` is a folder of the server
+  [`POST ${V}/export`]: 'member', // phase 6: into a new download
   [`POST ${V}/preview-session`]: 'member', // starts a live preview process
   [`DELETE ${V}/preview-session/:token`]: 'member',
   [`GET ${V}/compositions/:format`]: 'viewer',
   [`POST ${V}/duplicate-format`]: 'member',
   [`GET ${V}/storyboards/:format`]: 'viewer', // made on first view (a cache of what the version already is)
   [`POST ${V}/formats/:f/use-as-brand-logo`]: 'member',
-  [`POST ${V}/store-pack/export`]: 'blocked', // `destination` is a folder of the server
+  [`POST ${V}/store-pack/export`]: 'member', // phase 6: into a new download
   [`POST ${V}/localize`]: 'member',
   [`POST ${V}/localizations/:locale/:instanceId/preview-assets`]: 'member',
   [`GET ${V}/localizations`]: 'viewer',

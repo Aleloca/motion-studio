@@ -17,6 +17,7 @@ import { CftError, type CftDownloadInfo } from '../src/render/cft-download.ts';
 import type { RenderEngine, RenderEngineInfo } from '../src/render/renderer.ts';
 import { buildServer } from '../src/server/app.ts';
 import type { ChromeInstaller } from '../src/server/render-engine-routes.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const TOKEN = 'ab'.repeat(32);
 const H = { 'x-motion-studio-ui': TOKEN };
@@ -51,7 +52,7 @@ const engineOf = (info: RenderEngineInfo): RenderEngine => ({ info: async () => 
 let base: string;
 let app: FastifyInstance;
 const build = async (o: { engine?: RenderEngine; installer?: ChromeInstaller | null }) => {
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],

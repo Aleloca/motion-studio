@@ -22,6 +22,8 @@ import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../..
 import { buildServer } from '../../src/server/app.ts';
 import { estimateLines } from '../../src/localization/validate.ts';
 import { FONT } from './render-env.ts';
+import { testDownloads } from './downloads.ts';
+import type { DownloadArea } from '../../src/creatives/download-area.ts';
 
 const FAKE = fileURLToPath(new URL('../fixtures/fake-claude.mjs', import.meta.url));
 export const TOKEN = 'f1'.repeat(32);
@@ -113,6 +115,8 @@ function fakeEngine(): FakeEngine {
 
 export interface InstanceEnv {
   base: string; ws: string; app: FastifyInstance; fake: FakeEngine; prompts: string;
+  /** Server phase 6: where the core's exports are staged (`<base>/downloads`). */
+  downloads: DownloadArea;
   projectDir(): string; store(): CreativeStore;
   /** The prompts the fake claude received, in order. */
   promptTexts(): string[];
@@ -130,8 +134,9 @@ export interface InstanceEnv {
 export async function startInstanceEnv(prefix: string, extra: Partial<Parameters<typeof buildServer>[0]> = {}): Promise<InstanceEnv> {
   const base = mkdtempSync(join(tmpdir(), prefix));
   const fake = fakeEngine();
+  const downloads = testDownloads(join(base, 'downloads'));
   const app = await buildServer({
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+    downloads, uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     render: fake.engine, uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''], ...extra,
@@ -157,7 +162,7 @@ export async function startInstanceEnv(prefix: string, extra: Partial<Parameters
     throw new Error('timeout waiting for the job');
   };
   return {
-    base, ws, app, fake, prompts, projectDir, store, promptTexts,
+    base, ws, app, fake, prompts, downloads, projectDir, store, promptTexts,
     agentRuns: () => promptTexts().length,
     versionOf: async (slug, n) => (await store().readVersions(slug)).find((v) => v.n === n),
     waitJob,

@@ -24,6 +24,7 @@ import { EDITOR_SAVE_STAGED_MAX } from '@motion-studio/shared';
 import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
 import { variantApp, type VariantApp } from './helpers/variant-app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const TOKEN = 'df'.repeat(32);
@@ -40,7 +41,7 @@ let v: VariantApp | undefined;
 
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-svg-edit-'));
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

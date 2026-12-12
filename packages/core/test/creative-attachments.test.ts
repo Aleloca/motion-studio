@@ -13,6 +13,7 @@ import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
 import { keptAttachments } from '../src/creatives/attachments.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 
@@ -27,7 +28,7 @@ beforeEach(async () => {
   promptFile = join(base, 'prompts.jsonl');
   process.env.FAKE_CLAUDE_SCENARIO = 'render';
   process.env.FAKE_CLAUDE_PROMPT_FILE = promptFile;
-  app = await buildServer({ agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {} });
   await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });

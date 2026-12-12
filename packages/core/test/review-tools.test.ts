@@ -33,6 +33,7 @@ import { MemoryVault } from '../src/secrets/vault.ts';
 import { buildServer } from '../src/server/app.ts';
 import { WorkspaceError } from '../src/workspace-store.ts';
 import { ControlledRunner } from './helpers/controlled-runner.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const WS = '00000000-0000-4000-8000-000000000001';
 const ann: PlatformActor = { userId: 'u-ann', label: 'ann@acme.test', role: 'member' };
@@ -340,7 +341,7 @@ async function boot(review: ReviewHooks | null) {
   const runner = new ControlledRunner();
   const bridge = new AgentBridge();
   bridge.setOrigin('http://127.0.0.1:9');
-  const app: FastifyInstance = await buildServer({
+  const app: FastifyInstance = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),

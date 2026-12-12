@@ -28,6 +28,7 @@ import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../sr
 import { setLocale } from '../src/i18n.ts';
 import { buildServer } from '../src/server/app.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const TOKEN = 'ab'.repeat(32);
@@ -98,7 +99,7 @@ let promptFile: string;
 
 async function boot(mediaTools: MediaTools) {
   media = mediaTools;
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

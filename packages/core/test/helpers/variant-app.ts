@@ -12,6 +12,8 @@ import { Git } from '../../src/git.ts';
 import { MemoryVault } from '../../src/secrets/vault.ts';
 import { buildServer, type ServerDeps } from '../../src/server/app.ts';
 import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
+import { testDownloads } from './downloads.ts';
+import type { DownloadArea } from '../../src/creatives/download-area.ts';
 
 /**
  * Phase 15, Task 3: a server on a temp workspace with the controlled runner (in-process, no `claude`) and the `studio`
@@ -20,6 +22,8 @@ import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
  */
 export interface VariantApp {
   app: FastifyInstance; runner: ControlledRunner; approvals: ApprovalBroker; base: string; projectDir: string;
+  /** Server phase 6: where the core's exports are staged (`<base>/downloads`). */
+  downloads: DownloadArea;
   /** Every provider request the tools made (the injected fake fetch). */
   fetches: string[];
   url(slug: string): string;
@@ -54,8 +58,9 @@ export async function variantApp(o: { keys?: Record<string, string>; settings?: 
     if (String(url).startsWith('https://api.openai.com/v1/audio/speech')) return new Response(new TextEncoder().encode('fake-voice'), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
     return new Response('nope', { status: 404 });
   }) as unknown as typeof fetch;
+  const downloads = testDownloads(join(base, 'downloads'));
   const app = await buildServer({
-    agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+    downloads, agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => o.claudeVersion ?? '2.1.0', bridge, approvals,
     mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')],
@@ -72,7 +77,7 @@ export async function variantApp(o: { keys?: Record<string, string>; settings?: 
   await app.inject({ method: 'PUT', url: '/api/settings', payload: { singleAgent: false, ...o.settings } });
   const jobs = async () => (await app.inject('/api/jobs')).json() as JobSummary[];
   return {
-    app, runner, approvals, base, projectDir: join(base, 'ws', 'acme'), fetches,
+    app, runner, approvals, base, downloads, projectDir: join(base, 'ws', 'acme'), fetches,
     url: (slug) => `${P}/${slug}`,
     runOf: async (s, nth = 0) => {
       const mine = () => runner.runs.filter((r) => r.req.prompt.includes(`creatives/${s}/outputs`));

@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { hasFfmpeg, probe } from './helpers/analysis-fixtures.ts';
 import { FONT } from './helpers/render-env.ts';
 import { H, PRESETS, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { stagedFolders, testDownloads } from './helpers/downloads.ts';
 
 const set = (lang: 'it' | 'en'): SubtitleSet => ({
   $schema: SUBTITLES_SCHEMA_ID, lang, origin: 'speech', transcript: 'whisper-small', detected: lang,
@@ -105,7 +106,7 @@ describe('export route with subtitles', () => {
   beforeEach(async () => {
     base = await mkdtemp(join(tmpdir(), 'ms-exp-subs-route-'));
     process.env.FAKE_CLAUDE_SCENARIO = 'render';
-    app = await buildServer({ agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [] });
     await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
     await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
@@ -121,13 +122,12 @@ describe('export route with subtitles', () => {
 
   it('refuses a language with no set (400 export-subtitles-missing) before copying anything', async () => {
     await writeSubtitleSet(join(base, 'ws', 'acme', 'creatives', slug), set('it'));
-    const dest = join(base, 'out');
     const url = `/api/projects/acme/creatives/${slug}/export`;
-    const r = await app.inject({ method: 'POST', url, payload: { destination: dest, picks: { 'instagram-post-1x1': 1 }, subtitles: { files: ['en'] } } });
+    const r = await app.inject({ method: 'POST', url, payload: { picks: { 'instagram-post-1x1': 1 }, subtitles: { files: ['en'] } } });
     expect([r.statusCode, r.json().code]).toEqual([400, 'export-subtitles-missing']);
-    await expect(readdir(dest)).rejects.toThrow();
+    expect(stagedFolders(testDownloads(join(base, 'downloads')))).toEqual([]);
     // A language with a set is accepted (the fake agent's output may be a still: no subtitle files then, the export as it was).
-    const ok = await app.inject({ method: 'POST', url, payload: { destination: dest, picks: { 'instagram-post-1x1': 1 }, subtitles: { files: ['it'] } } });
+    const ok = await app.inject({ method: 'POST', url, payload: { picks: { 'instagram-post-1x1': 1 }, subtitles: { files: ['it'] } } });
     expect([ok.statusCode, ok.json().code]).toEqual([200, undefined]);
     const store = new CreativeStore(join(base, 'ws', 'acme'));
     const cdir = join(base, 'ws', 'acme', 'creatives', slug);
@@ -136,17 +136,16 @@ describe('export route with subtitles', () => {
       await writeFile(join(cdir, 'outputs', `v${n}`, 'instagram-reel-9x16.mp4'), 'video');
       await store.appendVersion(slug, mkVersion(n, sec));
     }
-    const vdest = join(base, 'videos');
-    const old = await app.inject({ method: 'POST', url, payload: { destination: vdest, picks: { 'instagram-reel-9x16': 7 }, subtitles: { files: ['it'] } } });
+    const old = await app.inject({ method: 'POST', url, payload: { picks: { 'instagram-reel-9x16': 7 }, subtitles: { files: ['it'] } } });
     expect([old.statusCode, old.json().code]).toEqual([200, undefined]);
-    const longer = await app.inject({ method: 'POST', url, payload: { destination: vdest, picks: { 'instagram-reel-9x16': 8 }, subtitles: { files: ['it'] } } });
+    const longer = await app.inject({ method: 'POST', url, payload: { picks: { 'instagram-reel-9x16': 8 }, subtitles: { files: ['it'] } } });
     expect(longer.statusCode).toBe(200);
-    expect((await readdir(vdest)).sort()).toEqual(['lancio-instagram-reel-9x16-v7.it.srt', 'lancio-instagram-reel-9x16-v7.it.vtt', 'lancio-instagram-reel-9x16-v7.mp4',
-      'lancio-instagram-reel-9x16-v8.it.srt', 'lancio-instagram-reel-9x16-v8.it.vtt', 'lancio-instagram-reel-9x16-v8.mp4']);
-    expect(await readFile(join(vdest, 'lancio-instagram-reel-9x16-v7.it.srt'), 'utf8')).toBe(toSrt(set('it').cues, { durationMs: 3000 }));
-    expect(await readFile(join(vdest, 'lancio-instagram-reel-9x16-v8.it.vtt'), 'utf8')).toBe(toVtt(set('it').cues, { durationMs: 9000 }));
-    const plain = await app.inject({ method: 'POST', url, payload: { destination: join(base, 'plain'), picks: { 'instagram-post-1x1': 1 } } });
-    expect((await readdir(join(base, 'plain'))).length).toBe(plain.json().files.length);
+    expect(old.json().download.files).toEqual(['lancio-instagram-reel-9x16-v7.it.srt', 'lancio-instagram-reel-9x16-v7.it.vtt', 'lancio-instagram-reel-9x16-v7.mp4']);
+    expect(longer.json().download.files).toEqual(['lancio-instagram-reel-9x16-v8.it.srt', 'lancio-instagram-reel-9x16-v8.it.vtt', 'lancio-instagram-reel-9x16-v8.mp4']);
+    expect(await readFile(join(old.json().destination, 'lancio-instagram-reel-9x16-v7.it.srt'), 'utf8')).toBe(toSrt(set('it').cues, { durationMs: 3000 }));
+    expect(await readFile(join(longer.json().destination, 'lancio-instagram-reel-9x16-v8.it.vtt'), 'utf8')).toBe(toVtt(set('it').cues, { durationMs: 9000 }));
+    const plain = await app.inject({ method: 'POST', url, payload: { picks: { 'instagram-post-1x1': 1 } } });
+    expect(plain.json().download.files.length).toBe(plain.json().files.length);
   });
 });
 
@@ -218,9 +217,14 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     if (o.render !== false) await env.render(slug, 1);
     return { slug, dir };
   }
-  const exportOf = (slug: string, payload: object) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H,
-    payload: { destination: join(env.base, 'out'), picks: { 'test-wide': 1 }, ...payload } });
-  const outFiles = async () => (await readdir(join(env.base, 'out'))).sort();
+  /** Server phase 6: the download folder of the last export that was answered 200. */
+  let out = '';
+  const exportOf = async (slug: string, payload: object) => {
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { picks: { 'test-wide': 1 }, ...payload } });
+    if (r.statusCode === 200) out = (r.json() as { destination: string }).destination;
+    return r;
+  };
+  const outFiles = async () => (await readdir(out)).filter((f) => f !== 'meta.json').sort();
   const exportJobs = async () => ((await env.app.inject({ url: '/api/jobs', headers: H })).json() as JobSummary[]).filter((j) => j.key.startsWith('render-export:'));
   const STEM = 'launch-test-wide-v1';
 
@@ -248,7 +252,7 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     expect(r.statusCode, r.body).toBe(200);
     expect(env.fake.renders.length).toBe(before);
     expect(await outFiles()).toEqual([`${STEM}-sub-it.mp4`]);
-    expect(await readFile(join(env.base, 'out', `${STEM}-sub-it.mp4`), 'utf8')).toBe(await readFile(join(dir, 'outputs', 'v1', 'test-wide.mp4'), 'utf8'));
+    expect(await readFile(join(out, `${STEM}-sub-it.mp4`), 'utf8')).toBe(await readFile(join(dir, 'outputs', 'v1', 'test-wide.mp4'), 'utf8'));
   });
 
   it('files and soft on a composition with the track: one clean export render (stripped, soft tracks), files next to it, never drawn (anti-goal 2)', async () => {
@@ -279,7 +283,7 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     expect(env.fake.renders.length).toBe(before);
     expect(await exportJobs()).toHaveLength(0);
     expect(await outFiles()).toEqual([`${STEM}.it.srt`, `${STEM}.it.vtt`, `${STEM}.mp4`]);
-    const streams = (await probe(join(env.base, 'out', `${STEM}.mp4`))).streams;
+    const streams = (await probe(join(out, `${STEM}.mp4`))).streams;
     expect(streams.filter((s) => s.codec_type === 'subtitle').map((s) => [s.codec_name, (s.tags as Record<string, string>).language])).toEqual([['mov_text', 'ita'], ['mov_text', 'eng']]);
     expect(streams.filter((s) => s.codec_type === 'video')).toHaveLength(1);
     expect(streams.filter((s) => s.codec_type === 'audio')).toHaveLength(1);
@@ -294,7 +298,7 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     expect(r.statusCode, r.body).toBe(200);
     expect(env.fake.renders.length).toBe(before);
     expect(await outFiles()).toEqual([`${STEM}.en.srt`, `${STEM}.en.vtt`, `${STEM}.mp4`]);
-    expect(await readFile(join(env.base, 'out', `${STEM}.mp4`), 'utf8')).toBe(await readFile(join(dir, 'outputs', 'v1', 'test-wide.mp4'), 'utf8'));
+    expect(await readFile(join(out, `${STEM}.mp4`), 'utf8')).toBe(await readFile(join(dir, 'outputs', 'v1', 'test-wide.mp4'), 'utf8'));
   });
 
   it('stills are skipped with a note (the still itself is exported as it is)', async () => {
@@ -358,8 +362,8 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     expect(r.statusCode, r.body).toBe(200);
     expect(env.fake.renders.length).toBe(before + 1);
     expect(await outFiles()).toEqual(['launch-test-wide-b-v1-sub-en.mp4', `${STEM}-sub-en.mp4`]);
-    const a = await readFile(join(env.base, 'out', `${STEM}-sub-en.mp4`), 'utf8');
-    expect(await readFile(join(env.base, 'out', 'launch-test-wide-b-v1-sub-en.mp4'), 'utf8')).toBe(a);
+    const a = await readFile(join(out, `${STEM}-sub-en.mp4`), 'utf8');
+    expect(await readFile(join(out, 'launch-test-wide-b-v1-sub-en.mp4'), 'utf8')).toBe(a);
   });
 
   it('drawn, files and soft together: the drawn video and the clean one, the files with the clean one', async () => {
@@ -395,7 +399,7 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     expect(env.fake.renders.length).toBe(before);
     expect(await exportJobs()).toHaveLength(0);
     expect(await outFiles()).toEqual([`${STEM}.mp4`]);
-    expect(await readFile(join(env.base, 'out', `${STEM}.mp4`), 'utf8')).toBe(await readFile(join(dir, 'outputs', 'v1', 'test-wide.mp4'), 'utf8'));
+    expect(await readFile(join(out, `${STEM}.mp4`), 'utf8')).toBe(await readFile(join(dir, 'outputs', 'v1', 'test-wide.mp4'), 'utf8'));
   });
 
   // Review round 1.
@@ -407,7 +411,7 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     expect(env.fake.renders[0]!.composition.tracks.some((t) => t.kind === 'subtitles')).toBe(false);
     expect(await outFiles()).toEqual([`${STEM}.it.srt`, `${STEM}.it.vtt`, `${STEM}.mp4`]);
     // Cut at the rendered video's own duration.
-    expect(await readFile(join(env.base, 'out', `${STEM}.it.srt`), 'utf8')).toBe(toSrt(tset('it').cues, { durationMs: DURATION * 1000 }));
+    expect(await readFile(join(out, `${STEM}.it.srt`), 'utf8')).toBe(toSrt(tset('it').cues, { durationMs: DURATION * 1000 }));
   });
 
   it('the soft tracks and the side files come from the same read of the sets (a set changed during the export is not mixed in)', async () => {
@@ -427,24 +431,24 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     expect(r.statusCode, r.body).toBe(200);
     const old = toSrt(tset('en').cues, { durationMs: DURATION * 1000 });
     expect(seen).toEqual([old]);
-    expect(await readFile(join(env.base, 'out', `${STEM}.en.srt`), 'utf8')).toBe(old);
+    expect(await readFile(join(out, `${STEM}.en.srt`), 'utf8')).toBe(old);
   });
 
   it('409 export-subtitles-nothing when only drawn languages are asked of videos without the track', async () => {
     const { slug } = await creative({});
     const r = await exportOf(slug, { subtitles: { drawn: ['en'] } });
     expect([r.statusCode, r.json().code]).toEqual([409, 'export-subtitles-nothing']);
-    await expect(readdir(join(env.base, 'out'))).rejects.toThrow();
+    expect(stagedFolders(env.downloads)).toEqual([]);
   });
 
   it('the older version payload refuses drawn and soft subtitles (400), takes the files', async () => {
     const { slug } = await creative({ track: true });
     const url = `/api/projects/acme/creatives/${slug}/export`;
     for (const subtitles of [{ drawn: ['en'] }, { soft: ['en'] }]) {
-      const r = await env.app.inject({ method: 'POST', url, headers: H, payload: { destination: join(env.base, 'out'), version: 1, subtitles } });
+      const r = await env.app.inject({ method: 'POST', url, headers: H, payload: { version: 1, subtitles } });
       expect([r.statusCode, r.json().code]).toEqual([400, 'export-invalid-picks']);
     }
-    const ok = await env.app.inject({ method: 'POST', url, headers: H, payload: { destination: join(env.base, 'out'), version: 1, subtitles: { files: ['en'] } } });
+    const ok = await env.app.inject({ method: 'POST', url, headers: H, payload: { version: 1, subtitles: { files: ['en'] } } });
     expect(ok.statusCode, ok.body).toBe(200);
   });
 
@@ -515,9 +519,14 @@ describe('multi-language subtitle exports (Task 27)', { timeout: 120_000 }, () =
     await env.render(slug, 1);
     return { slug, dir };
   }
-  const exportOf = (slug: string, payload: object) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H,
-    payload: { destination: join(env.base, 'out'), picks: { 'test-wide': 1 }, ...payload } });
-  const outFiles = async () => (await readdir(join(env.base, 'out'))).sort();
+  /** Server phase 6: the download folder of the last export that was answered 200. */
+  let out = '';
+  const exportOf = async (slug: string, payload: object) => {
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { picks: { 'test-wide': 1 }, ...payload } });
+    if (r.statusCode === 200) out = (r.json() as { destination: string }).destination;
+    return r;
+  };
+  const outFiles = async () => (await readdir(out)).filter((f) => f !== 'meta.json').sort();
   const STEM = 'launch-test-wide-v1';
   const LOCALE_RENDER = () => join(env.projectDir(), '.studio', 'cache', 'locale-render');
   const titleOf = (c: { tracks: Array<{ clips: Array<{ id: string; props: { text?: string } }> }> }) => c.tracks.flatMap((t) => t.clips).find((x) => x.id === 'title')?.props.text;
@@ -570,7 +579,7 @@ describe('multi-language subtitle exports (Task 27)', { timeout: 120_000 }, () =
     // The German file is its row render (rendered first, as an export of the language without subtitles).
     const row = await deRow(slug);
     expect(row.render?.file).toBe('test-wide.de.mp4');
-    expect(await readFile(join(env.base, 'out', `${STEM}-de.mp4`), 'utf8')).toBe(await readFile(join(env.store().outputsDir(slug, 1), 'test-wide.de.mp4'), 'utf8'));
+    expect(await readFile(join(out, `${STEM}-de.mp4`), 'utf8')).toBe(await readFile(join(env.store().outputsDir(slug, 1), 'test-wide.de.mp4'), 'utf8'));
   });
 
   it('a set timed on the German voice goes only on the German video: refused elsewhere (400 export-subtitles-pair), soft only on that video', async () => {
@@ -597,10 +606,10 @@ describe('multi-language subtitle exports (Task 27)', { timeout: 120_000 }, () =
     expect(await outFiles()).toEqual([`${STEM}.mp4`]);
     // "Esporta comunque" (force): the German video is exported, its overflow said as a note (as a forced row render).
     const forced = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H,
-      payload: { destination: join(env.base, 'forced'), picks: { 'test-wide': 1 }, locales: ['it', 'de'], subtitles: { soft: ['it'] }, force: true } });
+      payload: { picks: { 'test-wide': 1 }, locales: ['it', 'de'], subtitles: { soft: ['it'] }, force: true } });
     expect(forced.statusCode, forced.body).toBe(200);
     expect(forced.json().excluded).toBeUndefined();
-    expect((await readdir(join(env.base, 'forced'))).sort()).toEqual([`${STEM}-de.mp4`, `${STEM}.mp4`]);
+    expect(forced.json().download.files).toEqual([`${STEM}-de.mp4`, `${STEM}.mp4`]);
     expect(forced.json().skipped).toEqual([expect.stringMatching(/\(de\).*(problemi|problems)/)]);
   });
 

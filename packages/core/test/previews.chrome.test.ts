@@ -23,6 +23,7 @@ import { createRenderEngine } from '../src/render/renderer.ts';
 import { liveGroupCount } from '../src/render/watchdog.ts';
 import { buildServer } from '../src/server/app.ts';
 import { buildRuntime, renderTools } from './helpers/render-env.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const tools = await renderTools('preview tests');
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -41,7 +42,7 @@ describe.skipIf(!tools.ok)('previews in real Chrome', () => {
     const dist = join(work, 'dist');
     mkdirSync(join(work, 'render-tmp'));
     await buildRuntime(dist);
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(),
       uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

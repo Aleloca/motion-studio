@@ -11,6 +11,7 @@ import { currentLocale, detectSystemLocales, LanguageController, setLocale, t } 
 import { buildServer } from '../src/server/app.ts';
 import { startServer } from '../src/server/main.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 describe('locale state', () => {
   it('switches the catalog returned by t()', () => {
@@ -49,7 +50,7 @@ describe('LanguageController.systemLocale', () => {
     const base = await mkdtemp(join(tmpdir(), 'ms-lang-'));
     const language = new LanguageController('en', ['it-IT']);
     language.apply();
-    const app = await buildServer({ uiToken: null, language, appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), runner: new ClaudeCodeRunner(['true']), doctor: async () => [] });
+    const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, language, appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), runner: new ClaudeCodeRunner(['true']), doctor: async () => [] });
     try {
       expect((await app.inject('/api/settings/language')).json()).toEqual({ locale: 'en', languageSetting: 'en', systemLocale: 'it' });
     } finally { await app.close(); await rm(base, { recursive: true, force: true }); }
@@ -76,7 +77,7 @@ describe('language routes', () => {
     base = await mkdtemp(join(tmpdir(), 'ms-lang-'));
     language = new LanguageController('system', ['de-DE']);
     language.apply();
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
       uiToken: TOKEN, language, sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner(['true']),
@@ -192,7 +193,7 @@ describe('buildServer default language', () => {
     const base = await mkdtemp(join(tmpdir(), 'ms-lang-'));
     await new AppConfigStore(join(base, 'config')).setLanguage('en');
     setLocale('it');
-    const app = await buildServer({ uiToken: null, appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), runner: new ClaudeCodeRunner(['true']), doctor: async () => [] });
+    const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), runner: new ClaudeCodeRunner(['true']), doctor: async () => [] });
     try {
       expect((await app.inject('/api/settings/language')).json()).toEqual({ locale: 'en', languageSetting: 'en', systemLocale: 'en' });
     } finally { await app.close(); await rm(base, { recursive: true, force: true }); }

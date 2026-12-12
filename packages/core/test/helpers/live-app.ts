@@ -8,6 +8,7 @@ import { Git } from '../../src/git.ts';
 import { buildServer, type ServerDeps } from '../../src/server/app.ts';
 import { CreativeSideStateStore } from '../../src/creatives/creative-side-state.ts';
 import { ControlledRunner } from './controlled-runner.ts';
+import { testDownloads } from './downloads.ts';
 
 /** Phase 13: a server on a temp workspace with the controlled runner, a project `acme` and a draft creative. */
 export interface LiveApp {
@@ -37,7 +38,7 @@ export async function liveApp(o: { live?: boolean; base?: string; runner?: Contr
   const base = o.base ?? await mkdtemp(join(tmpdir(), 'ms-live-'));
   const runner = o.runner ?? new ControlledRunner();
   const side = new CreativeSideStateStore(join(base, 'config'));
-  const app = await buildServer({
+  const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     sideState: side,
     agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),

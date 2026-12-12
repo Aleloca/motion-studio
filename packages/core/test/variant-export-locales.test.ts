@@ -5,8 +5,7 @@
  * open problems, a translation rendered now with problems left out and listed (Ruling J), a languages-only export never
  * skipping a source silently, and a render error reported with its own message.
  */
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { messages } from '@motion-studio/shared';
@@ -14,15 +13,22 @@ import { currentLocale } from '../src/i18n.ts';
 import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 let env: InstanceEnv;
+/** Server phase 6: the download folder of the last group export (reset by each export; '' when it was refused). */
 let dest: string;
-beforeEach(async () => { env = await startInstanceEnv('ms-test-group-locale-'); dest = mkdtempSync(join(tmpdir(), 'ms-test-group-locale-dest-')); });
-afterEach(async () => { await env?.close(); rmSync(dest, { recursive: true, force: true }); });
+const destFiles = () => (dest ? readdirSync(dest).filter((f) => f !== 'meta.json').sort() : []);
+beforeEach(async () => { env = await startInstanceEnv('ms-test-group-locale-'); dest = ''; });
+afterEach(async () => { await env?.close(); });
 
 const LONG = 'Herzlich willkommen zur brandneuen Version unserer wunderbaren Anwendung für alle Geräte';
 const P = '/api/projects/acme/creatives';
 const put = (slug: string, inst: string, title: string) =>
   env.app.inject({ method: 'PUT', url: `${P}/${slug}/versions/1/localizations/de/${encodeURIComponent(inst)}`, headers: H, payload: { texts: { title } } });
-const exportGroup = (slug: string, payload: object) => env.app.inject({ method: 'POST', url: `${P}/${slug}/export-group`, headers: H, payload: { destination: dest, ...payload } });
+const exportGroup = async (slug: string, payload: object) => {
+  dest = '';
+  const r = await env.app.inject({ method: 'POST', url: `${P}/${slug}/export-group`, headers: H, payload });
+  if (r.statusCode === 200) dest = (r.json() as { destination: string }).destination;
+  return r;
+};
 
 /** A group of two whose B starts from A's v1 (its own v1, same compositions), with the ★ of test-wide on B. */
 async function group(): Promise<{ host: string; b: string }> {
@@ -41,7 +47,7 @@ describe('group export translations', { timeout: 120_000 }, () => {
     expect((await put(b, 'test-wide', 'Hallo')).statusCode).toBe(200);
     const r = await exportGroup(host, { formats: ['test-wide'], locales: ['en', 'de'] });
     expect(r.statusCode, r.body).toBe(200);
-    expect(readdirSync(dest).sort()).toEqual(['launch-test-wide-v1-de.mp4', 'launch-test-wide-v1.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4', 'launch-test-wide-v1.mp4']);
     expect((r.json() as { unavailable: unknown[] }).unavailable).toEqual([]);
     // Rendered in B's folder (the member the selection picked), never in A's.
     const outs = env.fake.renders.map((x) => x.out);
@@ -56,10 +62,10 @@ describe('group export translations', { timeout: 120_000 }, () => {
     expect(refused.statusCode, refused.body).toBe(409);
     expect(refused.json()).toMatchObject({ code: 'localization-needs-force' });
     expect((refused.json() as { problems: string[] }).problems.length).toBeGreaterThan(0);
-    expect(readdirSync(dest)).toEqual([]);
+    expect(destFiles()).toEqual([]);
     const ok = await exportGroup(host, { formats: ['test-wide'], locales: ['de'], force: true });
     expect(ok.statusCode, ok.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1-de.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4']);
   });
 
   it('Ruling J: a translation rendered now with problems is left out and listed, copied once seen', async () => {
@@ -75,7 +81,7 @@ describe('group export translations', { timeout: 120_000 }, () => {
     env.fake.overflows = [];
     const again = await exportGroup(host, { formats: ['test-wide'], locales: ['de'] });
     expect(again.statusCode, again.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1-de.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4']);
   });
 
   it('languages only: a source with no primary render is not skipped (its translation is rendered, as for a single creative); one without translation is listed', async () => {
@@ -85,7 +91,7 @@ describe('group export translations', { timeout: 120_000 }, () => {
     expect(plan.items.map((i) => [i.format, i.state])).toEqual([['test-wide', 'needs-render'], ['test-tall', 'needs-render']]);
     const r = await exportGroup(host, { locales: ['de'] });
     expect(r.statusCode, r.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1-de.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4']);
     const body = r.json() as { unavailable: Array<{ format: string; letter: string; locale?: string; message: string }> };
     expect(body.unavailable.map((u) => [u.format, u.letter, u.locale])).toEqual([['test-tall', 'a', 'de']]);
     expect(body.unavailable[0]!.message).toContain(messages(currentLocale()).export.groupReason.noTranslation({ locale: 'de' }));
@@ -144,19 +150,19 @@ describe('residual fix: render-now and translation writes on a discarded variant
     const { host, b } = await group();
     refused(await (async () => {
       await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/discard`, headers: H });
-      return env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 } } });
+      return env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { picks: { 'test-wide': 1 } } });
     })());
     expect(env.fake.renders).toEqual([]);
     await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/restore`, headers: H });
     await env.render(b, 1);
     await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/discard`, headers: H });
-    const ok = await env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 } } });
+    const ok = await env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { picks: { 'test-wide': 1 } } });
     expect(ok.statusCode, ok.body).toBe(200);
   });
 
   it('POST …/export with a translation to render first is refused', async () => {
     const { b } = await discardedB();
-    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 }, locales: ['de'] } }));
+    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { picks: { 'test-wide': 1 }, locales: ['de'] } }));
   });
 
   it('review #5: a render made for the export that fails leaves that format out (unavailable), the others are exported', async () => {
@@ -164,7 +170,7 @@ describe('residual fix: render-now and translation writes on a discarded variant
     env.fake.content = (o) => { if (o.out.includes('ms-render-export-') && o.format.id === 'test-tall') throw new Error('boom'); return null; };
     const r = await exportGroup(host, { resolution: 480, quality: 'high', pattern: '{format}' });
     expect(r.statusCode, r.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['test-wide.mp4']);
+    expect(destFiles()).toEqual(['test-wide.mp4']);
     const body = r.json() as { unavailable: Array<{ format: string; message: string }> };
     expect(body.unavailable.map((u) => u.format)).toEqual(['test-tall']);
     expect(body.unavailable[0]!.message).toContain('boom');

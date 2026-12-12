@@ -12,6 +12,7 @@ import type { Git } from '../git.ts';
 import { LanguageController, t } from '../i18n.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
+import { DownloadArea } from '../creatives/download-area.ts';
 import { SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
 import { serverDenyPaths } from './agent-isolation.ts';
 import { PlatformAgentRuns } from './agent-runs.ts';
@@ -59,7 +60,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -295,6 +296,16 @@ export class WorkspaceHost {
     const app = await this.build({
       ...this.opts.baseDeps,
       sandbox: this.sandbox, trash: serverTrash(this.opts.dataDir, id),
+      // Server phase 6: exports are staged in `<dataDir>/downloads/<id>/` (outside `workspaces/`: never mirrored), 24 h.
+      downloads: new DownloadArea(join(this.opts.dataDir, 'downloads', id), this.opts.now),
+      // `export.created`, when an export finishes, by whoever started it: the creative, the files, the bytes, the download.
+      onExportDone: ({ project, creative, download, bytes, actor }) => {
+        this.audit.append({
+          actorType: actor ? 'user' : 'system', actorId: actor?.userId ?? null, actorLabel: actor?.label ?? 'system', workspaceId: id,
+          action: 'export.created', target: `${project}/${creative}`,
+          details: { project, creative, download: download.id, files: download.files, bytes },
+        });
+      },
       language: this.language, integrity: this.integrity,
       appConfig, configDir, uiToken: null, bridge, vault: this.vaultFor(id),
       // Only the workspace's own codebases are linked and read by an agent: no other folder of the server (spec §4).

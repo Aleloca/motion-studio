@@ -18,9 +18,19 @@ import { LibraryStore } from '../src/library/library-store.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 
 let env: InstanceEnv;
+/** Server phase 6: the download folder of the last export (reset by each export; '' when it was refused). */
 let dest: string;
-beforeEach(async () => { env = await startInstanceEnv('ms-test-render-locale-'); dest = mkdtempSync(join(tmpdir(), 'ms-test-render-locale-dest-')); });
-afterEach(async () => { await env?.close(); rmSync(dest, { recursive: true, force: true }); });
+/** The files of the last export's download (none when it was refused). */
+const destFiles = () => (dest ? readdirSync(dest).filter((f) => f !== 'meta.json').sort() : []);
+/** An export of a creative, remembering its download. */
+const exportReq = async (slug: string, payload: object) => {
+  dest = '';
+  const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload });
+  if (r.statusCode === 200 && !(r.json() as { job?: unknown }).job) dest = (r.json() as { destination: string }).destination;
+  return r;
+};
+beforeEach(async () => { env = await startInstanceEnv('ms-test-render-locale-'); dest = ''; });
+afterEach(async () => { await env?.close(); });
 
 const v = () => messages(currentLocale()).variants;
 const put = (slug: string, n: number, locale: string, inst: string, payload: object) =>
@@ -83,7 +93,7 @@ describe('render per language', { timeout: 120_000 }, () => {
     const r = await render(slug, 1, { formats: ['test-wide'], locales: ['ja'] });
     expect(r.statusCode, r.body).toBe(400);
     expect(r.json()).toMatchObject({ code: 'locale-not-in-brief', error: reason });
-    const body = { picks: { 'test-wide': 1 }, destination: dest, locales: ['ja'] };
+    const body = { picks: { 'test-wide': 1 }, locales: ['ja'] };
     const e = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: body });
     expect(e.statusCode, e.body).toBe(400);
     expect(e.json()).toMatchObject({ code: 'locale-not-in-brief' });
@@ -305,16 +315,16 @@ describe('render problems of a translation (Rulings I, J)', { timeout: 120_000 }
     const slug = await create();
     await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Hallo' } });
     env.fake.overflows = ['title'];
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 }, locales: ['en', 'de'] } });
+    const r = await exportReq(slug, { picks: { 'test-wide': 1 }, locales: ['en', 'de'] });
     expect(r.statusCode, r.body).toBe(200);
     const body = r.json();
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1.mp4']);
     expect(body.excluded).toEqual([{ format: 'test-wide', version: 1, locale: 'de', problems: [v().textOverflowMeasured({ clip: 'Title', fit: 100 })], issues: [] }]);
     expect(body.rendered).toEqual(expect.arrayContaining([{ version: 1, formats: ['test-wide'], locale: 'de' }]));
     // Asked again (the user has seen the problems): copied.
-    const again = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 }, locales: ['de'] } });
+    const again = await exportReq(slug, { picks: { 'test-wide': 1 }, locales: ['de'] });
     expect(again.statusCode, again.body).toBe(200);
-    expect(readdirSync(dest).sort()).toEqual(['launch-test-wide-v1-de.mp4', 'launch-test-wide-v1.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4']);
   });
 });
 
@@ -340,14 +350,14 @@ describe('fallback font hashes (Ruling L)', { timeout: 120_000 }, () => {
     expect(job.error).toContain(v().assetChanged({ file: path }));
     expect((await env.versionOf(slug, 1))!.localizations!.find((x) => x.locale === 'ja')!.problems).toContain(v().assetChanged({ file: path }));
     // The export does not take the earlier render as current: it renders again, which fails, and says so.
-    const e = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 }, locales: ['ja'], force: true } });
+    const e = await exportReq(slug, { picks: { 'test-wide': 1 }, locales: ['ja'], force: true });
     expect(e.statusCode, e.body).toBe(409);
-    expect(readdirSync(dest)).toEqual([]);
+    expect(destFiles()).toEqual([]);
   });
 });
 
 describe('export per language', { timeout: 120_000 }, () => {
-  const exportPicks = (slug: string, payload: object) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, ...payload } });
+  const exportPicks = (slug: string, payload: object) => exportReq(slug, payload);
 
   it('exports the chosen languages with no pattern sent: the workspace default, as the dialog (Ruling R), rendering first', async () => {
     const slug = await create();
@@ -355,7 +365,7 @@ describe('export per language', { timeout: 120_000 }, () => {
     const r = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['en', 'de'], date: '2026-10-13' });
     expect(r.statusCode, r.body).toBe(200);
     // The original keeps today's name; the translation gets its language (the same names the dialog sends and shows).
-    expect(readdirSync(dest).sort()).toEqual(['launch-test-wide-v1-de.mp4', 'launch-test-wide-v1.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4', 'launch-test-wide-v1.mp4']);
     // Only the German file was rendered for the translation, from the localized composition.
     expect(env.fake.renders.map((x) => x.out.split('/').pop()).sort()).toEqual(['test-wide.de.mp4', 'test-wide.mp4']);
   });
@@ -366,11 +376,10 @@ describe('export per language', { timeout: 120_000 }, () => {
     await put(slug, 1, 'fr', 'test-wide', { texts: { title: 'Bonjour' } });
     const a = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['de', 'fr'], pattern: '{locale}_{format}' });
     expect(a.statusCode, a.body).toBe(200);
-    expect(readdirSync(dest).sort()).toEqual(['de_test-wide.mp4', 'fr_test-wide.mp4']);
-    rmSync(dest, { recursive: true, force: true });
+    expect(destFiles()).toEqual(['de_test-wide.mp4', 'fr_test-wide.mp4']);
     const b = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['en', 'de', 'fr'], pattern: '{title}' });
     expect(b.statusCode, b.body).toBe(200);
-    expect(readdirSync(dest).sort()).toEqual(['launch-de.mp4', 'launch-fr.mp4', 'launch.mp4']);
+    expect(destFiles()).toEqual(['launch-de.mp4', 'launch-fr.mp4', 'launch.mp4']);
   });
 
   it('a translation with problems needs force; a format without translation is refused; RTL refused', async () => {
@@ -379,10 +388,10 @@ describe('export per language', { timeout: 120_000 }, () => {
     const r = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['de'] });
     expect(r.statusCode).toBe(409);
     expect(r.json().code).toBe('localization-needs-force');
-    expect(readdirSync(dest)).toEqual([]);
+    expect(destFiles()).toEqual([]);
     const ok = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['de'], force: true });
     expect(ok.statusCode, ok.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1-de.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4']);
     const none = await exportPicks(slug, { picks: { 'test-tall': 1 }, locales: ['de'] });
     expect(none.statusCode).toBe(409);
     expect(none.json().code).toBe('localization-missing');
@@ -397,7 +406,7 @@ describe('export per language', { timeout: 120_000 }, () => {
     const job = await env.waitJob((r.json() as { job: JobSummary }).job.id);
     expect(job.state).toBe('failed');
     expect(job.export?.refusal).toMatchObject({ code: 'localization-needs-force', problems: [expect.stringContaining('(de)')] });
-    expect(readdirSync(dest)).toEqual([]);
+    expect(destFiles()).toEqual([]);
     const forced = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['de'], force: true, background: true, quality: 'high' });
     const ok = await env.waitJob((forced.json() as { job: JobSummary }).job.id);
     expect(ok.state, ok.error).toBe('succeeded');
@@ -422,7 +431,7 @@ describe('export per language', { timeout: 120_000 }, () => {
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: [] } });
     const r = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['en'] });
     expect(r.statusCode, r.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1.mp4']);
   });
 
   it('a translated file replaced on disk is no longer current: rendered again before export', async () => {
@@ -434,7 +443,7 @@ describe('export per language', { timeout: 120_000 }, () => {
     const r = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['de'] });
     expect(r.statusCode, r.body).toBe(200);
     expect(env.fake.renders.slice(before).map((x) => x.out.split('/').pop())).toContain('test-wide.de.mp4');
-    expect(readFileSync(join(dest, readdirSync(dest)[0]!), 'utf8')).not.toBe('replaced');
+    expect(readFileSync(join(dest, destFiles()[0]!), 'utf8')).not.toBe('replaced');
   });
 
   it('export/prepare starts the translations\' renders too', async () => {
@@ -454,10 +463,10 @@ describe('export per language', { timeout: 120_000 }, () => {
     const pattern = '{title}-{format}-v{v}';
     const de = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['de'], pattern });
     expect(de.statusCode, de.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1-de.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4']);
     const en = await exportPicks(slug, { picks: { 'test-wide': 1 }, pattern });
     expect(en.statusCode, en.body).toBe(200);
-    expect(readdirSync(dest).sort()).toEqual(['launch-test-wide-v1-de.mp4', 'launch-test-wide-v1.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1.mp4']);
   });
 
   it('the default pattern sent by the dialog: with extra languages each translation gains its language, the original is unchanged', async () => {
@@ -465,18 +474,17 @@ describe('export per language', { timeout: 120_000 }, () => {
     await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Hallo' } });
     const r = await exportPicks(slug, { picks: { 'test-wide': 1 }, locales: ['en', 'de'], pattern: DEFAULT_EXPORT_NAME_PATTERN });
     expect(r.statusCode, r.body).toBe(200);
-    expect(readdirSync(dest).sort()).toEqual(['launch-test-wide-v1-de.mp4', 'launch-test-wide-v1.mp4']);
-    rmSync(dest, { recursive: true, force: true });
+    expect(destFiles()).toEqual(['launch-test-wide-v1-de.mp4', 'launch-test-wide-v1.mp4']);
     const plain = await env.create(['test-wide'], { links: {} });
     const p = await exportPicks(plain, { picks: { 'test-wide': 1 }, pattern: DEFAULT_EXPORT_NAME_PATTERN });
     expect(p.statusCode, p.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1.mp4']);
   });
 
   it('without extra languages the names are today\'s', async () => {
     const slug = await env.create(['test-wide'], { links: {} });
     const r = await exportPicks(slug, { picks: { 'test-wide': 1 }, date: '2026-10-13' });
     expect(r.statusCode, r.body).toBe(200);
-    expect(readdirSync(dest)).toEqual(['launch-test-wide-v1.mp4']);
+    expect(destFiles()).toEqual(['launch-test-wide-v1.mp4']);
   });
 });

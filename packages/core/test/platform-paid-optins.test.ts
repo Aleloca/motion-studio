@@ -28,6 +28,7 @@ import { TranscriptionService } from '../src/transcription/transcriber.ts';
 import { writeSilentWav } from '../src/transcription/wav.ts';
 import { UsageLedger, usageLedgerFile } from '../src/usage/usage-ledger.ts';
 import { CodedError } from '../src/workspace-store.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const OPENAI = 'sk-test-openai-0123456789';
@@ -53,7 +54,7 @@ afterEach(async () => { await app?.close(); vi.restoreAllMocks(); });
 async function boot(extra: Partial<ServerDeps>, settings: { confirmPaidProviders: boolean } = { confirmPaidProviders: false }) {
   const vault = new MemoryVault();
   await vault.set('openai', OPENAI);
-  const a = await buildServer({
+  const a = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, media, generateHttp: { fetch: fakeFetch },
     trustedFront: { publicApiBase: '/api', actor: () => ACTOR, authorize: () => undefined },

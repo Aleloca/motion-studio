@@ -15,6 +15,7 @@ import { MemoryVault } from '../../src/secrets/vault.ts';
 import { buildServer } from '../../src/server/app.ts';
 import type { VideoAnalysisService } from '../../src/analysis/video-analysis.ts';
 import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
+import { testDownloads } from './downloads.ts';
 
 /**
  * Decision 1468: a server on a temp workspace with the controlled runner (no `claude`), the `studio` bridge active (an origin
@@ -49,7 +50,7 @@ export async function analysisApp(o: {
   const tr = o.transcription ?? {};
   await new AppConfigStore(join(base, 'config')).setTranscription({ method: tr.method ?? 'never' });
   const vault = new MemoryVault({});
-  const app = await buildServer({
+  const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),

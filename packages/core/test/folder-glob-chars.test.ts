@@ -22,6 +22,7 @@ import { t } from '../src/i18n.ts';
 import { buildServer } from '../src/server/app.ts';
 import { assertAgentFolders, folderWithGlobChars, pathHasGlobChars } from '../src/workspace-store.ts';
 import { H, PRESETS, TOKEN, UI_ORIGIN, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const GLOB_NAME = 'p (x) [y]';
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
@@ -67,7 +68,7 @@ describe('creating a workspace or project with glob characters (route refusals)'
   beforeEach(async () => {
     base = mkdtempSync(join(tmpdir(), 'ms-glob-routes-'));
     config = new AppConfigStore(join(base, 'config'));
-    app = await buildServer({ uiToken: TOKEN, configDir: join(base, 'config'), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: config, git: new Git(), doctor: async () => [], runner: { start: () => { throw new Error('no agent in this suite'); } } });
+    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: TOKEN, configDir: join(base, 'config'), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: config, git: new Git(), doctor: async () => [], runner: { start: () => { throw new Error('no agent in this suite'); } } });
   });
   afterEach(async () => { await app.close(); rmSync(base, { recursive: true, force: true }); });
   const select = (path: string) => app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path } });
@@ -139,7 +140,7 @@ describe('an existing workspace with glob characters: agent runs refused before 
     const config = new AppConfigStore(join(env.base, 'config'));
     await config.setWorkspacePath(root);
     const counting: AgentRunner = { start: () => { starts++; return { done: Promise.resolve({ status: 'failed' as const, error: 'should not run' }), cancel: () => {} }; } };
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(),
       uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: config, git: new Git(), runner: counting,
       doctor: async () => [], render: env.fake.engine, uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''],
     });

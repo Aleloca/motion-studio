@@ -24,6 +24,7 @@ import { ChromeProvider } from '../src/render/chromium-provider.ts';
 import { createRenderEngine } from '../src/render/renderer.ts';
 import { buildServer } from '../src/server/app.ts';
 import { buildRuntime, FONT, renderTools } from './helpers/render-env.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const tools = await renderTools('localized render tests');
 const TOKEN = 'ce'.repeat(32);
@@ -54,7 +55,7 @@ describe.skipIf(!tools.ok)('localized renders in real Chrome', () => {
     mkdirSync(join(work, 'render-tmp'));
     await buildRuntime(dist);
     ws = join(work, 'ws');
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(),
       uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],

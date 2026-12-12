@@ -17,6 +17,7 @@ import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
 import { CreativeSideStateStore } from '../src/creatives/creative-side-state.ts';
 import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 
@@ -30,7 +31,7 @@ const projectDir = () => join(base, 'ws', 'acme');
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-vr-'));
   process.env.FAKE_CLAUDE_SCENARIO = 'render';
-  app = await buildServer({ agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {} });
   await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });

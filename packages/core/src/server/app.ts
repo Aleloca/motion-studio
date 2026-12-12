@@ -4,7 +4,8 @@ import type { CompositionServer } from '../compositions/composition-server.ts';
 import { findFfmpeg } from '../render/encode.ts';
 import { MediaNormalizer } from '../render/media-normalize.ts';
 import { RenderJobService } from '../creatives/render-jobs.ts';
-import { ExportJobService } from '../creatives/export-jobs.ts';
+import { ExportJobService, type ExportOutcome } from '../creatives/export-jobs.ts';
+import type { DownloadArea } from '../creatives/download-area.ts';
 import { prepareExportRenders } from '../creatives/export-prepare.ts';
 import { reviewTools } from '../creatives/review-tools.ts';
 import { ReviewPublishService, type ReviewHooks } from '../creatives/review-publish.ts';
@@ -19,7 +20,7 @@ import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { isLocale, workspaceSettingsSchema, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UpdatesState, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
+import { isLocale, workspaceSettingsSchema, type ExportDownload, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UpdatesState, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
 import { BrandService } from '../brand/brand-analysis.ts';
 import { UPLOAD_LIMITS } from '../library/upload.ts';
 import { CreativeTurnService, type CreativeRef } from '../creatives/creative-turns.ts';
@@ -67,6 +68,7 @@ import { GoogleFontsCatalog } from '../providers/google-fonts-catalog.ts';
 import type { HttpDeps } from '../providers/http.ts';
 import { registerLocalizationRoutes } from './localization-routes.ts';
 import { registerStorePackRoutes } from './store-pack-routes.ts';
+import { registerDownloadRoutes } from './download-routes.ts';
 import type { InstallIo } from '../providers/google-fonts.ts';
 import { registerBrandRoutes } from './brand-routes.ts';
 import { EventHub } from './event-hub.ts';
@@ -122,6 +124,17 @@ export interface ServerDeps {
   openPath?: (path: string) => Promise<void>;
   /** Decision 915: moves a deleted creative's folder to the Trash. Absent (tests): deleting is refused, nothing is moved. */
   trash?: TrashFn;
+  /**
+   * Server phase 6: where every export writes (`<dataDir>/downloads/<workspaceId>/`, one new folder per export) and its files
+   * are downloaded from (`GET …/projects/:slug/downloads/:id…`). An export's `destination` is ignored.
+   */
+  downloads: DownloadArea;
+  /**
+   * Server phase 6: told every export that finished (a job's end, or a request answered at once), with its download, the
+   * total bytes and who started it (null: unknown). Set by the platform's WorkspaceHost (`export.created`). Its errors are
+   * ignored. Absent: nothing.
+   */
+  onExportDone?: (e: { project: string; creative: string; download: ExportDownload; bytes: number; actor: PlatformActor | null }) => void;
   vault?: SecretsVault;
   approvals?: ApprovalBroker;
   /** Callback channel of the `studio` MCP server; its origin is set once the server listens. */
@@ -1137,8 +1150,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     prepare: (ref, body) => prepareExportRenders({ turns, renders, presets: presetsNow }, ref, body),
   }) : null;
   const review = reviewPublish ? { review: { service: reviewPublish, actor: (req: FastifyRequest) => deps.trustedFront?.actor(req) ?? null } } : {};
-  registerCreativeRoutes(app, { ...review, apiBase, requireWorkspace, turns, edits, renders, exports: new ExportJobService({ queue }), previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, openPath: deps.openPath ?? (async () => {}), isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
-  registerStorePackRoutes(app, { requireWorkspace, turns, renders, media });
+  // Server phase 6: every finished export is told to the platform (its audit), with the job's starter or the request's actor.
+  const exportDone = (ref: CreativeRef, outcome: ExportOutcome, actor: PlatformActor | null) => {
+    if (!deps.onExportDone || !outcome.download) return;
+    try { deps.onExportDone({ project: ref.projectSlug, creative: ref.creativeSlug, download: outcome.download, bytes: outcome.bytes ?? 0, actor }); }
+    catch (err) { (deps.logError ?? console.error)(err); }
+  };
+  const exportDoneOfRequest = (ref: CreativeRef, outcome: ExportOutcome, req: FastifyRequest) => exportDone(ref, outcome, deps.trustedFront?.actor(req) ?? null);
+  const exportJobs = new ExportJobService({ queue, onDone: (ref, outcome, jobId) => exportDone(ref, outcome, actorOfJob(jobId)) });
+  registerCreativeRoutes(app, { ...review, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, openPath: deps.openPath ?? (async () => {}), isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
+  registerStorePackRoutes(app, { requireWorkspace, turns, renders, media, downloads: deps.downloads, exportDone: exportDoneOfRequest });
+  registerDownloadRoutes(app, { downloads: deps.downloads });
 
   const routeCtx = { requireWorkspace, brand: brandService, media, git: deps.git, broadcast: (m: ServerMessage) => hub.broadcast(m), configDir, ...codebaseRoots };
   registerBrandRoutes(app, routeCtx);

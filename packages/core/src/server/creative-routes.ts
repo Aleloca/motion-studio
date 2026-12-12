@@ -3,12 +3,13 @@ import { recoverRenameJournal } from '../library/rename-recovery.ts';
 import { lstat, readdir, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey } from '@motion-studio/shared';
+import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, exportDate, type ExportDownload, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey } from '@motion-studio/shared';
 import { z } from 'zod';
 import { brandJobKey } from '../brand/brand-analysis.ts';
 import type { BriefClaim, BriefSessionService } from '../brief/brief-session.ts';
 import { assertCodebasesAllowed, assertCodebasesOutside, normalizeCodebaseList } from '../codebases.ts';
 import { briefFilePaths, CreativeStore } from '../creatives/creative-store.ts';
+import type { DownloadArea, DownloadInfo } from '../creatives/download-area.ts';
 import type { CreativeSideStateStore, StoppedSession } from '../creatives/creative-side-state.ts';
 import { checkDestination, exportResolved, exportVersion, pendingRenders, profiledRenders, resolveExportPicks, resolveLocalizedItems, type ExportItem, type ExportResult } from '../creatives/export.ts';
 import { makeOwnedTempDir } from '../render/owner.ts';
@@ -48,7 +49,7 @@ import { addCustomFormat, customFormatUsage, deleteCustomFormat, editCustomForma
 import { mergeStorePack, verifyScreens } from '../store-pack/brief.ts';
 import { NoMediaTools, type MediaTools } from '../media/media-tools.ts';
 import { completeGitignore, sweepProject } from '../project-maintenance.ts';
-import { CodedError, expandHome, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
+import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { sendConfinedFile } from './serve-file.ts';
 import { localizedCompositionView } from './localization-routes.ts';
 import { subtitleSummaries, subtitleTimingNow } from './subtitles-routes.ts';
@@ -74,6 +75,12 @@ export interface CreativeRoutesContext {
   renders: RenderJobService;
   /** Export jobs (decision 974): an export that runs in the background. */
   exports: ExportJobService;
+  /**
+   * Server phase 6: where every export writes (a new download folder each time; `destination` in a body is ignored), and who
+   * is told of an export answered at once (a job's end is told by `exports`).
+   */
+  downloads: DownloadArea;
+  exportDone?: (ref: CreativeRef, outcome: ExportOutcome, req: FastifyRequest) => void;
   /** Storyboards and live preview sessions (Task 5b). */
   previews: PreviewService;
   /** Signs the storyboard image URLs (fix I4). */
@@ -169,6 +176,9 @@ function outcomeOf(r: ExportResult & { excluded?: NonNullable<ExportOutcome['exc
   const skipped = [...r.skipped, ...(r.unavailable ?? []).map((u) => u.message)];
   return { destination: r.destination, files: r.files.map((f) => f.to), ...(skipped.length ? { skipped } : {}), ...(r.excluded?.length ? { excluded: r.excluded } : {}) };
 }
+/** Server phase 6: what a download is made from (the zip is named `<title>-<date>.zip`, as the export names its files). */
+const downloadInfo = (ref: CreativeRef, title: string, date: unknown): DownloadInfo =>
+  ({ project: ref.projectSlug, creative: ref.creativeSlug, title, date: typeof date === 'string' ? date : exportDate(new Date()) });
 /** The profile a body asks for; undefined when it names no quality, resolution or frame rate. */
 const profileOfBody = (b: { quality?: ExportQuality; resolution?: number; fps?: ExportFps }): RenderProfile | undefined =>
   b.quality === undefined && b.resolution === undefined && b.fps === undefined ? undefined
@@ -841,25 +851,46 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     return { ok: true };
   });
 
-  app.post<{ Params: { slug: string; c: string; n: string }; Body: { destination?: unknown; formats?: unknown } }>('/api/projects/:slug/creatives/:c/versions/:n/export', async (req) => {
+  /**
+   * Server phase 6: every export writes into a new download (`ctx.downloads`), whatever `destination` the body names (it is
+   * ignored); the answer adds `download`. A sync answer is told to `exportDone` here, a job's by the export job service.
+   */
+  const answered = <T extends ExportResult>(req: FastifyRequest, ref: CreativeRef, staged: { result: T; download: ExportDownload; bytes: number }) => {
+    const { result, download, bytes } = staged;
+    try { ctx.exportDone?.(ref, { destination: result.destination, files: result.files.map((f) => f.to), download, bytes }, req); } catch { /* never fails the export */ }
+    return { ...result, download };
+  };
+  /** A background export: the download is allocated now (its refusals first), written and finished by the job. */
+  const startStaged = async (ref: CreativeRef, title: string, date: unknown, prepare: (dir: string) => Promise<void>, run: (r: ExportRun) => Promise<ExportOutcome>) => {
+    const { id, dir } = ctx.downloads.allocate(downloadInfo(ref, title, date));
+    try {
+      await prepare(dir);
+      return ctx.exports.start(ref, title, dir, async (r) => {
+        const staged = await ctx.downloads.complete(id, () => run(r));
+        return { ...staged.result, download: staged.download, bytes: staged.bytes };
+      });
+    } catch (e) {
+      await ctx.downloads.discard(id).catch(() => {});
+      throw e;
+    }
+  };
+
+  app.post<{ Params: { slug: string; c: string; n: string }; Body: { formats?: unknown } }>('/api/projects/:slug/creatives/:c/versions/:n/export', async (req) => {
     const ref = await refOf(req.params.slug, req.params.c);
     const version = (await ref.store.readVersions(ref.creativeSlug)).find((v) => v.n === Number(req.params.n));
     if (!version) throw new WorkspaceError(404, t().errors.versionNotFound);
-    const destination = typeof req.body?.destination === 'string' ? expandHome(req.body.destination.trim()) : '';
     const rawFormats = req.body?.formats;
     if (rawFormats !== undefined && (!Array.isArray(rawFormats) || !rawFormats.length || !rawFormats.every((f) => typeof f === 'string'))) throw new WorkspaceError(400, t().export.invalidFormats);
     const creative = await ref.store.get(ref.creativeSlug);
+    const presets = (await catalog().load()).presets;
     // Older clients: the phase 7 names (default pattern), whatever the workspace pattern.
-    return exportVersion({ creativeDir: ref.store.dir(ref.creativeSlug), version, destination, slug: ref.creativeSlug, title: creative.title, formats: rawFormats as string[] | undefined,
-      forbiddenRoot: ref.root, presets: (await catalog().load()).presets });
+    return answered(req, ref, await ctx.downloads.stage(downloadInfo(ref, creative.title, undefined), (destination) =>
+      exportVersion({ creativeDir: ref.store.dir(ref.creativeSlug), version, destination, slug: ref.creativeSlug, title: creative.title, formats: rawFormats as string[] | undefined,
+        forbiddenRoot: ref.root, presets })));
   });
 
   app.post<{ Params: { slug: string; c: string } }>('/api/projects/:slug/creatives/:c/export', async (req) => {
     const ref = await refOf(req.params.slug, req.params.c);
-    const raw = (req.body ?? {}) as { destination?: unknown };
-    if (typeof raw.destination !== 'string' || !raw.destination.trim() || raw.destination.length > 4096) {
-      throw new CodedError(400, t().export.invalidDestination, 'export-invalid-destination');
-    }
     const r = exportBody.safeParse(req.body);
     if (!r.success) throw new CodedError(400, t().export.invalidPicks, 'export-invalid-picks');
     const body = r.data;
@@ -867,7 +898,6 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
       throw new CodedError(400, t().export.invalidPattern, 'export-invalid-pattern');
     }
     if (body.date !== undefined && !isExportDate(body.date)) throw new CodedError(400, t().export.invalidDate, 'export-invalid-date');
-    const destination = expandHome(raw.destination.trim());
     const creative = await ref.store.get(ref.creativeSlug);
     const creativeDir = ref.store.dir(ref.creativeSlug);
     const presets = (await catalog().load()).presets;
@@ -920,7 +950,8 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
       ? { drawn: pairs, files: fileTags.map((x) => subtitleSetOf.get(x)!), soft: softTags, sets: Object.fromEntries(subtitleSetOf), ...(fallbackMs !== undefined ? { durationMs: fallbackMs } : {}) } : null;
     // The localized videos named only by a drawn pair (Task 27): rendered for the export, never exported plain.
     const pairVideos = [...new Set(pairs.flatMap((p) => (p.video !== null && !otherTags.includes(p.video) ? [p.video] : [])))];
-    const common = { creativeDir, destination, slug: ref.creativeSlug, title: creative.title, forbiddenRoot: ref.root, presets, pattern,
+    // Server phase 6: the download folder, set once it is allocated (right before anything is written).
+    const common = { creativeDir, destination: '', slug: ref.creativeSlug, title: creative.title, forbiddenRoot: ref.root, presets, pattern,
       ...(typeof body.date === 'string' ? { now: body.date } : {}),
       label: (id: string) => formatDisplayName(presets, id, currentLocale(), creative.brief.formatLabels) };
     if (body.picks === undefined && body.follow === undefined && body.version !== undefined) {
@@ -930,7 +961,8 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
       const version = (await ref.store.readVersions(ref.creativeSlug)).find((v) => v.n === body.version);
       if (!version) throw new WorkspaceError(404, t().errors.versionNotFound);
       const files = fileTags.map((x) => subtitleSetOf.get(x)!);
-      return exportVersion({ ...common, version, ...(files.length > 0 ? { subtitles: { sets: files, ...(fallbackMs !== undefined ? { durationMs: fallbackMs } : {}) } } : {}) });
+      return answered(req, ref, await ctx.downloads.stage(downloadInfo(ref, creative.title, body.date), (destination) =>
+        exportVersion({ ...common, destination, version, ...(files.length > 0 ? { subtitles: { sets: files, ...(fallbackMs !== undefined ? { durationMs: fallbackMs } : {}) } } : {}) })));
     }
     const profile = profileOfBody(body);
     // Task 27: a localized video is rendered at the format size and High quality, drawn or not.
@@ -952,11 +984,15 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     };
     // Decision 974: in the background the request answers at once with the job (its refusals of the picks first, as before).
     if (body.background) {
-      await checkDestination(destination, ref.root);
-      await resolve();
-      return { job: ctx.exports.start(ref, creative.title, destination, async (run) => outcomeOf(await exportNow(run))) };
+      return { job: await startStaged(ref, creative.title, body.date,
+        async (dir) => { common.destination = dir; await checkDestination(dir, ref.root); await resolve(); },
+        async (run) => outcomeOf(await exportNow(run))) };
     }
-    return exportNow();
+    return answered(req, ref, await ctx.downloads.stage(downloadInfo(ref, creative.title, body.date), async (dir) => {
+      common.destination = dir;
+      await checkDestination(dir, ref.root);
+      return exportNow();
+    }));
 
     async function exportNow(run?: ExportRun) {
       const wait: RenderWait = run?.wait ?? {};
@@ -1063,10 +1099,6 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
    */
   app.post<{ Params: { slug: string; c: string } }>('/api/projects/:slug/creatives/:c/export-group', async (req) => {
     const ref = await refOf(req.params.slug, req.params.c);
-    const raw = (req.body ?? {}) as { destination?: unknown };
-    if (typeof raw.destination !== 'string' || !raw.destination.trim() || raw.destination.length > 4096) {
-      throw new CodedError(400, t().export.invalidDestination, 'export-invalid-destination');
-    }
     const r = exportGroupBody.safeParse(req.body);
     if (!r.success) throw new CodedError(400, t().export.invalidPicks, 'export-invalid-picks');
     const body = r.data;
@@ -1087,7 +1119,8 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     const briefPrimary = host.brief.locales?.primary;
     const includeSource = tags === null || (briefPrimary !== undefined && tags.includes(briefPrimary));
     const otherTags = tags === null ? [] : tags.filter((x) => x !== briefPrimary);
-    const common = { creativeDir: ref.store.dir(hostRef.creativeSlug), destination: expandHome(raw.destination.trim()), slug: hostRef.creativeSlug, title: host.title,
+    // Server phase 6: the download folder, set once it is allocated (right before anything is written).
+    const common = { creativeDir: ref.store.dir(hostRef.creativeSlug), destination: '', slug: hostRef.creativeSlug, title: host.title,
       forbiddenRoot: ref.root, presets, pattern, ...(typeof body.date === 'string' ? { now: body.date } : {}), label };
 
     const only = body.formats ? new Set(body.formats) : null;
@@ -1096,11 +1129,15 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     const planOf = async () => withGroupProfile(ref.store, (await planGroupExport(svc, ref.store, ref)).filter((p) => !only || only.has(p.format)), profile, presets);
     // Decision 974: in the background the request answers at once with the job (a refusal of the group first, as before).
     if (body.background) {
-      await checkDestination(common.destination, ref.root);
-      await planOf();
-      return { job: ctx.exports.start({ ...ref, creativeSlug: ref.creativeSlug }, host.title, common.destination, async (run) => outcomeOf(await exportNow(run))) };
+      return { job: await startStaged({ ...ref, creativeSlug: ref.creativeSlug }, host.title, body.date,
+        async (dir) => { common.destination = dir; await checkDestination(dir, ref.root); await planOf(); },
+        async (run) => outcomeOf(await exportNow(run))) };
     }
-    return exportNow();
+    return answered(req, ref, await ctx.downloads.stage(downloadInfo(ref, host.title, body.date), async (dir) => {
+      common.destination = dir;
+      await checkDestination(dir, ref.root);
+      return exportNow();
+    }));
 
     async function exportNow(run?: ExportRun) {
     const wait: RenderWait = run?.wait ?? {};

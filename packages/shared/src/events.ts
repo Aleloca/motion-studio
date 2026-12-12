@@ -116,7 +116,16 @@ export interface ExportJobInfo {
    * with the core's list of what is concerned. Absent for any other failure (the job's `error` says it).
    */
   refusal?: { code: string; problems?: string[] };
+  /** Server phase 6: once done, the download the files were staged in (`GET …/projects/:slug/downloads/:id`). */
+  download?: ExportDownload;
 }
+
+/**
+ * Server phase 6: an export's files, staged on the server for 24 h. `files`: the names to download one by one (POSIX paths
+ * inside the download); `zipBytes`: the size of the one stored zip of them all, null when there is none (over 4 GiB − 1 or
+ * 65 535 files); `expiresAt`: epoch ms.
+ */
+export interface ExportDownload { id: string; files: string[]; zipBytes: number | null; expiresAt: number }
 
 /**
  * Why a queued job waits although the queue has room (Phase 15), for the turns of a variant run: `variant-directions`, the

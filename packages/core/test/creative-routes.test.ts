@@ -11,6 +11,10 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
+import { stagedFolders, testDownloads } from './helpers/downloads.ts';
+import type { ExportDownload } from '@motion-studio/shared';
+
+const testArea = () => testDownloads(join(base, 'downloads'));
 
 // Load-robust (flaky under a busy machine): a per-file timeout, not a global one; what the tests check is unchanged.
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
@@ -21,7 +25,7 @@ let app: FastifyInstance;
 let base: string;
 let opened: string[];
 
-const build = () => buildServer({ agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+const build = () => buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
   appConfig: new AppConfigStore(join(base, 'config')),
   git: new Git(),
   runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
@@ -445,102 +449,104 @@ describe('decision 792: overlap check only on new or changed codebase paths', { 
 });
 
 describe('creative export', { timeout: 90_000 }, () => {
-  it('exports a version to a folder outside the workspace and validates input', async () => {
+  it('exports a version into a new download (any destination sent is ignored) and validates input', async () => {
     const { slug } = await createCreative();
     await waitJobs();
     const url = (n: number) => `/api/projects/acme/creatives/${slug}/versions/${n}/export`;
-    const dest = join(base, 'consegna');
-    const ok = await app.inject({ method: 'POST', url: url(1), payload: { destination: dest } });
+    const sent = join(base, 'consegna');
+    const ok = await app.inject({ method: 'POST', url: url(1), payload: { destination: sent } });
     expect(ok.statusCode).toBe(200);
     expect(ok.json().files).toHaveLength(2);
-    expect((await readdir(dest)).length).toBe(2);
-    expect((await app.inject({ method: 'POST', url: url(9), payload: { destination: dest } })).statusCode).toBe(404);
-    expect((await app.inject({ method: 'POST', url: url(1), payload: {} })).statusCode).toBe(400);
-    expect((await app.inject({ method: 'POST', url: url(1), payload: { destination: dest, formats: [] } })).statusCode).toBe(400);
-    expect((await app.inject({ method: 'POST', url: url(1), payload: { destination: dest, formats: ['nope'] } })).statusCode).toBe(400);
-    expect((await app.inject({ method: 'POST', url: url(1), payload: { destination: dest, formats: 'x' } })).statusCode).toBe(400);
-    const inside = await app.inject({ method: 'POST', url: url(1), payload: { destination: join(base, 'ws', 'acme', 'out') } });
-    expect(inside.statusCode).toBe(400);
-    expect(inside.json().error).toBe('Scegli una cartella fuori dal workspace di Motion Studio');
+    const { download, destination } = ok.json() as { download: ExportDownload; destination: string };
+    expect(destination).toBe(join(base, 'downloads', download.id));
+    expect((await readdir(destination)).filter((f) => f !== 'meta.json').sort()).toEqual(download.files);
+    await expect(readdir(sent)).rejects.toThrow();
+    expect((await app.inject({ method: 'POST', url: url(1), payload: {} })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: url(9), payload: {} })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: url(1), payload: { formats: [] } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: url(1), payload: { formats: ['nope'] } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: url(1), payload: { formats: 'x' } })).statusCode).toBe(400);
+    // A refused export leaves no download behind: only the two that succeeded.
+    expect(stagedFolders(testArea())).toHaveLength(2);
   });
-  it('names the files after the creative title in the destination, without overwriting (route level)', async () => {
+  it('names the files after the creative title in the download; the same export again is its own download (route level)', async () => {
     const { slug } = await createCreative();
     await waitJobs();
     const renamed = await app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { title: 'Autumn Sourdough Launch!' } });
     expect(renamed.statusCode).toBe(200);
     const url = `/api/projects/acme/creatives/${slug}/versions/1/export`;
-    const dest = join(base, 'delivery');
     // The extension is the output's own (the fake agent decides it).
     const out = ((await app.inject(`/api/projects/acme/creatives/${slug}`)).json().versions[0].outputs as Array<{ format: string; file: string }>).find((o) => o.format === 'instagram-post-1x1')!;
     const ext = out.file.slice(out.file.lastIndexOf('.'));
-    const first = await app.inject({ method: 'POST', url, payload: { destination: dest, formats: ['instagram-post-1x1'] } });
+    const first = await app.inject({ method: 'POST', url, payload: { formats: ['instagram-post-1x1'] } });
     expect(first.statusCode).toBe(200);
+    const dest = first.json().destination as string;
     const [file] = first.json().files as Array<{ to: string }>;
     expect(file!.to).toBe(join(dest, `autumn-sourdough-launch-instagram-post-1x1-v1${ext}`));
-    expect(await readdir(dest)).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1${ext}`]);
-    // The same export again: a second copy with -2, the first one untouched.
-    const again = await app.inject({ method: 'POST', url, payload: { destination: dest, formats: ['instagram-post-1x1'] } });
-    expect((again.json().files as Array<{ to: string }>)[0]!.to).toBe(join(dest, `autumn-sourdough-launch-instagram-post-1x1-v1-2${ext}`));
-    expect((await readdir(dest)).sort()).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1-2${ext}`, `autumn-sourdough-launch-instagram-post-1x1-v1${ext}`].sort());
+    expect(first.json().download.files).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1${ext}`]);
+    // The same export again: a new download with the same name, the first one untouched.
+    const again = await app.inject({ method: 'POST', url, payload: { formats: ['instagram-post-1x1'] } });
+    expect(again.json().destination).not.toBe(dest);
+    expect(again.json().download.files).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1${ext}`]);
+    expect((await readdir(dest)).filter((f) => f !== 'meta.json')).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1${ext}`]);
   });
   it('exports per-format picks with the workspace name pattern (or the one sent)', async () => {
     const { slug } = await createCreative();
     await waitJobs();
     const url = `/api/projects/acme/creatives/${slug}/export`;
-    const dest = join(base, 'picks');
     await app.inject({ method: 'PUT', url: '/api/settings', payload: { exportNamePattern: '{channel}_{title}_v{v}' } });
-    const r = await app.inject({ method: 'POST', url, payload: { destination: dest, picks: { 'instagram-post-1x1': 1 } } });
+    const r = await app.inject({ method: 'POST', url, payload: { picks: { 'instagram-post-1x1': 1 } } });
     expect(r.statusCode).toBe(200);
-    expect(await readdir(dest)).toEqual(['instagram_lancio_v1.mp4']);
-    const sent = await app.inject({ method: 'POST', url, payload: { destination: dest, picks: { 'web-banner-300x250': 1 }, pattern: 'x-{format}' } });
+    expect(r.json().download.files).toEqual(['instagram_lancio_v1.mp4']);
+    const sent = await app.inject({ method: 'POST', url, payload: { picks: { 'web-banner-300x250': 1 }, pattern: 'x-{format}' } });
     expect((sent.json().files as Array<{ to: string }>)[0]!.to.split('/').pop()).toMatch(/^x-web-banner-300x250\./);
-    const bad = async (payload: object) => { const x = await app.inject({ method: 'POST', url, payload: { destination: dest, ...payload } }); return [x.statusCode, x.json().code]; };
+    const bad = async (payload: object) => { const x = await app.inject({ method: 'POST', url, payload }); return [x.statusCode, x.json().code]; };
     expect(await bad({ picks: {} })).toEqual([400, 'export-invalid-picks']);
     const many = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`f${i}`, 1]));
     expect(await bad({ picks: many })).toEqual([400, 'export-invalid-picks']);
     expect(await bad({ picks: { 'instagram-post-1x1': 1 }, date: '2026-13-01' })).toEqual([400, 'export-invalid-date']);
-    for (const destination of [undefined, '', '   ', 42]) {
+    // Server phase 6: `destination` is ignored, whatever it is.
+    for (const destination of [undefined, '', '   ', 42, 'relative/dir']) {
       const x = await app.inject({ method: 'POST', url, payload: { destination, picks: { 'instagram-post-1x1': 1 } } });
-      expect([x.statusCode, x.json().code]).toEqual([400, 'export-invalid-destination']);
+      expect(x.statusCode).toBe(200);
     }
-    expect(await bad({ destination: 'relative/dir', picks: { 'instagram-post-1x1': 1 } })).toEqual([400, 'export-invalid-destination']);
     expect(await bad({ picks: { 'instagram-post-1x1': 'v1' } })).toEqual([400, 'export-invalid-picks']);
     expect(await bad({ picks: { 'instagram-post-1x1': 7 } })).toEqual([400, 'export-pick-no-file']);
     expect(await bad({ picks: { 'instagram-post-1x1': 1 }, pattern: 42 })).toEqual([400, 'export-invalid-pattern']);
     expect(await bad({ picks: { 'instagram-post-1x1': 1 }, pattern: '{nope}' })).toEqual([400, 'export-name-empty']);
     await rm(join(base, 'ws', 'acme', 'creatives', slug, 'outputs', 'v1', (await readdir(join(base, 'ws', 'acme', 'creatives', slug, 'outputs', 'v1'))).find((f) => f.startsWith('web-banner'))!));
+    const before = stagedFolders(testArea()).length;
     expect(await bad({ picks: { 'instagram-post-1x1': 1, 'web-banner-300x250': 1 } })).toEqual([409, 'export-file-missing']);
-    expect((await readdir(dest)).length).toBe(2);
+    // Nothing was written: the refused export left no download.
+    expect(stagedFolders(testArea())).toHaveLength(before);
   });
   it('refuses colliding names at the server, before copying', async () => {
     const created = (await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: { title: 'Lancio', brief: { ...brief, formats: ['instagram-post-1x1', 'instagram-reel-9x16'] }, generate: true } })).json();
     await waitJobs();
-    const dest = join(base, 'collide');
     const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${created.slug}/export`,
-      payload: { destination: dest, picks: { 'instagram-post-1x1': 1, 'instagram-reel-9x16': 1 }, pattern: '{title}-v{v}' } });
+      payload: { picks: { 'instagram-post-1x1': 1, 'instagram-reel-9x16': 1 }, pattern: '{title}-v{v}' } });
     expect(r.statusCode).toBe(400);
     expect(r.json().code).toBe('export-name-collision');
     expect(r.json().error).toContain('lancio-v1.mp4');
-    await expect(readdir(dest)).rejects.toThrow();
+    expect(stagedFolders(testArea())).toEqual([]);
   });
   it('accepts the older single-version payload: every output of that version', async () => {
     const { slug } = await createCreative();
     await waitJobs();
-    const dest = join(base, 'old');
-    const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { destination: dest, version: 1 } });
+    const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { version: 1 } });
     expect(r.statusCode).toBe(200);
-    expect((await readdir(dest)).sort().map((f) => f.replace(/\.[a-z0-9]+$/, ''))).toEqual(['lancio-instagram-post-1x1-v1', 'lancio-web-banner-300x250-v1']);
-    expect((await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { destination: dest, version: 9 } })).statusCode).toBe(404);
+    expect((r.json().download.files as string[]).map((f) => f.replace(/\.[a-z0-9]+$/, ''))).toEqual(['lancio-instagram-post-1x1-v1', 'lancio-web-banner-300x250-v1']);
+    expect((await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { version: 9 } })).statusCode).toBe(404);
     // A pattern (and the previewed date) apply to the older payload too.
-    const named = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { destination: join(base, 'old2'), version: 1, pattern: '{date}_{channel}', date: '2026-01-02' } });
+    const named = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { version: 1, pattern: '{date}_{channel}', date: '2026-01-02' } });
     expect(named.statusCode).toBe(200);
-    expect((await readdir(join(base, 'old2'))).sort().map((f) => f.replace(/\.[a-z0-9]+$/, ''))).toEqual(['2026-01-02_instagram', '2026-01-02_web']);
+    expect((named.json().download.files as string[]).map((f) => f.replace(/\.[a-z0-9]+$/, ''))).toEqual(['2026-01-02_instagram', '2026-01-02_web']);
   });
   it('requires the UI token', async () => {
-    const guarded = await buildServer({ agentContract: 'media', uiToken: 'ab'.repeat(32), sandbox: async () => ({ available: false, reason: 'test' }),
+    const guarded = await buildServer({ downloads: testDownloads(), agentContract: 'media', uiToken: 'ab'.repeat(32), sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config2')), git: new Git(), doctor: async () => [],
       runner: new ClaudeCodeRunner([process.execPath, FAKE]) });
-    const r = await guarded.inject({ method: 'POST', url: '/api/projects/acme/creatives/x/versions/1/export', payload: { destination: join(base, 'out') } });
+    const r = await guarded.inject({ method: 'POST', url: '/api/projects/acme/creatives/x/versions/1/export', payload: {} });
     await guarded.close();
     expect(r.statusCode).toBe(401);
   });

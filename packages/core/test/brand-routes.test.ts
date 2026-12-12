@@ -9,6 +9,7 @@ import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
 import { multipart } from './helpers/multipart.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 // Final wave Q5: workspace + project creation (git) and the fake agent run take tens of seconds on a loaded machine.
 // Per-file timeouts only; waits below are bounded by the same order of magnitude.
@@ -23,7 +24,7 @@ const manual = { kind: 'manual', ref: null };
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-br-'));
   process.env.FAKE_CLAUDE_SCENARIO = 'brand';
-  app = await buildServer({ uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }) });
   await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
@@ -199,7 +200,7 @@ describe('GET /brand/proposals/:id/activity (commands that ran)', () => {
   });
 
   it('requires the UI token', async () => {
-    const secured = await buildServer({ uiToken: 'ab'.repeat(32), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config2')), git: new Git(), doctor: async () => [],
+    const secured = await buildServer({ downloads: testDownloads(), uiToken: 'ab'.repeat(32), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config2')), git: new Git(), doctor: async () => [],
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }) });
     const res = await secured.inject(`${P}/brand/proposals/${id}/activity`);
     expect(res.statusCode).toBe(401);

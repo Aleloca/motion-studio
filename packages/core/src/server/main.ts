@@ -28,6 +28,8 @@ import { WorkspaceError } from '../workspace-store.ts';
 import { buildServer, type ServerDeps } from './app.ts';
 import { revealTarget } from './reveal.ts';
 import { moveToTrash, type TrashFn } from '../trash.ts';
+import { DownloadArea } from '../creatives/download-area.ts';
+import { join } from 'node:path';
 import { acquireBootLock, type BootLock } from './boot-lock.ts';
 import { findRunningInstance, type RunningInstance } from './running-instance.ts';
 import { loadOrCreateUiToken, removeServerInfo, uiUrl, writeServerInfo } from './ui-token.ts';
@@ -261,6 +263,8 @@ async function startLocked(configDir: string, opts: StartServerOptions) {
     onCompositionOrigin: (o) => { compositionOrigin = o; },
     openPath: revealFolder,
     trash: opts.trash ?? ((p) => moveToTrash(p)),
+    // Server phase 6: exports are staged in the config folder until this single-user server goes (Task 8).
+    downloads: new DownloadArea(join(configDir, 'downloads')),
     uiOrigins: () => uiOrigins,
     ...(opts.whisperDir ? { whisperDir: opts.whisperDir } : {}),
   });

@@ -20,6 +20,7 @@ import { buildServer } from '../src/server/app.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { WHISPER_MODELS, type WhisperModelManifest } from '../src/transcription/models.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const PW = 'correct horse battery';
 const MODEL = randomBytes(64);
@@ -41,7 +42,7 @@ const fakeRunner = new ClaudeCodeRunner([process.execPath, '-e', ''], { killGrac
 /** A core behind a fake front (the actor's role is `actorRole`), its own config folder, the shared models folder `<dir>`. */
 async function core(name: string, opts: { serverOnly?: boolean; models?: boolean } = {}) {
   const config = join(dir, name, 'config');
-  const app = await buildServer({
+  const app = await buildServer({ downloads: testDownloads(),
     uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(config), configDir: config,
     git: new Git(), doctor: async () => [], runner: fakeRunner, vault: new MemoryVault(), mcpCommand: null, chromeInstaller: null,
     whisperDetect: async () => [], whisperModels: MANIFEST,

@@ -10,6 +10,7 @@ import { Git } from '../src/git.ts';
 import { saveGeneratedFile } from '../src/providers/files.ts';
 import { fetchTransport } from '../src/providers/safe-fetch.ts';
 import { buildServer } from '../src/server/app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const TOKEN = 'a'.repeat(64);
@@ -39,7 +40,7 @@ const fakeFetch = (async (url: string) => {
 }) as unknown as typeof fetch;
 
 async function boot(extra: Record<string, unknown> = {}) {
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
     git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
     fontsHttp: { fetch: fakeFetch, transport: fetchTransport(fakeFetch), lookup: async () => [{ address: '142.250.180.3', family: 4 }] }, ...extra,

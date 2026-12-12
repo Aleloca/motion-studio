@@ -1,9 +1,11 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
   briefSchema, briefWriteSchema, issuesText, isStorePackFormat, packFileFormats, packSlotOf, renderProblems, storePackSchema, type JobSummary, type LocalizationRow, type VersionEntry,
 } from '@motion-studio/shared';
 import { CreativeStore } from '../creatives/creative-store.ts';
+import type { DownloadArea } from '../creatives/download-area.ts';
+import type { ExportOutcome } from '../creatives/export-jobs.ts';
 import { pendingByMember, planGroupExport, resolveGroupLocalized, type GroupPlanItem } from '../creatives/variant-export.ts';
 import { VariantGroupService } from '../creatives/variant-group.ts';
 import type { CreativeRef, CreativeTurnService } from '../creatives/creative-turns.ts';
@@ -15,7 +17,7 @@ import { assertLocalesInBrief, checkedLocale } from '../localization/validate.ts
 import type { MediaTools } from '../media/media-tools.ts';
 import { storePackBrief, verifyScreens } from '../store-pack/brief.ts';
 import { exportStorePack, type PackFile } from '../store-pack/pack-export.ts';
-import { CodedError, expandHome, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
+import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { currentLocale, t } from '../i18n.ts';
 import { localeAssetsCheck } from './creative-routes.ts';
 
@@ -33,13 +35,18 @@ export interface StorePackRoutesContext {
   turns: CreativeTurnService;
   renders: RenderJobService;
   media: MediaTools;
+  /** Server phase 6: where every pack export writes (a new download each time; `destination` in a body is ignored). */
+  downloads: DownloadArea;
+  /** Told of every pack export, with its download (the platform's `export.created` audit). */
+  exportDone?: (ref: CreativeRef, outcome: ExportOutcome, req: FastifyRequest) => void;
 }
 
 const createBody = z.object({
   title: z.string().max(200), storePack: storePackSchema, locales: briefSchema.shape.locales, generate: z.boolean().optional(),
 }).strict();
 const exportBody = z.object({
-  destination: z.string().min(1).max(4096),
+  /** Ignored (server phase 6: the export writes into a download); still accepted from older clients. */
+  destination: z.unknown().optional(),
   /** Languages to export (tags of the brief); absent: every language of the brief. */
   locales: z.array(z.string().min(1).max(40)).min(1).max(11).optional(),
   /** Report 48: the pack's formats to export (instance ids of this pack); absent: the whole pack. */
@@ -67,6 +74,12 @@ const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() +
 
 export function registerStorePackRoutes(app: FastifyInstance, ctx: StorePackRoutesContext): void {
   const presets = async () => (await new FormatCatalog(ctx.requireWorkspace().root).load()).presets;
+  /** Server phase 6: the pack is written into a new download; the answer adds `download`, and `exportDone` is told. */
+  const staged = async <T extends { folder: string; written: string[] }>(req: FastifyRequest, ref: CreativeRef, title: string, date: string, write: (dir: string) => Promise<T>) => {
+    const { result, download, bytes } = await ctx.downloads.stage({ project: ref.projectSlug, creative: ref.creativeSlug, title, date }, write);
+    try { ctx.exportDone?.(ref, { destination: result.folder, files: result.written, download, bytes }, req); } catch { /* never fails the export */ }
+    return { ...result, download };
+  };
 
   app.post<{ Params: { slug: string } }>('/api/projects/:slug/creatives/store-pack', async (req, reply) => {
     const body = parse(createBody, req.body);
@@ -92,8 +105,6 @@ export function registerStorePackRoutes(app: FastifyInstance, ctx: StorePackRout
     await store.assertOpenable(req.params.c); // phase 15: a real or orphan sister too, never a hand-made `x~b`
     const creativeDir = store.dir(req.params.c);
     const ref: CreativeRef & { store: CreativeStore } = { root: ws.root, projectSlug: req.params.slug, projectDir, creativeSlug: req.params.c, store };
-    const raw = (req.body ?? {}) as { destination?: unknown };
-    if (typeof raw.destination !== 'string' || !raw.destination.trim()) throw new CodedError(400, t().export.invalidDestination, 'export-invalid-destination');
     const body = parse(exportBody, req.body);
     const creative = await store.get(ref.creativeSlug);
     const pack = creative.brief.storePack;
@@ -101,7 +112,6 @@ export function registerStorePackRoutes(app: FastifyInstance, ctx: StorePackRout
     const n = Number(req.params.n);
     const readVersion = async () => (await store.readVersions(ref.creativeSlug)).find((v) => v.n === n);
     if (!Number.isInteger(n) || n < 1 || !(await readVersion())) throw new WorkspaceError(404, t().errors.versionNotFound);
-    const destination = await checkDestination(expandHome(body.destination.trim()), ws.root);
     const catalog = await presets();
     const c = t().variants.storePack.check;
 
@@ -204,10 +214,11 @@ export function registerStorePackRoutes(app: FastifyInstance, ctx: StorePackRout
     for (const f of files) Object.assign(f, sizeOf(f.format));
     // From here the pack's code names a file by its slot (caption, number, folder): translate the instances.
     for (const f of files) f.format = slotOf.get(f.format) ?? f.format;
-    const result = await exportStorePack({
-      creativeDir, n, destination, title: creative.title, storePack: pack, presets: catalog, files, order: creative.brief.formats.filter((f) => owned.has(f)).map((f) => slotOf.get(f)!), notInPack,
-      probe: (file) => (ctx.media.available ? ctx.media.probe(file) : Promise.resolve(null)), date: localDay(),
-    });
+    const date = localDay();
+    const result = await staged(req, ref, creative.title, date, async (dir) => exportStorePack({
+      creativeDir, n, destination: await checkDestination(dir, ws.root), title: creative.title, storePack: pack, presets: catalog, files, order: creative.brief.formats.filter((f) => owned.has(f)).map((f) => slotOf.get(f)!), notInPack,
+      probe: (file) => (ctx.media.available ? ctx.media.probe(file) : Promise.resolve(null)), date,
+    }));
     return rendered.length > 0 ? { ...result, rendered } : result;
   });
   /**
@@ -247,8 +258,6 @@ export function registerStorePackRoutes(app: FastifyInstance, ctx: StorePackRout
     const store = new CreativeStore(projectDir);
     await store.assertOpenable(req.params.c);
     const ref: CreativeRef & { store: CreativeStore } = { root: ws.root, projectSlug: req.params.slug, projectDir, creativeSlug: req.params.c, store };
-    const raw = (req.body ?? {}) as { destination?: unknown };
-    if (typeof raw.destination !== 'string' || !raw.destination.trim()) throw new CodedError(400, t().export.invalidDestination, 'export-invalid-destination');
     const body = parse(exportBody, req.body);
     const svc = new VariantGroupService({ store, turns: ctx.turns });
     let plan = await planGroupExport(svc, store, ref); // 409 outside a group
@@ -256,7 +265,6 @@ export function registerStorePackRoutes(app: FastifyInstance, ctx: StorePackRout
     const creative = await store.get(hostRef.creativeSlug);
     const pack = creative.brief.storePack;
     if (!pack) throw new CodedError(409, t().variants.storePack.notStorePack, 'not-store-pack');
-    const destination = await checkDestination(expandHome(body.destination.trim()), ws.root);
     const catalog = await presets();
     const c = t().variants.storePack.check;
 
@@ -348,11 +356,12 @@ export function registerStorePackRoutes(app: FastifyInstance, ctx: StorePackRout
     }
     for (const f of files) Object.assign(f, sizeOf(f.format));
     for (const f of files) f.format = slotOf.get(f.format) ?? f.format;
-    const result = await exportStorePack({
-      creativeDir: store.dir(hostRef.creativeSlug), n: Math.max(0, ...packPlan().map((p) => p.version)), group: true, destination, title: creative.title, storePack: pack, presets: catalog, files,
+    const date = localDay();
+    const result = await staged(req, ref, creative.title, date, async (dir) => exportStorePack({
+      creativeDir: store.dir(hostRef.creativeSlug), n: Math.max(0, ...packPlan().map((p) => p.version)), group: true, destination: await checkDestination(dir, ws.root), title: creative.title, storePack: pack, presets: catalog, files,
       order: creative.brief.formats.filter((f) => owned.has(f)).map((f) => slotOf.get(f)!), notInPack,
-      probe: (file) => (ctx.media.available ? ctx.media.probe(file) : Promise.resolve(null)), date: localDay(),
-    });
+      probe: (file) => (ctx.media.available ? ctx.media.probe(file) : Promise.resolve(null)), date,
+    }));
     return rendered.length > 0 ? { ...result, rendered } : result;
   });
 }

@@ -20,6 +20,7 @@ import { MemoryVault } from '../src/secrets/vault.ts';
 import { buildServer } from '../src/server/app.ts';
 import { CodedError, WorkspaceStore } from '../src/workspace-store.ts';
 import { testLauncher } from './helpers/launcher.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const sha = (b: string | Buffer) => createHash('sha256').update(b).digest('hex');
@@ -152,7 +153,7 @@ describe('format routes', { timeout: 90_000 }, () => {
 
   beforeEach(async () => {
     base = await mkdtemp(join(tmpdir(), 'ms-fv-routes-'));
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
       agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

@@ -23,6 +23,7 @@ import {
   claudeInstallerCommand, claudeManualCommand, installerCommandFromEnv, loginUrlIn, SetupRefused, SetupService, type SetupServiceOptions,
 } from '../src/setup/setup-service.ts';
 import { claudeLocalBin, expandWindowsVars, ffmpegBinDir, mergePath, parseRegPath, readWindowsRegistryPath, refreshToolPath } from '../src/setup/tool-path.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const node = process.execPath;
 const ok = (stdout: string): CommandResult => ({ code: 0, stdout, stderr: '', notFound: false });
@@ -323,7 +324,7 @@ describe('the setup routes', () => {
   afterEach(async () => { await app?.close(); app = null; });
   const build = async (allowed: boolean) => {
     const setup = new SetupService({ claudeCommand: () => ['claude'], exec: async () => ok(''), configDir: base, allowed, ffmpegBuild: null, installerCommand: [node, '-e', 'process.exit(0)'], platform: 'win32' });
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
       uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([node, '-e', ''], { killGraceMs: 200 }), doctor: async () => [], setup,
     });

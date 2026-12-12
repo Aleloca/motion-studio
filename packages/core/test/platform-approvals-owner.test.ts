@@ -17,6 +17,7 @@ import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
 import type { JobQueue } from '../src/jobs/job-queue.ts';
 import { buildServer } from '../src/server/app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const ANN: PlatformActor = { userId: 'u-ann', label: 'ann@example.com', role: 'member' };
 const BOB: PlatformActor = { userId: 'u-bob', label: 'bob@example.com', role: 'member' };
@@ -33,7 +34,7 @@ async function boot(front: boolean) {
   base = await mkdtemp(join(tmpdir(), 'ms-appr-owner-'));
   broker = new ApprovalBroker({ broadcast: () => {} });
   let turns: CreativeTurnService | null = null;
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(),
     uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(),
     doctor: async () => [], runner: new ClaudeCodeRunner(['true']), approvals: broker,
     onSubtitles: (_s, t) => { turns = t; },

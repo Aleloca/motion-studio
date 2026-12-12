@@ -9,6 +9,7 @@ import { AppConfigStore } from '../src/app-config.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 
@@ -45,7 +46,7 @@ const seed = async (o: { svg: string | null; set?: boolean; format?: string; dar
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-ubl-'));
-  app = await buildServer({ agentContract: 'media', uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {} });
   await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: join(base, 'ws') } });

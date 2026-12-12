@@ -24,6 +24,7 @@ import { WorkspaceStore } from '../src/workspace-store.ts';
 import { ControlledRunner } from './helpers/controlled-runner.ts';
 import { testLauncher } from './helpers/launcher.ts';
 import { makePng } from './helpers/store-images.ts';
+import { stagedFolders } from './helpers/downloads.ts';
 
 const POST = 'instagram-post-1x1';
 const BANNER = 'web-banner-300x250';
@@ -233,16 +234,15 @@ describe('group export routes', { timeout: 120_000 }, () => {
       expect(pick.statusCode, pick.body).toBe(200);
       const plan = (await v.app.inject({ url: `${v.url(`${slug}~b`)}/export-group` })).json() as { items: Array<{ format: string; slug: string; letter: string; version: number; source: string; state: string }> };
       expect(plan.items.map((i) => [i.format, i.letter, i.version, i.source, i.state])).toEqual([[POST, 'a', 1, 'default', 'ready'], [BANNER, 'c', 1, 'pick', 'ready']]);
-      const out = join(v.base, 'out');
-      const ok = await v.app.inject({ method: 'POST', url: `${v.url(`${slug}~b`)}/export-group`, payload: { destination: out, pattern: '{title}-{format}-v{v}', date: '2026-10-16' } });
+      const ok = await v.app.inject({ method: 'POST', url: `${v.url(`${slug}~b`)}/export-group`, payload: { pattern: '{title}-{format}-v{v}', date: '2026-10-16' } });
       expect(ok.statusCode, ok.body).toBe(200);
       expect(ok.json()).toMatchObject({ unavailable: [] });
-      expect((await readdir(out)).sort()).toEqual([`lancio-${POST}-v1.png`, `lancio-${BANNER}-v1.png`]);
+      const out = (ok.json() as { destination: string }).destination;
+      expect(ok.json().download.files).toEqual([`lancio-${POST}-v1.png`, `lancio-${BANNER}-v1.png`].sort());
       expect(await readFile(join(out, `lancio-${BANNER}-v1.png`), 'utf8')).toBe(`${slug}~c:${BANNER}`);
       // A missing file: reported with a translated message, the rest is exported (status 200).
       await rm(join(v.projectDir, 'creatives', `${slug}~c`, 'outputs', 'v1', `${BANNER}.png`));
-      const out2 = join(v.base, 'out2');
-      const part = await v.app.inject({ method: 'POST', url: `${v.url(slug)}/export-group`, payload: { destination: out2 } });
+      const part = await v.app.inject({ method: 'POST', url: `${v.url(slug)}/export-group`, payload: {} });
       expect(part.statusCode, part.body).toBe(200);
       const body = part.json() as { files: unknown[]; unavailable: Array<{ format: string; letter: string; message: string }> };
       expect(body.files).toHaveLength(1);
@@ -252,7 +252,7 @@ describe('group export routes', { timeout: 120_000 }, () => {
       // An ungrouped creative: 409, its own export untouched.
       const solo = (await v.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: { title: 'Solo', brief: { goal: 'g', message: '', formats: [POST], durationSec: 5, assets: [], notes: '' }, generate: false } })).json() as { slug: string };
       expect((await v.app.inject({ url: `${v.url(solo.slug)}/export-group` })).statusCode).toBe(409);
-      expect((await v.app.inject({ method: 'POST', url: `${v.url(solo.slug)}/export-group`, payload: { destination: out2 } })).statusCode).toBe(409);
+      expect((await v.app.inject({ method: 'POST', url: `${v.url(solo.slug)}/export-group`, payload: {} })).statusCode).toBe(409);
     } finally { await v.close(); }
   });
 
@@ -266,21 +266,21 @@ describe('group export routes', { timeout: 120_000 }, () => {
       for (const f of [POST, BANNER]) await writeFile(join(v.projectDir, 'creatives', slug, 'outputs', 'v1', `${f}.png`), `${slug}:${f}`);
       await st.appendVersion(slug, { n: 1, commit: null, sessionId: null, status: 'complete', createdAt: new Date().toISOString(), request: '', problems: [], tools: [], renderCommand: null, basedOn: null,
         outputs: [POST, BANNER].map((format) => ({ format, file: `${format}.png`, width: 300, height: 250, durationSec: null, verified: true, preview: null })) });
-      const out = join(v.base, 'bg');
-      const bad = await v.app.inject({ method: 'POST', url: `${v.url(slug)}/export-group`, payload: { destination: 'not/absolute', background: true } });
+      const bad = await v.app.inject({ method: 'POST', url: `${v.url(slug)}/export-group`, payload: { background: true, resolution: 333 } });
       expect(bad.statusCode).toBe(400);
-      const r = await v.app.inject({ method: 'POST', url: `${v.url(`${slug}~b`)}/export-group`, payload: { destination: out, background: true, quality: 'max', resolution: 720, pattern: '{format}' } });
+      expect(stagedFolders(v.downloads)).toEqual([]);
+      const r = await v.app.inject({ method: 'POST', url: `${v.url(`${slug}~b`)}/export-group`, payload: { background: true, quality: 'max', resolution: 720, pattern: '{format}' } });
       expect(r.statusCode, r.body).toBe(200);
       const job = (r.json() as { job: { id: string; kind: string } }).job;
       expect(job.kind).toBe('export');
-      let done: { state: string; export?: { files?: string[] } } | undefined;
+      let done: { state: string; export?: { files?: string[]; destination: string } } | undefined;
       for (let i = 0; i < 500 && !(done && done.state !== 'queued' && done.state !== 'running'); i++) {
-        done = ((await v.app.inject({ url: '/api/jobs' })).json() as Array<{ id: string; state: string; export?: { files?: string[] } }>).find((j) => j.id === job.id);
+        done = ((await v.app.inject({ url: '/api/jobs' })).json() as Array<{ id: string; state: string; export?: { files?: string[]; destination: string } }>).find((j) => j.id === job.id);
         await new Promise((res) => setTimeout(res, 20));
       }
       expect(done!.state).toBe('succeeded');
       expect(done!.export!.files!.map((f) => f.split('/').pop()).sort()).toEqual([`${POST}.png`, `${BANNER}.png`]);
-      expect(await readFile(join(out, `${POST}.png`), 'utf8')).toBe(`${slug}:${POST}`);
+      expect(await readFile(join(done!.export!.destination, `${POST}.png`), 'utf8')).toBe(`${slug}:${POST}`);
     } finally { await v.close(); }
   });
 });

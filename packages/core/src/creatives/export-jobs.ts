@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { exportJobKey, renderJobsPct, type ExportJobInfo, type JobSummary } from '@motion-studio/shared';
+import { exportJobKey, renderJobsPct, type ExportDownload, type ExportJobInfo, type JobSummary } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { CodedError } from '../workspace-store.ts';
 import type { JobQueue } from '../jobs/job-queue.ts';
@@ -24,14 +24,21 @@ export interface ExportRun {
   copying(): void;
 }
 
-/** What an export wrote: the destination and the files, and what it left out. */
-export interface ExportOutcome { destination: string; files: string[]; skipped?: string[]; excluded?: ExportJobInfo['excluded'] }
+/**
+ * What an export wrote: the destination and the files, and what it left out. Server phase 6: `download`, the download the
+ * files were staged in, and `bytes`, their total (for the audit; not in the job's info).
+ */
+export interface ExportOutcome { destination: string; files: string[]; skipped?: string[]; excluded?: ExportJobInfo['excluded']; download?: ExportDownload; bytes?: number }
 
 /** How often a running export reports the progress of its renders (ms). */
 const TICK_MS = 500;
 
 export class ExportJobService {
-  constructor(private readonly deps: { queue: JobQueue; tickMs?: number }) {}
+  /**
+   * `onDone`: told every export that finished (not one that failed or was cancelled), with its job (server phase 6: the
+   * platform's `export.created` audit, its actor the job's starter). Its errors never fail the job.
+   */
+  constructor(private readonly deps: { queue: JobQueue; tickMs?: number; onDone?: (ref: CreativeRef, outcome: ExportOutcome, jobId: string) => void }) {}
 
   /** Enqueues an export of `ref` into `destination` (already checked by the caller); `run` does it. */
   start(ref: CreativeRef, title: string, destination: string, run: (r: ExportRun) => Promise<ExportOutcome>): JobSummary {
@@ -62,7 +69,9 @@ export class ExportJobService {
           queue.patch(jobId, { export: {
             stage: 'done', pct: 100, destination: out.destination, files: out.files, ...(renders.length ? { renders: [...renders] } : {}),
             ...(out.skipped?.length ? { skipped: out.skipped } : {}), ...(out.excluded?.length ? { excluded: out.excluded } : {}),
+            ...(out.download ? { download: out.download } : {}),
           } });
+          try { this.deps.onDone?.(ref, out, jobId); } catch { /* the audit never fails the export */ }
         } catch (e) {
           // A refusal the dialog answers (decisions log 854: "Render anyway" for translations) keeps its code and list.
           if (e instanceof CodedError && e.apiCode === 'localization-needs-force') {

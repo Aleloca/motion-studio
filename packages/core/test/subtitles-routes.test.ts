@@ -32,6 +32,7 @@ import { SUBTITLE_WAVEFORM_PEAKS } from '../src/server/subtitles-routes.ts';
 import { emptyOverlay, setLocalizationRow, writeOverlay } from '../src/localization/store.ts';
 import type { SubtitleTranslateStart } from '../src/subtitles/translate-job.ts';
 import { ControlledRunner, type ControlledRun } from './helpers/controlled-runner.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const P = '/api/projects/acme/creatives';
 const brief = { goal: 'Lancio app', message: '', formats: ['youtube-16x9'], durationSec: 6, assets: [], notes: '' };
@@ -57,7 +58,7 @@ beforeEach(async () => {
   broadcasts = [];
   const config = new AppConfigStore(join(base, 'config'));
   await config.setTranscription({ method: 'ask' });
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: config, configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),

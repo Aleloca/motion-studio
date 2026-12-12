@@ -31,6 +31,7 @@ import { PlatformError } from '../src/platform/guards.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import type { ServerDeps } from '../src/server/app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 let dir: string;
 let p: PlatformDb;
@@ -539,7 +540,7 @@ describe('a creative turn refused by the lock (ruling T8-B)', () => {
     let spawned = 0;
     const runner = new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 });
     const counting = { start: (...a: Parameters<typeof runner.start>) => { spawned += 1; return runner.start(...a); } };
-    const app = await buildServer({
+    const app = await buildServer({ downloads: testDownloads(),
       uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(dir, 'config')),
       git: new Git(), runner: counting as never, doctor: async () => [],
       runHooks: { begin: async () => { throw new RunLockedError('Bob'); }, agentRunning: () => false },

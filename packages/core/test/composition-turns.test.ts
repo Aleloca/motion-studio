@@ -35,6 +35,7 @@ import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../sr
 import { buildServer } from '../src/server/app.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const TOKEN = 'ef'.repeat(32);
@@ -114,7 +115,7 @@ const ENV = ['FAKE_CLAUDE_VECTOR', 'FAKE_CLAUDE_VECTOR_DARK', 'FAKE_CLAUDE_NO_SC
 
 /** The server under test; `extra` adds deps (the final-wave wiring tests). */
 async function boot(extra: Partial<Parameters<typeof buildServer>[0]> = {}) {
-  app = await buildServer({
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
     uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
@@ -739,7 +740,7 @@ describe('live preview sessions', { timeout: 120_000 }, () => {
 
   it('reports the live composition server origin when it starts, and null when the app closes (desktop pins its frames to it)', async () => {
     const seen: Array<string | null> = [];
-    const other = await buildServer({
+    const other = await buildServer({ downloads: testDownloads(),
       uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config2')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

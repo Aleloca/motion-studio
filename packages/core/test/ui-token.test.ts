@@ -12,6 +12,7 @@ import { MemoryVault } from '../src/secrets/vault.ts';
 import { buildServer } from '../src/server/app.ts';
 import { startServer } from '../src/server/main.ts';
 import { loadOrCreateUiToken, readServerInfo, readUiToken } from '../src/server/ui-token.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const cleanup: string[] = [];
 afterEach(async () => { for (const d of cleanup.splice(0)) await rm(d, { recursive: true, force: true }); });
@@ -52,7 +53,7 @@ describe('UI token on the API', () => {
   let base: string;
   beforeEach(async () => {
     base = await tmp('ms-uit-srv-');
-    app = await buildServer({
+    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
       uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
       runner: new ClaudeCodeRunner(['true']), vault: new MemoryVault(),

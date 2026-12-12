@@ -8,6 +8,7 @@ import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
 import { activeIntegrityStore, snapshotProtected } from '../src/project-integrity.ts';
 import { buildServer } from '../src/server/app.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 const TOKEN = 'cd'.repeat(32);
 const H = { 'x-motion-studio-ui': TOKEN };
@@ -18,7 +19,7 @@ let dir: string;
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-integ-'));
-  app = await buildServer({ uiToken: TOKEN, configDir: join(base, 'config'), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: TOKEN, configDir: join(base, 'config'), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
   await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: join(base, 'ws') } });
   expect((await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } })).statusCode).toBe(201);
   dir = join(base, 'ws', 'acme');

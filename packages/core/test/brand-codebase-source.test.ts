@@ -14,6 +14,7 @@ import { buildServer } from '../src/server/app.ts';
 import { fixtureCodebase } from './helpers/brand-codebase.ts';
 import { testLauncher } from './helpers/launcher.ts';
 import { legacyPolicy } from './helpers/legacy-policy.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -277,7 +278,7 @@ describe('POST /brand/sources with a codebase', () => {
     base = await temp('ms-brs-');
     vi.stubEnv('MOTION_STUDIO_CONFIG_DIR', join(base, 'config'));
     const { runner } = recordingRunner();
-    app = await buildServer({ uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), doctor: async () => [], runner });
+    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), doctor: async () => [], runner });
     await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
     await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   });

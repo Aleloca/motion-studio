@@ -4,17 +4,18 @@
  * `<title>-store-pack/{AppStore,GooglePlay}/[<locale>/]<device>/NN-<caption>.png`, the previews and the feature graphic, and a
  * README with the verified limits and their date, the upload order and the Google Play video note. Every file is checked
  * (size, PNG/JPEG, alpha, preview duration/fps/codec/audio) on the copy written; a failing file is removed and listed with its
- * translated reason, the rest is exported. The existing destination rules apply (absolute, outside the workspace, collisions).
+ * translated reason, the rest is exported. Server phase 6: into a new download each time (`destination` is ignored).
  */
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { messages, STORE_LIMITS, type FormatPreset, type JobSummary, type StorePack } from '@motion-studio/shared';
+import { messages, STORE_LIMITS, type ExportDownload, type FormatPreset, type JobSummary, type StorePack } from '@motion-studio/shared';
 import type { MediaInfo, MediaTools } from '../src/media/media-tools.ts';
 import { currentLocale } from '../src/i18n.ts';
 import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 import { makePng } from './helpers/store-images.ts';
+import { stagedFolders } from './helpers/downloads.ts';
 
 // Store presets with the real ids and small sizes (each device a different size, as shipped: no links).
 const STORE: FormatPreset[] = [
@@ -99,8 +100,11 @@ describe('store pack export', { timeout: 120_000 }, () => {
     const slug = await createPack(pack());
     const r = await exportPack(slug);
     expect(r.statusCode, r.body).toBe(200);
-    const body = r.json() as { folder: string; written: string[]; failed: unknown[]; rendered?: unknown[] };
-    expect(body.folder).toBe(join(dest, 'tasky-store-pack'));
+    const body = r.json() as { folder: string; written: string[]; failed: unknown[]; rendered?: unknown[]; download: ExportDownload };
+    // Server phase 6: the pack is written into a new download (the `destination` sent is ignored).
+    expect(body.folder).toBe(join(env.downloads.root, body.download.id, 'tasky-store-pack'));
+    expect(readdirSync(dest)).toEqual([]);
+    expect(body.download.files).toEqual(tree(body.folder).map((f) => `tasky-store-pack/${f}`));
     expect(body.failed).toEqual([]);
     const files = [
       'AppStore/iPhone-6.9/01-all-your-tasks.png', 'AppStore/iPhone-6.9/02-share-with-your-team.png',
@@ -308,21 +312,22 @@ describe('store pack export', { timeout: 120_000 }, () => {
       screenshots: [{ caption: '../../../etc/passwd', screen: null }, { caption: '..\\..\\évasion/ÜBER', screen: null }, { caption: '...', screen: null }] }));
     const body = (await exportPack(slug)).json() as { folder: string; written: string[] };
     expect(body.written).toEqual(['AppStore/iPhone-6.9/01-etc-passwd.png', 'AppStore/iPhone-6.9/02-evasion-uber.png', 'AppStore/iPhone-6.9/03-screenshot.png']);
-    expect(tree(dest).every((f) => f.startsWith('tasky-store-pack/'))).toBe(true);
+    expect(tree(dirname(body.folder)).filter((f) => f !== 'meta.json').every((f) => f.startsWith('tasky-store-pack/'))).toBe(true);
   });
 
-  it('a second export never overwrites: a new pack folder (-2)', async () => {
+  it('a second export never overwrites: its own download', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    expect((await exportPack(slug)).statusCode).toBe(200);
+    const first = (await exportPack(slug)).json() as { folder: string };
     const second = (await exportPack(slug)).json() as { folder: string };
-    expect(second.folder).toBe(join(dest, 'tasky-store-pack-2'));
-    expect(existsSync(join(dest, 'tasky-store-pack', 'README.txt'))).toBe(true);
+    expect(basename(second.folder)).toBe('tasky-store-pack');
+    expect(dirname(second.folder)).not.toBe(dirname(first.folder));
+    expect(existsSync(join(first.folder, 'README.txt'))).toBe(true);
   });
 
-  it('destination rules: relative or inside the workspace refused; a creative that is not a pack refused', async () => {
+  it('destination is ignored (never a folder of the server); a creative that is not a pack refused', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    expect((await exportPack(slug, { destination: 'relative/dir' })).statusCode).toBe(400);
-    expect((await exportPack(slug, { destination: join(env.ws, 'inside') })).statusCode).toBe(400);
+    expect((await exportPack(slug, { destination: 'relative/dir' })).statusCode).toBe(200);
+    expect((await exportPack(slug, { destination: join(env.ws, 'inside') })).statusCode).toBe(200);
     expect(existsSync(join(env.ws, 'inside'))).toBe(false);
     const plain = await env.create(['test-wide'], { links: {} });
     const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${plain}/versions/1/store-pack/export`, headers: H, payload: { destination: dest } });
@@ -387,7 +392,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
     }
     const r = await exportPack(slug, { formats: ['appstore-iphone-69', 'playstore-tablet'] });
     expect(r.json().code).toBe('store-pack-foreign-format');
-    expect(readdirSync(dest)).toEqual([]);
+    expect(stagedFolders(env.downloads)).toEqual([]);
   });
 
   it('report 48: a group\'s pack export takes the selection too, and refuses a format that is not the pack\'s', async () => {

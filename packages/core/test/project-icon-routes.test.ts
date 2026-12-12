@@ -11,6 +11,7 @@ import { Git } from '../src/git.ts';
 import { buildServer } from '../src/server/app.ts';
 import { WorkspaceStore } from '../src/workspace-store.ts';
 import { multipart } from './helpers/multipart.ts';
+import { testDownloads } from './helpers/downloads.ts';
 
 // Report 44: the project's icon, automatic from the brand and the library, or chosen in Project settings.
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -24,7 +25,7 @@ const put = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', ur
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-pi-'));
-  app = await buildServer({ uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }) });
   await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
