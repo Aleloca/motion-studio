@@ -519,7 +519,7 @@ function Notifications() {
   const problem = status === 'unsupported' ? (desktop() ? n.unsupported : n.webUnsupported) : status === 'denied' ? n.webDenied : status === 'default' ? n.webDefault : null;
   return (
     <div className="ms-set-narrow">
-      <Head title={n.title} sub={s.appliesAll} />
+      <Head title={n.title} sub={n.scope} />
       <Card className="ms-set-card" data-enter>
         <Row title={n.approvals} sub={n.approvalsSub}>
           <Toggle on={approvals} label={n.approvalsLabel} onChange={(on) => { setNotifyApprovals(on); setApprovals(on); }} />

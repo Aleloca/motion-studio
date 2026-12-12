@@ -6,7 +6,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { request, createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { Agent, request, createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +19,7 @@ import { startCompositionServer, type CompositionServer } from '../src/compositi
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { openPlatformDb } from '../src/platform/db.ts';
-import { parsePreviewOrigin, startPlatformServer, type PlatformServerOptions } from '../src/platform/main.ts';
+import { parsePreviewOrigin, startPlatformServer, withoutUserinfo, type PlatformServerOptions } from '../src/platform/main.ts';
 import { registerPreviewForward } from '../src/platform/preview-forward.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 
@@ -76,7 +76,7 @@ describe('PREVIEW_ORIGIN (the env parser)', () => {
       expect(() => parsePreviewOrigin(bad, secure), bad).toThrow(/PREVIEW_ORIGIN.*e\.g\. https:\/\/preview\.studio\.example\.com/);
     }
     // A start error never quotes credentials: neither a valid URL's nor one that does not parse.
-    for (const bad of ['https://u:hunter2@preview.example.test', 'https://u:hunter2@bad host', 'http://u:hunter2@preview.example.test']) {
+    for (const bad of ['https://u:hunter2@preview.example.test', 'https://u:hunter2@bad host', 'http://u:hunter2@preview.example.test', 'u:hunter2@preview.example.test', 'u:hunter2@bad host']) {
       let message = '';
       try { parsePreviewOrigin(bad, secure); } catch (e) { message = (e as Error).message; }
       expect(message, bad).toMatch(/PREVIEW_ORIGIN/);
@@ -91,6 +91,15 @@ describe('PREVIEW_ORIGIN (the env parser)', () => {
     expect(parsePreviewOrigin('https://Preview.Example.test/', secure)).toBe('https://preview.example.test');
     expect(parsePreviewOrigin('http://preview.localhost:4400', { insecureCookies: true })).toBe('http://preview.localhost:4400');
     expect(parsePreviewOrigin(undefined, { insecureCookies: true })).toBeNull();
+  });
+
+  it('withoutUserinfo drops credentials with or without a scheme, and leaves a value without them as it is', () => {
+    expect(withoutUserinfo('u:hunter2@preview.example.test')).toBe('preview.example.test');
+    expect(withoutUserinfo('u:hunter2@preview.example.test:4401/x')).toBe('preview.example.test:4401/x');
+    expect(withoutUserinfo('u:p@ss:hunter2@bad host')).toBe('bad host');
+    expect(withoutUserinfo('https://u:hunter2@preview.example.test')).toBe('https://preview.example.test/');
+    expect(withoutUserinfo('https://u:hunter2@bad host')).toBe('https://bad host');
+    for (const kept of ['https://preview.example.test', 'preview.example.test', 'https://preview.example.test/a@b', 'not a url']) expect(withoutUserinfo(kept)).toBe(kept);
   });
 });
 
@@ -179,6 +188,34 @@ describe('registerPreviewForward', () => {
     expect(Object.keys(h).filter((k) => k.startsWith('x-forwarded-'))).toEqual([]);
     // Nothing the composition server answers sets a cookie on the preview host.
     expect(res.headers['set-cookie']).toBeUndefined();
+  });
+
+  it('a POST with a body on the preview host leaves no unread bytes: the same keep-alive socket answers the next request', async () => {
+    await boot(stubServer());
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const sockets = new Set<unknown>();
+    const go = (method: string, body?: string) => new Promise<Answer>((resolve, reject) => {
+      const headers: Record<string, string> = { host: PREVIEW_HOST, ...(body === undefined ? {} : { 'content-type': 'text/plain', 'content-length': String(Buffer.byteLength(body)) }) };
+      const req = request({ host: '127.0.0.1', port: appPort, path: '/tok/x', method, headers, agent }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+        res.on('error', reject);
+      });
+      req.on('socket', (sock) => sockets.add(sock));
+      req.on('error', reject);
+      req.end(body);
+    });
+    try {
+      const posted = await go('POST', 'x'.repeat(256 * 1024));
+      const next = await go('GET');
+      // The stub's answer comes back for both (the composition server itself answers 405 to a POST).
+      expect(posted.body).toBe('from-stub');
+      expect(next.status).toBe(206);
+      expect(next.body).toBe('from-stub');
+      expect(seen.map((r) => `${r.method} ${r.url}`)).toEqual(['POST /tok/x', 'GET /tok/x']);
+      expect(sockets.size).toBe(1);
+    } finally { agent.destroy(); }
   });
 
   it('every other host passes on to the app; the preview host is matched without case', async () => {
@@ -299,7 +336,7 @@ describe('live preview on the platform', { timeout: 60_000 }, () => {
       const ok = await send(port, path, { host: `preview.localhost:${port}`, cookie });
       expect(ok.status).toBe(200);
       expect(ok.body).toBe(DOT);
-      expect(ok.headers['content-security-policy']).toBeDefined();
+      expect(ok.headers['content-security-policy']).toContain("connect-src 'none'");
       const ranged = await send(port, path, { host: `preview.localhost:${port}`, range: 'bytes=0-3' });
       expect(ranged.status).toBe(206);
       expect(ranged.body).toBe(DOT.slice(0, 4));
@@ -324,7 +361,7 @@ describe('live preview on the platform', { timeout: 60_000 }, () => {
       const res = await send(port, path, { host: `preview.localhost:${port}`, cookie });
       expect(res.status, path).toBe(404);
       expect(res.body, path).toBe('');
-      expect(res.headers['content-security-policy'], path).toBeDefined();
+      expect(res.headers['content-security-policy'], path).toContain("connect-src 'none'");
     }
     // A URL that does not decode (the router answers it before any hook): a bare 400, not the platform's JSON error.
     const bad = await send(port, '/%zz', { host: `preview.localhost:${port}`, cookie });

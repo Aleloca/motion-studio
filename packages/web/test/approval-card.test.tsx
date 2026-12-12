@@ -263,7 +263,7 @@ describe('ApprovalCard · explained (Phase 8)', () => {
   it('falls back to the Phase 7 rendering without an explanation (older core, providers)', () => {
     en(<ApprovalCard approval={{ ...base, agentReason: 'ignored without an explanation' }} />);
     expect(screen.getByRole('group', { name: 'Run a command' })).toBeTruthy();
-    expect(screen.getByText('The agent wants to run a command on this computer.')).toBeTruthy();
+    expect(screen.getByText('The agent wants to run a command on the server.')).toBeTruthy();
     expect(screen.getByText('Command')).toBeTruthy();
     expect(document.querySelector('.ms-risk')).toBeNull();
     expect(screen.queryByText(/The agent says/)).toBeNull();

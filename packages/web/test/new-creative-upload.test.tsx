@@ -139,7 +139,7 @@ describe('NewCreative · files from the computer (report 62)', () => {
 });
 
 describe('Brief agent · files from the computer (report 62)', () => {
-  it('"Carica dal Mac" in the chat uploads only for this creative: the pin carries the same mark', async () => {
+  it('"Carica dal computer" in the chat uploads only for this creative: the pin carries the same mark', async () => {
     const { container } = render(<NewCreative slug="acme" />);
     await board();
     const panel = container.querySelector<HTMLElement>('.ms-brief-panel')!;

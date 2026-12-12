@@ -321,8 +321,9 @@ describe('WorkspaceHost wiring (final review A-M11)', () => {
     try {
       await host.get(WS);
       const deps = seen[0]!;
-      // Server phase 6: requireSandbox is true by default (a test-only seam); the host never turns it off.
-      expect(deps.requireSandbox ?? true).toBe(true);
+      // Server phase 6: requireSandbox is true by default (a test-only seam, core-removals.test.ts checks the default); the
+      // host never passes it, so production keeps that default.
+      expect('requireSandbox' in deps).toBe(false);
       // R10 (decision 2157 point 3): no "Always" rule may cover or contain the server's data folder.
       expect(deps.rulesProtectedDir).toBe(dataDir);
       const deny = await deps.isolation!(project);

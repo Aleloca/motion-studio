@@ -516,10 +516,11 @@ describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('Works
     }
   });
 
-  it('M3-4: the "stuck" message tells the user to clear the Finder "Locked" flag first (both languages)', () => {
+  it('M3-4: the "stuck" message sends the user to an administrator of the server, with the path, no Finder (both languages)', () => {
     for (const locale of ['en', 'it'] as const) {
       setLocale(locale);
-      expect(t().jobs.settingsHoldStuck({ path: '/x/record.json' })).toMatch(/Locked|Bloccato/);
+      expect(t().jobs.settingsHoldStuck({ path: '/x/record.json' })).toMatch(/administrator of the server|amministratore del server/);
+      expect(t().jobs.settingsHoldStuck({ path: '/x/record.json' })).not.toMatch(/Finder/);
       expect(t().jobs.settingsHoldStuck({ path: '/x/record.json' })).toContain('/x/record.json');
     }
     setLocale('en');

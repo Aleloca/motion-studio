@@ -338,7 +338,7 @@ describe('variant canvas · discard and restore', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Elimina la variante C…' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('La variante C esce dal gruppo');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Sposta nel Cestino' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Elimina' }));
     await waitFor(() => expect(api.deleteCreative).toHaveBeenCalledWith('acme', `${HOST}~c`, false));
     const a = await region('Variante A');
     await userEvent.click(within(a).getByRole('button', { name: 'Opzioni della variante A' }));

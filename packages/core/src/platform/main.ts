@@ -118,16 +118,17 @@ function writeSetting(store: PlatformDb, key: string, value: unknown): void {
 
 /**
  * A setting's value as a start error may quote it: without any `user:password@` (a URL's credentials are a secret; the
- * message is logged). Parsed when it parses, else cut by hand up to the last `@` of the authority.
+ * message is logged). Parsed when it parses, else (and for a scheme-less `user:pw@host`) cut by hand up to the last `@`
+ * of the authority.
  */
 export function withoutUserinfo(raw: string): string {
   try {
     const u = new URL(raw);
     if (u.username || u.password) { u.username = ''; u.password = ''; return u.href; }
-    return raw;
-  } catch {
-    return raw.replace(/^([^:/?#]*:\/\/)[^/?#]*@/, '$1');
-  }
+  } catch { /* cut by hand below */ }
+  // Also when it parses without credentials: `user:pw@host` parses as scheme `user:`. The authority follows `//` when
+  // there is one, else it starts the string; everything up to its last `@` goes.
+  return raw.replace(/^([^:/?#]*:\/\/)?[^/?#]*@/, '$1');
 }
 
 const adminEmailError = (email: string) => new Error(`ADMIN_EMAIL is not a valid email address: "${email}"`);

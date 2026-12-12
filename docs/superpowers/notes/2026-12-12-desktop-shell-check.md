@@ -26,7 +26,7 @@ DATA_DIR=/tmp/ms-check SECRET_KEY=$(openssl rand -hex 32) ADMIN_EMAIL=admin@exam
 - [ ] Negli strumenti per sviluppatori, l'indirizzo della cornice dell'anteprima è su `preview.localhost` (non su `127.0.0.1` né su `localhost:5173`).
 
 ### 3. Eliminare una creatività
-- [ ] Dal menu **…** di una creatività, «Elimina…», poi «Sposta nel Cestino»: la creatività sparisce dalla lista.
+- [ ] Dal menu **…** di una creatività, «Elimina…», poi «Elimina»: la creatività sparisce dalla lista.
 - [ ] La sua cartella compare in `<DATA_DIR>/trash/<id dello spazio>/<data>-<8 caratteri>/`.
 
 ### 4. Esportare e scaricare

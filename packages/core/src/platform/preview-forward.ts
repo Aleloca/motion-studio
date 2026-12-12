@@ -34,6 +34,9 @@ export function registerPreviewForward(app: FastifyInstance, o: PreviewForwardOp
   app.addHook('onRequest', async (req, reply) => {
     if (req.headers.host?.toLowerCase() !== previewHost().toLowerCase()) return;
     reply.hijack();
+    // No request body is forwarded (below): whatever one came is read and dropped now, so no unread byte is left on a
+    // keep-alive socket for the next request on it to trip over.
+    req.raw.resume();
     const res = reply.raw;
     const badGateway = () => {
       if (res.headersSent) { res.destroy(); return; }

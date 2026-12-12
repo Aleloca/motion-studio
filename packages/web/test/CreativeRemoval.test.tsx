@@ -1,5 +1,5 @@
 // Decision 915: archive and delete from the card menu of the project's creatives, the "Archived" section with Restore,
-// the reasons while the core refuses, the confirmations (delete names the creative and the Trash; a whole group is asked).
+// the reasons while the core refuses, the confirmations (delete names the creative and the server's trash; a whole group is asked).
 import { DEFAULT_FORMATS, type CreativeListItem, type CreativeRemovalInfo } from '@motion-studio/shared';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -52,17 +52,19 @@ describe('creative removal · card menu', () => {
     await waitFor(() => expect(api.unarchiveCreative).toHaveBeenCalledWith('acme', 'spring'));
   });
 
-  it('Delete asks first, naming the creative and the Trash', async () => {
+  it('Delete asks first, naming the creative and the server’s trash (30 days, not restorable from the app)', async () => {
     api.listCreatives.mockResolvedValue([item('spring', 'Spring launch')]);
     en();
     const menu = await openMenu('Spring launch');
     await userEvent.click(await within(menu).findByRole('menuitem', { name: 'Delete…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Delete “Spring launch”?' });
-    expect(dialog.textContent).toContain('goes to the Trash');
+    expect(dialog.textContent).toContain('goes to the server’s trash and is kept for 30 days');
+    expect(dialog.textContent).toContain('only an administrator of the server could');
+    expect(dialog.textContent).not.toMatch(/until you empty it/);
     expect(api.deleteCreative).not.toHaveBeenCalled();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     expect(api.deleteCreative).toHaveBeenCalledWith('acme', 'spring', false);
-    await waitFor(() => expect(getToasts().some((x) => x.text === '“Spring launch” moved to the Trash')).toBe(true));
+    await waitFor(() => expect(getToasts().some((x) => x.text === '“Spring launch” deleted')).toBe(true));
   });
 
   it('while the core refuses, both items are disabled and say why', async () => {
@@ -94,7 +96,7 @@ describe('creative removal · card menu', () => {
     await userEvent.click(await within(menu).findByRole('menuitem', { name: 'Delete all 3 variants…' }));
     const del = await screen.findByRole('dialog', { name: 'Delete “Spring launch”?' });
     expect(del.textContent).toContain('All 3 variants of this group');
-    await userEvent.click(within(del).getByRole('button', { name: 'Move to Trash' }));
+    await userEvent.click(within(del).getByRole('button', { name: 'Delete' }));
     expect(api.deleteCreative).toHaveBeenCalledWith('acme', 'spring', true);
   });
 });

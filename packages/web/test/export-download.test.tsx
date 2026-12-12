@@ -2,7 +2,7 @@
 // files with «Scarica lo zip» (several files, a zip) or «Scarica» per file, «Salva in una cartella…» first in the desktop
 // shell (its `saveFiles`), and says when the download has expired. The export toast offers «Scarica» (the dialog reopens on
 // the result); a version's «Scarica» replaces «Mostra nel Finder».
-import { DEFAULT_FORMATS, type ExportDownload, type JobSummary, type VersionEntry } from '@motion-studio/shared';
+import { DEFAULT_FORMATS, messages, type ExportDownload, type JobSummary, type VersionEntry } from '@motion-studio/shared';
 import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createElement, useSyncExternalStore, type ReactNode } from 'react';
@@ -23,6 +23,7 @@ const api = {
 vi.mock('../src/api.ts', () => ({ api, ApiError, apiBase: () => '/api' }));
 const { ExportDialog } = await import('../src/screens/ExportDialog.tsx');
 const { VersionTimeline } = await import('../src/screens/FormatVersions.tsx');
+const { DownloadListHost, downloadWhole } = await import('../src/screens/DownloadPanel.tsx');
 const { useExportNotice } = await import('../src/shell/useAttention.ts');
 const { __resetToasts, getToasts } = await import('../src/ui/toast.tsx');
 
@@ -166,6 +167,38 @@ describe('the export toast and a version’s download', () => {
     expect(screen.queryByRole('button', { name: /Mostra nel Finder|Mostra nella cartella/ })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Scarica' }));
     expect(actions.download).toHaveBeenCalledWith(2);
+  });
+
+  it('a version\'s download over the zip limit in a browser starts nothing by itself: a dialog lists the files, one Scarica each', async () => {
+    render(<I18nProvider locale="it"><DownloadListHost /></I18nProvider>);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(() => downloadWhole('acme', download(['a.mp4', 'b.mp4'], null), 'c-v2', messages('it').web.exportUi));
+    // No automatic download of every file (a browser blocks several at once).
+    expect(clicked).toEqual([]);
+    const dialog = await screen.findByRole('dialog', { name: 'File da scaricare' });
+    expect(within(dialog).getByText('Troppo grande per uno zip: scarica i file uno per uno')).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: /^Scarica lo zip/ })).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Scarica b.mp4' }));
+    expect(clicked.map((c) => c.href)).toEqual([`/api/projects/acme/downloads/${DL}/files/b.mp4`]);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Fatto' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('a version\'s download in a browser: the zip when there is one, the file when there is one; in the desktop shell every file to a folder, even over the zip limit', async () => {
+    render(<I18nProvider locale="it"><DownloadListHost /></I18nProvider>);
+    const x = messages('it').web.exportUi;
+    await act(() => downloadWhole('acme', download(['a.mp4', 'b.mp4'], 4096), 'c-v2', x));
+    expect(clicked.map((c) => c.href)).toEqual([`/api/projects/acme/downloads/${DL}/zip`]);
+    clicked = [];
+    await act(() => downloadWhole('acme', download(['a.mp4'], null), 'c-v2', x));
+    expect(clicked.map((c) => c.href)).toEqual([`/api/projects/acme/downloads/${DL}/files/a.mp4`]);
+    clicked = [];
+    const saveFiles = vi.fn(async (_p: { files: Array<{ url: string; name: string }>; suggestedFolderName: string }) => ({ folder: '/Users/me/Downloads/c-v2', saved: ['a.mp4', 'b.mp4'] }));
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', saveFiles };
+    await act(() => downloadWhole('acme', download(['a.mp4', 'b.mp4'], null), 'c-v2', x));
+    expect(saveFiles.mock.calls[0]![0].files.map((f) => f.name)).toEqual(['a.mp4', 'b.mp4']);
+    expect(clicked).toEqual([]);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('a viewer has no Scarica on a version (the version export is a member\'s)', () => {

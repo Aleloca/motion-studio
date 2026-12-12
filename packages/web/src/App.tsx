@@ -9,6 +9,7 @@ import { AppSettings } from './screens/AppSettings.tsx';
 import { Assets } from './screens/Assets.tsx';
 import { Brand } from './screens/Brand.tsx';
 import { CreativeCanvas } from './screens/CreativeCanvas.tsx';
+import { DownloadListHost } from './screens/DownloadPanel.tsx';
 import { EditorScreen } from './screens/editor/EditorScreen.tsx';
 import { leaveRefused } from './screens/editor/leaveGuard.ts';
 import { useUnsavedDrafts } from './screens/editor/draftStore.ts';
@@ -96,6 +97,8 @@ function WorkspaceApp() {
       <AppBody live={live} language={language?.setting ?? 'system'} systemLocale={language?.systemLocale ?? detectedLocale()} onLanguage={setChosen} />
       {/* The one toast stack of the app (spec §4.3), above every screen. */}
       <Toasts />
+      {/* A version's «Scarica» over the zip limit, in a browser: its files one by one. */}
+      <DownloadListHost />
     </I18nProvider>
   );
 }

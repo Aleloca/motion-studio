@@ -27,7 +27,7 @@ describe('approvals, settings and export in English', () => {
     const { ApiError } = await import('../src/api.ts');
     api.decideApproval.mockRejectedValue(Object.assign(new ApiError(404, "x"), { status: 404 }));
     en(<ApprovalCard approval={approval} />);
-    expect(screen.getByText('The agent wants to run a command on this computer.')).toBeTruthy();
+    expect(screen.getByText('The agent wants to run a command on the server.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Deny' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Request already handled'));
   });

@@ -58,9 +58,9 @@ describe('BriefSessionPanel (decisions 1412–1414)', () => {
     expect(plus.getAttribute('aria-expanded')).toBe('true');
     const items = within(menu).getAllByRole('menuitem');
     expect(items.map((i) => i.textContent)).toEqual([
-      'Collega una cartellaCodice sul tuo Mac, letto in sola lettura',
+      'Collega una cartellaUna codebase del workspace, in sola lettura',
       'Dagli AssetImmagini, video e loghi del progetto',
-      'Carica dal MacSolo per questa creatività, se non lo salvi negli Asset',
+      'Carica dal computerSolo per questa creatività, se non lo salvi negli Asset',
     ]);
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());

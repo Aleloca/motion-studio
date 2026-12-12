@@ -1,15 +1,16 @@
 // Server phase 6: an export's files, staged on the server for 24 h, downloaded from there. Several files with a zip: «Scarica
 // lo zip» (its size); otherwise «Scarica» on each file (a hidden `<a download>`: never fetched into a Blob, the files may be
-// gigabytes). Over the zip limit the files are offered one by one, and the panel says why. In the desktop shell (its
+// gigabytes). Over the zip limit the files are offered one by one, and the panel says why (a version's «Scarica» opens this
+// list in a dialog then: `downloadWhole`, `DownloadListHost`). In the desktop shell (its
 // `saveFiles`) «Salva in una cartella…» comes first: the shell saves every file into a folder the user picks, then «Apri la
 // cartella». A download that has expired (24 h, or 404 `download-expired` from the server) says to export again.
 import type { ExportDownload } from '@motion-studio/shared';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import { desktop } from '../desktop.ts';
 import { downloadFileUrl, downloadZipUrl, saveFilesRequest, startDownload } from '../download.ts';
 import { formatNumber, useLocale, useT } from '../i18n.tsx';
-import { Button, Icon, toast } from '../ui/index.ts';
+import { Button, Icon, Modal, toast } from '../ui/index.ts';
 import { formatBytes } from './assets/model.ts';
 import { message } from './common.tsx';
 
@@ -115,7 +116,9 @@ export function DownloadPanel({ slug, download, suggestedFolderName, children }:
 /**
  * A download taken as a whole, where there is no panel to choose from (a version's «Scarica», FormatVersions): in the desktop
  * shell every file into a folder (`saveFiles`, «Salvati N file in …» with «Apri la cartella»); in a browser the zip when there
- * are several files and one, else each file. Its errors are the caller's.
+ * are several files and one, the file when there is one. Several files over the zip limit in a browser: the panel's per-file
+ * list in a dialog (`DownloadListHost`), one click per file (a browser blocks several automatic downloads). Its errors are
+ * the caller's.
  */
 export async function downloadWhole(slug: string, d: ExportDownload, suggestedFolderName: string, x: ReturnType<typeof useT>['web']['exportUi']): Promise<void> {
   const bridge = desktop();
@@ -127,5 +130,29 @@ export async function downloadWhole(slug: string, d: ExportDownload, suggestedFo
     return;
   }
   if (d.files.length > 1 && d.zipBytes !== null) { startDownload(downloadZipUrl(slug, d.id)); return; }
+  if (d.files.length > 1) { showDownloadList({ slug, download: d, suggestedFolderName }); return; }
   for (const name of d.files) startDownload(downloadFileUrl(slug, d.id, name));
+}
+
+interface ListedDownload { slug: string; download: ExportDownload; suggestedFolderName: string }
+/** The download `downloadWhole` could not take in one go (a module store: one dialog for the app, `DownloadListHost`). */
+let listed: ListedDownload | null = null;
+const listedListeners = new Set<() => void>();
+const setListed = (next: ListedDownload | null) => { listed = next; for (const l of listedListeners) l(); };
+function showDownloadList(d: ListedDownload): void { setListed(d); }
+
+/** The dialog of a download over the zip limit taken from a version's «Scarica»: its files one by one. Mounted once (App). */
+export function DownloadListHost() {
+  const x = useT().web.exportUi;
+  const current = useSyncExternalStore((l) => { listedListeners.add(l); return () => listedListeners.delete(l); }, () => listed);
+  const close = () => setListed(null);
+  return (
+    <Modal open={current !== null} onClose={close} label={x.downloadList}>
+      {current ? (
+        <DownloadPanel key={current.download.id} slug={current.slug} download={current.download} suggestedFolderName={current.suggestedFolderName}>
+          <Button variant="ghost" onClick={close}>{x.finish}</Button>
+        </DownloadPanel>
+      ) : null}
+    </Modal>
+  );
 }
