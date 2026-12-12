@@ -49,5 +49,5 @@ export async function useWorkspace(appConfig: AppConfigStore, git: Git, path: st
 export async function buildTestCore(deps: TestCoreDeps): Promise<FastifyInstance> {
   const { workspace, ...rest } = deps;
   if (workspace !== undefined) await useWorkspace(rest.appConfig, rest.git, workspace);
-  return buildServer({ requireSandbox: false, trustedFront: passThroughFront(), uiOrigins: () => [], ...rest, configDir: rest.configDir ?? testConfigDir() });
+  return buildServer({ trustedFront: passThroughFront(), uiOrigins: () => [], ...rest, configDir: rest.configDir ?? testConfigDir() });
 }

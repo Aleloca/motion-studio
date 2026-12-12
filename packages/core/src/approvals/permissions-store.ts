@@ -132,8 +132,12 @@ export class PermissionsStore {
     catch (e) { if (e instanceof JsonFileError && e.reason === 'missing') return []; throw e; }
   }
   async has(rule: string) { return (await this.list()).some((r) => r.rule === rule); }
-  async add(rule: string, label: string): Promise<void> {
-    if (!isAllowedRule(rule)) throw new WorkspaceError(400, t().errors.invalidRule);
+  /**
+   * `env`: what the rule is judged against, as `ruleFor` judged it (the broker passes its protected folder and the workspace
+   * root). Without it only the rules that name no folder (Bash, WebFetch, provider, studio) can be added: fail closed.
+   */
+  async add(rule: string, label: string, env: RuleEnv = {}): Promise<void> {
+    if (!isAllowedRule(rule, env)) throw new WorkspaceError(400, t().errors.invalidRule);
     await fileLock.run(this.file, async () => {
       const allow = await this.list();
       if (allow.some((r) => r.rule === rule)) return;

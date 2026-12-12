@@ -6,8 +6,8 @@ import { streamDownload } from '../render/cft-download.ts';
 
 /**
  * The Whisper models (spec §7), hardcoded: size and sha256 checked while downloading, URLs pinned to a Hugging Face commit
- * (decision 1507; re-verified against the Hub's API on 2026-10-21), never `main`. `silero` is whisper.cpp's VAD model,
- * downloaded only for a whisper.cpp that is not the bundled one.
+ * (decision 1507; re-verified against the Hub's API on 2026-10-21), never `main`. `silero` is whisper.cpp's VAD model
+ * (server phase 6: no Whisper is bundled any more; nothing downloads it today).
  */
 export type WhisperModelKey = TranscriptionModelId | 'silero';
 export interface WhisperModelSpec { file: string; sizeBytes: number; sha256: string; url: string }

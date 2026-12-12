@@ -7,18 +7,22 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { ApprovalRequest, SecretStatus, ServerMessage } from '@motion-studio/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ApprovalRequest, JobSummary, SecretStatus, ServerMessage } from '@motion-studio/shared';
+import type { AgentRunner } from '../src/agent/runner.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { ApprovalBroker } from '../src/approvals/broker.ts';
-import { isAllowedRule } from '../src/approvals/permissions-store.ts';
+import { isAllowedRule, PermissionsStore } from '../src/approvals/permissions-store.ts';
+import { AgentBridge } from '../src/bridge/bridge.ts';
+import { t } from '../src/i18n.ts';
 import { runDoctor } from '../src/doctor.ts';
 import type { CommandExec } from '../src/exec.ts';
 import { Git } from '../src/git.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
+import { testLauncher } from './helpers/launcher.ts';
 
 let app: FastifyInstance | null = null;
 afterEach(async () => { await app?.close(); app = null; });
@@ -100,5 +104,72 @@ describe('secrets', () => {
     expect(list.find((s) => s.provider === 'openai')).toMatchObject({ configured: true, source: 'workspace' });
     expect(list.find((s) => s.provider === 'unsplash')).toMatchObject({ configured: true, source: 'env' });
     expect(new Set(list.map((s) => s.source))).toEqual(new Set(['env', 'workspace', null]));
+  });
+});
+
+describe('fix round 1: "Always" on a folder rule, and the sandbox default', () => {
+  it('a Write outside the project → decide(always) saves the Edit folder rule, and the launcher then lets it through', async () => {
+    const protectedDir = await mkdtemp(join(tmpdir(), 'ms-fr1-protected-'));
+    const base = await mkdtemp(join(tmpdir(), 'ms-fr1-'));
+    const projectDir = join(base, 'ws', 'acme');
+    await mkdir(projectDir, { recursive: true });
+    const cards: ApprovalRequest[] = [];
+    const broker = new ApprovalBroker({ broadcast: (m: ServerMessage) => { if (m.type === 'approval') cards.push(m.approval); }, configDir: protectedDir });
+    const outcome = broker.request({ jobId: 'j', projectSlug: 'acme', projectDir, creativeSlug: null, kind: 'tool', toolName: 'Write', input: { file_path: join(base, 'out', 'x.txt') } });
+    const card = cards.at(-1)!;
+    expect(card.alwaysRule).toMatch(/^Edit\(\/\/.+\/out\/\*\*\)$/);
+    await broker.decide(card.id, 'always');
+    expect((await outcome).decision).toBe('always');
+    expect((await new PermissionsStore(projectDir).list()).map((r) => r.rule)).toEqual([card.alwaysRule]);
+    // The next run of the project gets the rule (the launcher honours what "Always" saved, judged against the same folder).
+    const seen: Parameters<AgentRunner['start']>[0][] = [];
+    const runner: AgentRunner = { start: (req) => { seen.push(req); return { done: Promise.resolve({ status: 'succeeded' as const }), cancel: () => {} }; } };
+    await (await testLauncher(runner, { rulesProtectedDir: protectedDir }).start({ kind: 'creative', jobId: 'j2', projectSlug: 'acme', projectDir, request: { prompt: 'x' }, onEvent: () => {} })).done;
+    expect(JSON.stringify(seen[0])).toContain(JSON.stringify(card.alwaysRule).slice(1, -1));
+  });
+
+  it('a core built without requireSandbox refuses an agent run when the sandbox is unavailable (409 isolation-unavailable)', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'ms-fr1-default-'));
+    const calls: unknown[] = [];
+    const runner: AgentRunner = { start: (req) => { calls.push(req); return { done: Promise.resolve({ status: 'succeeded' as const }), cancel: () => {} }; } };
+    app = await buildTestCore({
+      workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'none here' }),
+      appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), doctor: async () => [], runner,
+    });
+    await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
+    const created = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: { title: 'Lancio', brief: { goal: 'Lancio app', message: '', formats: ['youtube-16x9'], durationSec: 6, assets: [], notes: '' }, generate: true } });
+    expect(created.statusCode, created.body).toBeLessThan(300);
+    const a = app;
+    await vi.waitFor(async () => {
+      const jobs = (await a.inject('/api/jobs')).json() as JobSummary[];
+      expect(jobs.find((j) => j.state === 'failed')?.error).toBe(t().jobs.isolationUnavailable);
+    }, { timeout: 10_000 });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('through the core, a Write under rulesProtectedDir gets no "Always" rule; elsewhere it does', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'ms-fr1-route-'));
+    const protectedDir = await mkdtemp(join(tmpdir(), 'ms-fr1-route-protected-'));
+    const ws = join(base, 'ws');
+    const bridge = new AgentBridge();
+    bridge.setOrigin('http://127.0.0.1:9');
+    const cards: ApprovalRequest[] = [];
+    app = await buildTestCore({
+      requireSandbox: false, workspace: ws, downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }),
+      appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), doctor: async () => [],
+      runner: new ClaudeCodeRunner(['true']), bridge, rulesProtectedDir: protectedDir,
+      onBroadcast: (m) => { if (m.type === 'approval') cards.push(m.approval); },
+    });
+    const projectDir = join(ws, 'acme');
+    await mkdir(projectDir, { recursive: true });
+    const token = bridge.register({ jobId: 'j1', kind: 'creative', projectSlug: 'acme', projectDir, creativeSlug: null, sandboxed: false, autoApproveAtStart: false, emit: () => {}, signal: new AbortController().signal });
+    const ask = async (file: string) => {
+      const before = cards.length;
+      void app!.inject({ method: 'POST', url: '/api/bridge/approve', headers: { 'x-motion-studio-bridge': token }, payload: { tool_name: 'Write', input: { file_path: file, content: 'x' }, tool_use_id: `t${before}` } });
+      await vi.waitFor(() => expect(cards.length).toBe(before + 1));
+      return cards.at(-1)!;
+    };
+    expect((await ask(join(protectedDir, 'secrets', 'x.json'))).alwaysRule).toBeNull();
+    expect((await ask(join(base, 'out', 'x.txt'))).alwaysRule).toMatch(/^Edit\(\/\/.+\/out\/\*\*\)$/);
   });
 });

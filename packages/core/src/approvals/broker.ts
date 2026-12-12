@@ -109,7 +109,8 @@ export class ApprovalBroker {
     clearTimeout(item.timer);
     if (decision === 'always' && item.request.alwaysRule) {
       try {
-        await new PermissionsStore(item.projectDir).add(item.request.alwaysRule, item.alwaysLabel);
+        // Judged against the same folders as when the card was made (server phase 6: there is no default config folder).
+        await new PermissionsStore(item.projectDir).add(item.request.alwaysRule, item.alwaysLabel, { configDir: this.opts.configDir, workspaceRoot: dirname(item.projectDir) });
       } catch (err) {
         // The user did approve this call: let it through once, but report that the rule was not saved.
         this.settle(item, 'once');

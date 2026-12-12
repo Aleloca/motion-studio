@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { workspaceSettingsSchema, type AgentEvent } from '@motion-studio/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
-import { AgentLauncher, ensureRunDir, sweepRunDir, type LauncherDeps } from '../src/agent/launcher.ts';
+import { AgentLauncher, ensureRunDir, sweepRunDir } from '../src/agent/launcher.ts';
 import { ProjectQuarantinedError } from '../src/project-integrity.ts';
 import { Git } from '../src/git.ts';
 import type { AgentRunner } from '../src/agent/runner.ts';
