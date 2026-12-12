@@ -26,7 +26,7 @@ const put = (slug: string, inst: string, title: string) =>
 const exportGroup = async (slug: string, payload: object) => {
   dest = '';
   const r = await env.app.inject({ method: 'POST', url: `${P}/${slug}/export-group`, headers: H, payload });
-  if (r.statusCode === 200) dest = (r.json() as { destination: string }).destination;
+  if (r.statusCode === 200) dest = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
   return r;
 };
 

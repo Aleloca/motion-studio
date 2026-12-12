@@ -26,7 +26,7 @@ const destFiles = () => (dest ? readdirSync(dest).filter((f) => f !== 'meta.json
 const exportReq = async (slug: string, payload: object) => {
   dest = '';
   const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload });
-  if (r.statusCode === 200 && !(r.json() as { job?: unknown }).job) dest = (r.json() as { destination: string }).destination;
+  if (r.statusCode === 200 && !(r.json() as { job?: unknown }).job) dest = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
   return r;
 };
 beforeEach(async () => { env = await startInstanceEnv('ms-test-render-locale-'); dest = ''; });

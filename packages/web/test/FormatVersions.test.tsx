@@ -34,7 +34,7 @@ const state = (history: number[], over: Omit<Partial<FormatState>, 'star'> & { s
   };
 };
 const actions = (): VersionActions => ({
-  star: vi.fn(), resetStar: vi.fn(), pending: () => false, link: vi.fn(), unlink: vi.fn(), restart: vi.fn(), reveal: vi.fn(),
+  star: vi.fn(), resetStar: vi.fn(), pending: () => false, link: vi.fn(), unlink: vi.fn(), restart: vi.fn(), download: vi.fn(),
 });
 
 function mount(versions: VersionEntry[], s: FormatState, extra: Partial<Parameters<typeof FormatBadge>[0]> = {}) {

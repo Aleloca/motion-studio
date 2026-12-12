@@ -21,7 +21,7 @@ import { D, enter, flip, pulse, stagger, usePageShortcut } from '../motion/index
 import { instanceName, presetFor } from '../instances.ts';
 import { href, routeKey } from '../routes.ts';
 import { useBarClaim } from '../shell/barSlots.ts';
-import { clearSubtitlesBack, setFrameOrigin, setShownVersions, takeFrameOrigin, takeShownVersions, useCanvasTabIntent } from '../shell/intents.ts';
+import { clearSubtitlesBack, setFrameOrigin, setShownVersions, takeFrameOrigin, takeShownVersions, useCanvasTabIntent, useExportResultIntent } from '../shell/intents.ts';
 import { go, ShellContext } from '../shell/ShellContext.tsx';
 import { Button, ChannelMark, Empty, Icon, Input, NavItem, Pill, Popover, Segmented, Spinner, Tabs, Tag, Toggle, cx, toast } from '../ui/index.ts';
 import { CreativeActionsMenu, type RemovalDone } from './creative/CreativeRemoval.tsx';
@@ -364,7 +364,8 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
     const other = s.history[i - 1] ?? s.history[i + 1]!;
     setCompare({ open: true, init: other < shown ? [other, shown] : [shown, other], format });
   };
-  const [exporting, setExporting] = useState<{ open: boolean; snapshot: ExportSnapshot } | null>(null);
+  /** `resultJob`: the dialog opens on that export job's result (server phase 6, the export toast's «Scarica»). */
+  const [exporting, setExporting] = useState<{ open: boolean; snapshot: ExportSnapshot; resultJob?: string } | null>(null);
   const [packExport, setPackExport] = useState(false);
   const [exportChoice, setExportChoice] = useState(false);
   // Phase 15: variant UI state: a selected board of another variant (`<letter>:<format>`), the dialogs, a busy member.
@@ -574,6 +575,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
   const reviewScope = lockScopeOf(creative);
   const clientReview = useClientReview(slug, reviewScope, live.reviewTicks?.[`${slug}/${reviewScope}`] ?? 0, platform);
   useCanvasTabIntent(slug, reviewScope, (next) => { if (platform) setTab(next); });
+  useExportResultIntent(slug, creative, (jobId) => setExporting({ open: true, snapshot: { versions, states }, resultJob: jobId }));
   /** The publish dialog starts on the ★ version (the newest of the formats' ★), else the newest. */
   const starred = useMemo(() => Object.values(states).reduce<number | null>((k, s) => (s.star.version !== null && (k === null || s.star.version > k) ? s.star.version : k), null), [states]);
   // The Comments tab is this variant's (its versions applied them): its own entries of the group's one chat.
@@ -1205,8 +1207,8 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
         <CompareDialog open={compare.open} onClose={() => setCompare((s) => (s ? { ...s, open: false } : s))} slug={slug} creative={creative}
           versions={versions} presets={presets} labels={cr.brief.formatLabels} states={states} format={compare.format} initial={compare.init} actions={actions} />
       ) : null}
-      <ExportDialog open={Boolean(exporting?.open)} onClose={() => setExporting((s) => (s ? { ...s, open: false } : s))} slug={slug} creative={hostSlug}
-        title={title} snapshot={exporting?.snapshot ?? null} {...(group ? { group: true } : {})} presets={presets} labels={cr.brief.formatLabels} pattern={exportNamePattern ?? DEFAULT_EXPORT_NAME_PATTERN} onSettings={onSettings} jobs={live.jobs}
+      <ExportDialog key={exporting?.resultJob ?? 'export'} open={Boolean(exporting?.open)} onClose={() => setExporting((s) => (s ? { ...s, open: false } : s))} slug={slug} creative={hostSlug}
+        title={title} snapshot={exporting?.snapshot ?? null} {...(group ? { group: true } : {})} {...(exporting?.resultJob ? { resultJob: exporting.resultJob } : {})} presets={presets} labels={cr.brief.formatLabels} pattern={exportNamePattern ?? DEFAULT_EXPORT_NAME_PATTERN} onSettings={onSettings} jobs={live.jobs}
         {...(creativeLocales(cr.brief) ? { locales: creativeLocales(cr.brief)! } : {})} {...(!group && detail.subtitles?.length ? { subtitles: detail.subtitles } : {})} />
       {storePack ? (
         <ExportChoice open={exportChoice} onClose={() => setExportChoice(false)}

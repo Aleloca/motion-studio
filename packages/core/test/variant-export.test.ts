@@ -237,7 +237,8 @@ describe('group export routes', { timeout: 120_000 }, () => {
       const ok = await v.app.inject({ method: 'POST', url: `${v.url(`${slug}~b`)}/export-group`, payload: { pattern: '{title}-{format}-v{v}', date: '2026-10-16' } });
       expect(ok.statusCode, ok.body).toBe(200);
       expect(ok.json()).toMatchObject({ unavailable: [] });
-      const out = (ok.json() as { destination: string }).destination;
+      expect(ok.json()).not.toHaveProperty('destination');
+      const out = join(v.downloads.root, (ok.json() as { download: { id: string } }).download.id);
       expect(ok.json().download.files).toEqual([`lancio-${POST}-v1.png`, `lancio-${BANNER}-v1.png`].sort());
       expect(await readFile(join(out, `lancio-${BANNER}-v1.png`), 'utf8')).toBe(`${slug}~c:${BANNER}`);
       // A missing file: reported with a translated message, the rest is exported (status 200).
@@ -273,14 +274,14 @@ describe('group export routes', { timeout: 120_000 }, () => {
       expect(r.statusCode, r.body).toBe(200);
       const job = (r.json() as { job: { id: string; kind: string } }).job;
       expect(job.kind).toBe('export');
-      let done: { state: string; export?: { files?: string[]; destination: string } } | undefined;
+      let done: { state: string; export?: { files?: string[]; download?: { id: string } } } | undefined;
       for (let i = 0; i < 500 && !(done && done.state !== 'queued' && done.state !== 'running'); i++) {
-        done = ((await v.app.inject({ url: '/api/jobs' })).json() as Array<{ id: string; state: string; export?: { files?: string[]; destination: string } }>).find((j) => j.id === job.id);
+        done = ((await v.app.inject({ url: '/api/jobs' })).json() as Array<{ id: string; state: string; export?: { files?: string[]; download?: { id: string } } }>).find((j) => j.id === job.id);
         await new Promise((res) => setTimeout(res, 20));
       }
       expect(done!.state).toBe('succeeded');
-      expect(done!.export!.files!.map((f) => f.split('/').pop()).sort()).toEqual([`${POST}.png`, `${BANNER}.png`]);
-      expect(await readFile(join(done!.export!.destination, `${POST}.png`), 'utf8')).toBe(`${slug}:${POST}`);
+      expect([...done!.export!.files!].sort()).toEqual([`${POST}.png`, `${BANNER}.png`]);
+      expect(await readFile(join(v.downloads.root, done!.export!.download!.id, `${POST}.png`), 'utf8')).toBe(`${slug}:${POST}`);
     } finally { await v.close(); }
   });
 });

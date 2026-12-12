@@ -211,6 +211,29 @@ describe('export downloads on the platform', () => {
     expect(staged).toEqual(download.files);
   });
 
+  it('an export answer and a finished job\'s info contain no <dataDir> substring (only download-relative names)', async () => {
+    const { w, member, slug, exportUrl } = await boot();
+    const sync = await member('POST', exportUrl, {});
+    expect(sync.statusCode, sync.body).toBe(200);
+    expect(sync.body).not.toContain(dir);
+    expect(sync.json()).not.toHaveProperty('destination');
+    expect((sync.json() as { files: string[] }).files).toEqual((sync.json() as Answer).download.files);
+    const started = await member('POST', `${w}/projects/acme/creatives/${slug}/export`, { picks: { 'instagram-post-1x1': 1, 'web-banner-300x250': 1 }, background: true });
+    expect(started.statusCode, started.body).toBe(200);
+    const id = (started.json() as { job: JobSummary }).job.id;
+    let done: JobSummary | undefined;
+    for (let i = 0; i < 200 && done?.state !== 'succeeded'; i++) {
+      done = ((await member('GET', `${w}/jobs`)).json() as JobSummary[]).find((j) => j.id === id);
+      if (done?.state === 'failed') throw new Error(done.error);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(done?.state).toBe('succeeded');
+    // The job's export info (its `key` is every job's own concern: it names the workspace root for all job kinds).
+    expect(JSON.stringify(done!.export)).not.toContain(dir);
+    expect(done!.export).not.toHaveProperty('destination');
+    expect(done!.export!.files).toEqual(done!.export!.download!.files);
+  });
+
   it('a viewer is 403 on export and on download', async () => {
     const { member, viewer, exportUrl, dl } = await boot();
     const refused = await viewer('POST', exportUrl, {});

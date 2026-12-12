@@ -21,7 +21,7 @@ const api = {
   getStoryboard: vi.fn(async (_s: string, c: string, n: number, f: string) => ({ format: f, hash: 'e'.repeat(64), width: 270, expiresAt: new Date(Date.now() + 600_000).toISOString(),
     frames: [{ t: 3, kind: 'poster', url: `/sb/${c}/v${n}/${f}.jpg`, width: 270, height: 480 }] })),
   groupExportPlan: vi.fn(async (_s: string, _c: string) => ({ items: plan })),
-  exportGroupJob: vi.fn(async (_s: string, _c: string, _body: { destination: string; formats?: string[] }) => ({ job: exportJob({ state: 'queued' }) })),
+  exportGroupJob: vi.fn(async (_s: string, _c: string, _body: { formats?: string[] }) => ({ job: exportJob({ state: 'queued' }) })),
   exportPicksJob: vi.fn(async () => ({ job: exportJob({ id: 'p1', state: 'queued' }) })),
   prepareExport: vi.fn(async () => ({ renders: [] })),
   updateSettings: vi.fn(),
@@ -41,7 +41,6 @@ const open = (locale: 'it' | 'en' = 'it', group = true) => render(
 );
 
 beforeEach(() => {
-  localStorage.setItem('ms.exportFolder', '/out');
   liveJobs = {};
   for (const f of [api.groupExportPlan, api.exportGroupJob, api.exportPicksJob]) f.mockClear();
   plan = [item({ format: POST, slug: 'lancio', letter: 'a', version: 2, source: 'default' }), item({ format: BANNER, slug: 'lancio~b', letter: 'b', version: 3, source: 'pick' })];
@@ -76,10 +75,10 @@ describe('ExportDialog · group export', () => {
     await userEvent.click(screen.getByRole('checkbox', { name: /^Esporta Instagram · Post/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Esporta 1 file' }));
     await waitFor(() => expect(api.exportGroupJob).toHaveBeenCalled());
-    expect(api.exportGroupJob).toHaveBeenCalledWith('acme', 'lancio', expect.objectContaining({ destination: '/out', formats: [BANNER], pattern: '{title}-{format}-v{v}', quality: 'high' }));
+    expect(api.exportGroupJob).toHaveBeenCalledWith('acme', 'lancio', expect.objectContaining({ formats: [BANNER], pattern: '{title}-{format}-v{v}', quality: 'high' }));
     expect(api.exportPicksJob).not.toHaveBeenCalled();
     await screen.findByRole('button', { name: 'Annulla export' });
-    setJob(exportJob({ state: 'succeeded', export: { stage: 'done', pct: 100, destination: '/out', files: ['/out/b'], skipped: ['Banner (variante C v1): il file manca'] } }));
+    setJob(exportJob({ state: 'succeeded', export: { stage: 'done', pct: 100, files: ['b'], skipped: ['Banner (variante C v1): il file manca'] } }));
     expect(await screen.findByText(/Non esportati: Banner \(variante C v1\): il file manca/)).toBeTruthy();
   });
 
@@ -117,7 +116,7 @@ describe('ExportDialog · group export', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Export \d+ files?$/ }));
     // In the background (decision 974) the refusal comes with the export job, its code and list kept.
     await screen.findByRole('button', { name: 'Cancel export' });
-    setJob(exportJob({ state: 'failed', error: 'raw', export: { stage: 'rendering', pct: null, destination: '/out', refusal: { code: 'localization-needs-force', problems: ['Web · Banner (de)'] } } }));
+    setJob(exportJob({ state: 'failed', error: 'raw', export: { stage: 'rendering', pct: null, refusal: { code: 'localization-needs-force', problems: ['Web · Banner (de)'] } } }));
     const item = await screen.findByText('Web · Banner (de)');
     expect(item.closest('[role=alert]')!.textContent).toContain('These translations have open problems or outdated texts:');
     await userEvent.click(screen.getByRole('button', { name: 'Render anyway' }));

@@ -417,11 +417,6 @@
 .ms-exp-dest-label { font-weight: 600; }
 .ms-exp-dest-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ms-exp-dest-field .ms-input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; }
-.ms-exp-folder { flex: 1; min-width: 0; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 8px; background: var(--field); color: var(--muted); }
-.ms-exp-path { font-family: var(--mono); font-size: 12px; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
-.ms-exp-folder .ms-exp-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ms-exp-path.ms-faint { color: var(--faint); font-family: var(--sans); }
-.ms-exp-last { margin-left: auto; font-size: 11px; color: var(--faint); flex: none; }
 .ms-exp-foot { display: flex; align-items: center; gap: 12px; padding: 14px 22px; border-top: 1px solid var(--line2); background: var(--bg); border-radius: 0 0 14px 14px; flex-wrap: wrap; }
 .ms-exp-summary, .ms-exp-progress { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 180px; }
 .ms-exp-note { font-size: 12px; color: var(--muted); }
@@ -431,6 +426,13 @@
 .ms-exp-done-mark { width: 54px; height: 54px; border-radius: 50%; background: var(--okBg); color: var(--ok); display: flex; align-items: center; justify-content: center; }
 .ms-exp-skipped { font-size: 12px; color: var(--danger); overflow-wrap: anywhere; }
 .ms-exp-done-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; justify-content: center; }
+/* Server phase 6: the export's download (DownloadPanel). */
+.ms-dl { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; max-width: 560px; min-width: 0; }
+.ms-dl-files { list-style: none; margin: 0; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--field); text-align: left; }
+.ms-dl-files li { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+.ms-dl-name { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
+.ms-dl-saved { margin: 0; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
+.ms-dl .ms-exp-note { align-self: center; }
 @media (max-width: 640px) { .ms-exp-dest { grid-template-columns: 1fr; } .ms-exp-row { grid-template-columns: 28px 44px minmax(0, 1fr); } .ms-exp-row > .ms-exp-ver, .ms-exp-follows { display: none; } }
 
 /* Narrow windows: the formats column folds first, then the panel goes under the canvas. */

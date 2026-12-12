@@ -112,7 +112,7 @@ export async function exportStorePack(o: PackExportOptions): Promise<PackExportR
   await ensureDestination(o.destination);
   let folder: string;
   try { folder = await newPackFolder(o.destination, `${packSlug(o.title, 'app')}-store-pack`); }
-  catch { throw new WorkspaceError(400, t().export.cannotWrite({ path: o.destination })); }
+  catch { throw new WorkspaceError(400, t().export.cannotWrite); }
   const c = t().variants.storePack.check;
   const written: string[] = [];
   const failed: PackExportResult['failed'] = [];

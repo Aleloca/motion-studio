@@ -140,7 +140,7 @@ describe('an existing workspace with glob characters: agent runs refused before 
     const config = new AppConfigStore(join(env.base, 'config'));
     await config.setWorkspacePath(root);
     const counting: AgentRunner = { start: () => { starts++; return { done: Promise.resolve({ status: 'failed' as const, error: 'should not run' }), cancel: () => {} }; } };
-    app = await buildServer({ downloads: testDownloads(),
+    app = await buildServer({ downloads: testDownloads(join(env.base, 'downloads')),
       uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: config, git: new Git(), runner: counting,
       doctor: async () => [], render: env.fake.engine, uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''],
     });
@@ -223,9 +223,9 @@ describe('an existing workspace with glob characters: agent runs refused before 
     mkdirSync(dest);
     const exp = await app!.inject({ method: 'POST', url: `${P}/creatives/${slug}/versions/1/export`, headers: H, payload: { destination: dest } });
     expect(exp.statusCode, exp.body).toBe(200);
-    const files = (exp.json() as { files: Array<{ from: string; to: string }> }).files;
+    const { files, download } = exp.json() as { files: string[]; download: { id: string } };
     expect(files.length).toBeGreaterThan(0);
-    expect(readFileSync(files[0]!.to, 'utf8')).toMatch(/^render of test-wide/);
+    expect(readFileSync(join(env.base, 'downloads', download.id, files[0]!), 'utf8')).toMatch(/^render of test-wide/);
     expect(starts).toBe(0);
   });
 });

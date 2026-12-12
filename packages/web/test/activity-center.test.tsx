@@ -50,21 +50,21 @@ describe('Activity center · exports in the background (decision 974, user repor
   });
 
   it('running: its renders\' progress with a bar, then the copy; Cancel cancels the export', async () => {
-    const view = en(live([exp({ export: { stage: 'rendering', pct: 40, destination: '/d', renders: ['r1'] } })]), 'running');
+    const view = en(live([exp({ export: { stage: 'rendering', pct: 40, renders: ['r1'] } })]), 'running');
     const row = screen.getByText('Export · Lancio estivo').closest('li') as HTMLElement;
     expect(within(row).getByText('Rendering · 40%')).toBeTruthy();
     expect(within(row).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('40');
     await userEvent.click(within(row).getByRole('button', { name: 'Cancel Export · Lancio estivo' }));
     expect(api.cancelJob).toHaveBeenCalledWith('e1');
     view.unmount();
-    en(live([exp({ export: { stage: 'copying', pct: null, destination: '/d', renders: ['r1'] } })]), 'running');
+    en(live([exp({ export: { stage: 'copying', pct: null, renders: ['r1'] } })]), 'running');
     expect(screen.getByText('Copying the files…')).toBeTruthy();
     expect(screen.queryByRole('progressbar')).toBeNull();
   });
 
-  it('done: how many files, and where (the bell keeps it)', () => {
-    en(live([exp({ state: 'succeeded', finishedAt: at, export: { stage: 'done', pct: 100, destination: '/Users/me/Desktop', files: ['/Users/me/Desktop/a.mp4', '/Users/me/Desktop/b.mp4'] } })]));
-    expect(screen.getByText('2 files in /Users/me/Desktop')).toBeTruthy();
+  it('done: how many files, to download (the bell keeps it; server phase 6: no folder)', () => {
+    en(live([exp({ state: 'succeeded', finishedAt: at, export: { stage: 'done', pct: 100, files: ['a.mp4', 'b.mp4'] } })]));
+    expect(screen.getByText('2 files to download')).toBeTruthy();
   });
 });
 

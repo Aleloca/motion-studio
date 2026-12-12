@@ -12,7 +12,7 @@ const api = {
   fileUrl: (s: string, c: string, rel: string) => `/f/${s}/${c}/${rel}`,
   getStoryboard: vi.fn(async (_s: string, c: string, n: number, f: string) => ({ format: f, hash: 'e'.repeat(64), width: 270, expiresAt: new Date(Date.now() + 600_000).toISOString(),
     frames: [{ t: 3, kind: 'poster', url: `/sb/${c}/v${n}/${f}.jpg`, width: 270, height: 480 }] })),
-  exportPicksJob: vi.fn(async (_s: string, _c: string, _body: { destination: string }) => ({ job: exportJob({ state: 'queued' }) })),
+  exportPicksJob: vi.fn(async (_s: string, _c: string, _body: unknown) => ({ job: exportJob({ state: 'queued' }) })),
   cancelJob: vi.fn(async () => ({ cancelled: true })),
   updateSettings: vi.fn(async (patch: { exportNamePattern?: string }) => workspaceSettingsSchema.parse({ schemaVersion: 1, ...patch })),
   prepareExport: vi.fn(async (_s: string, _c: string, _body: unknown): Promise<{ renders: Array<{ version: number; formats: string[]; job: JobSummary; covers: boolean }> }> => ({ renders: [] })),
@@ -26,9 +26,9 @@ let liveJobs: Record<string, JobSummary> = {};
 const listeners = new Set<() => void>();
 const setJob = (j: JobSummary) => act(() => { liveJobs = { ...liveJobs, [j.id]: j }; for (const l of listeners) l(); });
 const useJobs = () => useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => liveJobs);
-/** The export job ends with these files in /out. */
+/** The export job ends with these files (their names in the download). */
 const finish = (files: string[], over: Partial<NonNullable<JobSummary['export']>> = {}) =>
-  setJob(exportJob({ state: 'succeeded', export: { stage: 'done', pct: 100, destination: '/out', files, ...over } }));
+  setJob(exportJob({ state: 'succeeded', export: { stage: 'done', pct: 100, files, ...over } }));
 function Live(p: Omit<Parameters<typeof ExportDialog>[0], 'jobs'>) {
   return <ExportDialog {...p} jobs={useJobs()} />;
 }
@@ -62,7 +62,6 @@ const patternField = () => screen.getByLabelText('File name pattern') as HTMLInp
 const setPattern = async (v: string) => { await userEvent.clear(patternField()); if (v) await userEvent.type(patternField(), v.replace(/[{[]/g, (c) => c + c)); };
 
 beforeEach(() => {
-  localStorage.setItem('ms.exportFolder', '/out');
   localStorage.removeItem('ms.exportProfile');
   liveJobs = {};
   api.exportPicksJob.mockClear(); api.cancelJob.mockClear(); api.prepareExport.mockClear(); api.updateSettings.mockClear(); onSettings.mockClear();
@@ -110,9 +109,9 @@ describe('ExportDialog · the starred versions', () => {
     open();
     await userEvent.click(screen.getByRole('button', { name: 'Export 3 files' }));
     await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledOnce());
-    expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'c1', { destination: '/out', picks: { [REEL]: 5, [POST]: 7 }, follow: { [TIKTOK]: 5 }, pattern: '{title}-{format}-v{v}', date: DAY, ...HIGH });
+    expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'c1', { picks: { [REEL]: 5, [POST]: 7 }, follow: { [TIKTOK]: 5 }, pattern: '{title}-{format}-v{v}', date: DAY, ...HIGH });
     expect(await screen.findByText(/The export goes on in the background/)).toBeTruthy();
-    finish(['/out/b.png']);
+    finish(['b.png']);
     expect((await screen.findByText('1 file exported')).closest('[role="status"]')).not.toBeNull();
   });
 
@@ -150,33 +149,11 @@ describe('ExportDialog · the starred versions', () => {
     expect(screen.getByRole('button', { name: 'Export 3 files' })).toBeTruthy();
   });
 
-  it('Show in Finder: one file is selected in its folder, several open the folder itself (user report 21)', async () => {
-    const revealPath = vi.fn(async () => {});
-    const openFolder = vi.fn(async () => {});
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath, openFolder };
-    try {
-      const view = open();
-      await userEvent.click(screen.getByRole('button', { name: 'Export 3 files' }));
-      await screen.findByRole('button', { name: 'Cancel export' });
-      finish(['/out/a.mp4']);
-      await userEvent.click(await screen.findByRole('button', { name: /Show in (Finder|folder)/ }));
-      expect(revealPath).toHaveBeenCalledWith('/out/a.mp4');
-      view.unmount();
-      liveJobs = {};
-      open();
-      await userEvent.click(screen.getByRole('button', { name: 'Export 3 files' }));
-      await screen.findByRole('button', { name: 'Cancel export' });
-      finish(['/out/a.mp4', '/out/b.mp4']);
-      await userEvent.click(await screen.findByRole('button', { name: /Show in (Finder|folder)/ }));
-      expect(openFolder).toHaveBeenCalledWith('/out');
-    } finally { delete (window as unknown as { motionStudio?: unknown }).motionStudio; }
-  });
-
   it('a follower exported without its primary sends the version it shows, not a pick', async () => {
     open();
     await userEvent.click(screen.getByRole('checkbox', { name: /^Export Instagram · Story\/Reel/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Export 2 files' }));
-    await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'c1', { destination: '/out', picks: { [POST]: 7 }, follow: { [TIKTOK]: 5 }, pattern: '{title}-{format}-v{v}', date: DAY, ...HIGH }));
+    await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'c1', { picks: { [POST]: 7 }, follow: { [TIKTOK]: 5 }, pattern: '{title}-{format}-v{v}', date: DAY, ...HIGH }));
   });
 
   it('a follower whose file in the primary’s ★ is missing is disabled with the reason, which keeps full contrast', () => {
@@ -208,7 +185,7 @@ describe('ExportDialog · the starred versions', () => {
   it('a follower added without the agent sends its resolved version', async () => {
     open(states({ [TIKTOK]: { exportVersion: 7 } }));
     await userEvent.click(screen.getByRole('button', { name: 'Export 3 files' }));
-    await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'c1', { destination: '/out', picks: { [REEL]: 5, [POST]: 7 }, follow: { [TIKTOK]: 7 }, pattern: '{title}-{format}-v{v}', date: DAY, ...HIGH }));
+    await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'c1', { picks: { [REEL]: 5, [POST]: 7 }, follow: { [TIKTOK]: 7 }, pattern: '{title}-{format}-v{v}', date: DAY, ...HIGH }));
   });
 
   it('retries an export refused while old versions are hashed (hashes-pending), then succeeds (M9)', async () => {
@@ -341,11 +318,11 @@ describe('ExportDialog · compositions rendered first (Task 8)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Export 2 files' }));
     await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'c1', expect.objectContaining({ picks: { [REEL]: 7, [POST]: 7 } })));
     expect(api.prepareExport).not.toHaveBeenCalled();
-    setJob(exportJob({ export: { stage: 'rendering', pct: 50, destination: '/out', renders: ['r7'] } }));
+    setJob(exportJob({ export: { stage: 'rendering', pct: 50, renders: ['r7'] } }));
     expect(screen.getByRole('progressbar', { name: 'Rendering · 50%' }).getAttribute('aria-valuenow')).toBe('50');
-    setJob(exportJob({ export: { stage: 'copying', pct: null, destination: '/out', renders: ['r7'] } }));
+    setJob(exportJob({ export: { stage: 'copying', pct: null, renders: ['r7'] } }));
     expect(screen.getAllByText('Copying the files…').length).toBeGreaterThan(0);
-    finish(['/out/a', '/out/b'], { renders: ['r7'] });
+    finish(['a', 'b'], { renders: ['r7'] });
     expect(await screen.findByText('2 files exported')).toBeTruthy();
   });
 
@@ -378,7 +355,7 @@ describe('ExportDialog · compositions rendered first (Task 8)', () => {
     openWith();
     await userEvent.click(screen.getByRole('button', { name: 'Export 2 files' }));
     await screen.findByRole('button', { name: 'Cancel export' });
-    finish(['/out/b'], { excluded: [{ format: REEL, version: 7, problems: ['x'], issues: [{ code: 'tooLarge', params: { size: 31.2, max: 30 } }] }] });
+    finish(['b'], { excluded: [{ format: REEL, version: 7, problems: ['x'], issues: [{ code: 'tooLarge', params: { size: 31.2, max: 30 } }] }] });
     const line = await screen.findByText(/^Not exported because the render has problems:/);
     expect(line.textContent).toMatch(/v7 \(31\.2 MB instead of at most 30 MB\)$/);
     expect(line.getAttribute('role')).toBe('alert');

@@ -11,6 +11,14 @@ export interface DesktopBridge {
   /** Opens a folder itself in the file manager (user report 21; a plain folder only). Missing in older desktop builds. */
   openFolder?(path: string): Promise<void>;
   /**
+   * Server phase 6 (Task 6 implements it): saves an export's download files into a folder the user picks (the system dialog
+   * proposes `~/Downloads/<suggestedFolderName>`). `url`: the file's absolute same-origin URL; `name`: its name in the download
+   * (a relative POSIX path, a store pack's subfolders included). Null when the user cancelled. Missing before the server shell.
+   */
+  saveFiles?(p: { files: { url: string; name: string }[]; suggestedFolderName: string }): Promise<{ folder: string; saved: string[] } | null>;
+  /** Server phase 6 (Task 6): opens a folder `saveFiles` returned in this run, in the file manager. Missing before the server shell. */
+  openSavedFolder?(folder: string): Promise<void>;
+  /**
    * Native notification from the main process (spec §6.3), answering what the system did with it. Missing in desktop
    * builds older than Phase 7; builds older than this outcome answer nothing (undefined).
    */
@@ -54,12 +62,3 @@ export function desktop(): DesktopBridge | null {
   return b?.isDesktop === true && typeof b.pickFolder === 'function' && typeof b.revealPath === 'function' ? (b as DesktopBridge) : null;
 }
 
-/**
- * "Show in Finder" of exported files (user report 21): one file is selected in its folder (Finder opens inside the folder);
- * several: the folder itself is opened (an older desktop build without `openFolder`: the first file is selected).
- */
-export function showExported(b: DesktopBridge, folder: string, files: readonly string[]): Promise<void> {
-  if (files.length === 1) return b.revealPath(files[0]!);
-  if (typeof b.openFolder === 'function') return b.openFolder(folder);
-  return b.revealPath(files[0] ?? folder);
-}

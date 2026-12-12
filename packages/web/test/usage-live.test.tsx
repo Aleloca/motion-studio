@@ -274,7 +274,7 @@ describe('per-version tokens', () => {
     const noop = () => {};
     const ref = { current: document.body as HTMLElement | null };
     wrap(<VersionTimeline slug="acme" creative="c" versions={versions} resumeFrom={null} open onClose={noop} anchor={ref}
-      actions={{ star: noop, resetStar: noop, pending: () => false, link: noop, unlink: noop, restart: noop, reveal: noop }} />);
+      actions={{ star: noop, resetStar: noop, pending: () => false, link: noop, unlink: noop, restart: noop, download: noop }} />);
     await waitFor(() => expect(document.querySelectorAll('.ms-vmenu-row').length).toBe(2));
     const rows = [...document.querySelectorAll('.ms-vmenu-row')];
     const v2 = rows.find((r) => r.textContent?.includes('v2'))!;

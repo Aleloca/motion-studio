@@ -27,7 +27,7 @@ import { buildServer } from '../src/server/app.ts';
 import { stagedFolders, testDownloads } from './helpers/downloads.ts';
 
 /** Server phase 6: the files a finished export job wrote, in its download, and that folder. */
-const outOf = (j: JobSummary) => j.export!.destination;
+const outOf = (j: JobSummary) => join(base, 'downloads', j.export!.download!.id);
 const filesOf = (j: JobSummary) => readdirSync(outOf(j)).filter((f) => f !== 'meta.json').sort();
 const staged = () => stagedFolders(testDownloads(join(base, 'downloads')));
 
@@ -164,9 +164,10 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     expect(job.key).toMatch(new RegExp(`^export:.*:acme:${slug}:[0-9a-f]{8}$`));
     const done = await waitJob(job.id);
     expect(done.state, done.error).toBe('succeeded');
-    expect(done.export).toMatchObject({ stage: 'done', pct: 100, destination: join(base, 'downloads', done.export!.download!.id) });
+    expect(done.export).toMatchObject({ stage: 'done', pct: 100 });
+    expect(done.export).not.toHaveProperty('destination');
     expect(done.export!.download).toMatchObject({ files: ['launch-test-still-v1.png', 'launch-test-wide-b-v1.mp4', 'launch-test-wide-v1.mp4'] });
-    expect(done.export!.files!.map((f) => basename(f)).sort()).toEqual(['launch-test-still-v1.png', 'launch-test-wide-b-v1.mp4', 'launch-test-wide-v1.mp4']);
+    expect([...done.export!.files!].sort()).toEqual(['launch-test-still-v1.png', 'launch-test-wide-b-v1.mp4', 'launch-test-wide-v1.mp4']);
     expect(done.export!.renders).toHaveLength(1);
     const render = (await jobs()).find((j) => j.id === done.export!.renders![0])!;
     expect(render).toMatchObject({ kind: 'render', state: 'succeeded' });

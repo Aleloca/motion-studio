@@ -93,6 +93,8 @@ const renderAll = async (slug: string, payload: object = {}) => {
 };
 const exportPack = (slug: string, payload: object = {}) =>
   env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/store-pack/export`, headers: H, payload: { destination: dest, ...payload } });
+/** The pack folder of an export answer on disk: its name inside the answer's download. */
+const at = (b: unknown): string => { const x = b as { folder: string; download: { id: string } }; return join(env.downloads.root, x.download.id, x.folder); };
 const tree = (root: string): string[] => readdirSync(root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => relative(root, join(d.parentPath, d.name))).sort();
 
 describe('store pack export', { timeout: 120_000 }, () => {
@@ -102,9 +104,11 @@ describe('store pack export', { timeout: 120_000 }, () => {
     expect(r.statusCode, r.body).toBe(200);
     const body = r.json() as { folder: string; written: string[]; failed: unknown[]; rendered?: unknown[]; download: ExportDownload };
     // Server phase 6: the pack is written into a new download (the `destination` sent is ignored).
-    expect(body.folder).toBe(join(env.downloads.root, body.download.id, 'tasky-store-pack'));
+    // Ruling R-T3b: `folder` is the pack folder's name in the download, never a path of the server.
+    expect(body.folder).toBe('tasky-store-pack');
+    expect(r.body).not.toContain(env.base);
     expect(readdirSync(dest)).toEqual([]);
-    expect(body.download.files).toEqual(tree(body.folder).map((f) => `tasky-store-pack/${f}`));
+    expect(body.download.files).toEqual(tree(at(body)).map((f) => `tasky-store-pack/${f}`));
     expect(body.failed).toEqual([]);
     const files = [
       'AppStore/iPhone-6.9/01-all-your-tasks.png', 'AppStore/iPhone-6.9/02-share-with-your-team.png',
@@ -114,11 +118,11 @@ describe('store pack export', { timeout: 120_000 }, () => {
       'GooglePlay/feature-graphic.png', 'GooglePlay/promo-video.mp4',
     ];
     expect([...body.written].sort()).toEqual([...files].sort());
-    expect(tree(body.folder)).toEqual([...files, 'README.txt'].sort());
+    expect(tree(at(body))).toEqual([...files, 'README.txt'].sort());
     // Rendered first (nothing was rendered yet), through the render pipeline.
     expect(body.rendered).toBeTruthy();
     // The bytes are the renders'.
-    const ipad = readFileSync(join(body.folder, 'AppStore/iPad-13/02-share-with-your-team.png'));
+    const ipad = readFileSync(join(at(body), 'AppStore/iPad-13/02-share-with-your-team.png'));
     expect([ipad.readUInt32BE(16), ipad.readUInt32BE(20), ipad[25]]).toEqual([104, 138, 2]);
   });
 
@@ -135,7 +139,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
     expect(body.failed).toEqual([]);
     // The hand-picked store format is said, in the result and in the README.
     expect((body as { notInPack?: string[] }).notInPack).toEqual(['playstore-tablet']);
-    expect(readFileSync(join(body.folder, 'README.txt'), 'utf8')).toContain('- playstore-tablet');
+    expect(readFileSync(join(at(body), 'README.txt'), 'utf8')).toContain('- playstore-tablet');
   });
 
   it('Phase 14: a pack grown over a hand-picked instance takes the next free id; the hand-picked one is not exported and keeps its place', async () => {
@@ -211,13 +215,13 @@ describe('store pack export', { timeout: 120_000 }, () => {
     expect(body.failed).toHaveLength(3);
     expect(body.written).toHaveLength(6);
     // A failing file is never left in the pack.
-    const files = tree(body.folder);
+    const files = tree(at(body));
     expect(files).not.toContain('AppStore/iPad-13/01-all-your-tasks.png');
     expect(files).not.toContain('AppStore/preview.mp4');
     expect(files).toContain('AppStore/iPad-13/02-share-with-your-team.png');
     expect(files).toContain('GooglePlay/promo-video.mp4');
     // The README lists them too.
-    const readme = readFileSync(join(body.folder, 'README.txt'), 'utf8');
+    const readme = readFileSync(join(at(body), 'README.txt'), 'utf8');
     expect(readme).toContain('AppStore/preview.mp4');
     expect(readme).toContain(c().hasAlpha);
   });
@@ -237,7 +241,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
       { file: 'AppStore/en/iPhone-6.9/03-third.png', reason: c().notInVersion({ n: 1 }) },
       { file: 'AppStore/de/iPhone-6.9/03-third.png', reason: c().notInVersion({ n: 1 }) },
     ]);
-    const readme = readFileSync(join(body.folder, 'README.txt'), 'utf8');
+    const readme = readFileSync(join(at(body), 'README.txt'), 'utf8');
     expect(readme).toContain(`AppStore/en/iPhone-6.9/03-third.png: ${c().notInVersion({ n: 1 })}`);
   });
 
@@ -283,7 +287,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
   it('README: verified limits and their date, the sources, the upload order, the Google Play video note', async () => {
     const slug = await createPack(pack());
     const body = (await exportPack(slug)).json() as { folder: string };
-    const readme = readFileSync(join(body.folder, 'README.txt'), 'utf8');
+    const readme = readFileSync(join(at(body), 'README.txt'), 'utf8');
     const rm = messages(currentLocale()).variants.storePack.readme;
     expect(readme).toContain(rm.title({ app: 'Tasky' }));
     expect(readme).toContain(rm.limits({ date: STORE_LIMITS.checkedOn }));
@@ -301,7 +305,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
   it('a pack without Google Play has no Play video note; without a preview no preview line', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
     const body = (await exportPack(slug)).json() as { folder: string };
-    const readme = readFileSync(join(body.folder, 'README.txt'), 'utf8');
+    const readme = readFileSync(join(at(body), 'README.txt'), 'utf8');
     const rm = messages(currentLocale()).variants.storePack.readme;
     expect(readme).not.toContain(rm.playVideo);
     expect(readme).not.toContain(rm.orderPreview);
@@ -312,16 +316,16 @@ describe('store pack export', { timeout: 120_000 }, () => {
       screenshots: [{ caption: '../../../etc/passwd', screen: null }, { caption: '..\\..\\évasion/ÜBER', screen: null }, { caption: '...', screen: null }] }));
     const body = (await exportPack(slug)).json() as { folder: string; written: string[] };
     expect(body.written).toEqual(['AppStore/iPhone-6.9/01-etc-passwd.png', 'AppStore/iPhone-6.9/02-evasion-uber.png', 'AppStore/iPhone-6.9/03-screenshot.png']);
-    expect(tree(dirname(body.folder)).filter((f) => f !== 'meta.json').every((f) => f.startsWith('tasky-store-pack/'))).toBe(true);
+    expect(tree(dirname(at(body))).filter((f) => f !== 'meta.json').every((f) => f.startsWith('tasky-store-pack/'))).toBe(true);
   });
 
   it('a second export never overwrites: its own download', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
     const first = (await exportPack(slug)).json() as { folder: string };
     const second = (await exportPack(slug)).json() as { folder: string };
-    expect(basename(second.folder)).toBe('tasky-store-pack');
-    expect(dirname(second.folder)).not.toBe(dirname(first.folder));
-    expect(existsSync(join(first.folder, 'README.txt'))).toBe(true);
+    expect(basename(at(second))).toBe('tasky-store-pack');
+    expect(dirname(at(second))).not.toBe(dirname(at(first)));
+    expect(existsSync(join(at(first), 'README.txt'))).toBe(true);
   });
 
   it('destination is ignored (never a folder of the server); a creative that is not a pack refused', async () => {
@@ -345,7 +349,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
     const body = r.json() as { folder: string; written: string[]; failed: unknown[] };
     expect(body.failed).toEqual([]);
     expect(body.written).toEqual(['AppStore/iPhone-6.9/01-all-your-tasks.png', 'AppStore/iPhone-6.9/02-share-with-your-team.png']);
-    expect(readFileSync(join(body.folder, 'README.txt'), 'utf8')).toMatch(/final selection|selezione finale/);
+    expect(readFileSync(join(at(body), 'README.txt'), 'utf8')).toMatch(/final selection|selezione finale/);
     // An ungrouped pack: 409 on the group route; its own route is untouched.
     const solo = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
     expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${solo}/store-pack/export-group`, headers: H, payload: { destination: dest } })).statusCode).toBe(409);
@@ -358,7 +362,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
     const body = r.json() as { folder: string; written: string[]; failed: unknown[]; rendered?: Array<{ formats: string[] }> };
     expect(body.failed).toEqual([]);
     expect([...body.written].sort()).toEqual(['AppStore/iPhone-6.9/02-share-with-your-team.png', 'GooglePlay/feature-graphic.png']);
-    expect(tree(body.folder)).toEqual(['AppStore/iPhone-6.9/02-share-with-your-team.png', 'GooglePlay/feature-graphic.png', 'README.txt']);
+    expect(tree(at(body))).toEqual(['AppStore/iPhone-6.9/02-share-with-your-team.png', 'GooglePlay/feature-graphic.png', 'README.txt']);
     // Only what is selected (and missing) is rendered.
     expect(body.rendered?.flatMap((x) => x.formats).sort()).toEqual(['appstore-iphone-69@2', 'playstore-feature']);
   });

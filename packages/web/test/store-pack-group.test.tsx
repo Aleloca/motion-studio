@@ -34,8 +34,8 @@ const api = {
   getConversation: vi.fn(async () => []),
   fileUrl: (s: string, c: string, rel: string) => `/f/${s}/${c}/${rel}`,
   updateCreative: vi.fn(async () => detail.creative),
-  exportStorePack: vi.fn(async (..._a: unknown[]) => ({ folder: '/out/pack', written: [], failed: [] })),
-  exportStorePackGroup: vi.fn(async (..._a: unknown[]) => ({ folder: '/out/pack', written: [], failed: [] })),
+  exportStorePack: vi.fn(async (..._a: unknown[]) => ({ folder: 'pack', download: { id: 'a1b2c3d4e5f60718', files: [], zipBytes: null, expiresAt: Date.now() + 60_000 }, written: [], failed: [] })),
+  exportStorePackGroup: vi.fn(async (..._a: unknown[]) => ({ folder: 'pack', download: { id: 'a1b2c3d4e5f60718', files: [], zipBytes: null, expiresAt: Date.now() + 60_000 }, written: [], failed: [] })),
   groupExportPlan: vi.fn(async () => ({ items: [], formats: detail.creative.brief.formats })),
   storePackGroupFiles: vi.fn(async (..._a: unknown[]) => ({ formats: packFormats.formats, labels: packFormats.formatLabels })),
   getAgentCapabilities: vi.fn(async () => ({ cliVersion: null, liveInput: false, interrupt: false, checkedAt: at })),
@@ -83,7 +83,6 @@ describe('CreativeCanvas · the store pack is one group', () => {
   });
 
   it('report 46: no export in the group header; the top bar Export asks pack or format files when formats sit outside the pack', async () => {
-    localStorage.setItem('ms.exportFolder', '/out');
     render(<Harness />);
     await ready();
     const group = within(column()).getByRole('group', { name: 'Pacchetto store' });
@@ -95,7 +94,7 @@ describe('CreativeCanvas · the store pack is one group', () => {
     await userEvent.click(within(choice).getByRole('button', { name: /^Pacchetto store/ }));
     const dialog = await screen.findByRole('dialog', { name: /pacchetto store/ });
     await userEvent.click(within(dialog).getByRole('button', { name: /^Esporta \d+ file$/ }));
-    await waitFor(() => expect(api.exportStorePack).toHaveBeenCalledWith('acme', 'lancio', 1, { destination: '/out' }));
+    await waitFor(() => expect(api.exportStorePack).toHaveBeenCalledWith('acme', 'lancio', 1, {}));
   });
 
   it('report 46: "File dei formati" opens the export of the ★ versions', async () => {
@@ -128,7 +127,6 @@ describe('CreativeCanvas · the store pack is one group', () => {
   });
 
   it('report 46: in a variant group the top bar Export opens the group\'s pack export', async () => {
-    localStorage.setItem('ms.exportFolder', '/out');
     const g = groupOf(['a', 'b']);
     const base = makeDetail({ formats: packFormats.formats });
     detail = { ...base, slug: HOST, creative: { ...base.creative, variantGroup: g }, variants: { orphan: false, host: HOST, letter: 'a', group: g, missing: [] } };
@@ -137,7 +135,7 @@ describe('CreativeCanvas · the store pack is one group', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Esporta' }));
     const dialog = await screen.findByRole('dialog', { name: /pacchetto store/ });
     await userEvent.click(within(dialog).getByRole('button', { name: /^Esporta \d+ file$/ }));
-    await waitFor(() => expect(api.exportStorePackGroup).toHaveBeenCalledWith('acme', HOST, { destination: '/out' }));
+    await waitFor(() => expect(api.exportStorePackGroup).toHaveBeenCalledWith('acme', HOST, {}));
     // Decision 1333: the files listed are the host's pack, read from the core.
     expect(api.storePackGroupFiles).toHaveBeenCalledWith('acme', HOST);
   });

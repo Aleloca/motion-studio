@@ -501,9 +501,9 @@ describe('Review Focus 5: legacy v1-v3 then a composition v4', { timeout: 180_00
     expect(r.statusCode, r.body).toBe(200);
     expect(fake.renders).toEqual([]);
     expect((r.json() as { rendered?: unknown[] }).rendered ?? []).toEqual([]);
-    const files = (r.json() as { files: Array<{ to: string }> }).files;
+    const { files, download } = r.json() as { files: string[]; download: { id: string } };
     expect(files).toHaveLength(1);
-    expect(readFileSync(files[0]!.to, 'utf8')).toBe('legacy test-wide b v3');
+    expect(readFileSync(join(base, 'downloads', download.id, files[0]!), 'utf8')).toBe('legacy test-wide b v3');
   });
 
   it('a star on the composition v4 renders it automatically on export', async () => {

@@ -51,15 +51,15 @@ describe('approvals, settings and export in English', () => {
     expect(screen.getByRole('dialog', { name: 'Export the starred versions of “Summer launch”' })).toBeTruthy();
     expect(screen.getByText('“Summer launch”: each format at its ★ version, ready to post.')).toBeTruthy();
     expect(screen.getAllByText('summer-launch-instagram-post-1x1-v2.png').length).toBeGreaterThan(0);
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
     await userEvent.click(screen.getByRole('checkbox', { name: /^Export TikTok/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Export 1 file' }));
     expect(await screen.findByRole('button', { name: 'Cancel export' })).toBeTruthy();
     // The export job ends (decision 974): its files and what it left out.
     view.rerender(dialog({ e1: { id: 'e1', key: 'export:/w:acme:c1:00000000', kind: 'export', label: 'Export · Summer launch', state: 'succeeded', createdAt: '2026-10-08T10:00:00.000Z',
-      export: { stage: 'done', pct: 100, destination: '/out', files: ['/out/b', '/out/d'], skipped: ['x.mov'] } } }));
+      export: { stage: 'done', pct: 100, files: ['b', 'd'], skipped: ['x.mov'], download: { id: 'a1b2c3d4e5f60718', files: ['b', 'd'], zipBytes: 2000, expiresAt: Date.now() + 60_000 } } } }));
     expect(await screen.findByText('2 files exported')).toBeTruthy();
     expect(screen.getByText('Not exported: x.mov')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Download the zip (2 KB)' })).toBeTruthy();
   });
 });

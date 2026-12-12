@@ -1,4 +1,4 @@
-import type { CustomFormatInput, LocaleTag, Localization, LocalizationIssue, LocalizationRow, BrandFont, EditOp, EditorCompositionView, StagedAsset, StagedSvgEdit, StageRequest, ChromeDownloadOffer, OutputIssue, ExportPrepareResult, ExportFps, ExportQuality, PinFramesView, PreviewSessionInfo, RenderEngineStatus, StoryboardView, AgentCapabilities, ApprovalDecision, ApprovalRequest, QuestionAnswers, LiveMessageOutcome, RedirectOutcome, ProposalActivity, LanguageSetting, Locale, AssetEntry, CreativeReferenceEntry, BrandKit, BrandOverview, BrandProposal, BrandSource, Brief, LinkedCodebase, ReferenceEntry, ConversationEntry, CreativeDetail, CreativeFile, CreativeListItem, CreativeRemovalInfo, RecentCreative, ReviewLinkStatus, ReviewLinkView, ReviewRoundView, DoctorCheck, SetupStatus, UpdatesState, FormatPreset, JobSummary, Pin, ProjectDetail, ProjectFile, ProjectIcon, ProjectIntegrity, PermissionsFile, ProjectListItem, SecretStatus, KeyCheckResult, ProviderId, UsageReport, VersionEntry, WorkspaceInfo, WorkspaceSettings, StorePack, VariantId, VariantPick, BriefContext, BriefField, BriefForm, BriefFormSave, BriefFormSaved, BriefMessageInput, BriefSendResult, BriefSessionRef, BriefSessionView, SubtitleCue, SubtitleSet, SubtitlesSummary, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettingsPatch, TranscriptionStatus, VideoAnalysisView, WhisperEngine, WhisperFound } from '@motion-studio/shared';
+import type { CustomFormatInput, ExportDownload, LocaleTag, Localization, LocalizationIssue, LocalizationRow, BrandFont, EditOp, EditorCompositionView, StagedAsset, StagedSvgEdit, StageRequest, ChromeDownloadOffer, OutputIssue, ExportPrepareResult, ExportFps, ExportQuality, PinFramesView, PreviewSessionInfo, RenderEngineStatus, StoryboardView, AgentCapabilities, ApprovalDecision, ApprovalRequest, QuestionAnswers, LiveMessageOutcome, RedirectOutcome, ProposalActivity, LanguageSetting, Locale, AssetEntry, CreativeReferenceEntry, BrandKit, BrandOverview, BrandProposal, BrandSource, Brief, LinkedCodebase, ReferenceEntry, ConversationEntry, CreativeDetail, CreativeFile, CreativeListItem, CreativeRemovalInfo, RecentCreative, ReviewLinkStatus, ReviewLinkView, ReviewRoundView, DoctorCheck, SetupStatus, UpdatesState, FormatPreset, JobSummary, Pin, ProjectDetail, ProjectFile, ProjectIcon, ProjectIntegrity, PermissionsFile, ProjectListItem, SecretStatus, KeyCheckResult, ProviderId, UsageReport, VersionEntry, WorkspaceInfo, WorkspaceSettings, StorePack, VariantId, VariantPick, BriefContext, BriefField, BriefForm, BriefFormSave, BriefFormSaved, BriefMessageInput, BriefSendResult, BriefSessionRef, BriefSessionView, SubtitleCue, SubtitleSet, SubtitlesSummary, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettingsPatch, TranscriptionStatus, VideoAnalysisView, WhisperEngine, WhisperFound } from '@motion-studio/shared';
 import { PROJECT_LOCK_SCOPE } from '@motion-studio/shared';
 import { currentMessages } from './i18n.tsx';
 import { apiBase } from './platform/base.ts';
@@ -137,13 +137,17 @@ export interface GroupExportPlanItem {
   /** Report 47: the composition's hash, for its still when it has no current render. */
   hash?: string;
 }
+/** Server phase 6: the files of an export are its download's (`files`: their names in it, never a path of the server). */
 export interface GroupExportResult {
-  destination: string; files: Array<{ from: string; to: string }>; skipped: string[];
+  files: string[]; skipped: string[]; download: ExportDownload;
   /** The formats that were left out (a missing file, a render without a current result), each with a translated message. */
   unavailable: Array<{ format: string; slug: string; letter: VariantId; version: number; locale?: string; message: string }>;
 }
-/** What a pack export did (Phase 12 §4.3): paths relative to the pack folder; `rendered` lists what was rendered first. */
-export interface StorePackExportResult { folder: string; written: string[]; failed: Array<{ file: string; reason: string }>; notInPack?: string[]; rendered?: Array<{ version: number; formats: string[]; locale?: string }> }
+/**
+ * What a pack export did (Phase 12 §4.3): paths relative to the pack folder; `rendered` lists what was rendered first. Server
+ * phase 6: `folder` is the pack folder's name in the download; the files are downloaded from `download`.
+ */
+export interface StorePackExportResult { folder: string; download: ExportDownload; written: string[]; failed: Array<{ file: string; reason: string }>; notInPack?: string[]; rendered?: Array<{ version: number; formats: string[]; locale?: string }> }
 /** "Render anyway" and the languages of a render or an export (Phase 12 §3.5). */
 export interface LocaleOptions { locales?: string[]; force?: boolean }
 /** The subtitles of an export (spec §6.6): the languages written as `.srt`/`.vtt` files next to each video. */
@@ -342,7 +346,7 @@ export const api = {
   createStorePack: (slug: string, body: { title: string; storePack: StorePack; generate?: boolean }) =>
     request<{ slug: string; creative: CreativeFile; job: JobSummary | null }>('POST', `${p(slug)}/creatives/store-pack`, body),
   /** Exports the pack of version n (§4.3): written and failed files are relative to the pack folder. */
-  exportStorePack: (slug: string, creative: string, n: number, body: { destination: string; locales?: string[]; formats?: string[] }) =>
+  exportStorePack: (slug: string, creative: string, n: number, body: { locales?: string[]; formats?: string[] }) =>
     request<StorePackExportResult>('POST', `${c(slug, creative)}/versions/${n}/store-pack/export`, body),
   getCreative: (slug: string, creative: string) => request<CreativeDetail>('GET', c(slug, creative)),
   updateCreative: (slug: string, creative: string, body: {
@@ -373,34 +377,42 @@ export const api = {
   reorderQueue: (slug: string, creative: string, order: string[]) => request<CreativeFile>('PUT', `${c(slug, creative)}/queue`, { order }),
   runNext: (slug: string, creative: string) => request<JobSummary>('POST', `${c(slug, creative)}/queue/run-next`),
   restoreVersion: (slug: string, creative: string, n: number) => request<CreativeFile>('POST', `${c(slug, creative)}/versions/${n}/restore`),
-  revealVersion: (slug: string, creative: string, n: number) => request<{ ok: true }>('POST', `${c(slug, creative)}/versions/${n}/reveal`),
+  /**
+   * Server phase 6: a version's files as they are (its outputs copied, nothing rendered) into a new download, to download
+   * («Scarica» of the version timeline).
+   */
+  exportVersion: (slug: string, creative: string, n: number) =>
+    request<{ files: string[]; skipped: string[]; download: ExportDownload }>('POST', `${c(slug, creative)}/versions/${n}/export`, {}),
+  /** Server phase 6: an export's download as it is now; 404 `download-expired` once it is gone (after 24 h). */
+  getDownload: (slug: string, id: string) =>
+    request<{ id: string; files: Array<{ name: string; size: number }>; expiresAt: number; zipBytes: number | null }>('GET', `${p(slug)}/downloads/${encodeURIComponent(id)}`),
   /**
    * Exports the ★ versions (spec §3.3): `picks` format → vN, `follow` follower → the version shown (its primary's ★),
    * `pattern` the file name pattern (the workspace default when omitted), `date` the `{date}` previewed (YYYY-MM-DD).
    * Refusals carry an `export-*` code.
    */
-  exportPicks: (slug: string, creative: string, body: { destination: string; picks: Record<string, number>; follow?: Record<string, number>; pattern?: string; date?: string } & LocaleOptions) =>
-    request<{ destination: string; files: Array<{ from: string; to: string }>; skipped: string[]; excluded?: ExportExcluded[] }>('POST', `${c(slug, creative)}/export`, body),
+  exportPicks: (slug: string, creative: string, body: { picks: Record<string, number>; follow?: Record<string, number>; pattern?: string; date?: string } & LocaleOptions) =>
+    request<{ files: string[]; skipped: string[]; excluded?: ExportExcluded[]; download: ExportDownload }>('POST', `${c(slug, creative)}/export`, body),
   /**
    * Decision 974: the same export, in the background with a quality and a resolution (the short side; absent: the format's
    * own size). Answers at once with the export job (its refusals come at once, as `exportPicks`'s); the files come with the
    * job's `export` once it is done.
    */
-  exportPicksJob: (slug: string, creative: string, body: { destination: string; picks: Record<string, number>; follow?: Record<string, number>; pattern?: string; date?: string } & LocaleOptions & ExportProfileBody & ExportSubtitles) =>
+  exportPicksJob: (slug: string, creative: string, body: { picks: Record<string, number>; follow?: Record<string, number>; pattern?: string; date?: string } & LocaleOptions & ExportProfileBody & ExportSubtitles) =>
     request<{ job: JobSummary }>('POST', `${c(slug, creative)}/export`, { ...body, background: true }),
   /** Decision 974: the group export in the background (see `exportPicksJob`). */
-  exportGroupJob: (slug: string, creative: string, body: { destination: string; formats?: string[]; pattern?: string; date?: string } & LocaleOptions & ExportProfileBody) =>
+  exportGroupJob: (slug: string, creative: string, body: { formats?: string[]; pattern?: string; date?: string } & LocaleOptions & ExportProfileBody) =>
     request<{ job: JobSummary }>('POST', `${c(slug, creative)}/export-group`, { ...body, background: true }),
   /** Phase 15: the group export's plan (any member of the group answers the same): per format, the ★ or default member and version. */
   groupExportPlan: (slug: string, creative: string) => request<{ items: GroupExportPlanItem[]; /** The group's canonical formats (the host's pending brief, else its own). */ formats?: string[] }>('GET', `${c(slug, creative)}/export-group`),
   /** Phase 15: exports each (chosen) format from its group selection, with today's file names; `force`: "Render anyway" for translations. */
-  exportGroup: (slug: string, creative: string, body: { destination: string; formats?: string[]; pattern?: string; date?: string } & LocaleOptions) =>
+  exportGroup: (slug: string, creative: string, body: { formats?: string[]; pattern?: string; date?: string } & LocaleOptions) =>
     request<GroupExportResult>('POST', `${c(slug, creative)}/export-group`, body),
   /** Phase 15: the store pack of a group, each format from the group selection. */
   /** Decision 1333: the files of a group's pack, from the host's brief (the one its pack export reads). */
   storePackGroupFiles: (slug: string, creative: string) =>
     request<{ formats: string[]; labels: Record<string, string> }>('GET', `${c(slug, creative)}/store-pack/group-files`),
-  exportStorePackGroup: (slug: string, creative: string, body: { destination: string; locales?: string[]; formats?: string[] }) =>
+  exportStorePackGroup: (slug: string, creative: string, body: { locales?: string[]; formats?: string[] }) =>
     request<StorePackExportResult>('POST', `${c(slug, creative)}/store-pack/export-group`, body),
   /**
    * What a ★ export renders first (Task 8): the same picks and followers as `exportPicks`; the jobs are started (or joined)

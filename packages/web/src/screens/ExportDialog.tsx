@@ -1,10 +1,12 @@
 // Export the ★ versions (spec §3.3, prototype ExportDialog): one row per format with its thumbnail, final file name,
 // "★ vN" (and "vM newer" after a manual pick), a check, and "follows Reel ★ vN" for followers, which export their own
 // file from the latest version where that file is byte-identical to the primary's ★ file (decisions log 140), named with that ★. The file name pattern has token chips, a live preview, an inline collision error and
-// "Save as default" (the workspace's `exportNamePattern`). The destination (native picker on desktop, a field on the web)
-// is remembered; progress, then a success screen with Show in Finder. File sizes are not shown: the API does not report
-// them (ruling R6). Decision 974: the export runs on the core as a job (user report 20): the dialog may close at any time
-// and the export goes on (the app tells when the files are in the folder, `useExportNotice`); Cancel export stops it. The
+// "Save as default" (the workspace's `exportNamePattern`). Server phase 6: there is no destination any more; the export is
+// staged on the server for 24 h and the success screen offers its download (`DownloadPanel`: the zip, the files one by one,
+// «Salva in una cartella…» in the desktop shell). File sizes are not shown before: the API does not report them (ruling R6).
+// Decision 974: the export runs on the core as a job (user report 20): the dialog may close at any time and the export goes
+// on (the app tells when the files are ready, `useExportNotice`, whose «Scarica» reopens this dialog on the job's result,
+// `resultJob`); Cancel export stops it. The
 // videos' resolution and quality are chosen here and remembered in this browser (report 22); the frame rate is chosen
 // for each export (report 39, decision 1242). Subtitles Task 22 (spec §6.6): a "Sottotitoli" section when the creative has
 // subtitle sets: "Nel video" (one video per language, `<stem>-sub-<lang>`), the `.srt`/`.vtt` files and the soft MP4 tracks,
@@ -12,14 +14,12 @@
 import {
   DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, EXPORT_RESOLUTIONS, profileApplies, scaledSize, type ExportFps, type ExportQuality,
   EXPORT_NAME_TOKENS, type CompositionStill, defaultSubtitleVideo, exportDate, exportExtension, exportNameCollisions, exportNameVars, localizedStem, renderName, renderProblems, renderState, separateInstanceNames, subtitledStem, subtitleHashesOf,
-  type FormatPreset, type JobSummary, type LocaleTag, type SubtitlesSummary, type VersionEntry, type WorkspaceSettings,
+  type ExportDownload, type FormatPreset, type JobSummary, type LocaleTag, type SubtitlesSummary, type VersionEntry, type WorkspaceSettings,
 } from '@motion-studio/shared';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api, ApiError, type GroupExportPlanItem } from '../api.ts';
-import { desktop, showExported } from '../desktop.ts';
 import { useLocale, useT } from '../i18n.tsx';
 import { pop } from '../motion/index.ts';
-import { isMac } from '../platform.ts';
 import { Button, ChannelMark, Check, Chip, Icon, Input, Modal, ProgressBar, Segmented, Select, cx } from '../ui/index.ts';
 import { instanceName, presetFor } from '../instances.ts';
 import { boardLabel } from './CanvasBoard.tsx';
@@ -32,12 +32,9 @@ import type { FormatState } from './versionModel.ts';
 import { compositionOf, shortProblems } from './renderModel.ts';
 import { localeName } from './creative/languagesModel.ts';
 import { exportRegistry, stageText } from './exportModel.ts';
+import { DownloadPanel } from './DownloadPanel.tsx';
 
-/** The last destination folder, kept in this browser only. */
-export const EXPORT_FOLDER_KEY = 'ms.exportFolder';
-const readFolder = () => { try { return localStorage.getItem(EXPORT_FOLDER_KEY) ?? ''; } catch { return ''; } };
-const writeFolder = (v: string) => { try { localStorage.setItem(EXPORT_FOLDER_KEY, v); } catch { /* private mode */ } };
-/** The last resolution and quality chosen (decision 974), kept in this browser for every project, as the folder. */
+/** The last resolution and quality chosen (decision 974), kept in this browser for every project. */
 export const EXPORT_PROFILE_KEY = 'ms.exportProfile';
 export interface ExportProfileChoice { quality: ExportQuality; resolution: number | null; /** Report 39: null, the format's own; never remembered (decision 1242). */ fps: ExportFps | null }
 export function readProfile(): ExportProfileChoice {
@@ -83,6 +80,20 @@ export interface ExportDialogProps {
    * variant, or from the default rule on variant A) and the export is `exportGroup`; `snapshot` is not used.
    */
   group?: boolean;
+  /**
+   * Server phase 6: the export job whose result the dialog opens on (the export toast's «Scarica»): its download is offered
+   * as when the dialog started it.
+   */
+  resultJob?: string;
+}
+
+/**
+ * The folder the desktop shell proposes for an export's files, named as its zip (`<title>-<date>`, the creative's slug when
+ * the title has no usable character).
+ */
+export function exportFolderName(title: string, creative: string, date: string): string {
+  const r = renderName('{title}-{date}', exportNameVars({ title, slug: creative, format: '', preset: undefined, version: 0, date }));
+  return r.ok ? r.name : creative;
 }
 
 /** The files that take subtitles (the core export's `VIDEO_EXTENSIONS`): a still never does. */
@@ -100,7 +111,7 @@ export function ExportDialog(p: ExportDialogProps) {
   // The export runs on the core (decision 974): the dialog may always be closed, the export goes on.
   return (
     <Modal open={p.open} onClose={p.onClose} label={p.group ? `${t.web.exportUi.groupHeading}: ${p.title}` : t.web.exportUi.title({ title: p.title })} width={760}>
-      {p.group ? <GroupLoader {...p} /> : p.snapshot ? <ExportBody {...p} snapshot={p.snapshot} /> : null}
+      {p.resultJob ? <ExportBody {...p} snapshot={p.snapshot ?? NO_SNAPSHOT} /> : p.group ? <GroupLoader {...p} /> : p.snapshot ? <ExportBody {...p} snapshot={p.snapshot} /> : null}
     </Modal>
   );
 }
@@ -121,9 +132,9 @@ function GroupLoader(p: ExportDialogProps) {
   return <ExportBody {...p} snapshot={NO_SNAPSHOT} groupPlan={plan} />;
 }
 
-/** `run`: the request is on its way; `job`: the export job runs on the core (decision 974); `done`: the files are in the folder. */
+/** `run`: the request is on its way; `job`: the export job runs on the core (decision 974); `done`: the files are ready to download. */
 type Phase = { kind: 'idle' } | { kind: 'run' } | { kind: 'job'; id: string }
-  | { kind: 'done'; destination: string; files: string[]; skipped: string[]; excluded: string[] };
+  | { kind: 'done'; files: string[]; download: ExportDownload | null; skipped: string[]; excluded: string[] };
 type SaveState = { kind: 'idle' | 'saving' | 'saved' } | { kind: 'failed'; detail: string };
 
 interface Row {
@@ -162,11 +173,10 @@ interface Row {
   noTrack?: boolean;
 }
 
-function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels, pattern: initialPattern, onSettings, jobs = {}, locales, subtitles, groupPlan }: ExportDialogProps & { snapshot: ExportSnapshot; groupPlan?: GroupExportPlanItem[] }) {
+function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels, pattern: initialPattern, onSettings, jobs = {}, locales, subtitles, groupPlan, resultJob }: ExportDialogProps & { snapshot: ExportSnapshot; groupPlan?: GroupExportPlanItem[] }) {
   const t = useT();
   const x = t.web.exportUi;
   const locale = useLocale();
-  const bridge = desktop();
   const { versions, states } = snapshot;
   const subtitleHashes = useMemo(() => subtitleHashesOf(subtitles), [subtitles]);
   const rows = useMemo<Row[]>(() => groupPlan ? groupPlan.map((g): Row => {
@@ -203,9 +213,7 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
   const [save, setSave] = useState<SaveState>({ kind: 'idle' });
   // One date for the preview and the export (sent along, so a dialog left open past midnight keeps its names).
   const [date] = useState(() => exportDate(new Date()));
-  const [folder, setFolder] = useState(readFolder);
-  const remembered = folder !== '' && folder === readFolder();
-  const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
+  const [phase, setPhase] = useState<Phase>(() => (resultJob ? { kind: 'job', id: resultJob } : { kind: 'idle' }));
   const [error, setError] = useState<string | null>(null);
   // Languages (Phase 12): the original is on, the translations are chosen. A translation with open problems or outdated texts
   // is refused by the core with the list; "Render anyway" sends `force`.
@@ -221,7 +229,6 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
   const [refused, setRefused] = useState<string[] | null>(null);
   const field = useRef<HTMLInputElement>(null);
   const running = phase.kind === 'run' || phase.kind === 'job';
-  const labelId = useId();
   const namesId = useId();
   const previewId = useId();
   const resolutionId = useId();
@@ -245,7 +252,7 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
         const label = boardLabel({ id: e.format, preset: row?.preset ?? null, out: row?.output ?? null, labels }, locale);
         return x.excludedItem({ label: e.locale ? `${label} (${e.locale})` : label, n: e.version, list: shortProblems({ problems: e.problems, issues: e.issues ?? [] }, t, locale).join('; ') });
       });
-      setPhase({ kind: 'done', destination: info.destination, files: info.files ?? [], skipped: info.skipped ?? [], excluded });
+      setPhase({ kind: 'done', files: info.files ?? [], download: info.download ?? null, skipped: info.skipped ?? [], excluded });
       return;
     }
     setPhase({ kind: 'idle' });
@@ -261,7 +268,6 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
     life.current = c;
     return () => c.abort();
   }, []);
-  const reveal = isMac() ? x.showInFinder : x.showInFolder;
 
   // The final names: the pattern rendered per row with the same shared code as the core, extension added. With extra
   // languages the original's `{locale}` is the primary tag, as the core renders it.
@@ -388,14 +394,7 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
       onSettings?.(next);
     } catch (e) { setSave({ kind: 'failed', detail: message(e) }); }
   };
-  const choose = async () => {
-    setError(null);
-    try {
-      const picked = await bridge?.pickFolder(x.pickTitle, folder.trim() || undefined);
-      if (picked) setFolder(picked);
-    } catch (e) { setError(message(e)); }
-  };
-  const canRun = chosen.length > 0 && folder.trim() !== '' && nameProblem === null && !running;
+  const canRun = chosen.length > 0 && nameProblem === null && !running;
   const wanted = locales && withLanguages ? [locales.primary, ...locales.extra].filter((tag) => langs[tag]) : [];
   const otherLanguages = locales ? wanted.some((tag) => tag !== locales.primary) : false;
   const languageBody = otherLanguages ? { locales: wanted } : {};
@@ -421,7 +420,6 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
   const profileBody = lockProfile ? { quality: DEFAULT_EXPORT_QUALITY }
     : { quality: profile.quality, ...(profile.resolution !== null ? { resolution: profile.resolution } : {}), ...(profile.fps !== null ? { fps: profile.fps } : {}) };
   const run = async (force = false) => {
-    const dest = folder.trim();
     if (!canRun) return;
     setError(null);
     setRefused(null);
@@ -438,12 +436,11 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
       // answers at once with it (its refusals still come now). A follower's version is decided on hashes: while old versions
       // are still hashed the core answers hashes-pending, retried after its Retry-After (bounded, like a ★ pick).
       const send = (forced: boolean, wait: Parameters<typeof withHashRetry>[1]) => (groupPlan
-        ? api.exportGroupJob(slug, creative, { destination: dest, formats: chosen.map((c) => c.row.id), pattern, date, ...languageBody, ...profileBody, ...(forced ? { force: true } : {}) })
-        : withHashRetry(() => api.exportPicksJob(slug, creative, { destination: dest, picks, ...followed, pattern, date, ...languageBody, ...subtitlesBody, ...profileBody, ...(forced ? { force: true } : {}) }), wait));
+        ? api.exportGroupJob(slug, creative, { formats: chosen.map((c) => c.row.id), pattern, date, ...languageBody, ...profileBody, ...(forced ? { force: true } : {}) })
+        : withHashRetry(() => api.exportPicksJob(slug, creative, { picks, ...followed, pattern, date, ...languageBody, ...subtitlesBody, ...profileBody, ...(forced ? { force: true } : {}) }), wait));
       const started = await send(force, abortableWait(signal));
       // Review #9: the same export with "Render anyway", for the app's notice when this dialog is closed by then.
       if (!force) exportRegistry.setRetry(started.job.id, () => send(true, abortableWait(new AbortController().signal)));
-      writeFolder(dest);
       if (!lockProfile) writeProfile(profile);
       if (signal.aborted) return;
       setPhase({ kind: 'job', id: started.job.id });
@@ -480,18 +477,16 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
         <div className="ms-exp-done" role="status">
           <span className="ms-exp-done-mark" ref={(el) => { if (el) void pop(el); }}><Icon name="check" size={24} strokeWidth={2.2} /></span>
           <b>{x.done({ count: phase.files.length })}</b>
-          <span className="ms-exp-path">{phase.destination}</span>
           {phase.skipped.length ? <span className="ms-exp-skipped">{x.skipped({ list: phase.skipped.join(', ') })}</span> : null}
           {phase.excluded.length ? <span className="ms-exp-problem" role="alert">{x.excluded({ list: phase.excluded.join(', ') })}</span> : null}
           {error ? <p role="alert" className="ms-exp-error">{error}</p> : null}
-          <div className="ms-exp-done-actions">
-            {bridge ? (
-              <Button variant="outline" onClick={() => { showExported(bridge, phase.destination, phase.files).catch((e: unknown) => setError(message(e))); }}>
-                <Icon name="folder" size={14} />{reveal}
-              </Button>
-            ) : null}
-            <Button variant="ink" onClick={onClose}>{x.finish}</Button>
-          </div>
+          {phase.download ? (
+            <DownloadPanel slug={slug} download={phase.download} suggestedFolderName={exportFolderName(title, creative, date)}>
+              <Button variant="ghost" onClick={onClose}>{x.finish}</Button>
+            </DownloadPanel>
+          ) : (
+            <div className="ms-exp-done-actions"><Button variant="ink" onClick={onClose}>{x.finish}</Button></div>
+          )}
         </div>
       </div>
     );
@@ -613,20 +608,6 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
         </div>
       ) : null}
       <div className="ms-exp-dest">
-        <span className="ms-exp-dest-label" id={labelId}>{x.saveTo}</span>
-        <div className="ms-exp-dest-field">
-          {bridge ? (
-            <div className="ms-exp-folder" aria-labelledby={labelId}>
-              <Icon name="folder" size={14} />
-              <span className={cx('ms-exp-path', !folder && 'ms-faint')}>{folder || x.noFolder}</span>
-              {remembered ? <span className="ms-exp-last">{x.lastUsed}</span> : null}
-            </div>
-          ) : (
-            <Input aria-label={x.folder} value={folder} disabled={running} placeholder={x.placeholder} spellCheck={false}
-              onChange={(e) => setFolder(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void run(); }} />
-          )}
-          {bridge ? <Button variant="outline" disabled={running} onClick={() => void choose()}>{x.choose}</Button> : null}
-        </div>
         {anyVideo ? (
           <>
             <span className="ms-exp-dest-label" id={resolutionId}>{x.resolution}</span>
@@ -693,7 +674,7 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
         ) : (
           <div className="ms-exp-summary">
             <b>{x.files({ count: fileCount })}</b>
-            {error ? <span role="alert" className="ms-exp-error">{error}</span> : <span className="ms-exp-note">{x.noOverwrite}</span>}
+            {error ? <span role="alert" className="ms-exp-error">{error}</span> : <span className="ms-exp-note">{x.readyNote}</span>}
           </div>
         )}
         {phase.kind === 'job' ? (

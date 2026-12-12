@@ -1,23 +1,23 @@
 // Export of an App store pack (Phase 12, spec §4.3): the languages (a multiselect, only when the brief has extra languages),
-// the destination (the export dialog's own: the native picker on desktop, a field on the web, remembered), then the result with
-// every file written and every file that failed its store check, each with its reason. The core renders what is missing first
-// and still writes the rest when some files fail, so a result is a list, not a pass/fail.
+// then the result with every file written and every file that failed its store check, each with its reason. The core renders
+// what is missing first and still writes the rest when some files fail, so a result is a list, not a pass/fail. Server phase 6:
+// no destination; the pack is staged on the server for 24 h and downloaded from the result (`DownloadPanel`: the zip, or its
+// files one by one by their paths in the pack, or «Salva in una cartella…» in the desktop shell).
 // Report 48: above the destination, the pack's files by store and device, each with its thumbnail and a checkbox (a tri-state
 // one per device and store), all on at first; the core exports only the files chosen (`formats`, only when not all are).
 // Report 54 (the user's variant A): two panes. On the left the stores (a tri-state checkbox each) and their items (a device's
 // screenshots, a single file) with n/m; a click on an item shows it on the right, a grid of large thumbnails at their real
-// shape, each a toggle (a click leaves the file out). The destination and the export button are one footer row.
-import type { FormatPreset, LocaleTag, VersionEntry } from '@motion-studio/shared';
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+// shape, each a toggle (a click leaves the file out). Cancel and the export button are one footer row.
+import { exportDate, type FormatPreset, type LocaleTag, type VersionEntry } from '@motion-studio/shared';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { api, type GroupExportPlanItem, type StorePackExportResult } from '../../api.ts';
 import { StillImg } from '../../components/CoverStill.tsx';
-import { desktop, showExported } from '../../desktop.ts';
 import { useLocale, useT } from '../../i18n.tsx';
 import { pop } from '../../motion/index.ts';
-import { isMac } from '../../platform.ts';
-import { Button, ChannelMark, Check, Icon, Input, Modal, cx } from '../../ui/index.ts';
+import { Button, ChannelMark, Check, Icon, Modal, cx } from '../../ui/index.ts';
 import { message } from '../common.tsx';
-import { EXPORT_FOLDER_KEY } from '../ExportDialog.tsx';
+import { DownloadPanel } from '../DownloadPanel.tsx';
+import { exportFolderName } from '../ExportDialog.tsx';
 import { exportErrorText } from '../versionErrors.ts';
 import { localeName } from './languagesModel.ts';
 import { gridColumns, groupCheck, groupThumb, packFileGroups, shownItem, stepItem, versionThumb, withFiles, type PackDevice, type PackFileRow } from './storePackFiles.ts';
@@ -55,9 +55,6 @@ export interface StorePackExportProps {
   subtitleHashes?: Readonly<Record<string, string>>;
 }
 
-const readFolder = () => { try { return localStorage.getItem(EXPORT_FOLDER_KEY) ?? ''; } catch { return ''; } };
-const writeFolder = (v: string) => { try { localStorage.setItem(EXPORT_FOLDER_KEY, v); } catch { /* private mode */ } };
-
 /** Report 54 (variant A): the list, and a grid of four screenshots about 180 px wide (the Modal keeps it inside the window). */
 const PACK_WIDTH = 1200;
 
@@ -72,19 +69,15 @@ export function StorePackExport(p: StorePackExportProps) {
   );
 }
 
-function Body({ onClose, slug, creative, version, group, locales, untranslated = [], needsReview = [], formats: ownFormats, presets, labels: ownLabels, entry, subtitleHashes, onBusy }: StorePackExportProps & { onBusy(busy: boolean): void }) {
+function Body({ onClose, slug, creative, title, version, group, locales, untranslated = [], needsReview = [], formats: ownFormats, presets, labels: ownLabels, entry, subtitleHashes, onBusy }: StorePackExportProps & { onBusy(busy: boolean): void }) {
   const t = useT();
   const x = t.web.storePack.export;
   const ui = useLocale();
-  const bridge = desktop();
-  const [folder, setFolder] = useState(readFolder);
-  const remembered = folder !== '' && folder === readFolder();
   const withLanguages = Boolean(locales && locales.extra.length > 0);
   const [langs, setLangs] = useState<Record<string, boolean>>(() => (locales ? Object.fromEntries([locales.primary, ...locales.extra].map((tag) => [tag, true])) : {}));
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<StorePackExportResult | null>(null);
-  const labelId = useId();
   // A group's thumbnails come from its selection (the member and version of each format), read once.
   const [plan, setPlan] = useState<GroupExportPlanItem[] | null>(null);
   // Decision 1333: a group's files are the host's pack (read from the core), never a member's brief that may lag behind.
@@ -119,24 +112,15 @@ function Body({ onClose, slug, creative, version, group, locales, untranslated =
   const wanted = locales && withLanguages ? [locales.primary, ...locales.extra].filter((tag) => langs[tag]) : [];
   // The core writes each chosen file once per language asked.
   const count = chosen.length * (withLanguages ? wanted.length : 1);
-  const canRun = folder.trim() !== '' && !running && count > 0;
-  const choose = async () => {
-    setError(null);
-    try {
-      const picked = await bridge?.pickFolder(x.pickTitle, folder.trim() || undefined);
-      if (picked) setFolder(picked);
-    } catch (e) { setError(message(e)); }
-  };
+  const canRun = !running && count > 0;
   const run = async () => {
     if (!canRun) return;
-    const dest = folder.trim();
     setError(null);
     setRunning(true);
     try {
-      const body = { destination: dest, ...(withLanguages ? { locales: wanted } : {}), ...(chosen.length < all.length ? { formats: chosen } : {}) };
+      const body = { ...(withLanguages ? { locales: wanted } : {}), ...(chosen.length < all.length ? { formats: chosen } : {}) };
       const r = await (group ? api.exportStorePackGroup(slug, creative, body) : api.exportStorePack(slug, creative, version, body));
       if (!alive.current) return;
-      writeFolder(dest);
       setResult(r);
     } catch (e) {
       if (!alive.current) return;
@@ -160,7 +144,6 @@ function Body({ onClose, slug, creative, version, group, locales, untranslated =
   if (result) {
     const none = result.written.length === 0;
     const rendered = result.rendered?.reduce((k, r) => k + r.formats.length, 0) ?? 0;
-    const reveal = isMac() ? t.web.exportUi.showInFinder : t.web.exportUi.showInFolder;
     return (
       <div className="ms-exp ms-spx">
         {head}
@@ -171,13 +154,13 @@ function Body({ onClose, slug, creative, version, group, locales, untranslated =
             <span className="ms-exp-done-mark" ref={(el) => { if (el) void pop(el); }}><Icon name="check" size={24} strokeWidth={2.2} /></span>
           )}
           <b>{none ? x.noneWritten : x.writtenTitle({ count: result.written.length })}</b>
-          <span className="ms-exp-path">{result.folder}</span>
           {rendered > 0 ? <span className="ms-sp-note">{x.rendered({ count: rendered })}</span> : null}
-          {result.written.length > 0 ? (
-            <ul className="ms-sp-files" aria-label={x.writtenTitle({ count: result.written.length })}>
-              {result.written.map((f) => <li key={f}>{f}</li>)}
-            </ul>
-          ) : null}
+          {/* The download's files by their paths in the pack (ruling R-T3a: `<pack>/AppStore/…`, the README included). */}
+          {none ? null : (
+            <DownloadPanel slug={slug} download={result.download} suggestedFolderName={exportFolderName(title, creative, exportDate(new Date()))}>
+              <Button variant="ghost" onClick={onClose}>{x.finish}</Button>
+            </DownloadPanel>
+          )}
           {result.failed.length > 0 ? (
             <div className="ms-sp-failed">
               <b>{x.failedTitle({ count: result.failed.length })}</b>
@@ -194,14 +177,7 @@ function Body({ onClose, slug, creative, version, group, locales, untranslated =
               </ul>
             </div>
           ) : null}
-          <div className="ms-exp-done-actions">
-            {bridge ? (
-              <Button variant="outline" onClick={() => { showExported(bridge, result.folder, []).catch((e: unknown) => setError(message(e))); }}>
-                <Icon name="folder" size={14} />{reveal}
-              </Button>
-            ) : null}
-            <Button variant="ink" onClick={onClose}>{x.finish}</Button>
-          </div>
+          {none ? <div className="ms-exp-done-actions"><Button variant="ink" onClick={onClose}>{x.finish}</Button></div> : null}
           {error ? <p role="alert" className="ms-exp-error">{error}</p> : null}
         </div>
       </div>
@@ -308,22 +284,9 @@ function Body({ onClose, slug, creative, version, group, locales, untranslated =
           ) : <span role="alert" className="ms-exp-error ms-sp-error">{error}</span>}
         </div>
       ) : null}
-      {/* One footer row: the destination, the folder picker, Cancel and Export. */}
+      {/* One footer row: Cancel and Export (the files are downloaded from the result). */}
       <div className="ms-spx-foot">
-        <span className="ms-exp-dest-label" id={labelId}>{x.saveTo}</span>
-        <div className="ms-spx-dest">
-          {bridge ? (
-            <div className="ms-exp-folder" aria-labelledby={labelId}>
-              <Icon name="folder" size={14} />
-              <span className={cx('ms-exp-path', !folder && 'ms-faint')}>{folder || x.noFolder}</span>
-              {remembered ? <span className="ms-exp-last">{x.lastUsed}</span> : null}
-            </div>
-          ) : (
-            <Input aria-label={x.folder} value={folder} disabled={running} placeholder={x.placeholder} spellCheck={false}
-              onChange={(e) => setFolder(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void run(); }} />
-          )}
-        </div>
-        {bridge ? <Button variant="outline" size="lg" disabled={running} onClick={() => void choose()}>{x.choose}</Button> : null}
+        <span className="ms-grow" />
         <Button size="lg" variant="ghost" disabled={running} onClick={onClose}>{x.cancel}</Button>
         <Button size="lg" variant="ink" loading={running} disabled={!canRun} onClick={() => void run()}>{x.run({ count })}</Button>
       </div>

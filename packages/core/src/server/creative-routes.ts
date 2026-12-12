@@ -1,7 +1,7 @@
 import type { Git } from '../git.ts';
 import { recoverRenameJournal } from '../library/rename-recovery.ts';
 import { lstat, readdir, realpath, rm } from 'node:fs/promises';
-import { basename, dirname, join, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, exportDate, type ExportDownload, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey } from '@motion-studio/shared';
 import { z } from 'zod';
@@ -171,10 +171,18 @@ function refuseProfileWithLanguages(profile: RenderProfile | undefined, otherTag
 }
 /** Decision 974, review #4/#5: an item a render made for the export could not give (its render failed, or has problems). */
 interface ExportGap { item: ExportItem; slug: string; kind: 'failed' | 'problems'; reason?: string; problems: string[]; issues: OutputIssue[] }
-/** What an export job reports once done (decision 974): the files written, and what was left out, as text. */
+/**
+ * Server phase 6 (ruling R-T3b): a written file by its name in the download (a POSIX path inside the export's folder), never
+ * a path of the server.
+ */
+export function nameInDownload(destination: string, file: string): string {
+  const rel = relative(destination, file);
+  return rel === '' || rel.startsWith('..') || isAbsolute(rel) ? basename(file) : rel.split(sep).join('/');
+}
+/** What an export job reports once done (decision 974): the files written (their names in the download), and what was left out, as text. */
 function outcomeOf(r: ExportResult & { excluded?: NonNullable<ExportOutcome['excluded']>; unavailable?: Array<{ message: string }> }): ExportOutcome {
   const skipped = [...r.skipped, ...(r.unavailable ?? []).map((u) => u.message)];
-  return { destination: r.destination, files: r.files.map((f) => f.to), ...(skipped.length ? { skipped } : {}), ...(r.excluded?.length ? { excluded: r.excluded } : {}) };
+  return { files: r.files.map((f) => nameInDownload(r.destination, f.to)), ...(skipped.length ? { skipped } : {}), ...(r.excluded?.length ? { excluded: r.excluded } : {}) };
 }
 /** Server phase 6: what a download is made from (the zip is named `<title>-<date>.zip`, as the export names its files). */
 const downloadInfo = (ref: CreativeRef, title: string, date: unknown): DownloadInfo =>
@@ -854,18 +862,20 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
   /**
    * Server phase 6: every export writes into a new download (`ctx.downloads`), whatever `destination` the body names (it is
    * ignored); the answer adds `download`. A sync answer is told to `exportDone` here, a job's by the export job service.
+   * Ruling R-T3b: the answer names no path of the server: no `destination`, and `files` are the names in the download.
    */
   const answered = <T extends ExportResult>(req: FastifyRequest, ref: CreativeRef, staged: { result: T; download: ExportDownload; bytes: number }) => {
-    const { result, download, bytes } = staged;
-    try { ctx.exportDone?.(ref, { destination: result.destination, files: result.files.map((f) => f.to), download, bytes }, req); } catch { /* never fails the export */ }
-    return { ...result, download };
+    const { result: { destination, files: written, ...rest }, download, bytes } = staged;
+    const files = written.map((f) => nameInDownload(destination, f.to));
+    try { ctx.exportDone?.(ref, { files, download, bytes }, req); } catch { /* never fails the export */ }
+    return { ...rest, files, download };
   };
   /** A background export: the download is allocated now (its refusals first), written and finished by the job. */
   const startStaged = async (ref: CreativeRef, title: string, date: unknown, prepare: (dir: string) => Promise<void>, run: (r: ExportRun) => Promise<ExportOutcome>) => {
     const { id, dir } = ctx.downloads.allocate(downloadInfo(ref, title, date));
     try {
       await prepare(dir);
-      return ctx.exports.start(ref, title, dir, async (r) => {
+      return ctx.exports.start(ref, title, async (r) => {
         const staged = await ctx.downloads.complete(id, () => run(r));
         return { ...staged.result, download: staged.download, bytes: staged.bytes };
       }, () => ctx.downloads.discard(id));

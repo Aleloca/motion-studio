@@ -769,9 +769,9 @@ describe('export of v2 versions', { timeout: 120_000 }, () => {
     const dest = join(base, 'out');
     const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1, 'test-still': 1 } } });
     expect(r.statusCode, r.body).toBe(200);
-    const body = r.json() as { files: Array<{ to: string }>; rendered?: unknown };
+    const body = r.json() as { files: string[]; rendered?: unknown };
     expect(body.rendered).toEqual([{ version: 1, formats: ['test-still'] }]);
-    expect(body.files.map((f) => basename(f.to)).sort()).toEqual(['launch-test-still-v1.png', 'launch-test-wide-v1.mp4']);
+    expect([...body.files].sort()).toEqual(['launch-test-still-v1.png', 'launch-test-wide-v1.mp4']);
     expect(fake.renders.map((x) => x.format.id)).toEqual(['test-wide', 'test-still']);
     // Again: everything is rendered, nothing is rendered twice.
     const again = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 } } });
@@ -983,7 +983,7 @@ describe('review fixes (Task 5b)', { timeout: 150_000 }, () => {
     const r = await exp;
     expect(r.statusCode, r.body).toBe(200);
     expect(fake.renders.map((x) => x.format.id)).toEqual(['test-wide', 'test-still']);
-    expect((r.json() as { files: Array<{ to: string }> }).files.map((f) => basename(f.to))).toEqual(['launch-test-still-v1.png']);
+    expect((r.json() as { files: string[] }).files).toEqual(['launch-test-still-v1.png']);
   });
 
   it('I2: an export does not copy a render it just made that has problems; once the user ticks it again, it is copied', async () => {
@@ -991,15 +991,15 @@ describe('review fixes (Task 5b)', { timeout: 150_000 }, () => {
     const picks = { 'test-wide': 1, 'test-tiny': 1 };
     const first = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: join(base, 'out1'), picks } });
     expect(first.statusCode, first.body).toBe(200);
-    const r1 = first.json() as { files: Array<{ to: string }>; skipped: string[]; excluded: Array<{ format: string; version: number; problems: string[]; issues: Array<{ code: string }> }> };
-    expect(r1.files.map((f) => basename(f.to))).toEqual(['launch-test-wide-v1.mp4']);
+    const r1 = first.json() as { files: string[]; skipped: string[]; excluded: Array<{ format: string; version: number; problems: string[]; issues: Array<{ code: string }> }> };
+    expect(r1.files).toEqual(['launch-test-wide-v1.mp4']);
     // Stated apart, with its problems and their codes (P2): never a silent exclusion, never mixed with missing files.
     expect(r1.skipped).toEqual([]);
     expect(r1.excluded).toEqual([{ format: 'test-tiny', version: 1, problems: [expect.any(String)], issues: [{ code: 'tooLarge', params: { size: expect.any(Number), max: 0.00001 } }] }]);
     // The render with problems is now on record: a second export (the row ticked again) copies it.
     const again = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: join(base, 'out2'), picks: { 'test-tiny': 1 } } });
     expect(again.statusCode, again.body).toBe(200);
-    expect((again.json() as { files: Array<{ to: string }> }).files.map((f) => basename(f.to))).toEqual(['launch-test-tiny-v1.mp4']);
+    expect((again.json() as { files: string[] }).files).toEqual(['launch-test-tiny-v1.mp4']);
     // Only the problem render, made now: nothing exported, a localized 409 naming the problem.
     const slug2 = await create(['test-tiny']);
     const only = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug2}/export`, headers: H, payload: { destination: join(base, 'out3'), picks: { 'test-tiny': 1 } } });

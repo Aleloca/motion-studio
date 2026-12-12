@@ -1,17 +1,20 @@
-import { DEFAULT_FORMATS, storePackFormats, type LocaleTag, type StorePack, type VersionEntry } from '@motion-studio/shared';
+import { DEFAULT_FORMATS, storePackFormats, type ExportDownload, type LocaleTag, type StorePack, type VersionEntry } from '@motion-studio/shared';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n.tsx';
 
-type Result = { folder: string; written: string[]; failed: Array<{ file: string; reason: string }>; rendered?: unknown[] };
-const exportStorePack = vi.fn(async (_s: string, _c: string, _n: number, _b: unknown): Promise<Result> => ({ folder: '/out/fotonica-store-pack', written: [], failed: [] }));
+type Result = { folder: string; download: ExportDownload; written: string[]; failed: Array<{ file: string; reason: string }>; rendered?: unknown[] };
+/** Server phase 6: the pack's download (its files by their paths in it, the pack folder first). */
+const dl = (files: string[]): ExportDownload => ({ id: 'a1b2c3d4e5f60718', files, zipBytes: files.length > 1 ? 4096 : null, expiresAt: Date.now() + 60_000 });
+const exportStorePack = vi.fn(async (_s: string, _c: string, _n: number, _b: unknown): Promise<Result> => ({ folder: 'fotonica-store-pack', download: dl([]), written: [], failed: [] }));
 const fileUrl = (slug: string, c: string, rel: string) => `/files/${slug}/${c}/${rel}`;
-const exportStorePackGroup = vi.fn(async (_s: string, _c: string, _b: unknown): Promise<Result> => ({ folder: '/out/fotonica-store-pack', written: [], failed: [] }));
+const exportStorePackGroup = vi.fn(async (_s: string, _c: string, _b: unknown): Promise<Result> => ({ folder: 'fotonica-store-pack', download: dl([]), written: [], failed: [] }));
 const groupExportPlan = vi.fn(async () => ({ items: [{ format: 'playstore-feature', slug: 'c1~b', letter: 'b', version: 4, source: 'pick', file: 'playstore-feature.png', width: 1, height: 1, state: 'ready' }] }));
 // Decision 1333: a group's pack files come from the core (the host's brief), here with a third screenshot the open member lacks.
 const storePackGroupFiles = vi.fn(async (_s: string, _c: string) => ({ formats: [...made.formats.slice(0, 2), 'appstore-iphone-69@3', ...made.formats.slice(2)], labels: { ...made.formatLabels, 'appstore-iphone-69@3': '3 · Share' } }));
-const api = { exportStorePack, exportStorePackGroup, groupExportPlan, storePackGroupFiles, fileUrl };
+const getDownload = vi.fn(async (_s: string, id: string) => ({ id, files: [], expiresAt: Date.now() + 60_000, zipBytes: null }));
+const api = { exportStorePack, exportStorePackGroup, groupExportPlan, storePackGroupFiles, fileUrl, getDownload };
 class ApiError extends Error { constructor(public status: number, msg: string, public code?: string) { super(msg); } }
 vi.mock('../src/api.ts', () => ({ api, ApiError }));
 const { StorePackExport } = await import('../src/screens/creative/StorePackExport.tsx');
@@ -33,24 +36,17 @@ const open = (extra: Extra = {}) => render(
 );
 const run = () => screen.getByRole('button', { name: /^Export \d+ files?$/ });
 
-beforeEach(() => { vi.clearAllMocks(); localStorage.removeItem('ms.exportFolder'); });
+beforeEach(() => { vi.clearAllMocks(); });
 
 describe('StorePackExport · request', () => {
-  it('needs a destination; sends it for version n without languages when the brief has no extras', async () => {
+  it('has no destination (server phase 6: a download); sends version n without languages when the brief has no extras', async () => {
     open();
     const dlg = screen.getByRole('dialog', { name: 'Export the store pack of “Fotonica”' });
     expect(within(dlg).queryByRole('group', { name: 'Languages' })).toBeNull();
-    expect(run().hasAttribute('disabled')).toBe(true);
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
+    expect(within(dlg).queryByLabelText('Destination folder')).toBeNull();
+    expect(within(dlg).queryByText('Save to')).toBeNull();
     await userEvent.click(run());
-    await waitFor(() => expect(exportStorePack).toHaveBeenCalledWith('acme', 'c1', 3, { destination: '/out' }));
-    expect(localStorage.getItem('ms.exportFolder')).toBe('/out');
-  });
-
-  it('starts from the last destination of the export dialog', () => {
-    localStorage.setItem('ms.exportFolder', '/last');
-    open();
-    expect((screen.getByLabelText('Destination folder') as HTMLInputElement).value).toBe('/last');
+    await waitFor(() => expect(exportStorePack).toHaveBeenCalledWith('acme', 'c1', 3, {}));
   });
 
   it('with extra languages shows the multiselect (all on) and sends the chosen ones', async () => {
@@ -59,15 +55,13 @@ describe('StorePackExport · request', () => {
     expect(within(group).getAllByRole('checkbox')).toHaveLength(3);
     expect(within(group).getByRole('checkbox', { name: 'English (original)' }).getAttribute('aria-checked')).toBe('true');
     await userEvent.click(within(group).getByRole('checkbox', { name: 'Italian' }));
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
     await userEvent.click(run());
     await waitFor(() => expect(exportStorePack).toHaveBeenCalledTimes(1));
-    expect(exportStorePack.mock.calls[0]![3]).toEqual({ destination: '/out', locales: ['en', 'de'] });
+    expect(exportStorePack.mock.calls[0]![3]).toEqual({ locales: ['en', 'de'] });
   });
 
   it('cannot export with no language chosen', async () => {
     open({ locales: { primary: 'en', extra: ['it'] } });
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
     await userEvent.click(screen.getByRole('checkbox', { name: 'English (original)' }));
     expect(run().hasAttribute('disabled')).toBe(false);
     await userEvent.click(screen.getByRole('checkbox', { name: 'Italian' }));
@@ -172,17 +166,15 @@ describe('StorePackExport · reports 48 and 54 (variant A): the stores on the le
 
   it('sends the selection when it is not the whole pack, in the brief\'s order; nothing chosen, no export', async () => {
     open();
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
     await userEvent.click(box('Google Play'));
     await userEvent.click(tile('iPhone 6.9″ · 1 · Sort'));
     await userEvent.click(run());
     await waitFor(() => expect(exportStorePack).toHaveBeenCalledTimes(1));
-    expect(exportStorePack.mock.calls[0]![3]).toEqual({ destination: '/out', formats: ['appstore-iphone-69@2', 'appstore-preview'] });
+    expect(exportStorePack.mock.calls[0]![3]).toEqual({ formats: ['appstore-iphone-69@2', 'appstore-preview'] });
   });
 
   it('cannot export with no file chosen', async () => {
     open();
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
     await userEvent.click(box('App Store'));
     await userEvent.click(box('Google Play'));
     expect(run().textContent).toBe('Export 0 files');
@@ -193,11 +185,10 @@ describe('StorePackExport · reports 48 and 54 (variant A): the stores on the le
     let finish!: (r: Result) => void;
     exportStorePack.mockImplementationOnce(() => new Promise<Result>((res) => { finish = res; }));
     open();
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
     await userEvent.click(run());
     expect(tile('iPhone 6.9″ · 1 · Sort').hasAttribute('disabled')).toBe(true);
     expect(screen.getByRole('button', { name: 'None' }).hasAttribute('disabled')).toBe(true);
-    finish({ folder: '/out/x', written: ['a.png'], failed: [] });
+    finish({ folder: 'x', download: dl(['x/a.png']), written: ['a.png'], failed: [] });
     await screen.findByRole('status');
   });
 
@@ -213,10 +204,9 @@ describe('StorePackExport · reports 48 and 54 (variant A): the stores on the le
     expect(run().textContent).toBe('Export 8 files');
     await userEvent.click(item('Feature graphic'));
     await waitFor(() => expect(tile('Feature graphic').querySelector('img')?.getAttribute('src')).toMatch(/c1~b\/outputs\/v4\/playstore-feature\.png/));
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
     await userEvent.click(box('App Store'));
     await userEvent.click(run());
-    await waitFor(() => expect(exportStorePackGroup).toHaveBeenCalledWith('acme', 'c1', { destination: '/out', formats: ['playstore-phone-9x16', 'playstore-phone-9x16@2', 'playstore-feature', 'playstore-promo-16x9'] }));
+    await waitFor(() => expect(exportStorePackGroup).toHaveBeenCalledWith('acme', 'c1', { formats: ['playstore-phone-9x16', 'playstore-phone-9x16@2', 'playstore-feature', 'playstore-promo-16x9'] }));
   });
 
   it('decision 1333: a group whose files cannot be read says so and cannot export', async () => {
@@ -227,7 +217,6 @@ describe('StorePackExport · reports 48 and 54 (variant A): the stores on the le
       </I18nProvider>,
     );
     expect((await screen.findByRole('alert')).textContent).toContain('offline');
-    await userEvent.type(screen.getByLabelText('Destination folder'), '/out');
     expect(run().hasAttribute('disabled')).toBe(true);
   });
 
@@ -262,11 +251,11 @@ describe('StorePackExport · languages to review', () => {
 });
 
 describe('StorePackExport · result', () => {
-  const go = async () => { await userEvent.type(screen.getByLabelText('Destination folder'), '/out'); await userEvent.click(run()); };
+  const go = async () => { await userEvent.click(run()); };
 
-  it('lists the files written and the files that failed, each with its reason', async () => {
+  it('lists the files to download (their paths in the pack) and the files that failed, each with its reason', async () => {
     exportStorePack.mockResolvedValueOnce({
-      folder: '/out/fotonica-store-pack',
+      folder: 'fotonica-store-pack', download: dl(['fotonica-store-pack/AppStore/en/iphone-69/01-sort.png', 'fotonica-store-pack/AppStore/en/iphone-69/02-find.png', 'fotonica-store-pack/README.txt']),
       written: ['AppStore/en/iphone-69/01-sort.png', 'AppStore/en/iphone-69/02-find.png'],
       failed: [{ file: 'AppStore/en/iphone-69/03-share.png', reason: '1290×2796 instead of 1320×2868' }, { file: 'AppStore/it/preview.mp4', reason: 'no it translation' }],
       rendered: [{ version: 3, formats: ['appstore-iphone-69'] }],
@@ -274,9 +263,13 @@ describe('StorePackExport · result', () => {
     open();
     await go();
     const done = await screen.findByRole('status');
-    expect(within(done).getByText('/out/fotonica-store-pack')).toBeTruthy();
-    const written = within(done).getByRole('list', { name: '2 files written' });
-    expect(within(written).getAllByRole('listitem').map((x) => x.textContent)).toEqual(['AppStore/en/iphone-69/01-sort.png', 'AppStore/en/iphone-69/02-find.png']);
+    expect(within(done).getByText('2 files written')).toBeTruthy();
+    // Ruling R-T3a: the download's names are nested paths, listed as they are; several files with a zip: «Download the zip».
+    const files = within(done).getByRole('list', { name: 'Files to download' });
+    expect(within(files).getAllByRole('listitem').map((x) => x.textContent)).toEqual([
+      'fotonica-store-pack/AppStore/en/iphone-69/01-sort.png', 'fotonica-store-pack/AppStore/en/iphone-69/02-find.png', 'fotonica-store-pack/README.txt',
+    ]);
+    expect(within(done).getByRole('button', { name: 'Download the zip (4.1 KB)' })).toBeTruthy();
     const failed = within(done).getByRole('list', { name: '2 files not exported' });
     expect(within(failed).getAllByRole('listitem').map((x) => x.textContent)).toEqual([
       'AppStore/en/iphone-69/03-share.png: 1290×2796 instead of 1320×2868', 'AppStore/it/preview.mp4: no it translation',
@@ -288,7 +281,7 @@ describe('StorePackExport · result', () => {
 
   it('a result with only failures says nothing was written, in an alert, with the reasons', async () => {
     exportStorePack.mockResolvedValueOnce({
-      folder: '/out/fotonica-store-pack', written: [],
+      folder: 'fotonica-store-pack', download: dl(['fotonica-store-pack/README.txt']), written: [],
       failed: [{ file: 'AppStore/en/iphone-69/01-sort.png', reason: 'not in version 3' }],
     });
     open();
@@ -296,7 +289,7 @@ describe('StorePackExport · result', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Nothing was written: every file failed its check.');
     expect(within(alert).getByText('AppStore/en/iphone-69/01-sort.png: not in version 3')).toBeTruthy();
-    expect(screen.queryByRole('list', { name: /files written/ })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Files to download' })).toBeNull();
   });
 
   it('a 409 (not a store pack) is shown clearly and the dialog stays open for another try', async () => {

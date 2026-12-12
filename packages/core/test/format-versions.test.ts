@@ -325,7 +325,7 @@ describe('format routes', { timeout: 90_000 }, () => {
     let ok = await exp();
     for (let i = 0; i < 200 && ok.statusCode === 503; i++) { await new Promise((r) => setTimeout(r, 20)); ok = await exp(); }
     expect(ok.statusCode).toBe(200);
-    expect(ok.json().files.map((f: { to: string }) => f.to.split('/').pop())).toEqual([expect.stringContaining('tiktok')]);
+    expect(ok.json().files).toEqual([expect.stringContaining('tiktok')]);
   });
 
   it('refuses a pick on a hard-linked file', async () => {

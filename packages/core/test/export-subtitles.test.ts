@@ -142,8 +142,8 @@ describe('export route with subtitles', () => {
     expect(longer.statusCode).toBe(200);
     expect(old.json().download.files).toEqual(['lancio-instagram-reel-9x16-v7.it.srt', 'lancio-instagram-reel-9x16-v7.it.vtt', 'lancio-instagram-reel-9x16-v7.mp4']);
     expect(longer.json().download.files).toEqual(['lancio-instagram-reel-9x16-v8.it.srt', 'lancio-instagram-reel-9x16-v8.it.vtt', 'lancio-instagram-reel-9x16-v8.mp4']);
-    expect(await readFile(join(old.json().destination, 'lancio-instagram-reel-9x16-v7.it.srt'), 'utf8')).toBe(toSrt(set('it').cues, { durationMs: 3000 }));
-    expect(await readFile(join(longer.json().destination, 'lancio-instagram-reel-9x16-v8.it.vtt'), 'utf8')).toBe(toVtt(set('it').cues, { durationMs: 9000 }));
+    expect(await readFile(join(base, 'downloads', old.json().download.id, 'lancio-instagram-reel-9x16-v7.it.srt'), 'utf8')).toBe(toSrt(set('it').cues, { durationMs: 3000 }));
+    expect(await readFile(join(base, 'downloads', longer.json().download.id, 'lancio-instagram-reel-9x16-v8.it.vtt'), 'utf8')).toBe(toVtt(set('it').cues, { durationMs: 9000 }));
     const plain = await app.inject({ method: 'POST', url, payload: { picks: { 'instagram-post-1x1': 1 } } });
     expect(plain.json().download.files.length).toBe(plain.json().files.length);
   });
@@ -221,7 +221,7 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
   let out = '';
   const exportOf = async (slug: string, payload: object) => {
     const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { picks: { 'test-wide': 1 }, ...payload } });
-    if (r.statusCode === 200) out = (r.json() as { destination: string }).destination;
+    if (r.statusCode === 200) out = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
     return r;
   };
   const outFiles = async () => (await readdir(out)).filter((f) => f !== 'meta.json').sort();
@@ -523,7 +523,7 @@ describe('multi-language subtitle exports (Task 27)', { timeout: 120_000 }, () =
   let out = '';
   const exportOf = async (slug: string, payload: object) => {
     const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { picks: { 'test-wide': 1 }, ...payload } });
-    if (r.statusCode === 200) out = (r.json() as { destination: string }).destination;
+    if (r.statusCode === 200) out = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
     return r;
   };
   const outFiles = async () => (await readdir(out)).filter((f) => f !== 'meta.json').sort();

@@ -22,6 +22,9 @@ export function testDownloads(root?: string): DownloadArea {
   return new DownloadArea(fresh);
 }
 
+/** Where an export answer's files are on disk: its download's folder under `root` (the answer names no path of the server). */
+export function stagedDir(root: string, answer: { download: { id: string } }): string { return join(root, answer.download.id); }
+
 /** The download folders an area holds now (an export refused before writing leaves none). */
 export function stagedFolders(area: DownloadArea): string[] {
   return existsSync(area.root) ? readdirSync(area.root).filter((n) => /^[0-9a-f]{16}$/.test(n)) : [];

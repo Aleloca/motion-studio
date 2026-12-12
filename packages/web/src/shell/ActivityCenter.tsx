@@ -463,8 +463,8 @@ function DoneRow({ job, made, failure, tokens, partial }: { job: JobSummary; mad
   const locale = useLocale();
   const ok = job.state === 'succeeded';
   const state = t.web.jobState[job.state];
-  // An export (decision 974): how many files, and where.
-  const exported = ok && job.kind === 'export' && job.export?.files ? t.web.exportUi.doneRow({ count: job.export.files.length, folder: job.export.destination }) : null;
+  // An export (decision 974): how many files, to download from the server (phase 6).
+  const exported = ok && job.kind === 'export' && job.export?.files ? t.web.exportUi.doneRow({ count: job.export.files.length }) : null;
   const what = exported ?? (made ? ('group' in made ? groupTurnText(t, made.group) : 'kept' in made ? a.versionKept({ n: made.n }) : made.status === 'complete' ? a.versionReady({ n: made.n }) : a.versionIncomplete({ n: made.n }))
     : failure ? `${state} · ${failure}`
     : ok && job.notes?.length ? job.notes[0]!

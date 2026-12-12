@@ -29,7 +29,6 @@ const state = (id: string): FormatState => ({ id, history: [4], star: { version:
 const sub = (lang: string) => ({ lang, origin: 'speech', cues: 12, edited: 0, hash: 'a'.repeat(64), timing: { version: 4, format: REEL, fingerprint: 'b'.repeat(64) }, timingChanged: false, staleCues: 0 }) as never;
 
 async function markup(): Promise<string> {
-  localStorage.setItem('ms.exportFolder', '/Users/me/Consegne/Lancio estivo');
   const { unmount } = render(
     <I18nProvider locale="it">
       <ExportDialog open onClose={() => {}} slug="acme" creative="promo" title="Promo autunno" snapshot={{ versions: [version], states: { [REEL]: state(REEL), [YT]: state(YT) } }}
@@ -49,7 +48,6 @@ async function markup(): Promise<string> {
 const german: VersionEntry = { ...version, localizations: [REEL, YT].map((instanceId) => ({ locale: 'de' as const, instanceId, hash: '1'.repeat(64), origin: 'agent' as const, stale: [], voice: 'translated' as const })) };
 /** Task 27: Italian and German videos, English and German drawn (each on its video), English files, Italian tracks. */
 async function languagesMarkup(): Promise<string> {
-  localStorage.setItem('ms.exportFolder', '/Users/me/Consegne/Lancio estivo');
   const { unmount } = render(
     <I18nProvider locale="it">
       <ExportDialog open onClose={() => {}} slug="acme" creative="promo" title="Promo autunno" snapshot={{ versions: [german], states: { [REEL]: state(REEL), [YT]: state(YT) } }}

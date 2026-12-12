@@ -16,7 +16,8 @@ afterEach(async () => { await env?.close(); });
 
 const detail = async (slug: string) => (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail;
 const exportTo = (slug: string, payload: object) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { date: '2026-10-13', ...payload } });
-const names = (r: { json(): unknown }) => ((r.json() as { files: Array<{ to: string }> }).files).map((f) => f.to.split('/').pop()).sort();
+/** Server phase 6: the files of an export answer, by their names in its download. */
+const names = (r: { json(): unknown }) => [...(r.json() as { files: string[] }).files].sort();
 /** The "Required formats" lines and the motion-studio block of a prompt. */
 const formatPart = (prompt: string) => {
   const lines = prompt.split('\n');
@@ -182,8 +183,12 @@ describe('two instances of the same preset (Review Focus 3)', { timeout: 120_000
     const r = await exportTo(slug, { destination: join(env.base, 'd'), picks: { foo: 1, 'foo-2': 1, 'foo@2': 1 } });
     expect(r.statusCode, r.body).toBe(200);
     expect(names(r)).toEqual(['launch-foo-2-v1-foo-2.mp4', 'launch-foo-2-v1.mp4', 'launch-foo-v1.mp4']);
-    const sources = (r.json() as { files: Array<{ from: string; to: string }> }).files.map((f) => [f.from.split('/').pop(), f.to.split('/').pop()]).sort();
-    expect(sources).toEqual([['foo-2.mp4', 'launch-foo-2-v1.mp4'], ['foo.mp4', 'launch-foo-v1.mp4'], ['foo@2.mp4', 'launch-foo-2-v1-foo-2.mp4']]);
+    // Each exported file is its own source's bytes (the answer names no path of the server: read from the download).
+    const dl = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
+    const out = (f: string) => readFileSync(join(env.store().dir(slug), 'outputs', 'v1', f));
+    for (const [src, name] of [['foo-2.mp4', 'launch-foo-2-v1.mp4'], ['foo.mp4', 'launch-foo-v1.mp4'], ['foo@2.mp4', 'launch-foo-2-v1-foo-2.mp4']] as const) {
+      expect(readFileSync(join(dl, name)).equals(out(src))).toBe(true);
+    }
   });
 
   it('removing an instance from the brief keeps the saved versions; the next turn leaves it out', async () => {

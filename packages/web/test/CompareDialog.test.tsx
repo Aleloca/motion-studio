@@ -13,7 +13,7 @@ const api = {
   setExportPick: vi.fn(async (..._a: unknown[]) => ({})),
   setFormatLink: vi.fn(async (..._a: unknown[]) => ({})),
   restoreVersion: vi.fn(async () => ({})),
-  revealVersion: vi.fn(async () => ({ ok: true })),
+  exportVersion: vi.fn(async () => ({ files: ['a.mp4'], skipped: [], download: { id: 'a1b2c3d4e5f60718', files: ['a.mp4'], zipBytes: 10, expiresAt: Date.now() + 60_000 } })),
   revokePreview: vi.fn(async (..._a: unknown[]) => ({ revoked: true })),
   previewSession: vi.fn(async (_s: string, _c: string, n: number, format: string, _o: string) => ({
     url: `http://127.0.0.1:61234/tok-v${n}/runtime/index.html?mode=preview&parentOrigin=x`, token: `tok-v${n}`, origin: 'http://127.0.0.1:61234',

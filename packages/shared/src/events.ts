@@ -102,10 +102,8 @@ export type JobKind = 'creative' | 'brand-analysis' | 'asset-description' | 'con
 export interface ExportJobInfo {
   stage: 'rendering' | 'copying' | 'done';
   pct: number | null;
-  /** The destination folder (absolute). */
-  destination: string;
   renders?: string[];
-  /** Once done: the files written (absolute paths). */
+  /** Once done: the files written, by their names in the download (server phase 6: never a path of the server). */
   files?: string[];
   /** Once done: what was not exported (missing files, a group format left out), as text. */
   skipped?: string[];

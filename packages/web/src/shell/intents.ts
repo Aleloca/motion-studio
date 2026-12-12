@@ -159,3 +159,30 @@ export function useCanvasTabIntent(slug: string, scope: string, onTab: (tab: 'cl
     return () => { canvasTabListeners.delete(take); };
   }, [slug, scope]);
 }
+
+// Server phase 6: the export toast's «Scarica» opens the creative's export dialog on the finished job's result (its download).
+const exportResults = new Map<string, string>();
+const exportResultListeners = new Set<() => void>();
+
+/** The next canvas of `slug`/`creative` opens the export dialog on export job `jobId`; set it, then navigate to the creative. */
+export function requestExportResult(slug: string, creative: string, jobId: string): void {
+  exportResults.set(`${slug}/${creative}`, jobId);
+  for (const l of exportResultListeners) l();
+}
+
+/** Runs `onResult` with the export job asked for `slug`/`creative`, now if a request is pending or when one arrives while mounted. */
+export function useExportResultIntent(slug: string, creative: string, onResult: (jobId: string) => void): void {
+  const cb = useRef(onResult);
+  cb.current = onResult;
+  useEffect(() => {
+    const take = () => {
+      const jobId = exportResults.get(`${slug}/${creative}`);
+      if (!jobId) return;
+      exportResults.delete(`${slug}/${creative}`);
+      cb.current(jobId);
+    };
+    take();
+    exportResultListeners.add(take);
+    return () => { exportResultListeners.delete(take); };
+  }, [slug, creative]);
+}

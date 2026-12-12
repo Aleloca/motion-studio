@@ -44,7 +44,7 @@ const api = {
   getUsage: vi.fn(async () => { throw new Error('offline'); }),
   getAgentCapabilities: vi.fn(async () => ({ cliVersion: null, liveInput: false, interrupt: false, checkedAt: at })),
   getPinFrames: vi.fn(async () => ({ n: 1, expiresAt: at, frames: [] })),
-  revealVersion: vi.fn(async () => ({})),
+  exportVersion: vi.fn(async () => ({ files: ['a.mp4'], skipped: [], download: { id: 'a1b2c3d4e5f60718', files: ['a.mp4'], zipBytes: 10, expiresAt: Date.now() + 60_000 } })),
   updateCreative: vi.fn(async (_s: string, _c: string, body: { brief?: { durationSec?: number } }) => ({ ...detailOf().creative, brief: { ...detailOf().creative.brief, ...body.brief } })),
   previewSession: vi.fn(async (_s: string, _c: string, n: number, format: string) => ({
     url: `http://127.0.0.1:61234/tok-${format}-v${n}/runtime/index.html?mode=preview&parentOrigin=x`, token: `tok-${format}-v${n}`, origin: 'http://127.0.0.1:61234',
@@ -153,8 +153,12 @@ describe('the format page\'s bar (user reports 17, 19, 23)', () => {
     expect(within(menu).getByRole('menuitem', { name: /Duplica formato/ })).toBeTruthy();
     await userEvent.click(within(menu).getByRole('menuitem', { name: /Cronologia delle versioni/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Versioni' });
-    await userEvent.click(within(dialog).getByRole('button', { name: /Mostra nel/ }));
-    expect(api.revealVersion).toHaveBeenCalledWith('acme', 'lancio', 2);
+    // Server phase 6: «Scarica» exports the version's files as they are and starts their download (a hidden link).
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Scarica' }));
+    await waitFor(() => expect(api.exportVersion).toHaveBeenCalledWith('acme', 'lancio', 2));
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    click.mockRestore();
   });
 
   it('the format\'s facts are secondary text and also the name\'s tooltip', async () => {

@@ -93,8 +93,10 @@ describe('exportVersion', () => {
     };
     const err = await exportVersion({ creativeDir, version, destination: dest, slug: 'x', copy }).catch((e) => e);
     expect(err.status).toBe(500);
-    expect(err.message).toBe(`Esportazione interrotta: spazio su disco esaurito. File già copiati: 1 in ${dest}`);
+    // Server phase 6 (ruling R-T3b): no path of the server in the message.
+    expect(err.message).toBe('Esportazione interrotta: spazio su disco esaurito. Esporta di nuovo');
     expect(err.message).not.toContain(creativeDir);
+    expect(err.message).not.toContain(dest);
     expect(await readdir(dest)).toEqual(['x-instagram-reel-9x16-v2.mp4']);
   });
   it('skips output names that are not plain file names', async () => {

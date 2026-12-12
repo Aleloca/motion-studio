@@ -19,7 +19,7 @@ import { storePackBrief, verifyScreens } from '../store-pack/brief.ts';
 import { exportStorePack, type PackFile } from '../store-pack/pack-export.ts';
 import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { currentLocale, t } from '../i18n.ts';
-import { localeAssetsCheck } from './creative-routes.ts';
+import { localeAssetsCheck, nameInDownload } from './creative-routes.ts';
 
 /**
  * App store pack routes (Phase 12, Task 6, spec §4):
@@ -74,11 +74,16 @@ const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() +
 
 export function registerStorePackRoutes(app: FastifyInstance, ctx: StorePackRoutesContext): void {
   const presets = async () => (await new FormatCatalog(ctx.requireWorkspace().root).load()).presets;
-  /** Server phase 6: the pack is written into a new download; the answer adds `download`, and `exportDone` is told. */
+  /**
+   * Server phase 6: the pack is written into a new download; the answer adds `download`, and `exportDone` is told. Ruling
+   * R-T3b: `folder` is the pack folder's name in the download, never a path of the server.
+   */
   const staged = async <T extends { folder: string; written: string[] }>(req: FastifyRequest, ref: CreativeRef, title: string, date: string, write: (dir: string) => Promise<T>) => {
-    const { result, download, bytes } = await ctx.downloads.stage({ project: ref.projectSlug, creative: ref.creativeSlug, title, date }, write);
-    try { ctx.exportDone?.(ref, { destination: result.folder, files: result.written, download, bytes }, req); } catch { /* never fails the export */ }
-    return { ...result, download };
+    let root = '';
+    const { result, download, bytes } = await ctx.downloads.stage({ project: ref.projectSlug, creative: ref.creativeSlug, title, date }, (dir) => { root = dir; return write(dir); });
+    const folder = nameInDownload(root, result.folder);
+    try { ctx.exportDone?.(ref, { files: result.written.map((f) => `${folder}/${f}`), download, bytes }, req); } catch { /* never fails the export */ }
+    return { ...result, folder, download };
   };
 
   app.post<{ Params: { slug: string } }>('/api/projects/:slug/creatives/store-pack', async (req, reply) => {

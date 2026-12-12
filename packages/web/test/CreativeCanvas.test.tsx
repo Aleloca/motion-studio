@@ -32,9 +32,9 @@ const api = {
   // Report 62: the brief's own references (files from the computer) and "Salva negli Asset".
   listAssets: vi.fn(async (_s: string): Promise<{ assets: unknown[]; error: null; unregistered: string[]; creativeReferences?: Array<{ file: string }> }> => ({ assets: [], error: null, unregistered: [] })),
   setAssetReference: vi.fn(async (_s: string, file: string, _r: boolean) => ({ file })),
-  revealVersion: vi.fn(async () => ({ ok: true })),
-  exportStorePack: vi.fn(async (..._a: unknown[]) => ({ folder: '/out/pack', written: ['AppStore/en/iphone-69/01-a.png'], failed: [] as Array<{ file: string; reason: string }> })),
-  exportPicksJob: vi.fn(async (_s: string, _c: string, _body: { destination: string; picks: Record<string, number> }) => ({ job: exportJob({ state: 'queued' }) })),
+  exportVersion: vi.fn(async () => ({ files: ['a.mp4'], skipped: [], download: { id: 'a1b2c3d4e5f60718', files: ['a.mp4'], zipBytes: 10, expiresAt: Date.now() + 60_000 } })),
+  exportStorePack: vi.fn(async (..._a: unknown[]) => ({ folder: 'tasky-store-pack', download: { id: 'a1b2c3d4e5f60718', files: ['tasky-store-pack/AppStore/en/iphone-69/01-a.png'], zipBytes: 10, expiresAt: Date.now() + 60_000 }, written: ['AppStore/en/iphone-69/01-a.png'], failed: [] as Array<{ file: string; reason: string }> })),
+  exportPicksJob: vi.fn(async (_s: string, _c: string, _body: { picks: Record<string, number> }) => ({ job: exportJob({ state: 'queued' }) })),
   cancelJob: vi.fn(async () => ({ cancelled: true })),
   setExportPick: vi.fn(async (..._a: unknown[]) => detail),
   setFormatLink: vi.fn(async (..._a: unknown[]) => detail),
@@ -513,7 +513,7 @@ describe('CreativeCanvas · versions', () => {
     expect(screen.getByText('stai guardando la v1')).toBeTruthy();
   });
 
-  it('Restart from here (a board’s version) and Show in Finder (the timeline) call the API for the version', async () => {
+  it('Restart from here (a board’s version) and Scarica (the timeline) call the API for the version', async () => {
     detail = makeDetail([version(1), version(2)]);
     render(<Harness live={emptyLive()} />);
     await ready();
@@ -524,8 +524,10 @@ describe('CreativeCanvas · versions', () => {
     expect(api.restoreVersion).toHaveBeenCalledWith('acme', 'lancio', 1);
     await userEvent.click(screen.getByRole('button', { name: 'Altre azioni' }));
     await userEvent.click(within(await screen.findByRole('menu', { name: 'Altre azioni' })).getByRole('menuitem', { name: 'Cronologia delle versioni' }));
-    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Versioni' })).getByRole('button', { name: 'Mostra nel Finder' }));
-    expect(api.revealVersion).toHaveBeenCalledWith('acme', 'lancio', 2);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Versioni' })).getByRole('button', { name: 'Scarica' }));
+    await waitFor(() => expect(api.exportVersion).toHaveBeenCalledWith('acme', 'lancio', 2));
+    click.mockRestore();
   });
 
   it('Compare (a board’s versions) opens the slider between two versions of that format', async () => {
@@ -554,7 +556,6 @@ describe('CreativeCanvas · store pack export', () => {
   });
 
   it('report 46: with brief.storePack the top bar Export (not the pack group) offers the pack export for the version on screen', async () => {
-    localStorage.setItem('ms.exportFolder', '/out');
     const base = makeDetail([version(1, 'Dal brief')]);
     // Report 48: the pack's own screenshot is in the brief (the dialog lists the pack's files), next to formats outside the pack.
     detail = makeDetail([version(1, 'Dal brief')], { brief: { ...base.creative.brief, formats: [...base.creative.brief.formats, 'appstore-iphone-69'], storePack: pack } });
@@ -566,15 +567,14 @@ describe('CreativeCanvas · store pack export', () => {
     await userEvent.click(within(await screen.findByRole('dialog', { name: 'Cosa vuoi esportare?' })).getByRole('button', { name: /^Pacchetto store/ }));
     const dialog = await screen.findByRole('dialog', { name: /pacchetto store/ });
     await userEvent.click(within(dialog).getByRole('button', { name: /^Esporta \d+ file$/ }));
-    await waitFor(() => expect(api.exportStorePack).toHaveBeenCalledWith('acme', 'lancio', 1, { destination: '/out' }));
-    expect(await within(dialog).findByText('AppStore/en/iphone-69/01-a.png')).toBeTruthy();
+    await waitFor(() => expect(api.exportStorePack).toHaveBeenCalledWith('acme', 'lancio', 1, {}));
+    expect(await within(dialog).findByText('tasky-store-pack/AppStore/en/iphone-69/01-a.png')).toBeTruthy();
   });
 });
 
 describe('CreativeCanvas · export', () => {
-  it('exports only the chosen formats, remembers the folder and offers Show in Finder', async () => {
-    const revealPath = vi.fn(async () => {});
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => '/Users/me/Consegna', revealPath };
+  it('exports only the chosen formats into a download (no folder) and offers it once the job is done', async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const { rerender } = render(<Harness live={emptyLive()} />);
     await ready();
     await userEvent.click(screen.getByRole('button', { name: 'Esporta' }));
@@ -582,37 +582,33 @@ describe('CreativeCanvas · export', () => {
     // One row per format with its final name.
     expect(within(dialog).getByText('lancio-estivo-instagram-post-1x1-v1.png', { selector: '.ms-exp-row .ms-exp-file' })).toBeTruthy();
     expect(within(dialog).getByText('lancio-estivo-tiktok-9x16-v1.mp4')).toBeTruthy();
+    expect(within(dialog).queryByLabelText('Cartella di destinazione')).toBeNull();
     await userEvent.click(within(dialog).getByRole('checkbox', { name: /^Esporta TikTok/ }));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Scegli…' }));
     await userEvent.click(within(dialog).getByRole('button', { name: 'Esporta 1 file' }));
     await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledOnce());
-    expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'lancio', { destination: '/Users/me/Consegna', picks: { 'instagram-post-1x1': 1 }, pattern: '{title}-{format}-v{v}', date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), quality: 'high' });
+    expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'lancio', { picks: { 'instagram-post-1x1': 1 }, pattern: '{title}-{format}-v{v}', date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), quality: 'high' });
     await within(dialog).findByRole('button', { name: 'Annulla export' });
-    const done = exportJob({ state: 'succeeded', export: { stage: 'done', pct: 100, destination: '/Users/me/Consegna', files: ['/Users/me/Consegna/lancio-estivo-instagram-post-1x1-v1.png'] } });
+    const name = 'lancio-estivo-instagram-post-1x1-v1.png';
+    const done = exportJob({ state: 'succeeded', export: { stage: 'done', pct: 100, files: [name], download: { id: 'a1b2c3d4e5f60718', files: [name], zipBytes: 100, expiresAt: Date.now() + 60_000 } } });
     rerender(<Harness live={{ ...emptyLive(), jobs: { e1: done } } as unknown as EventsState} />);
     expect(await within(dialog).findByText('1 file esportato')).toBeTruthy();
-    // One file: Finder opens its folder with the file selected (user report 21).
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Mostra nel Finder' }));
-    expect(revealPath).toHaveBeenCalledWith('/Users/me/Consegna/lancio-estivo-instagram-post-1x1-v1.png');
+    // One file: «Scarica» on it.
+    await userEvent.click(within(dialog).getByRole('button', { name: `Scarica ${name}` }));
+    expect(click).toHaveBeenCalledOnce();
     // No second export from the success screen.
     expect(within(dialog).queryByRole('button', { name: /^Esporta \d/ })).toBeNull();
-    expect(localStorage.getItem('ms.exportFolder')).toBe('/Users/me/Consegna');
+    click.mockRestore();
   });
 
-  it('on the web takes a typed folder, shows errors in place and keeps the folder for next time', async () => {
-    localStorage.setItem('ms.exportFolder', '/Users/me/Ultima');
-    api.exportPicksJob.mockRejectedValueOnce(new Error('Cartella non scrivibile'));
+  it('shows a refused export in place', async () => {
+    api.exportPicksJob.mockRejectedValueOnce(new Error('Non è stato possibile scrivere l’export: riprova'));
     render(<Harness live={emptyLive()} />);
     await ready();
     await userEvent.click(screen.getByRole('button', { name: 'Esporta' }));
     const dialog = await screen.findByRole('dialog', { name: 'Esporta le versioni ★ di “Lancio estivo”' });
-    const folder = within(dialog).getByLabelText('Cartella di destinazione') as HTMLInputElement;
-    expect(folder.value).toBe('/Users/me/Ultima');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Esporta 2 file' }));
-    expect((await within(dialog).findByRole('alert')).textContent).toContain('Cartella non scrivibile');
-    expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'lancio', { destination: '/Users/me/Ultima', picks: { 'instagram-post-1x1': 1, 'tiktok-9x16': 1 }, pattern: '{title}-{format}-v{v}', date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), quality: 'high' });
-    // No bridge: no Finder button anywhere.
-    expect(within(dialog).queryByRole('button', { name: 'Scegli…' })).toBeNull();
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('Non è stato possibile scrivere');
+    expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'lancio', { picks: { 'instagram-post-1x1': 1, 'tiktok-9x16': 1 }, pattern: '{title}-{format}-v{v}', date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), quality: 'high' });
   });
 });
 
@@ -697,7 +693,6 @@ describe('CreativeCanvas · ported checks', () => {
   });
 
   it('keeps the export on the version it was opened for when a new version arrives', async () => {
-    localStorage.setItem('ms.exportFolder', '/d');
     const { rerender } = render(<Harness live={emptyLive()} />);
     await ready();
     await userEvent.click(screen.getByRole('button', { name: 'Esporta' }));
@@ -708,7 +703,7 @@ describe('CreativeCanvas · ported checks', () => {
     // The rows keep the ★ the dialog opened with (v1), not the new version.
     expect(within(dialog).getAllByText('★ v1', { selector: '.ms-exp-ver' })).toHaveLength(2);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Esporta 2 file' }));
-    await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'lancio', { destination: '/d', picks: { 'instagram-post-1x1': 1, 'tiktok-9x16': 1 }, pattern: '{title}-{format}-v{v}', date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), quality: 'high' }));
+    await waitFor(() => expect(api.exportPicksJob).toHaveBeenCalledWith('acme', 'lancio', { picks: { 'instagram-post-1x1': 1, 'tiktok-9x16': 1 }, pattern: '{title}-{format}-v{v}', date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), quality: 'high' }));
   });
 
   it('ignores canvas shortcuts from a page that is leaving', async () => {
@@ -828,7 +823,6 @@ describe('CreativeCanvas · review round 1', () => {
   });
 
   it('the export may be closed while it runs: it goes on, and the bar\'s Export shows its progress (user reports 19, 20)', async () => {
-    localStorage.setItem('ms.exportFolder', '/d');
     const { rerender } = render(<Harness live={emptyLive()} />);
     await ready();
     await userEvent.click(screen.getByRole('button', { name: 'Esporta' }));
@@ -838,7 +832,7 @@ describe('CreativeCanvas · review round 1', () => {
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Esporta le versioni ★ di “Lancio estivo”' })).toBeNull());
     expect(api.cancelJob).not.toHaveBeenCalled();
-    rerender(<Harness live={{ ...emptyLive(), jobs: { e1: exportJob({ export: { stage: 'rendering', pct: 26, destination: '/d', renders: ['r1'] } }) } } as unknown as EventsState} />);
+    rerender(<Harness live={{ ...emptyLive(), jobs: { e1: exportJob({ export: { stage: 'rendering', pct: 26, renders: ['r1'] } }) } } as unknown as EventsState} />);
     const button = await screen.findByRole('button', { name: 'Esportazione 26%' });
     expect(button.classList.contains('ms-cv-export')).toBe(true);
     // The progress is inside the control: no pill or bar next to it.
@@ -1410,7 +1404,7 @@ describe('CreativeCanvas · per-format versions (Phase 9)', () => {
     expect(document.querySelector('.ms-cv-world')!.hasAttribute('aria-busy')).toBe(false);
   });
 
-  it('the bar’s "…" opens the creative timeline (decision 972: no "Versions" button) with Restart from here and Show in Finder', async () => {
+  it('the bar’s "…" opens the creative timeline (decision 972: no "Versions" button) with Restart from here and Scarica', async () => {
     detail = linked();
     render(<Harness live={emptyLive()} />);
     await loaded();
@@ -1427,8 +1421,10 @@ describe('CreativeCanvas · per-format versions (Phase 9)', () => {
     expect(within(menu).getByText('Solo il post')).toBeTruthy();
     await userEvent.click(within(menu).getByRole('button', { name: /^Versione 1 ·/ }));
     expect(within(menu).getByText('La prossima modifica parte dalla v1. Le versioni successive restano nella cronologia.')).toBeTruthy();
-    await userEvent.click(within(menu).getByRole('button', { name: 'Mostra nel Finder' }));
-    expect(api.revealVersion).toHaveBeenCalledWith('acme', 'lancio', 1);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    await userEvent.click(within(menu).getByRole('button', { name: 'Scarica' }));
+    await waitFor(() => expect(api.exportVersion).toHaveBeenCalledWith('acme', 'lancio', 1));
+    click.mockRestore();
     await open();
     const again = await screen.findByRole('dialog', { name: 'Versioni' });
     await userEvent.click(within(again).getByRole('button', { name: /^Versione 2 ·/ }));

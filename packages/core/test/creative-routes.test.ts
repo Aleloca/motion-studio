@@ -457,8 +457,11 @@ describe('creative export', { timeout: 90_000 }, () => {
     const ok = await app.inject({ method: 'POST', url: url(1), payload: { destination: sent } });
     expect(ok.statusCode).toBe(200);
     expect(ok.json().files).toHaveLength(2);
-    const { download, destination } = ok.json() as { download: ExportDownload; destination: string };
-    expect(destination).toBe(join(base, 'downloads', download.id));
+    const { download } = ok.json() as { download: ExportDownload };
+    // No path of the server in the answer (ruling R-T3b): the files by their names in the download.
+    expect(ok.json()).not.toHaveProperty('destination');
+    expect(ok.json().files).toEqual(download.files);
+    const destination = join(base, 'downloads', download.id);
     expect((await readdir(destination)).filter((f) => f !== 'meta.json').sort()).toEqual(download.files);
     await expect(readdir(sent)).rejects.toThrow();
     expect((await app.inject({ method: 'POST', url: url(1), payload: {} })).statusCode).toBe(200);
@@ -480,13 +483,12 @@ describe('creative export', { timeout: 90_000 }, () => {
     const ext = out.file.slice(out.file.lastIndexOf('.'));
     const first = await app.inject({ method: 'POST', url, payload: { formats: ['instagram-post-1x1'] } });
     expect(first.statusCode).toBe(200);
-    const dest = first.json().destination as string;
-    const [file] = first.json().files as Array<{ to: string }>;
-    expect(file!.to).toBe(join(dest, `autumn-sourdough-launch-instagram-post-1x1-v1${ext}`));
+    const dest = join(base, 'downloads', first.json().download.id as string);
+    expect(first.json().files).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1${ext}`]);
     expect(first.json().download.files).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1${ext}`]);
     // The same export again: a new download with the same name, the first one untouched.
     const again = await app.inject({ method: 'POST', url, payload: { formats: ['instagram-post-1x1'] } });
-    expect(again.json().destination).not.toBe(dest);
+    expect(again.json().download.id).not.toBe(first.json().download.id);
     expect(again.json().download.files).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1${ext}`]);
     expect((await readdir(dest)).filter((f) => f !== 'meta.json')).toEqual([`autumn-sourdough-launch-instagram-post-1x1-v1${ext}`]);
   });
@@ -499,7 +501,7 @@ describe('creative export', { timeout: 90_000 }, () => {
     expect(r.statusCode).toBe(200);
     expect(r.json().download.files).toEqual(['instagram_lancio_v1.mp4']);
     const sent = await app.inject({ method: 'POST', url, payload: { picks: { 'web-banner-300x250': 1 }, pattern: 'x-{format}' } });
-    expect((sent.json().files as Array<{ to: string }>)[0]!.to.split('/').pop()).toMatch(/^x-web-banner-300x250\./);
+    expect((sent.json().files as string[])[0]).toMatch(/^x-web-banner-300x250\./);
     const bad = async (payload: object) => { const x = await app.inject({ method: 'POST', url, payload }); return [x.statusCode, x.json().code]; };
     expect(await bad({ picks: {} })).toEqual([400, 'export-invalid-picks']);
     const many = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`f${i}`, 1]));

@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { desktop, showExported } from '../src/desktop.ts';
+import { desktop } from '../src/desktop.ts';
 import { I18nProvider } from '../src/i18n.tsx';
 import { useExportNotice, useRenderCloseGuard } from '../src/shell/useAttention.ts';
 import { __resetToasts, getToasts } from '../src/ui/toast.tsx';
@@ -38,40 +38,25 @@ describe('render close guard (Task 8, carry 11)', () => {
   });
 });
 
-describe('Show in Finder of exported files (user report 21)', () => {
-  it('one file is selected in its folder; several open the folder itself; an older app selects the first file', async () => {
-    const revealPath = vi.fn(async () => {});
-    const openFolder = vi.fn(async () => {});
-    const b = { isDesktop: true as const, platform: 'darwin', pickFolder: async () => null, revealPath, openFolder };
-    await showExported(b, '/Users/me/Desktop', ['/Users/me/Desktop/a.mp4']);
-    expect(revealPath).toHaveBeenLastCalledWith('/Users/me/Desktop/a.mp4');
-    await showExported(b, '/Users/me/Desktop', ['/Users/me/Desktop/a.mp4', '/Users/me/Desktop/b.mp4']);
-    expect(openFolder).toHaveBeenCalledWith('/Users/me/Desktop');
-    await showExported({ ...b, openFolder: undefined }, '/Users/me/Desktop', ['/Users/me/Desktop/a.mp4', '/Users/me/Desktop/b.mp4']);
-    expect(revealPath).toHaveBeenLastCalledWith('/Users/me/Desktop/a.mp4');
-  });
-});
-
 describe('export notice (decision 974, user report 20)', () => {
   const job = (state: string, over: Record<string, unknown> = {}) => ({ e1: { id: 'e1', key: 'export:/w:acme:lancio:0a1b2c3d', kind: 'export', label: 'Export · Lancio', state, createdAt: '2026-10-08T10:00:00.000Z', ...over } }) as never;
   const wrapper = ({ children }: { children: ReactNode }) => createElement(I18nProvider, { locale: 'en', children });
   afterEach(() => __resetToasts());
 
-  it('an export it saw running that ends: a toast with the files and Show in Finder (one file: the file is selected)', () => {
-    const revealPath = vi.fn(async () => {});
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath };
+  it('an export it saw running that ends: one toast with the count and Download (server phase 6: it opens the creative)', () => {
+    const done = { export: { stage: 'done', pct: 100, files: ['a.mp4'], download: { id: 'a1b2c3d4e5f60718', files: ['a.mp4'], zipBytes: 10, expiresAt: Date.now() + 1000 } } };
     const h = renderHook(({ jobs }) => useExportNotice(jobs), { initialProps: { jobs: job('running') }, wrapper });
-    h.rerender({ jobs: job('succeeded', { export: { stage: 'done', pct: 100, destination: '/Users/me/Desktop', files: ['/Users/me/Desktop/a.mp4'] } }) });
-    h.rerender({ jobs: job('succeeded', { export: { stage: 'done', pct: 100, destination: '/Users/me/Desktop', files: ['/Users/me/Desktop/a.mp4'] } }) });
+    h.rerender({ jobs: job('succeeded', done) });
+    h.rerender({ jobs: job('succeeded', done) });
     const toasts = getToasts();
-    expect(toasts.map((t) => t.text)).toEqual(['1 file exported to /Users/me/Desktop']);
-    expect(toasts[0]!.action?.label).toMatch(/^Show in (Finder|folder)$/);
+    expect(toasts.map((t) => t.text)).toEqual(['Export ready: 1 file']);
+    expect(toasts[0]!.action?.label).toBe('Download');
     toasts[0]!.action!.run();
-    expect(revealPath).toHaveBeenCalledWith('/Users/me/Desktop/a.mp4');
+    expect(location.hash).toBe('#/p/acme/c/lancio');
   });
 
   it('a failed export says why; a cancelled one, or one this window never saw running, says nothing', () => {
-    const h = renderHook(({ jobs }) => useExportNotice(jobs), { initialProps: { jobs: job('succeeded', { export: { stage: 'done', pct: 100, destination: '/d', files: [] } }) }, wrapper });
+    const h = renderHook(({ jobs }) => useExportNotice(jobs), { initialProps: { jobs: job('succeeded', { export: { stage: 'done', pct: 100, files: [] } }) }, wrapper });
     expect(getToasts()).toEqual([]);
     h.rerender({ jobs: job('running') });
     h.rerender({ jobs: job('cancelled') });
@@ -83,13 +68,13 @@ describe('export notice (decision 974, user report 20)', () => {
 
   it('review #9: what was left out is said, with what to do', () => {
     const h = renderHook(({ jobs }) => useExportNotice(jobs), { initialProps: { jobs: job('running') }, wrapper });
-    h.rerender({ jobs: job('succeeded', { export: { stage: 'done', pct: 100, destination: '/d', files: ['/d/a.mp4'], skipped: ['x.mov'], excluded: [{ format: 'f', version: 1, problems: ['p'] }] } }) });
-    expect(getToasts().map((t) => t.text)).toEqual(['1 file exported to /d. 2 not exported: open Export again to see why.']);
+    h.rerender({ jobs: job('succeeded', { export: { stage: 'done', pct: 100, files: ['a.mp4'], skipped: ['x.mov'], excluded: [{ format: 'f', version: 1, problems: ['p'] }] } }) });
+    expect(getToasts().map((t) => t.text)).toEqual(['Export ready: 1 file. 2 not exported: open Export again to see why.']);
   });
 
   it('review #9: translations that need "Render anyway", with the dialog closed: the toast offers it (or opens the creative)', () => {
     const retry = vi.fn(async () => {});
-    const refused = { export: { stage: 'rendering', pct: null, destination: '/d', refusal: { code: 'localization-needs-force', problems: ['Wide (de)'] } }, error: 'raw' };
+    const refused = { export: { stage: 'rendering', pct: null, refusal: { code: 'localization-needs-force', problems: ['Wide (de)'] } }, error: 'raw' };
     exportRegistry.setRetry('e1', retry);
     const h = renderHook(({ jobs }) => useExportNotice(jobs), { initialProps: { jobs: job('running') }, wrapper });
     h.rerender({ jobs: job('failed', refused) });

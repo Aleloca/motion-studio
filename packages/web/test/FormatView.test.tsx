@@ -30,7 +30,7 @@ const api = {
   fileUrl: (s: string, c: string, rel: string) => `/f/${s}/${c}/${rel}`,
   sendCreativeTurn: vi.fn(async () => ({ id: 'j9', key: 'k', kind: 'creative', label: 'x', state: 'queued', createdAt: at })),
   restoreVersion: vi.fn(async () => detail.creative),
-  revealVersion: vi.fn(async () => ({ ok: true })),
+  exportVersion: vi.fn(async () => ({ files: ['a.mp4'], skipped: [], download: { id: 'a1b2c3d4e5f60718', files: ['a.mp4'], zipBytes: 10, expiresAt: Date.now() + 60_000 } })),
   // UX feedback 1, Task 3: the render status.
   fileBytes: vi.fn(async (..._a: unknown[]): Promise<number | null> => 12_400_000),
   renderVersion: vi.fn(async (..._a: unknown[]) => ({ id: 'r1', key: 'k', kind: 'render', label: 'x', state: 'queued', createdAt: at })),

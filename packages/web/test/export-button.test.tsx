@@ -10,7 +10,7 @@ import { ExportButton } from '../src/screens/ExportButton.tsx';
 
 const at = '2026-10-08T10:00:00.000Z';
 const KEY = 'creative:/w:acme:lancio';
-const exportJob = (pct: number) => ({ id: 'e1', key: 'export:/w:acme:lancio:0a1b2c3d', kind: 'export', label: 'Export', state: 'running', createdAt: at, export: { stage: 'rendering', pct, destination: '/d', renders: ['r1'] } });
+const exportJob = (pct: number) => ({ id: 'e1', key: 'export:/w:acme:lancio:0a1b2c3d', kind: 'export', label: 'Export', state: 'running', createdAt: at, export: { stage: 'rendering', pct, renders: ['r1'] } });
 const view = (jobs: unknown[]) => <I18nProvider locale="it"><ExportButton jobs={jobs as never} jobKey={KEY} onClick={() => {}} /></I18nProvider>;
 
 /** A fake width animation: live until finished or cancelled; while live the control measures its in-flight width. */

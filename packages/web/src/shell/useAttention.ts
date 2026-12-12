@@ -2,16 +2,14 @@ import type { ApprovalRequest, JobSummary } from '@motion-studio/shared';
 import { useEffect, useRef } from 'react';
 import { useT } from '../i18n.tsx';
 import { toast } from '../ui/index.ts';
-import { desktop, showExported } from '../desktop.ts';
 import { message } from '../errors.ts';
 import { exportRegistry } from '../screens/exportModel.ts';
-import { jobHref } from './ActivityCenter.tsx';
+import { jobHref, jobPlace } from './ActivityCenter.tsx';
 import { go } from './ShellContext.tsx';
-import { requestCanvasTab } from './intents.ts';
+import { requestCanvasTab, requestExportResult } from './intents.ts';
 import { api } from '../api.ts';
 import { href } from '../routes.ts';
 import type { EventsState } from '../eventsReducer.ts';
-import { isMac } from '../platform.ts';
 import { APP_TITLE, appInBackground, notifyApprovalsEnabled, notifyReadyEnabled, onNotificationClick, setBadge, setDraftsUnsaved, setRendersRunning, showNotification } from './notify.ts';
 
 export interface AttentionOptions {
@@ -110,9 +108,9 @@ export function useReadyNotice(jobs: Readonly<Record<string, JobSummary>>): void
 }
 
 /**
- * Decision 974 (user report 20): an export this window saw queued or running tells when it ends. Done: a toast "3 files
- * exported to …" with Show in Finder (desktop) and, while the app is in the background, a notification; failed: a toast
- * with the reason. A cancelled export says nothing (the user cancelled it). The activity center's Done list (the bell)
+ * Decision 974 (user report 20): an export this window saw queued or running tells when it ends. Done: a toast «Export pronto:
+ * 3 file» with «Scarica» (server phase 6: the creative's export dialog opens on the job's result, its download) and, while the
+ * app is in the background, a notification; failed: a toast with the reason. A cancelled export says nothing (the user cancelled it). The activity center's Done list (the bell)
  * keeps it either way.
  */
 export function useExportNotice(jobs: Readonly<Record<string, JobSummary>>): void {
@@ -130,10 +128,12 @@ export function useExportNotice(jobs: Readonly<Record<string, JobSummary>>): voi
         const files = info.files ?? [];
         // Review #9: what was left out is said with what to do (the dialog, if it is closed, is where the reasons are).
         const leftOut = (info.skipped?.length ?? 0) + (info.excluded?.length ?? 0);
-        const done = x.doneToast({ count: files.length, folder: info.destination });
+        const done = x.doneToast({ count: files.length });
         const body = leftOut > 0 ? `${done}. ${x.doneLeftOut({ count: leftOut })}` : done;
-        const bridge = desktop();
-        const action = bridge ? { label: isMac() ? x.showInFinder : x.showInFolder, run: () => { void showExported(bridge, info.destination, files).catch(() => {}); } } : undefined;
+        const at = jobPlace(job);
+        const where = jobHref(job);
+        const action = info.download && at?.creative && where
+          ? { label: x.download, run: () => { requestExportResult(at.project, at.creative!, job.id); go(where); } } : undefined;
         toast.show(body, { tone: leftOut > 0 ? 'neutral' : 'ok', ...(leftOut > 0 ? { sticky: true } : {}), ...(action ? { action } : {}) });
         if (appInBackground()) showNotification({ title: x.doneNotification, body });
       } else if (job.state === 'failed' && info?.refusal?.code === 'localization-needs-force') {

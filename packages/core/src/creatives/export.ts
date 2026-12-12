@@ -238,7 +238,7 @@ export async function ensureDestination(dest: string): Promise<void> {
   const info = await lstat(dest).catch(() => null);
   if (info && !info.isDirectory() && !info.isSymbolicLink()) throw new WorkspaceError(400, t().export.destinationIsFile);
   try { await mkdir(dest, { recursive: true }); await access(dest, constants.W_OK); }
-  catch { throw new WorkspaceError(400, t().export.cannotWrite({ path: dest })); }
+  catch { throw new WorkspaceError(400, t().export.cannotWrite); }
   if (!(await stat(dest)).isDirectory()) throw new WorkspaceError(400, t().export.destinationIsFile);
 }
 
@@ -308,7 +308,7 @@ async function runExport(items: ExportItem[], opts: ExportCommon, missing: 'refu
       const target = (e as { target?: string }).target;
       if (target) await rm(target, { force: true }).catch(() => undefined);
       if (opts.signal?.aborted) throw new RenderError('cancelled', 'cancelled');
-      throw new WorkspaceError(500, t().export.interrupted({ reason: reasonOf(e), count: files.length, path: dest }));
+      throw new WorkspaceError(500, t().export.interrupted({ reason: reasonOf(e) }));
     }
   }
   if (!files.length) throw new WorkspaceError(404, t().export.nothingToExport({ n: emptyN }));

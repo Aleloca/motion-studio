@@ -25,10 +25,10 @@ export interface ExportRun {
 }
 
 /**
- * What an export wrote: the destination and the files, and what it left out. Server phase 6: `download`, the download the
- * files were staged in, and `bytes`, their total (for the audit; not in the job's info).
+ * What an export wrote: the files (their names in the download: server phase 6, never a path of the server), and what it
+ * left out. `download`, the download the files were staged in, and `bytes`, their total (for the audit; not in the job's info).
  */
-export interface ExportOutcome { destination: string; files: string[]; skipped?: string[]; excluded?: ExportJobInfo['excluded']; download?: ExportDownload; bytes?: number }
+export interface ExportOutcome { files: string[]; skipped?: string[]; excluded?: ExportJobInfo['excluded']; download?: ExportDownload; bytes?: number }
 
 /** How often a running export reports the progress of its renders (ms). */
 const TICK_MS = 500;
@@ -41,10 +41,10 @@ export class ExportJobService {
   constructor(private readonly deps: { queue: JobQueue; tickMs?: number; onDone?: (ref: CreativeRef, outcome: ExportOutcome, jobId: string) => void }) {}
 
   /**
-   * Enqueues an export of `ref` into `destination` (already checked by the caller); `run` does it. `onCancelledBeforeStart`:
+   * Enqueues an export of `ref` (its destination already checked by the caller); `run` does it. `onCancelledBeforeStart`:
    * told when the job is cancelled before `run` starts.
    */
-  start(ref: CreativeRef, title: string, destination: string, run: (r: ExportRun) => Promise<ExportOutcome>, onCancelledBeforeStart?: () => void | Promise<void>): JobSummary {
+  start(ref: CreativeRef, title: string, run: (r: ExportRun) => Promise<ExportOutcome>, onCancelledBeforeStart?: () => void | Promise<void>): JobSummary {
     const queue = this.deps.queue;
     return queue.enqueue({
       // Server phase 6: a job cancelled while still queued never runs: its caller cleans up (the download allocated for it).
@@ -59,7 +59,7 @@ export class ExportJobService {
         const progress = (): ExportJobInfo => {
           const jobs = queue.list();
           const pct = stage === 'rendering' ? renderJobsPct(renders.map((id) => jobs.find((j) => j.id === id))) : null;
-          return { stage, pct, destination, ...(renders.length ? { renders: [...renders] } : {}) };
+          return { stage, pct, ...(renders.length ? { renders: [...renders] } : {}) };
         };
         const report = () => queue.patch(jobId, { export: progress() });
         report();
@@ -72,7 +72,7 @@ export class ExportJobService {
             copying: () => { stage = 'copying'; report(); },
           });
           queue.patch(jobId, { export: {
-            stage: 'done', pct: 100, destination: out.destination, files: out.files, ...(renders.length ? { renders: [...renders] } : {}),
+            stage: 'done', pct: 100, files: out.files, ...(renders.length ? { renders: [...renders] } : {}),
             ...(out.skipped?.length ? { skipped: out.skipped } : {}), ...(out.excluded?.length ? { excluded: out.excluded } : {}),
             ...(out.download ? { download: out.download } : {}),
           } });

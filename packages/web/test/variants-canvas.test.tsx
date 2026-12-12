@@ -46,7 +46,7 @@ const api = {
   sendCreativeTurn: vi.fn(async (..._a: unknown[]) => ({ id: 'j9', key: 'creative:/w:acme:lancio', kind: 'creative', label: 'x', state: 'queued', createdAt: at })),
   updateCreative: vi.fn(async () => build(HOST).creative),
   restoreVersion: vi.fn(async () => build(HOST).creative),
-  revealVersion: vi.fn(async () => ({ ok: true })),
+  exportVersion: vi.fn(async () => ({ files: ['a.mp4'], skipped: [], download: { id: 'a1b2c3d4e5f60718', files: ['a.mp4'], zipBytes: 10, expiresAt: Date.now() + 60_000 } })),
   // Decision 974: the dialog starts the export as a background job.
   exportPicksJob: vi.fn(async () => ({ job: { id: 'e1', key: 'export:/w:acme:lancio:0a1b2c3d', kind: 'export' as const, label: 'Export', state: 'queued' as const, createdAt: '2026-10-08T10:00:00.000Z' } })),
   cancelJob: vi.fn(async () => ({ cancelled: true })),

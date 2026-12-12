@@ -9,7 +9,6 @@ import { api } from '../api.ts';
 import { formatDate, TIME_OF_DAY, useLocale, useT } from '../i18n.tsx';
 import { useReadOnly } from '../platform/role.tsx';
 import { pop } from '../motion/index.ts';
-import { isMac } from '../platform.ts';
 import { formatTokens, TokenCount } from '../shell/Tokens.tsx';
 import { Button, Icon, Pill, Popover, cx, toast } from '../ui/index.ts';
 import { outputMedia } from './canvasModel.ts';
@@ -17,6 +16,7 @@ import { StillImg } from '../components/CoverStill.tsx';
 import { entryAt, type FormatState } from './versionModel.ts';
 import { abortableWait, errorCode, versionErrorText, withHashRetry, type VersionErrorContext } from './versionErrors.ts';
 import { message } from './common.tsx';
+import { downloadWhole } from './DownloadPanel.tsx';
 
 const sameDay = (iso: string) => new Date(iso).toDateString() === new Date().toDateString();
 function useWhen() {
@@ -38,7 +38,8 @@ export interface VersionActions {
   unlink(follower: string): void;
   /** Restart from version `n` (the whole creative), with Undo back to the previous resume point. */
   restart(n: number): void;
-  reveal(n: number): void;
+  /** Server phase 6: downloads version `n`'s files as they are (a version export: copied, nothing rendered). */
+  download(n: number): void;
 }
 
 /**
@@ -127,9 +128,11 @@ export function useVersionActions({ slug, creative, states, labelOf, resumeFrom,
         action: previous !== null && previous !== n ? { label: v.undo, run: () => restore(previous, () => {}) } : undefined,
       }));
     },
-    reveal: (n) => {
+    download: (n) => {
       onError(null);
-      Promise.resolve().then(() => api.revealVersion(slug, creative, n)).catch((e: unknown) => onError(v.actionFailed({ detail: message(e) })));
+      Promise.resolve().then(() => api.exportVersion(slug, creative, n))
+        .then((r) => downloadWhole(slug, r.download, `${creative}-v${n}`, t.web.exportUi))
+        .catch((e: unknown) => onError(v.actionFailed({ detail: message(e) })));
     },
   };
 }
@@ -341,7 +344,7 @@ export function FollowerChip({ label, primary, short, primaryStar, actions, foll
 
 /**
  * The creative's (a variant's) timeline (spec §3.1): every vN with its request. A row selects it for "Restart from here"
- * and Show in Finder; what each format shows is chosen on its own badge. Decision 972 and user report 17: no "Versions"
+ * and «Scarica» (its files, server phase 6); what each format shows is chosen on its own badge. Decision 972 and user report 17: no "Versions"
  * button in the bars any more; the bar's "…" menu opens this popover on its own button (`anchor`).
  */
 export function VersionTimeline({ slug, creative, versions, resumeFrom, actions, open, onClose, anchor }: {
@@ -395,9 +398,9 @@ export function VersionTimeline({ slug, creative, versions, resumeFrom, actions,
           {canRestart ? <p className="ms-vmenu-explain">{v.restartNote({ n: selected })}</p> : null}
           <div className="ms-vmenu-foot">
             {canRestart ? <Button size="sm" className="ms-grow" onClick={() => { close(); actions.restart(selected); }}>{v.restart}</Button> : <span className="ms-grow" />}
-            <Button size="sm" variant="ghost" icon aria-label={isMac() ? v.showInFinder : v.showInFolder} title={isMac() ? v.showInFinder : v.showInFolder}
-              onClick={() => { close(); actions.reveal(selected); }}>
-              <Icon name="folder" size={14} />
+            <Button size="sm" variant="ghost" icon aria-label={v.download} title={v.download}
+              onClick={() => { close(); actions.download(selected); }}>
+              <Icon name="download" size={14} />
             </Button>
           </div>
         </div>
