@@ -575,7 +575,8 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
   const reviewScope = lockScopeOf(creative);
   const clientReview = useClientReview(slug, reviewScope, live.reviewTicks?.[`${slug}/${reviewScope}`] ?? 0, platform);
   useCanvasTabIntent(slug, reviewScope, (next) => { if (platform) setTab(next); });
-  useExportResultIntent(slug, creative, (jobId) => setExporting({ open: true, snapshot: { versions, states }, resultJob: jobId }));
+  // The job names the creative it exported: the route's, the focused variant or the group's host (whichever the toast saw).
+  useExportResultIntent(slug, [routeCreative, creative, group?.host], (jobId) => setExporting({ open: true, snapshot: { versions, states }, resultJob: jobId }));
   /** The publish dialog starts on the ★ version (the newest of the formats' ★), else the newest. */
   const starred = useMemo(() => Object.values(states).reduce<number | null>((k, s) => (s.star.version !== null && (k === null || s.star.version > k) ? s.star.version : k), null), [states]);
   // The Comments tab is this variant's (its versions applied them): its own entries of the group's one chat.

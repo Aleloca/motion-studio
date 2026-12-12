@@ -134,6 +134,8 @@ function GroupLoader(p: ExportDialogProps) {
 
 /** `run`: the request is on its way; `job`: the export job runs on the core (decision 974); `done`: the files are ready to download. */
 type Phase = { kind: 'idle' } | { kind: 'run' } | { kind: 'job'; id: string }
+  /** Opened on a job's result (`resultJob`) that the live jobs no longer have: nothing to download from here. */
+  | { kind: 'gone' }
   | { kind: 'done'; files: string[]; download: ExportDownload | null; skipped: string[]; excluded: string[] };
 type SaveState = { kind: 'idle' | 'saving' | 'saved' } | { kind: 'failed'; detail: string };
 
@@ -243,6 +245,7 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
   const watchedId = phase.kind === 'job' ? phase.id : null;
   useEffect(() => (watchedId ? exportRegistry.watch(watchedId) : undefined), [watchedId]);
   useEffect(() => {
+    if (phase.kind === 'job' && !job && phase.id === resultJob) { setPhase({ kind: 'gone' }); return; }
     if (phase.kind !== 'job' || !job || job.state === 'queued' || job.state === 'running') return;
     const info = job.export;
     if (job.state === 'succeeded' && info) {
@@ -259,7 +262,7 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
     // A translation with open problems (decisions log 854): "Render anyway" sends the export again with `force`.
     if (info?.refusal?.code === 'localization-needs-force') { setRefused(info.refusal.problems?.length ? info.refusal.problems : [job.error ?? '']); return; }
     setError(job.state === 'cancelled' ? x.cancelled : x.failed({ detail: job.error ?? t.web.jobState.failed }));
-  }, [phase, job, x, t, rows, labels, locale]);
+  }, [phase, job, x, t, rows, labels, locale, resultJob]);
   // Closing the dialog cancels a retry's wait (an export refused while old versions are hashed) and silences its result.
   // One controller per mount, made by the effect (StrictMode mounts twice).
   const life = useRef(new AbortController());
@@ -469,6 +472,18 @@ function ExportBody({ onClose, slug, creative, title, snapshot, presets, labels,
       <Button variant="ghost" icon aria-label={t.common.close} onClick={onClose}><Icon name="close" size={13} strokeWidth={1.6} /></Button>
     </div>
   );
+
+  if (phase.kind === 'gone') {
+    return (
+      <div className="ms-exp">
+        {head}
+        <div className="ms-exp-done">
+          <p role="alert" className="ms-exp-error">{x.resultGone}</p>
+          <div className="ms-exp-done-actions"><Button variant="ink" onClick={onClose}>{x.finish}</Button></div>
+        </div>
+      </div>
+    );
+  }
 
   if (phase.kind === 'done') {
     return (

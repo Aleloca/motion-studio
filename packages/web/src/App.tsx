@@ -137,7 +137,7 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   useAttention(approvals.length, approvals, { onReview: review, snapshot: live.snapshots ?? 0 });
   // "When a creative is ready" (Settings → Notifications), while the app is in the background.
   useReadyNotice(live.jobs);
-  // Decision 974: an export in the background tells when its files are in the folder (toast with Show in Finder, notification).
+  // Decision 974: an export in the background tells when its files are ready (toast with «Scarica», notification).
   useExportNotice(live.jobs);
   // Server phase 5: a client's decision on a review link (approved, changes asked) is announced on every screen.
   useReviewNotice(live.reviewSent);

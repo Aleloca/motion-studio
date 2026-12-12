@@ -66,6 +66,13 @@ describe('Activity center · exports in the background (decision 974, user repor
     en(live([exp({ state: 'succeeded', finishedAt: at, export: { stage: 'done', pct: 100, files: ['a.mp4', 'b.mp4'] } })]));
     expect(screen.getByText('2 files to download')).toBeTruthy();
   });
+
+  it('server phase 6: a finished export with a download offers Download, which opens the creative on its result (as the toast)', async () => {
+    const download = { id: 'a1b2c3d4e5f60718', files: ['a.mp4'], zipBytes: 10, expiresAt: Date.now() + 60_000 };
+    en(live([exp({ state: 'succeeded', finishedAt: at, export: { stage: 'done', pct: 100, files: ['a.mp4'], download } })]));
+    await userEvent.click(screen.getByRole('button', { name: 'Download · Export · Lancio estivo' }));
+    expect(location.hash).toBe('#/p/acme/c/lancio');
+  });
 });
 
 describe('Activity center · what happened (AC2)', () => {

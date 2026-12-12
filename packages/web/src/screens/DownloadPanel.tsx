@@ -22,7 +22,8 @@ export interface DownloadPanelProps {
   children?: ReactNode;
 }
 
-const isExpired = (e: unknown) => (e as { code?: unknown } | null)?.code === 'download-expired';
+/** A refusal of an expired download: the API's code, or (the desktop shell's `saveFiles`, over IPC) its text. */
+const isExpired = (e: unknown) => (e as { code?: unknown } | null)?.code === 'download-expired' || /download-expired/.test(String((e as { message?: unknown } | null)?.message ?? ''));
 
 export function DownloadPanel({ slug, download, suggestedFolderName, children }: DownloadPanelProps) {
   const t = useT();
@@ -60,7 +61,8 @@ export function DownloadPanel({ slug, download, suggestedFolderName, children }:
       const r = await save.saveFiles(saveFilesRequest(slug, download, suggestedFolderName));
       if (alive.current && r) setSaved({ folder: r.folder, count: r.saved.length });
     } catch (e) {
-      if (alive.current) setError(x.saveFilesFailed({ detail: message(e) }));
+      if (!alive.current) return;
+      if (isExpired(e)) setExpired(true); else setError(x.saveFilesFailed({ detail: message(e) }));
     } finally {
       if (alive.current) setSaving(false);
     }

@@ -7,7 +7,7 @@ import { entryHasProblems, formatRuns, renderState, shownTotal } from '@motion-s
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { api } from '../api.ts';
 import { formatDate, TIME_OF_DAY, useLocale, useT } from '../i18n.tsx';
-import { useReadOnly } from '../platform/role.tsx';
+import { useIsViewer, useReadOnly } from '../platform/role.tsx';
 import { pop } from '../motion/index.ts';
 import { formatTokens, TokenCount } from '../shell/Tokens.tsx';
 import { Button, Icon, Pill, Popover, cx, toast } from '../ui/index.ts';
@@ -361,6 +361,8 @@ export function VersionTimeline({ slug, creative, versions, resumeFrom, actions,
   // Each opening starts on the version the next change resumes from.
   useEffect(() => { if (open) setSelected(current); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const readOnly = useReadOnly();
+  // «Scarica» exports the version (a member's route): a viewer cannot (server phase 6).
+  const viewer = useIsViewer();
   const canRestart = selected !== current && !readOnly;
   const close = onClose;
   return (
@@ -398,10 +400,12 @@ export function VersionTimeline({ slug, creative, versions, resumeFrom, actions,
           {canRestart ? <p className="ms-vmenu-explain">{v.restartNote({ n: selected })}</p> : null}
           <div className="ms-vmenu-foot">
             {canRestart ? <Button size="sm" className="ms-grow" onClick={() => { close(); actions.restart(selected); }}>{v.restart}</Button> : <span className="ms-grow" />}
-            <Button size="sm" variant="ghost" icon aria-label={v.download} title={v.download}
-              onClick={() => { close(); actions.download(selected); }}>
-              <Icon name="download" size={14} />
-            </Button>
+            {viewer ? null : (
+              <Button size="sm" variant="ghost" icon aria-label={v.download} title={v.download}
+                onClick={() => { close(); actions.download(selected); }}>
+                <Icon name="download" size={14} />
+              </Button>
+            )}
           </div>
         </div>
       </Popover>

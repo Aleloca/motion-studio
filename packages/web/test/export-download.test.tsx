@@ -8,6 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { createElement, useSyncExternalStore, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n.tsx';
+import { RoleProvider } from '../src/platform/role.tsx';
 import type { FormatState } from '../src/screens/versionModel.ts';
 
 const exportJob = (over: Partial<JobSummary> = {}): JobSummary => ({ id: 'e1', key: 'export:/w:acme:c1:abcd0123', kind: 'export', label: 'Export · Summer launch', state: 'running', createdAt: '2026-10-08T10:00:00.000Z', ...over });
@@ -124,6 +125,16 @@ describe('export downloads in the dialog', () => {
     expect(clicked).toEqual([]);
   });
 
+  it('a saveFiles refused because the download expired shows the expired message', async () => {
+    const saveFiles = vi.fn(async () => { throw new Error("Error invoking remote method 'ms:save-files': download-expired"); });
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {}, saveFiles };
+    open();
+    const dialog = await exportAndFinish(download(['a.mp4', 'b.mp4'], 4096));
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Salva in una cartella…' }));
+    expect(await within(dialog).findByText('Il download è scaduto: esporta di nuovo')).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Salva in una cartella…' })).toBeNull();
+  });
+
   it('download-expired shows the message', async () => {
     api.getDownload.mockImplementationOnce(async () => { throw new ApiError(404, 'gone', 'download-expired'); });
     open();
@@ -155,5 +166,12 @@ describe('the export toast and a version’s download', () => {
     expect(screen.queryByRole('button', { name: /Mostra nel Finder|Mostra nella cartella/ })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Scarica' }));
     expect(actions.download).toHaveBeenCalledWith(2);
+  });
+
+  it('a viewer has no Scarica on a version (the version export is a member\'s)', () => {
+    const actions = { star: vi.fn(), resetStar: vi.fn(), pending: () => false, link: vi.fn(), unlink: vi.fn(), restart: vi.fn(), download: vi.fn() };
+    render(<I18nProvider locale="it"><RoleProvider role="viewer"><VersionTimeline slug="acme" creative="c" versions={[ver(1, [])]} resumeFrom={null} open onClose={() => {}} anchor={{ current: document.body }} actions={actions} /></RoleProvider></I18nProvider>);
+    expect(screen.getByRole('dialog', { name: 'Versioni' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Scarica' })).toBeNull();
   });
 });

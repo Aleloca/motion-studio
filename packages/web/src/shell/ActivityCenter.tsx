@@ -18,7 +18,7 @@ import { stageText } from '../screens/exportModel.ts';
 import { message } from '../errors.ts';
 import { useMayActOnJob } from '../platform/role.tsx';
 import { canAskNotifications } from './notify.ts';
-import { requestAssetFocus, type AssetFocus } from './intents.ts';
+import { requestAssetFocus, requestExportResult, type AssetFocus } from './intents.ts';
 import { go, ShellContext, type ActivityTab } from './ShellContext.tsx';
 import { lastStep } from '../jobEvents.ts';
 import { jobFinalTokens, jobLiveTokens, jobUsagePartial, todayTokens } from '../usageLive.ts';
@@ -471,8 +471,17 @@ function DoneRow({ job, made, failure, tokens, partial }: { job: JobSummary; mad
     : state);
   // A failed render's SVG refusals: the English reasons behind "Details" (decision 767), outside the row's link.
   const refusals = !ok ? svgRefusalsOf(job.notes ?? []) : [];
+  // Server phase 6: a finished export offers «Scarica», as its toast: the creative's export dialog opens on its download.
+  const place = exported && job.export?.download ? jobPlace(job) : null;
+  const where = place?.creative ? jobHref(job) : null;
+  const download = place?.creative && where ? (
+    <Button size="sm" variant="ghost" className="ms-activity-download" aria-label={`${t.web.exportUi.download} · ${job.label}`}
+      onClick={() => { requestExportResult(place.project, place.creative!, job.id); go(where); }}>
+      <Icon name="download" size={12} />{t.web.exportUi.download}
+    </Button>
+  ) : null;
   return (
-    <Row job={job} after={refusals.length > 0 ? <ProblemList className="ms-activity-details" problems={refusals} /> : undefined}>
+    <Row job={job} after={refusals.length > 0 ? <ProblemList className="ms-activity-details" problems={refusals} /> : download ?? undefined}>
       <span className={cx('ms-activity-mark', ok ? 'ms-ok' : 'ms-warn')}><Icon name={ok ? 'check' : 'warn'} size={11} strokeWidth={2} /></span>
       <span className="ms-activity-text ms-line">
         <b>{job.label}{tag}</b>

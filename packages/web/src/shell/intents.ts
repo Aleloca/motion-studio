@@ -161,28 +161,39 @@ export function useCanvasTabIntent(slug: string, scope: string, onTab: (tab: 'cl
 }
 
 // Server phase 6: the export toast's «Scarica» opens the creative's export dialog on the finished job's result (its download).
-const exportResults = new Map<string, string>();
+// One request at a time (a newer one replaces it), taken by the first canvas showing that creative (the route's, the focused
+// variant's or the group's host) within a few seconds: a request nobody took never opens a dialog later.
+export const EXPORT_RESULT_TTL_MS = 10_000;
+let exportResult: { project: string; creative: string; jobId: string; at: number } | null = null;
 const exportResultListeners = new Set<() => void>();
 
-/** The next canvas of `slug`/`creative` opens the export dialog on export job `jobId`; set it, then navigate to the creative. */
+/** The canvas of `slug`/`creative` opens the export dialog on export job `jobId`; set it, then navigate to the creative. */
 export function requestExportResult(slug: string, creative: string, jobId: string): void {
-  exportResults.set(`${slug}/${creative}`, jobId);
+  exportResult = { project: slug, creative, jobId, at: Date.now() };
   for (const l of exportResultListeners) l();
 }
 
-/** Runs `onResult` with the export job asked for `slug`/`creative`, now if a request is pending or when one arrives while mounted. */
-export function useExportResultIntent(slug: string, creative: string, onResult: (jobId: string) => void): void {
+/**
+ * Runs `onResult` with the export job asked for `slug` and any of `creatives` (the canvas's route creative, its focused variant,
+ * its group's host), now if a fresh request is pending or when one arrives while mounted. A request older than
+ * `EXPORT_RESULT_TTL_MS` is dropped untaken.
+ */
+export function useExportResultIntent(slug: string, creatives: ReadonlyArray<string | null | undefined>, onResult: (jobId: string) => void): void {
   const cb = useRef(onResult);
   cb.current = onResult;
+  const key = creatives.filter(Boolean).join('\0');
   useEffect(() => {
+    const mine = key.split('\0');
     const take = () => {
-      const jobId = exportResults.get(`${slug}/${creative}`);
-      if (!jobId) return;
-      exportResults.delete(`${slug}/${creative}`);
-      cb.current(jobId);
+      const r = exportResult;
+      if (!r) return;
+      if (Date.now() - r.at > EXPORT_RESULT_TTL_MS) { exportResult = null; return; }
+      if (r.project !== slug || !mine.includes(r.creative)) return;
+      exportResult = null;
+      cb.current(r.jobId);
     };
     take();
     exportResultListeners.add(take);
     return () => { exportResultListeners.delete(take); };
-  }, [slug, creative]);
+  }, [slug, key]);
 }

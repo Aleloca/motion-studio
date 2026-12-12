@@ -4,7 +4,7 @@
  * "+ Variante", a missing member and an orphan sister. The sibling files cover the chat selector, the final selection, the New
  * creative field and the list.
  */
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DEFAULT_FORMATS, variantIdAt, type ConversationEntry, type CreativeDetail, type JobSummary, type VariantGroup, type VariantId, type VersionEntry } from '@motion-studio/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -468,6 +468,19 @@ describe('variant canvas · every board, whichever variant is open', () => {
     fireEvent.pointerEnter(post);
     await new Promise((r) => setTimeout(r, 600));
     expect(post.querySelector('video')).toBeNull();
+  });
+
+  it('server phase 6: the export toast\'s «Scarica» opens the group\'s export result while another variant is focused', async () => {
+    const { requestExportResult } = await import('../src/shell/intents.ts');
+    const done = { id: 'e1', key: `export:/w:acme:${HOST}:0a1b2c3d`, kind: 'export' as const, label: 'Export', state: 'succeeded' as const, createdAt: at,
+      export: { stage: 'done' as const, pct: 100, files: ['a.mp4'], download: { id: 'a1b2c3d4e5f60718', files: ['a.mp4'], zipBytes: 10, expiresAt: Date.now() + 60_000 } } };
+    render(<Harness live={{ ...emptyLive(), jobs: { e1: done } } as unknown as EventsState} />);
+    const card = await region('Variante C');
+    fireEvent.click(await within(card).findByRole('button', { name: 'Commenta un punto di Instagram · Post 1:1' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'C' }).getAttribute('aria-checked')).toBe('true'));
+    await act(async () => { requestExportResult('acme', HOST, 'e1'); });
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('button', { name: 'Scarica a.mp4' })).toBeTruthy();
   });
 
   it('Comment on a format of the open variant places a comment on that format', async () => {

@@ -612,6 +612,45 @@ describe('CreativeCanvas · export', () => {
   });
 });
 
+describe('CreativeCanvas · the export toast\'s «Scarica» (server phase 6)', () => {
+  const name = 'lancio-estivo-instagram-post-1x1-v1.png';
+  const finished = () => exportJob({ state: 'succeeded', export: { stage: 'done', pct: 100, files: [name, 'b.mp4'],
+    download: { id: 'a1b2c3d4e5f60718', files: [name, 'b.mp4'], zipBytes: 2048, expiresAt: Date.now() + 60_000 } } });
+  const dialog = () => screen.findByRole('dialog', { name: 'Esporta le versioni ★ di “Lancio estivo”' });
+
+  it('requestExportResult opens the dialog on the finished job\'s download', async () => {
+    const { requestExportResult } = await import('../src/shell/intents.ts');
+    render(<Harness live={{ ...emptyLive(), jobs: { e1: finished() } } as unknown as EventsState} />);
+    await ready();
+    act(() => requestExportResult('acme', 'lancio', 'e1'));
+    const d = await dialog();
+    expect(await within(d).findByRole('button', { name: /^Scarica lo zip \(2(,0)? KB\)$/ })).toBeTruthy();
+    expect(within(d).getByText(name)).toBeTruthy();
+  });
+
+  it('a job the live jobs no longer have says the export is not available (never the running state)', async () => {
+    const { requestExportResult } = await import('../src/shell/intents.ts');
+    render(<Harness live={emptyLive()} />);
+    await ready();
+    act(() => requestExportResult('acme', 'lancio', 'gone'));
+    const d = await dialog();
+    expect(await within(d).findByText('Questo export non è più disponibile: esporta di nuovo')).toBeTruthy();
+    expect(within(d).queryByRole('button', { name: 'Annulla export' })).toBeNull();
+  });
+
+  it('a request nobody took in time never opens the dialog later', async () => {
+    const { requestExportResult, EXPORT_RESULT_TTL_MS } = await import('../src/shell/intents.ts');
+    requestExportResult('acme', 'lancio', 'e1');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + EXPORT_RESULT_TTL_MS + 1);
+    try {
+      render(<Harness live={{ ...emptyLive(), jobs: { e1: finished() } } as unknown as EventsState} />);
+      await ready();
+      expect(screen.queryByRole('dialog', { name: 'Esporta le versioni ★ di “Lancio estivo”' })).toBeNull();
+    } finally { clock.mockRestore(); }
+  });
+});
+
 describe('CreativeCanvas · bar and states', () => {
   it('renames the creative from the bar with F2', async () => {
     render(<Harness live={emptyLive()} />);
