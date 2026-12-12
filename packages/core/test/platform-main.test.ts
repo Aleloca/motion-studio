@@ -172,7 +172,7 @@ describe('startPlatformServer', () => {
   });
 
   it('logs the invite with PLATFORM_ORIGIN when one is configured', async () => {
-    await start({ origin: 'https://studio.example.test' });
+    await start({ origin: 'https://studio.example.test', previewOrigin: 'https://preview.studio.example.test' });
     expect(logs.find((l) => l.startsWith('First admin invite: '))).toMatch(/^First admin invite: https:\/\/studio\.example\.test\/invite\//);
   });
 
@@ -183,13 +183,13 @@ describe('startPlatformServer', () => {
   it('refuses to start with Secure cookies and no PLATFORM_ORIGIN', async () => {
     await expect(start({ insecureCookies: false })).rejects.toThrow(/PLATFORM_ORIGIN/);
     // With an origin, Secure cookies are fine.
-    const s = await start({ insecureCookies: false, origin: 'https://studio.example.test' });
+    const s = await start({ insecureCookies: false, origin: 'https://studio.example.test', previewOrigin: 'https://preview.studio.example.test' });
     expect((await fetch(`${s.url}/api/auth/me`)).status).toBe(401);
   });
 
   it('refuses an http: PLATFORM_ORIGIN when cookies are Secure', async () => {
     await expect(start({ insecureCookies: false, origin: 'http://studio.example.test' })).rejects.toThrow(/PLATFORM_ORIGIN.*https/);
-    const s = await start({ insecureCookies: true, origin: 'http://localhost:4400' });
+    const s = await start({ insecureCookies: true, origin: 'http://localhost:4400', previewOrigin: 'http://preview.localhost:4400' });
     expect((await fetch(`${s.url}/api/auth/me`)).status).toBe(401);
   });
 

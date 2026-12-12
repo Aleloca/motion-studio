@@ -1,10 +1,12 @@
 import { STATUS_CODES, type IncomingMessage } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import type { PlatformActor, User } from '@motion-studio/shared';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import type { CompositionServer } from '../compositions/composition-server.ts';
 import { t } from '../i18n.ts';
 import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { AccountError, Accounts } from './accounts.ts';
@@ -18,6 +20,7 @@ import { ReviewMediaSigner } from './review-media.ts';
 import { registerReviewPublicRoutes } from './review-public-routes.ts';
 import { registerReviewRoutes } from './review-routes.ts';
 import { registerQueueLimitAdminRoutes, registerQueueLimitWorkspaceRoutes } from './queue-limit-routes.ts';
+import { registerPreviewForward } from './preview-forward.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
 import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
 import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts';
@@ -84,7 +87,24 @@ export interface PlatformDeps {
    * workspace host's, else one made here on the store. Closed with the platform.
    */
   jobGate?: ServerJobGate;
+  /**
+   * Server phase 6: the live previews' origin (`PREVIEW_ORIGIN`, read when a request comes) and the one composition server
+   * every workspace core mints on. A request whose `Host` is that origin's goes to the composition server and nowhere else.
+   * Absent: no forwarding, and `/api/server-info` names no preview origin (tests).
+   */
+  preview?: { origin: () => string; server: () => Promise<CompositionServer> };
 }
+
+/** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
+function readServerVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8')) as { version?: unknown };
+    return typeof pkg.version === 'string' && pkg.version !== '' ? pkg.version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+let serverVersion: string | null = null;
 
 /** How long closing waits for the bucket (the dev entry point cuts a close that hangs after 60 s). */
 const FLUSH_TIMEOUT_MS = 50_000;
@@ -259,12 +279,21 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     }
   });
 
+  // First of the root's `onRequest` hooks: a preview request never reaches the platform's own (cookie, origin, routes).
+  const preview = deps.preview;
+  const previewHost = preview ? () => new URL(preview.origin()).host : null;
+  if (preview && previewHost) registerPreviewForward(app, { previewHost, server: preview.server });
   app.addHook('onRequest', originCheck(deps.origin));
   app.addHook('onRequest', async (req) => {
     const raw = readSessionCookie(req.headers.cookie);
     const session = raw ? ctx.accounts.session(raw) : null;
     req.platform = { session, sessionId: session ? raw : null, totpRequired: session ? isTotpRequired(store) : false };
   });
+
+  // Public, no session and no rate limit: what the desktop shell and the settings read before anyone signs in.
+  serverVersion ??= readServerVersion();
+  const version = serverVersion;
+  app.get('/api/server-info', async () => ({ version, previewOrigin: preview?.origin() ?? '' }));
 
   registerAuthRoutes(app, ctx);
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
@@ -390,7 +419,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     const handleUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
       const m = /^\/api\/w\/([^/?#]+)\/events(?:\?.*)?$/.exec(req.url ?? '');
       const id = m?.[1];
-      if (!id || !UUID.test(id)) return refuseUpgrade(socket, 404, 'not-found', t().errors.notFound);
+      // The preview host is the composition server's alone, which takes no upgrade.
+      const toPreview = previewHost !== null && req.headers.host?.toLowerCase() === previewHost().toLowerCase();
+      if (!id || !UUID.test(id) || toPreview) return refuseUpgrade(socket, 404, 'not-found', t().errors.notFound);
       if (!originAllowed(deps.origin, req.headers.origin, req.headers.host)) {
         return refuseUpgrade(socket, 403, 'cross-origin', t().platform.crossOrigin);
       }

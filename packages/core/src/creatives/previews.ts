@@ -117,6 +117,11 @@ export interface PreviewServiceDeps {
   /** The built runtime (tests). */
   distDir?: string;
   /**
+   * Server phase 6: the platform's one composition server, shared by every workspace core. Given, it is used instead of a
+   * server of this service's own, and never closed here (the platform owns it); `onServerOrigin` is then not told.
+   */
+  compositionServer?: () => Promise<CompositionServer>;
+  /**
    * Told the live composition server's origin when it starts, and null when it stops (the desktop pins its UI window's
    * frames to that exact origin, Task 7).
    */
@@ -225,6 +230,7 @@ export class PreviewService {
   compositionServer(): Promise<CompositionServer> {
     // After close() no server starts, and one that finished starting after it is closed at once and never announced (C12).
     if (this.closing.signal.aborted) return Promise.reject(new Error('closed'));
+    if (this.deps.compositionServer) return this.deps.compositionServer();
     this.server ??= startCompositionServer({
       uiOrigins: this.deps.uiOrigins, ...(this.deps.distDir ? { distDir: this.deps.distDir } : {}), ...(this.deps.sessionTtlMs ? { ttlMs: this.deps.sessionTtlMs } : {}),
     })
@@ -815,7 +821,7 @@ export class PreviewService {
     this.sessions.clear();
     const server = this.server;
     this.server = null;
-    this.deps.onServerOrigin?.(null);
+    if (!this.deps.compositionServer) this.deps.onServerOrigin?.(null);
     if (server) await (await server.catch(() => null))?.close().catch(() => {});
   }
 }

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RenderCompositionOptions, RenderEngine } from '../render/renderer.ts';
+import type { CompositionServer } from '../compositions/composition-server.ts';
 import { findFfmpeg } from '../render/encode.ts';
 import { MediaNormalizer } from '../render/media-normalize.ts';
 import { RenderJobService } from '../creatives/render-jobs.ts';
@@ -281,6 +282,11 @@ export interface ServerDeps {
    * (known once it listens) plus, in development, Vite's `http://localhost:5173`. Default: none (no live previews).
    */
   uiOrigins?: () => readonly string[];
+  /**
+   * Server phase 6: the platform's one composition server (the live previews of every workspace core, reached through
+   * `PREVIEW_ORIGIN`). The core uses it and never closes it. Absent: the core starts its own on first use.
+   */
+  compositionServer?: () => Promise<CompositionServer>;
   /** What the agent delivers (default `compositions`); `media` only for the phase 9 test suites (`CreativeTurnDeps.agentContract`). */
   agentContract?: AgentContract;
   /** `preview_frames` calls allowed per turn (default 10). */
@@ -610,6 +616,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     engine: deps.render, normalizer, media,
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
     uiOrigins: deps.uiOrigins ?? (() => []),
+    ...(deps.compositionServer ? { compositionServer: deps.compositionServer } : {}),
     ...(deps.renderOptions?.distDir ? { distDir: deps.renderOptions.distDir } : {}),
     ...(deps.onCompositionOrigin ? { onServerOrigin: deps.onCompositionOrigin } : {}),
   });

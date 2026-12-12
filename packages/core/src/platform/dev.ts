@@ -5,7 +5,7 @@ import { parseS3Env } from './storage/s3-config.ts';
 
 /**
  * The platform server from the source tree (`pnpm platform:dev`). Run with node's `--disable-warning=ExperimentalWarning`
- * (node:sqlite). Environment: DATA_DIR, SECRET_KEY, PORT, PLATFORM_ORIGIN, ADMIN_EMAIL, PLATFORM_INSECURE_COOKIES,
+ * (node:sqlite). Environment: DATA_DIR, SECRET_KEY, PORT, PLATFORM_ORIGIN, PREVIEW_ORIGIN, MS_DEV_UI_ORIGIN, ADMIN_EMAIL, PLATFORM_INSECURE_COOKIES,
  * PLATFORM_TRUST_PROXY, ADMIN_INVITE_REISSUE, S3_ENDPOINT/S3_BUCKET/S3_ACCESS_KEY/S3_SECRET_KEY/S3_REGION (+ S3_PATH_STYLE) (see CONTRIBUTING.md). The web build is served from `packages/web/dist` when it exists.
  */
 // Read once, then removed from the process environment: no agent, MCP server or tool the server starts inherits them.
@@ -25,6 +25,8 @@ async function main() {
     secretKey: env.SECRET_KEY,
     ...(port !== undefined ? { port } : {}),
     ...(env.PLATFORM_ORIGIN ? { origin: env.PLATFORM_ORIGIN } : {}),
+    ...(env.PREVIEW_ORIGIN ? { previewOrigin: env.PREVIEW_ORIGIN } : {}),
+    ...(env.MS_DEV_UI_ORIGIN ? { devUiOrigin: env.MS_DEV_UI_ORIGIN } : {}),
     ...(env.ADMIN_EMAIL ? { adminEmail: env.ADMIN_EMAIL } : {}),
     insecureCookies: env.PLATFORM_INSECURE_COOKIES === '1',
     reissueAdminInvite: env.ADMIN_INVITE_REISSUE === '1',

@@ -5,11 +5,12 @@ import { t } from '../i18n.ts';
 export const PROVIDER_ENV: Record<ProviderId, string> = { openai: 'OPENAI_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY', pexels: 'PEXELS_API_KEY', unsplash: 'UNSPLASH_ACCESS_KEY' };
 /**
  * The platform server's own settings (server phase 1): the secret key that encrypts the 2FA secrets, the data folder, the
- * first admin's invite, the `PLATFORM_*` switches and the bucket's `S3_*` settings (server phase 3). startPlatformServer removes them from `process.env` once read
+ * first admin's invite, the `PLATFORM_*` switches, the bucket's `S3_*` settings (server phase 3), `PREVIEW_ORIGIN` and the dev-only `MS_DEV_UI_ORIGIN` (server phase 6). startPlatformServer removes them from `process.env` once read
  * (scrubPlatformEnv); they are also in SECRET_ENV, so a program the core starts never gets them anyway.
  */
 export const PLATFORM_ENV: readonly string[] = [
   'SECRET_KEY', 'DATA_DIR', 'ADMIN_EMAIL', 'ADMIN_INVITE_REISSUE', 'PLATFORM_ORIGIN', 'PLATFORM_INSECURE_COOKIES', 'PLATFORM_TRUST_PROXY',
+  'PREVIEW_ORIGIN', 'MS_DEV_UI_ORIGIN',
   'S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY', 'S3_SECRET_KEY', 'S3_REGION', 'S3_PATH_STYLE',
 ];
 /** Secrets the core reads from its own environment: never inherited by a program it starts (the agent, the MCP server, a Whisper). */

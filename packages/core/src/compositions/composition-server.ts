@@ -21,7 +21,8 @@ import { SessionTokens } from './serve-token.ts';
  * - every path sits under a **session token** (serve-token.ts) scoped to exactly one composition folder plus the runtime:
  *   `/<token>/runtime/{index.html,runtime.js,layer.js,clock.js,preview.js}` and `/<token>/<versionDir>/compositions/<format>/{assets,layers}/…`.
  *   `composition.json` is never served (the runtime page has it inlined); everything else is 404;
- * - the `Host` must be exactly `127.0.0.1:<port>` (DNS rebinding: 421), and only GET and HEAD are allowed (405);
+ * - the `Host` must be exactly `127.0.0.1:<port>`, or the host of `publicOrigin` when one is set (DNS rebinding: 421), and
+ *   only GET and HEAD are allowed (405);
  * - the URL is decoded once; encoded separators (`%2f`, `%5c`, `%00`), a `%` left after decoding (double encoding), a
  *   backslash and NUL are refused; the path is NFC-normalised and must pass `isCompositionPath`;
  * - files are read with the confined-read checks (`withConfinedFile`, exact real path): `O_NOFOLLOW | O_NONBLOCK`, a regular
@@ -99,6 +100,12 @@ export interface CompositionServerOptions {
    * web UI and the desktop app, which loads the UI from the core) and, in development, Vite's `http://localhost:5173`.
    */
   uiOrigins: readonly string[] | (() => readonly string[]);
+  /**
+   * Server phase 6: the origin the browser reaches this server through (the platform's `PREVIEW_ORIGIN`, forwarded by
+   * `Host` to this listener). Set: `origin` and the preview sessions' URLs use it, and the `Host` check takes its host as well
+   * as `127.0.0.1:<port>` (render and rasterize sessions stay on loopback: their Chrome loads the loopback URL).
+   */
+  publicOrigin?: string;
   /** The built runtime (`index.html`, `runtime.js`, `layer.js`, `clock.js`, `preview.js`); default `RUNTIME_DIST_DIR`. */
   distDir?: string;
   /** Default session lifetime in ms (30 min); `mintSession` may pass its own. */
@@ -180,7 +187,10 @@ export interface CompositionSession {
   token: string;
   /** The runtime page: `<origin>/<token>/runtime/index.html?mode=render` or `?mode=preview&parentOrigin=<encoded>`. */
   url: string;
-  /** The server origin (`http://127.0.0.1:<port>`), e.g. for Task 4's request allowlist. */
+  /**
+   * The origin of `url`: the server's public origin for a preview session when it has one, else `http://127.0.0.1:<port>`
+   * (always for a render session), e.g. for Task 4's request allowlist.
+   */
   origin: string;
   /** When the token expires (ms, the server clock), as minted. */
   expiresAt: number;
@@ -213,7 +223,7 @@ export interface CompositionSession {
 }
 
 export interface CompositionServer {
-  /** `http://127.0.0.1:<port>`. */
+  /** `publicOrigin` when set (the preview frames' origin), else `http://127.0.0.1:<port>`. */
   origin: string;
   port: number;
   /** The listener's explicit limits (ms and connections). */
@@ -424,6 +434,10 @@ function parseRange(h: string | undefined, size: number): Range {
 
 /** Starts the composition server on 127.0.0.1 with a random port. See the module comment. */
 export async function startCompositionServer(opts: CompositionServerOptions): Promise<CompositionServer> {
+  if (opts.publicOrigin !== undefined && !isExactOrigin(opts.publicOrigin)) {
+    throw new Error(`composition server: publicOrigin is not an exact http(s) origin: ${JSON.stringify(opts.publicOrigin)}`);
+  }
+  const publicHost = opts.publicOrigin !== undefined ? new URL(opts.publicOrigin).host : null;
   const uiOrigins = typeof opts.uiOrigins === 'function' ? opts.uiOrigins : (() => { const l = checkedOrigins(opts.uiOrigins as readonly string[]); return () => l; })();
   const distDir = opts.distDir ?? RUNTIME_DIST_DIR;
   const defaultTtl = opts.ttlMs ?? DEFAULT_TTL_MS;
@@ -583,7 +597,7 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const headers = baseHeaders();
-    if (req.headers.host !== expectedHost) return send(res, 421, headers);
+    if (req.headers.host !== expectedHost && (publicHost === null || req.headers.host !== publicHost)) return send(res, 421, headers);
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ...headers, allow: 'GET, HEAD' });
     const notFound = () => send(res, 404, headers);
     const target = parseTarget(req.url);
@@ -696,7 +710,8 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
   });
   const port = (server.address() as { port: number }).port;
   expectedHost = `127.0.0.1:${port}`;
-  const origin = `http://${expectedHost}`;
+  const loopbackOrigin = `http://${expectedHost}`;
+  const origin = opts.publicOrigin ?? loopbackOrigin;
 
   return {
     origin, port,
@@ -741,9 +756,10 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
         return d;
       };
       const query = o.mode === 'preview' ? `mode=preview&parentOrigin=${encodeURIComponent(frameAncestors)}` : 'mode=render';
+      const sessionOrigin = preview ? origin : loopbackOrigin;
       return {
-        token, origin, expiresAt,
-        url: `${origin}/${token}/runtime/index.html?${query}`,
+        token, origin: sessionOrigin, expiresAt,
+        url: `${sessionOrigin}/${token}/runtime/index.html?${query}`,
         revoke: () => tokens.revoke(token),
         renew: () => tokens.renew(token),
         live: () => tokens.get(token) === data,

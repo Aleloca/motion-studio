@@ -53,7 +53,11 @@ export interface CoreRoute { method: string; url: string }
 /** The route a forwarded request matched in its core: the pattern and its params (never the URL, nor its query). */
 export interface MatchedRoute { method: string; pattern: string; params: Record<string, string> }
 
-/** What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…). */
+/**
+ * What the platform's start passes once to every workspace core (git, runner, doctor, render, media, sandbox, mcpCommand…),
+ * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
+ * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
+ */
 export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review'>;
 
 export interface WorkspaceHostOptions {

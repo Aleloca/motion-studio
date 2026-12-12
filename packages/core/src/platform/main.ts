@@ -5,6 +5,7 @@ import type { LanguageSetting, StorageStatus } from '@motion-studio/shared';
 import { emailSchema, isLocale } from '@motion-studio/shared';
 import { claudeCommandFromEnv } from '../agent/claude-code-runner.ts';
 import { detectSystemLocales, LanguageController } from '../i18n.ts';
+import { startCompositionServer, type CompositionServer } from '../compositions/composition-server.ts';
 import { sweepRenderTempDirs } from '../render/render-sweep.ts';
 import type { buildServer } from '../server/app.ts';
 import { createSharedCoreDeps } from '../server/main.ts';
@@ -40,6 +41,14 @@ export interface PlatformServerOptions {
   host?: string;
   /** `PLATFORM_ORIGIN`, e.g. `https://studio.example.com`: required unless cookies are insecure. */
   origin?: string;
+  /**
+   * `PREVIEW_ORIGIN`, e.g. `https://preview.studio.example.com`: the live preview frames' origin, a host of its own that the
+   * platform forwards to its composition server. Required with `origin`; with insecure cookies and no value,
+   * `http://preview.localhost:<listen port>`.
+   */
+  previewOrigin?: string;
+  /** `MS_DEV_UI_ORIGIN` (development only, e.g. Vite's `http://localhost:5173`): one more origin a live preview may be embedded in. */
+  devUiOrigin?: string;
   /** `ADMIN_EMAIL`: while the server has no admin, an admin invite for it is created and its link logged. */
   adminEmail?: string;
   /** `ADMIN_INVITE_REISSUE=1`: while no admin exists, revoke the pending admin invite for `adminEmail` and print a new one. */
@@ -131,6 +140,46 @@ function checkOrigin(opts: PlatformServerOptions): string | undefined {
   return undefined;
 }
 
+const PREVIEW_FORM = 'an origin of its own, e.g. https://preview.studio.example.com';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * `PREVIEW_ORIGIN` (server phase 6), checked against the platform's origin: an http(s) origin and nothing more, `https:`
+ * when cookies are Secure, on another host than `PLATFORM_ORIGIN` (not only another port or scheme) or, without one, than
+ * the loopback names the app answers on. Required with `PLATFORM_ORIGIN`. Returns the serialized origin, or null for the
+ * default (insecure cookies, no `PLATFORM_ORIGIN`, no value): `http://preview.localhost:<listen port>`.
+ */
+export function parsePreviewOrigin(raw: string | undefined, o: { origin?: string; insecureCookies?: boolean }): string | null {
+  if (raw === undefined || raw === '') {
+    if (o.origin) throw new Error(`PREVIEW_ORIGIN is required with PLATFORM_ORIGIN: set it to ${PREVIEW_FORM}`);
+    return null;
+  }
+  let u: URL | null = null;
+  try { u = new URL(raw); } catch { /* refused below */ }
+  // The origin alone (one trailing `/` tolerated): a path, query, fragment or credentials make it another string.
+  const exact = u !== null && (u.protocol === 'https:' || u.protocol === 'http:') && u.origin === raw.replace(/\/$/, '').toLowerCase();
+  if (!u || !exact) throw new Error(`PREVIEW_ORIGIN must be ${PREVIEW_FORM}; got "${raw}"`);
+  if (u.protocol === 'http:' && !o.insecureCookies) {
+    throw new Error(`PREVIEW_ORIGIN must be https: when cookies are Secure, ${PREVIEW_FORM}; got "${raw}"`);
+  }
+  const appHost = o.origin ? new URL(o.origin).hostname : null;
+  if (appHost !== null ? u.hostname === appHost : LOOPBACK_HOSTS.has(u.hostname)) {
+    throw new Error(`PREVIEW_ORIGIN must be on another host than the app (not only another port or scheme), ${PREVIEW_FORM}; got "${raw}"`);
+  }
+  return u.origin;
+}
+
+/** `MS_DEV_UI_ORIGIN`: an exact http(s) origin (development only), or undefined. */
+function checkDevUiOrigin(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  let u: URL | null = null;
+  try { u = new URL(raw); } catch { /* refused below */ }
+  if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:') || u.origin !== raw) {
+    throw new Error(`MS_DEV_UI_ORIGIN must be the development UI's origin, e.g. http://localhost:5173; got "${raw}"`);
+  }
+  return raw;
+}
+
 /**
  * Server phase 1: the multi-user platform as a real server. The machine's programs (Git, Claude Code, renderer, FFmpeg,
  * Doctor, the shared Chrome for Testing download, the `studio` MCP command) are built once and shared by every workspace
@@ -143,6 +192,8 @@ export async function startPlatformServer(
   scrubPlatformEnv();
   const secretKey = loadSecretKey(opts.secretKey);
   const origin = checkOrigin(opts);
+  const fixedPreviewOrigin = parsePreviewOrigin(opts.previewOrigin, { ...(origin ? { origin } : {}), insecureCookies: opts.insecureCookies === true });
+  const devUiOrigin = checkDevUiOrigin(opts.devUiOrigin);
 
   const log = opts.log ?? ((line: string) => console.log(line));
   // The bucket the workspaces and the database are mirrored to (spec §12): the test seam first, else the one `S3_*`
@@ -182,6 +233,33 @@ export async function startPlatformServer(
   let purgeTimer: NodeJS.Timeout | null = null;
   let unsubscribeLanguage: (() => void) | null = null;
   let app: Awaited<ReturnType<typeof buildPlatformApp>> | null = null;
+  // Server phase 6: the live previews' one composition server, shared by every workspace core and started on first use
+  // (once the listen port, which the default preview origin names, is known). Closed after the app (and so the cores).
+  let listenPort: number | null = null;
+  const previewOrigin = () => fixedPreviewOrigin ?? `http://preview.localhost:${listenPort ?? opts.port ?? 4400}`;
+  // The origins the UI runs on, which a live preview may be embedded in: PLATFORM_ORIGIN, else the listen origin.
+  const uiOrigins = (): readonly string[] => [
+    ...(origin ? [origin] : listenPort !== null ? [`http://127.0.0.1:${listenPort}`, `http://localhost:${listenPort}`] : []),
+    ...(devUiOrigin ? [devUiOrigin] : []),
+  ];
+  let composition: Promise<CompositionServer> | null = null;
+  let compositionClosed = false;
+  const compositionServer = (): Promise<CompositionServer> => {
+    if (compositionClosed) return Promise.reject(new Error('closed'));
+    composition ??= startCompositionServer({ uiOrigins, publicOrigin: previewOrigin() })
+      .then(async (s) => {
+        if (compositionClosed) { await s.close().catch(() => {}); throw new Error('closed'); }
+        return s;
+      })
+      .catch((e: unknown) => { if (!compositionClosed) composition = null; throw e; });
+    return composition;
+  };
+  const closeComposition = async () => {
+    compositionClosed = true;
+    const s = composition;
+    composition = null;
+    if (s) await (await s.catch(() => null))?.close().catch(() => {});
+  };
   try {
     mkdirSync(tmp, { recursive: true, mode: 0o700 });
     chmodSync(tmp, 0o700);
@@ -250,6 +328,8 @@ export async function startPlatformServer(
         chromeInstaller: defaultChromeInstaller(opts.dataDir),
         // What a workspace's usage ledger could not record (a budget missing a billed call) goes to the server's error log.
         logError: (err: unknown) => console.error(err),
+        uiOrigins,
+        compositionServer,
       },
       ...(opts.buildCore ? { build: opts.buildCore } : {}),
     });
@@ -259,9 +339,11 @@ export async function startPlatformServer(
       ...(opts.insecureCookies ? { insecureCookies: true } : {}),
       ...(opts.webDir ? { webDir: opts.webDir } : {}),
       ...(opts.trustProxy ? { trustProxy: opts.trustProxy } : {}),
+      preview: { origin: previewOrigin, server: compositionServer },
     });
     const url = await app.listen({ port: opts.port ?? 4400, host: opts.host ?? '0.0.0.0' });
     const port = Number(new URL(url).port);
+    listenPort = port;
     host.setPlatformPort(port);
     if (!objectStore) {
       log('WARNING: storage is off (no S3_* settings): the workspaces live on this disk only, with no copy in a bucket. '
@@ -289,7 +371,10 @@ export async function startPlatformServer(
       restoreTmp();
     };
     const storageRef = storage;
-    return { url, port, storageStatus: () => storageRef.status(), close: async () => { stop(); await running.close(); } };
+    return {
+      url, port, storageStatus: () => storageRef.status(),
+      close: async () => { stop(); try { await running.close(); } finally { await closeComposition(); } },
+    };
   } catch (err) {
     if (purgeTimer) clearInterval(purgeTimer);
     unsubscribeLanguage?.();
@@ -301,6 +386,7 @@ export async function startPlatformServer(
       storage?.close();
       store.close();
     }
+    await closeComposition();
     throw err;
   }
 }
