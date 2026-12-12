@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n.tsx';
+import { setProbeMe, signedInMe } from './fixtures/me.ts';
 
 const api = {
   decideApproval: vi.fn(),
@@ -31,6 +32,8 @@ describe('approvals, settings and export in English', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Request already handled'));
   });
   it('shows settings sections and key states in English', async () => {
+    // A server admin manages the keys (a member reads the rows).
+    setProbeMe(signedInMe({ isAdmin: true }));
     en(<AppSettings section="paid" settings={settings} checks={checks} checking={false} checksRun={1} loadError={null} onRecheck={() => {}}
       language="en" systemLocale="en" onLanguage={() => {}} onSettings={() => {}} />);
     expect(screen.getByRole('heading', { name: 'Paid services' })).toBeTruthy();

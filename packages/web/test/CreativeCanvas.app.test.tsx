@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/api.ts';
 import { App } from '../src/App.tsx';
+import { setProbeMe, signedInMe, workspacePath } from './fixtures/me.ts';
 
 // Review Focus 3: socket events while the board → editor transition runs.
 vi.mock('../src/api.ts', () => {
@@ -67,7 +68,8 @@ const approval = (id: string): ApprovalRequest => ({
   createdAt: at, expiresAt: '2026-10-08T10:10:00.000Z',
 });
 
-beforeEach(() => { sockets = []; history.replaceState(null, '', '/#/p/acme/c/lancio'); });
+// A workspace admin: every request calls for their attention.
+beforeEach(() => { sockets = []; setProbeMe(signedInMe({ role: 'admin' })); history.replaceState(null, '', workspacePath('#/p/acme/c/lancio')); });
 afterEach(() => {
   __resetToasts();
   vi.unstubAllGlobals();

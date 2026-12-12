@@ -2,10 +2,9 @@ import { shownTotal, type ServerMessage } from '@motion-studio/shared';
 import { useEffect, useReducer } from 'react';
 import { api } from './api.ts';
 import { apiBase } from './platform/base.ts';
-import { isPlatformMode, sessionAlive } from './platform/session.ts';
+import { sessionAlive } from './platform/session.ts';
 import { eventsReducer, initialEventsState, type EventsState } from './eventsReducer.ts';
 import { localDay, localMidnightIso, msToMidnight } from './usageLive.ts';
-import { onUiTokenChange, pairingNeeded, renewUiToken, uiToken } from './uiToken.ts';
 
 /** Delay before the one retry of a failed day-total fetch. */
 export const USAGE_RETRY_MS = 5000;
@@ -37,9 +36,8 @@ export function useServerEvents(): EventsState {
     };
     const connect = () => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      // Platform: the session cookie authenticates the socket; single-user: the UI token travels in the query.
-      const token = isPlatformMode() ? null : uiToken();
-      const socket = new WebSocket(`${proto}://${location.host}${apiBase()}/events${token ? `?t=${encodeURIComponent(token)}` : ''}`);
+      // The session cookie authenticates the socket.
+      const socket = new WebSocket(`${proto}://${location.host}${apiBase()}/events`);
       ws = socket;
       socket.onmessage = (e) => {
         let msg: ServerMessage;
@@ -49,29 +47,14 @@ export function useServerEvents(): EventsState {
       };
       // An error is followed by 'close' (which reconnects); closing explicitly covers sockets stuck after an error.
       socket.onerror = () => socket.close();
-      // Without a valid token retrying is pointless: a new token (pasted link) reconnects instead.
-      // A newer token known meanwhile (desktop: the main process's; B3) reconnects at once through the token listener.
+      // A closed socket may mean the session ended: ask, and stop when it did (the sign-in screen takes over).
       socket.onclose = () => {
         if (stopped || ws !== socket) return;
-        // Platform: a closed socket may mean the session ended; ask, and stop when it did (the sign-in screen takes over).
-        if (isPlatformMode()) {
-          void sessionAlive().then((alive) => { if (alive && !stopped && ws === socket) retry = setTimeout(connect, 1000); });
-          return;
-        }
-        renewUiToken(token);
-        if (!pairingNeeded()) retry = setTimeout(connect, 1000);
+        void sessionAlive().then((alive) => { if (alive && !stopped && ws === socket) retry = setTimeout(connect, 1000); });
       };
     };
     connect();
-    const off = onUiTokenChange(() => {
-      if (stopped) return;
-      clearTimeout(retry);
-      const old = ws;
-      ws = null;
-      old?.close();
-      connect();
-    });
-    return () => { stopped = true; off(); clearTimeout(retry); clearTimeout(midnight); clearTimeout(usageRetry); ws?.close(); };
+    return () => { stopped = true; clearTimeout(retry); clearTimeout(midnight); clearTimeout(usageRetry); ws?.close(); };
   }, []);
   return state;
 }

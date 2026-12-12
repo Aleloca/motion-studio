@@ -1,9 +1,7 @@
 import { KEY_CAPABILITIES, KEY_PERMISSIONS, LOCALES, shownTotal, type ChromeDownloadOffer, type KeyCheckResult, type RenderEngineStatus, type DoctorCheck, type LanguageSetting, type Locale, type PaidUnits, type PaidUsageReport, type ProviderId, type SecretStatus, type UsageReport, type WorkspaceSettings, type WorkspaceSettingsView } from '@motion-studio/shared';
-import type { UpdatesState } from '../legacySetup.ts';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import { useCanManage } from '../platform/common.tsx';
-import { isPlatformMode } from '../platform/session.ts';
 import { formatDate, formatNumber, useLocale, useT, type LanguageState } from '../i18n.tsx';
 import { anim, D, E, enter } from '../motion/index.ts';
 import { href, type SettingsSection } from '../routes.ts';
@@ -311,10 +309,9 @@ function Paid({ secrets, error, onChange, reload }: { secrets: SecretStatus[] | 
   const p = t.web.appSettings.paid;
   // What the core knows about each key (its memory only): shown on open, without testing again.
   const [checks, setChecks] = useState<Partial<Record<ProviderId, KeyCheckResult | null>>>({});
-  // Behind the platform only a workspace administrator (or a server admin) changes, tests and reads the checks of the
-  // keys: the others read the rows.
-  const canManage = useCanManage();
-  const readOnly = isPlatformMode() && !canManage;
+  // Only a workspace administrator (or a server admin) changes, tests and reads the checks of the keys: the others read
+  // the rows.
+  const readOnly = !useCanManage();
   useEffect(() => {
     if (readOnly) return;
     let alive = true;
@@ -324,7 +321,7 @@ function Paid({ secrets, error, onChange, reload }: { secrets: SecretStatus[] | 
   const setCheck = (id: ProviderId, r: KeyCheckResult | null) => setChecks((cur) => ({ ...cur, [id]: r }));
   return (
     <div className="ms-set-narrow">
-      <Head title={p.title} sub={isPlatformMode() ? p.subWorkspace : p.sub} />
+      <Head title={p.title} sub={p.subWorkspace} />
       {error ? <Alert>{error}</Alert> : null}
       {readOnly ? <p className="ms-key-note" role="status">{p.readOnly}</p> : null}
       <Card className="ms-set-card" data-enter>
@@ -555,32 +552,16 @@ function Notifications() {
 }
 
 /**
- * The version and how updates arrive: the desktop bridge exposes no updater status, so this page neither claims the app
- * is up to date nor offers a check it cannot run.
+ * The version. How updates arrive is no longer reported (the single-user core's updater state is gone): the page claims
+ * neither an up-to-date app nor a check it cannot run.
  */
 function Updates() {
-  const t = useT();
-  const u = t.web.appSettings.updates;
-  // Decision 802: a development run or an unsigned build says so once, here; where the core reports nothing, no claim either way.
-  const [state, setState] = useState<UpdatesState>('unknown');
-  useEffect(() => {
-    if (!desktop()) return;
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // 'unknown' right after boot (the updater has not decided yet) or an unreachable core: one more look after a second.
-    const load = (retry: boolean) => {
-      Promise.resolve().then(() => api.getUpdatesState()).then((r) => { if (alive) { setState(r.state); if (r.state === 'unknown' && retry) timer = setTimeout(() => load(false), 1000); } })
-        .catch(() => { if (alive && retry) timer = setTimeout(() => load(false), 1000); });
-    };
-    load(true);
-    return () => { alive = false; if (timer) clearTimeout(timer); };
-  }, []);
+  const u = useT().web.appSettings.updates;
   return (
     <div className="ms-set-narrow">
       <Head title={u.title} />
       <Card className="ms-set-card" data-enter>
-        {/* How updates arrive is a desktop fact; in a browser the page shows only the version. */}
-        <Row title={u.version({ version: __APP_VERSION__ })} sub={!desktop() ? undefined : state === 'off' ? u.off : state === 'active' ? u.automatic : undefined} />
+        <Row title={u.version({ version: __APP_VERSION__ })} />
       </Card>
     </div>
   );

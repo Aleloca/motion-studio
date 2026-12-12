@@ -13,13 +13,11 @@ import { EditorScreen } from './screens/editor/EditorScreen.tsx';
 import { leaveRefused } from './screens/editor/leaveGuard.ts';
 import { useUnsavedDrafts } from './screens/editor/draftStore.ts';
 import { NewCreative } from './screens/NewCreative.tsx';
-import { Pairing } from './screens/Pairing.tsx';
 import { ProjectCreatives } from './screens/ProjectCreatives.tsx';
 import { Projects } from './screens/Projects.tsx';
 import { ProjectSettings } from './screens/ProjectSettings.tsx';
 import { References } from './screens/References.tsx';
 import { SubtitlesScreen } from './screens/subtitles/SubtitlesScreen.tsx';
-import { Welcome, type WelcomeProps } from './screens/Welcome.tsx';
 import { useCatalog } from './shell/catalog.ts';
 import { CommandPalette } from './shell/CommandPalette.tsx';
 import { DragStrip } from './shell/DragStrip.tsx';
@@ -41,7 +39,6 @@ import { PlatformApp, ServerNotReady, Unreachable } from './platform/PlatformApp
 import { useSession } from './platform/session.ts';
 import { LiveLocksProvider } from './platform/locks.tsx';
 import { useMayActOnJob } from './platform/role.tsx';
-import { usePairingNeeded } from './uiToken.ts';
 import type { EventsState } from './eventsReducer.ts';
 import { useServerEvents } from './useServerEvents.ts';
 import { message } from './errors.ts';
@@ -76,15 +73,14 @@ export function useHashRoute(): string {
 }
 
 /**
- * Single-user core or platform server (`/api/auth/me` tells): the single-user UI is the workspace app as it always was;
- * on the platform it sits behind sign-in and takes the workspace from the path.
+ * The platform server: the workspace app sits behind sign-in and takes the workspace from the path. Until `/api/auth/me`
+ * answers as the platform, a spinner; when it cannot, a retry.
  */
 export function App() {
-  const { loading, platform, unreachable, retry } = useSession();
+  const { loading, unreachable, retry } = useSession();
   if (loading) return <div className="ms-boot"><Spinner size={18} /></div>;
   if (unreachable) return <Unreachable onRetry={retry} />;
-  if (platform) return <PlatformApp workspace={(id) => <WorkspaceApp key={id} />} />;
-  return <WorkspaceApp />;
+  return <PlatformApp workspace={(id) => <WorkspaceApp key={id} />} />;
 }
 
 /** Owns the UI language: the snapshot and `locale` events set it, the language selector applies a change at once. */
@@ -98,7 +94,7 @@ function WorkspaceApp() {
   return (
     <I18nProvider locale={locale}>
       <AppBody live={live} language={language?.setting ?? 'system'} systemLocale={language?.systemLocale ?? detectedLocale()} onLanguage={setChosen} />
-      {/* The one toast stack of the app (spec §4.3), above every screen including the setup. */}
+      {/* The one toast stack of the app (spec §4.3), above every screen. */}
       <Toasts />
     </I18nProvider>
   );
@@ -116,9 +112,9 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   const hash = useHashRoute();
   // One route object per hash: the page hosts compare it by identity.
   const route = useMemo(() => parseRoute(hash), [hash]);
-  const pairing = usePairingNeeded();
-  // Behind the platform the server is set up by its admins, not from this page: no setup wizard, no language picker for members.
-  const { platform, me } = useSession();
+  // The server is set up by its admins, not from this page; the language is one setting of the whole server: only a server
+  // admin changes it.
+  const { me } = useSession();
   const serverAdmin = Boolean(me?.user.isAdmin);
 
   // Attention signals (title, Dock badge, notification, toast) follow the pending approvals on every screen.
@@ -147,8 +143,8 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
   // ...and while an editor draft has edits not saved: the desktop asks too; a browser asks before a reload or a tab close.
   useDraftCloseGuard(useUnsavedDrafts());
 
-  // A recheck keeps the previous checks on screen (no step jump in the setup) and flags `checking`; `checkRun` counts
-  // the completed runs, so the setup reveals the rows again only after an actual recheck (not a language reload).
+  // A recheck keeps the previous checks on screen and flags `checking`; `checkRun` counts the completed runs, so Settings →
+  // System reveals the rows again only after an actual recheck (not a language reload).
   const [checking, setChecking] = useState(false);
   const [checkRun, setCheckRun] = useState(0);
   const refresh = useCallback(() => {
@@ -168,57 +164,25 @@ function AppBody({ live, language, systemLocale, onLanguage }: Props) {
     if (doctorLocale.current === locale) return;
     doctorLocale.current = locale;
     let stale = false;
-    // The previous checks stay on screen until the new ones arrive (no flash of the setup).
+    // The previous checks stay on screen until the new ones arrive.
     readDoctor().then((c) => { if (!stale) setChecks(c); }).catch(() => { /* keep the previous checks */ });
     return () => { stale = true; };
   }, [locale]);
-  // Paired again (a new link was pasted): reload what failed while the token was refused.
-  const wasPairing = useRef(pairing);
-  useEffect(() => {
-    if (wasPairing.current && !pairing) refresh();
-    wasPairing.current = pairing;
-  }, [pairing, refresh]);
-
-  // The setup shows when the workspace is missing or a required check fails (and on Replay setup). Once it opened
-  // for a missing setup it stays until the user finishes it: saving the workspace at step 2 must not skip step 3.
-  const loaded = checks !== null && ws !== null;
+  // The server is not ready while its workspace or a required check is missing, or what it says cannot be read: every route
+  // shows the "server not ready" notice then, in the shell's page host (depth 0). The welcome route itself is the projects.
   const blocking = checks?.some((c) => c.required && !c.ok) ?? true;
-  const needsSetup = !ws || !ws.settings || blocking;
-  const [setupOpen, setSetupOpen] = useState(false);
-  useEffect(() => { if (!platform && loaded && needsSetup) setSetupOpen(true); }, [platform, loaded, needsSetup]);
-  const finishSetup = useCallback((hash: string) => {
-    setSetupOpen(false);
-    if (location.hash !== hash) go(hash);
-  }, []);
+  const notReady = (checks !== null && ws !== null && (!ws.settings || blocking)) || Boolean(loadError);
+  const shown = useMemo<Route>(() => (notReady ? NOT_READY_ROUTE : route.name === 'welcome' ? PROJECTS_ROUTE : route), [notReady, route]);
+  const system: SystemProps = { checking, checksRun: checkRun, loadError, onRecheck: refresh };
 
-  // While the setup is required, every route shows it: it lives in the shell's page host (depth 0), so leaving it
-  // slides with T1 and the shell state survives.
-  const gate = setupOpen || (loaded && needsSetup) || Boolean(loadError);
-  // Platform: the gate is the "server not ready" notice (on the welcome route), and the welcome route itself is the projects.
-  const shown = useMemo<Route>(() => {
-    if (platform) return gate ? SETUP_ROUTE : route.name === 'welcome' ? PROJECTS_ROUTE : route;
-    return gate && route.name !== 'welcome' ? SETUP_ROUTE : route;
-  }, [platform, gate, route]);
-  const onWorkspace = useCallback((next: { path: string; settings: WorkspaceSettings }) => {
-    applyTheme(next.settings.theme);
-    setWs({ path: next.path, settings: next.settings, error: null });
-    // The `workspace-path` check depends on the chosen folder: reload the doctor so a path with `[ ] * ?` is flagged at once.
-    readDoctor().then(setChecks).catch(() => { /* keep the previous checks */ });
-  }, []);
-  const setup: SetupProps = {
-    checks, checking, checksRun: checkRun, loadError, workspace: ws, canLeave: loaded && !needsSetup,
-    language, systemLocale, ...(platform && !serverAdmin ? {} : { onLanguage }), onRecheck: refresh, onWorkspace, onFinish: finishSetup,
-  };
-
-  if (pairing) return <><DragStrip /><Pairing /></>;
-  // First load: nothing to show yet (no flash of the setup when everything is in place).
+  // First load: nothing to show yet (no flash of the notice when everything is in place).
   if (shown.name !== 'welcome' && (!checks || !ws?.settings)) return <><DragStrip /><div className="ms-boot"><Spinner size={18} /></div></>;
   return (
     // The workspace folder: where the conversation and the brand log judge the paths of commands the core did not explain.
     <WorkspacePathContext.Provider value={ws?.path ?? null}>
     <AppShell
       route={shown} live={live} settings={ws?.settings ?? null} checks={checks} activity={activity} setActivity={setActivity}
-      language={language} systemLocale={systemLocale} onLanguage={onLanguage} setup={setup} languagePicker={!platform || serverAdmin}
+      language={language} systemLocale={systemLocale} onLanguage={onLanguage} system={system} languagePicker={serverAdmin}
       onSettings={(next) => { applyTheme(next.theme); setWs((prev) => (prev ? { ...prev, settings: next } : prev)); }}
     />
     </WorkspacePathContext.Provider>
@@ -234,21 +198,22 @@ const readDoctor = (): Promise<DoctorCheck[]> => api.getDoctor().catch((e: unkno
   throw e;
 });
 
-/** The setup shown on the welcome route (or whenever it is required). */
-const SETUP_ROUTE: Route = { name: 'welcome' };
+/** The "server not ready" notice lives on the welcome route (shown whenever the server is not ready). */
+const NOT_READY_ROUTE: Route = { name: 'welcome' };
 const PROJECTS_ROUTE: Route = { name: 'projects' };
-type SetupProps = Omit<WelcomeProps, 'step'>;
+/** What Settings → System shows of the server's checks. */
+interface SystemProps { checking: boolean; checksRun: number; loadError: string | null; onRecheck(): void }
 
 interface ShellProps extends Props {
   route: Route;
-  /** Null only while the setup is required (the welcome route is then the only one shown). */
+  /** Null only while the server is not ready (the welcome route is then the only one shown). */
   settings: WorkspaceInfo['settings'];
-  setup: SetupProps;
+  system: SystemProps;
   checks: DoctorCheck[] | null;
   activity: ActivityState;
   setActivity: Dispatch<SetStateAction<ActivityState>>;
   onSettings(next: WorkspaceSettings): void;
-  /** False behind the platform for anyone but a server admin: the language is one setting of the whole server. */
+  /** False for anyone but a server admin: the language is one setting of the whole server. */
   languagePicker: boolean;
 }
 
@@ -256,8 +221,7 @@ interface ShellProps extends Props {
  * The app shell (spec §6.1, §7): the bar of the current route over a full-height stage where pages change with T1
  * (direction from the route depth) and project tabs with T2.
  */
-function AppShell({ route, live, settings, checks, activity, setActivity, language, systemLocale, onLanguage, onSettings, setup, languagePicker }: ShellProps) {
-  const { platform } = useSession();
+function AppShell({ route, live, settings, checks, activity, setActivity, language, systemLocale, onLanguage, onSettings, system, languagePicker }: ShellProps) {
   const current = projectOf(route);
   const tick = current ? (live.projectTicks[current] ?? 0) + Object.entries(live.creativeTicks).filter(([k]) => k.startsWith(`${current}/`)).reduce((a, [, v]) => a + v, 0) : 0;
   const catalog = useCatalog(current, tick);
@@ -265,7 +229,7 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
   const bare = route.name === 'welcome';
   const bareRef = useRef(bare);
   useEffect(() => { bareRef.current = bare; }, [bare]);
-  // Leaving the setup: the workspace (and its projects) may be new.
+  // Leaving the "server not ready" notice: the workspace (and its projects) may be new.
   const wasBare = useRef(bare);
   useEffect(() => {
     if (wasBare.current && !bare) catalog.refresh();
@@ -275,7 +239,7 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
   // ⌘K / Ctrl+K toggles the command palette from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // The setup has no bar and nothing to jump to.
+      // The "server not ready" notice has no bar and nothing to jump to.
       if (bareRef.current || e.isComposing || e.repeat || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'k') return;
       // ⌘ on Mac (where Ctrl+K is a text-field shortcut), Ctrl elsewhere.
       const mac = isMac();
@@ -314,8 +278,8 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'format': return <EditorScreen key={`${r.slug}/${r.creative}/${r.format}`} slug={r.slug} creative={r.creative} format={r.format} live={live} exportNamePattern={settings?.exportNamePattern} onSettings={onSettings} />;
       case 'subtitles': return <SubtitlesScreen key={`${r.slug}/${r.creative}`} slug={r.slug} creative={r.creative} {...(r.lang ? { lang: r.lang } : {})} />;
       case 'settings': return settings ? (
-        <AppSettings section={r.section} settings={settings} checks={checks} checking={Boolean(setup.checking)} checksRun={setup.checksRun ?? 0}
-          loadError={setup.loadError ?? null} onRecheck={setup.onRecheck} language={language} systemLocale={systemLocale} onLanguage={onLanguage} onSettings={onSettings}
+        <AppSettings section={r.section} settings={settings} checks={checks} checking={system.checking} checksRun={system.checksRun}
+          loadError={system.loadError} onRecheck={system.onRecheck} language={language} systemLocale={systemLocale} onLanguage={onLanguage} onSettings={onSettings}
           languagePicker={languagePicker} />
       ) : null;
       // Platform screens: each one asks the server, which refuses what the role may not do.
@@ -326,9 +290,8 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'codebases': return <CodebasesScreen />;
       case 'admin': return <ServerAdminScreen />;
       case 'admin-audit': return <ServerAuditScreen />;
-      // The setup: a full page without the bar, at depth 0.
-      // Behind the platform: no setup from the page; while required checks fail, a notice instead.
-      case 'welcome': return platform ? <ServerNotReady checks={checks} loadError={setup.loadError ?? null} /> : <Welcome {...setup} step={r.step} />;
+      // While the server is not ready: a full page without the bar, at depth 0 (the server's admins set it up).
+      case 'welcome': return <ServerNotReady checks={checks} loadError={system.loadError} />;
     }
   };
 
@@ -336,7 +299,7 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
     <ShellContext.Provider value={shell}>
       {/* Server phase 4, Task 9: the live locks, for the screens that hold one (platform/locks.tsx). */}
       <LiveLocksProvider locks={live.locks} snapshots={live.snapshots ?? 0}>
-      {/* Report 65: a held analysis's question opens its dialog by itself on any screen (not during the setup). */}
+      {/* Report 65: a held analysis's question opens its dialog by itself on any screen (not on the "server not ready" notice). */}
       <AnalysisQuestionHost live={live} enabled={!bare}>
         <div className={bare ? 'ms-app ms-bare' : 'ms-app'}>
           {bare ? null : <TopBar />}

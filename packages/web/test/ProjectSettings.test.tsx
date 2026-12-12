@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventsState } from '../src/eventsReducer.ts';
 import { I18nProvider } from '../src/i18n.tsx';
 import { __resetToasts, getToasts } from '../src/ui/toast.tsx';
+import { setProbeCodebases, testCodebase } from './fixtures/me.ts';
 
 const at = '2026-10-07T10:00:00.000Z';
 const proj = (name: string, linkedCodebases: Array<{ path: string; note?: string }> = []) =>
@@ -19,8 +20,6 @@ const api = {
   updateSettings: vi.fn(async (patch: Partial<WorkspaceSettings>) => ({ ...settings, ...patch })),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error {} }));
-let platformOn = false;
-vi.mock('../src/platform/session.ts', async (orig) => ({ ...(await orig<typeof import('../src/platform/session.ts')>()), isPlatformMode: () => platformOn }));
 const { ProjectSettings } = await import('../src/screens/ProjectSettings.tsx');
 
 const settings = workspaceSettingsSchema.parse({ schemaVersion: 1, extraAllowedDomains: ['cdn.acme.example'] });
@@ -164,17 +163,14 @@ describe('Project settings · agent, internet and code', () => {
   });
 
   it('Task 6: on the platform the isolation is not offered off, and a stored off shows as on', async () => {
-    platformOn = true;
-    try {
-      // Server phase 6: the core reads a stored off as auto, so the screen only ever gets auto.
-      en(<ProjectSettings slug="acme" live={live()} settings={settings} onSettings={onSettings}
-        checks={[{ id: 'sandbox', label: 'Sandbox', ok: true, required: false, message: 'ok' }]} />);
-      expect(await screen.findByText('Sandbox on: the agent works isolated in the project folder.')).toBeTruthy();
-      expect(screen.queryByText('Without isolation, the agent can write anywhere with the commands you allow.')).toBeNull();
-      await userEvent.click(screen.getByRole('button', { name: /^Agent isolation/ }));
-      expect(screen.queryByRole('option', { name: 'Off' })).toBeNull();
-      expect(screen.getByRole('option', { name: 'Automatic (recommended)' })).toBeTruthy();
-    } finally { platformOn = false; }
+    // Server phase 6: the core reads a stored off as auto, so the screen only ever gets auto.
+    en(<ProjectSettings slug="acme" live={live()} settings={settings} onSettings={onSettings}
+      checks={[{ id: 'sandbox', label: 'Sandbox', ok: true, required: false, message: 'ok' }]} />);
+    expect(await screen.findByText('Sandbox on: the agent works isolated in the project folder.')).toBeTruthy();
+    expect(screen.queryByText('Without isolation, the agent can write anywhere with the commands you allow.')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /^Agent isolation/ }));
+    expect(screen.queryByRole('option', { name: 'Off' })).toBeNull();
+    expect(screen.getByRole('option', { name: 'Automatic (recommended)' })).toBeTruthy();
   });
 
   it('changes the isolation and the model, and shows the sandbox check', async () => {
@@ -211,19 +207,17 @@ describe('Project settings · agent, internet and code', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Settings not saved: disk full');
   });
 
-  it('links a folder by path and unlinks one', async () => {
+  it('links a workspace codebase and unlinks one', async () => {
+    setProbeCodebases([testCodebase('web', '/Users/me/code/web')]);
     en(page());
     await userEvent.click(await screen.findByRole('button', { name: /^Linked code/ }));
     expect(screen.getByText('/Users/me/code/app')).toBeTruthy();
     expect(screen.getByText('Read only')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Link a folder…' }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Folder path' }), 'relative/path{Enter}');
-    expect(screen.getByText('Enter an absolute path')).toBeTruthy();
-    await userEvent.clear(screen.getByRole('textbox', { name: 'Folder path' }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Folder path' }), '/Users/me/code/web{Enter}');
-    await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith('acme', { linkedCodebases: [{ path: '/Users/me/code/app', note: 'iOS app' }, { path: '/Users/me/code/web' }] }));
+    await userEvent.click(await screen.findByRole('button', { name: 'web' }));
+    await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith('acme', { linkedCodebases: [{ path: '/Users/me/code/app', note: 'iOS app' }, { path: '/Users/me/code/web', note: 'web' }] }));
     await userEvent.click(screen.getByRole('button', { name: 'Unlink /Users/me/code/app' }));
-    await waitFor(() => expect(api.updateProject).toHaveBeenLastCalledWith('acme', { linkedCodebases: [{ path: '/Users/me/code/web' }] }));
+    await waitFor(() => expect(api.updateProject).toHaveBeenLastCalledWith('acme', { linkedCodebases: [{ path: '/Users/me/code/web', note: 'web' }] }));
   });
 });
 

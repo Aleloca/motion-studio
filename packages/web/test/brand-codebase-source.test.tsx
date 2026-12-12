@@ -6,6 +6,7 @@ import type { EventsState } from '../src/eventsReducer.ts';
 import { I18nProvider } from '../src/i18n.tsx';
 import { __resetDeferred } from '../src/screens/deferred.ts';
 import { __resetToasts } from '../src/ui/toast.tsx';
+import { setProbeCodebases, testCodebase } from './fixtures/me.ts';
 
 let overview: BrandOverview;
 let linked: Array<{ path: string; note?: string }>;
@@ -32,7 +33,11 @@ const show = (locale: 'en' | 'it' = 'en', l = live()) => render(<I18nProvider lo
 const source = { id: 's-c', kind: 'codebase' as const, url: null, file: null, path: '/Users/me/dev/app', note: 'iOS app', addedAt: '2026-10-07T10:00:00.000Z', lastAnalyzedAt: null };
 const emptyOverview = (): BrandOverview => ({ kit: { ...EMPTY_BRAND_KIT }, kitError: null, guidelines: '', sourcesError: null, proposals: [], jobKey: 'brand:k', sources: [] });
 
-beforeEach(() => { __resetToasts(); overview = emptyOverview(); linked = [{ path: '/Users/me/dev/app' }, { path: '/Users/me/dev/api' }]; });
+// The workspace's codebases the picker offers (a folder is picked among them, never typed).
+beforeEach(() => {
+  __resetToasts(); overview = emptyOverview(); linked = [{ path: '/Users/me/dev/app' }, { path: '/Users/me/dev/api' }];
+  setProbeCodebases([testCodebase('shop', '/Users/me/dev/shop'), testCodebase('api', '/Users/me/dev/api'), testCodebase('app', '/Users/me/dev/app')]);
+});
 afterEach(() => { vi.clearAllMocks(); __resetToasts(); __resetDeferred(); });
 
 describe('Brand · codebase source, empty screen', () => {
@@ -41,34 +46,21 @@ describe('Brand · codebase source, empty screen', () => {
     expect(await screen.findByText('Teach Claude this brand')).toBeTruthy();
     await userEvent.click(screen.getByRole('radio', { name: 'From a codebase' }));
     expect(screen.getByText(/never opens secret files/)).toBeTruthy();
-    await userEvent.type(screen.getByLabelText('Codebase folder'), '/Users/me/dev/shop');
+    await userEvent.click(await screen.findByRole('button', { name: 'shop' }));
     await userEvent.type(screen.getByLabelText('Note (optional)'), 'web shop');
     await userEvent.click(screen.getByRole('button', { name: 'Analyze' }));
     await waitFor(() => expect(api.analyzeBrand).toHaveBeenCalledTimes(1));
     expect(api.addBrandSource).toHaveBeenCalledWith('acme', { kind: 'codebase', path: '/Users/me/dev/shop', note: 'web shop' });
   });
 
-  it('fills the path from a project codebase suggestion', async () => {
-    show();
-    await userEvent.click(await screen.findByRole('radio', { name: 'From a codebase' }));
-    const group = screen.getByRole('group', { name: 'Codebases of this project' });
-    await userEvent.click(within(group).getByRole('button', { name: 'api' }));
-    expect((screen.getByLabelText('Codebase folder') as HTMLInputElement).value).toBe('/Users/me/dev/api');
-    await userEvent.click(screen.getByRole('button', { name: 'Analyze' }));
-    await waitFor(() => expect(api.addBrandSource).toHaveBeenCalledWith('acme', { kind: 'codebase', path: '/Users/me/dev/api' }));
-  });
-
   it('shows the core\'s refusal in the field and does not analyze', async () => {
     api.addBrandSource.mockRejectedValueOnce(new FakeApiError(400, 'The codebase cannot contain the project or the workspace, nor sit inside them', 'codebase-overlap'));
     show();
     await userEvent.click(await screen.findByRole('radio', { name: 'From a codebase' }));
-    await userEvent.type(screen.getByLabelText('Codebase folder'), '/Users/me');
+    await userEvent.click(await screen.findByRole('button', { name: 'shop' }));
     await userEvent.click(screen.getByRole('button', { name: 'Analyze' }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('cannot contain the project');
-    const input = screen.getByLabelText('Codebase folder');
-    expect(input.getAttribute('aria-invalid')).toBe('true');
-    expect(input.getAttribute('aria-describedby')).toBe(alert.id);
     expect(api.analyzeBrand).not.toHaveBeenCalled();
   });
 
@@ -76,7 +68,7 @@ describe('Brand · codebase source, empty screen', () => {
     api.analyzeBrand.mockRejectedValueOnce(new FakeApiError(500, 'Analysis failed'));
     show();
     await userEvent.click(await screen.findByRole('radio', { name: 'From a codebase' }));
-    await userEvent.type(screen.getByLabelText('Codebase folder'), '/Users/me/dev/shop');
+    await userEvent.click(await screen.findByRole('button', { name: 'shop' }));
     await userEvent.click(screen.getByRole('button', { name: 'Analyze' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Analysis failed');
     await userEvent.click(screen.getByRole('button', { name: 'Analyze' }));
@@ -85,20 +77,19 @@ describe('Brand · codebase source, empty screen', () => {
     expect(api.removeBrandSource).not.toHaveBeenCalled();
   });
 
-  it('removes the orphaned source when the path or note changed after a failed analysis', async () => {
+  it('removes the orphaned source when the folder or note changed after a failed analysis', async () => {
     api.analyzeBrand.mockRejectedValueOnce(new FakeApiError(500, 'Analysis failed'));
     show();
     await userEvent.click(await screen.findByRole('radio', { name: 'From a codebase' }));
-    const input = screen.getByLabelText('Codebase folder');
-    await userEvent.type(input, '/Users/me/dev/shop');
+    await userEvent.click(await screen.findByRole('button', { name: 'shop' }));
     await userEvent.click(screen.getByRole('button', { name: 'Analyze' }));
     await screen.findByRole('alert');
-    await userEvent.type(input, '2');
+    await userEvent.click(screen.getByRole('button', { name: 'api' }));
     await userEvent.click(screen.getByRole('button', { name: 'Analyze' }));
     await waitFor(() => expect(api.analyzeBrand).toHaveBeenCalledTimes(2));
     expect(api.removeBrandSource).toHaveBeenCalledWith('acme', 's-new');
     expect(api.addBrandSource).toHaveBeenCalledTimes(2);
-    expect(api.addBrandSource).toHaveBeenLastCalledWith('acme', { kind: 'codebase', path: '/Users/me/dev/shop2' });
+    expect(api.addBrandSource).toHaveBeenLastCalledWith('acme', { kind: 'codebase', path: '/Users/me/dev/api' });
   });
 
   it('adds once on a double click and on Enter', async () => {
@@ -106,9 +97,9 @@ describe('Brand · codebase source, empty screen', () => {
     api.addBrandSource.mockImplementationOnce(() => new Promise((r) => { release = () => r({ id: 's-new' }); }));
     show();
     await userEvent.click(await screen.findByRole('radio', { name: 'From a codebase' }));
-    await userEvent.type(screen.getByLabelText('Codebase folder'), '/Users/me/dev/shop');
+    await userEvent.click(await screen.findByRole('button', { name: 'shop' }));
     await userEvent.dblClick(screen.getByRole('button', { name: 'Analyze' }));
-    await userEvent.type(screen.getByLabelText('Codebase folder'), '{Enter}');
+    await userEvent.type(screen.getByLabelText('Note (optional)'), '{Enter}');
     expect(api.addBrandSource).toHaveBeenCalledTimes(1);
     await act(async () => { release(); });
     await waitFor(() => expect(api.analyzeBrand).toHaveBeenCalledTimes(1));
@@ -117,15 +108,6 @@ describe('Brand · codebase source, empty screen', () => {
   describe('folder picker', () => {
     const w = window as unknown as { motionStudio?: unknown };
     afterEach(() => { delete w.motionStudio; });
-    it('fills the path from the desktop picker', async () => {
-      const pickFolder = vi.fn(async () => '/Users/me/dev/picked');
-      w.motionStudio = { isDesktop: true, platform: 'darwin', pickFolder, revealPath: async () => {} };
-      show();
-      await userEvent.click(await screen.findByRole('radio', { name: 'From a codebase' }));
-      await userEvent.click(screen.getByRole('button', { name: 'Choose folder…' }));
-      expect(pickFolder).toHaveBeenCalled();
-      expect((screen.getByLabelText('Codebase folder') as HTMLInputElement).value).toBe('/Users/me/dev/picked');
-    });
     it('has no picker button on the web', async () => {
       show();
       await userEvent.click(await screen.findByRole('radio', { name: 'From a codebase' }));
@@ -146,7 +128,7 @@ describe('Brand · codebase source, sources panel', () => {
     overview.sources = [source];
   };
 
-  it('lists the folder with its name and full path, and a suggestion adds a source without analyzing', async () => {
+  it('lists the folder with its name and full path, and a picked codebase adds a source without analyzing', async () => {
     kitWithCodebaseItem();
     show();
     const side = await screen.findByRole('complementary', { name: 'Sources' });
@@ -154,8 +136,8 @@ describe('Brand · codebase source, sources panel', () => {
     expect(within(side).getByText('/Users/me/dev/app')).toBeTruthy();
     expect(within(side).getByText('iOS app')).toBeTruthy();
     await userEvent.click(within(side).getByRole('radio', { name: 'From a codebase' }));
-    // The folder that is already a source is not offered again.
-    expect(within(side).queryByRole('button', { name: 'app' })).toBeNull();
+    // The folder that is already a source cannot be picked again.
+    expect((await within(side).findByRole('button', { name: 'app' })).getAttribute('aria-disabled')).toBe('true');
     await userEvent.click(within(side).getByRole('button', { name: 'api' }));
     await userEvent.click(within(side).getByRole('button', { name: 'Add folder' }));
     await waitFor(() => expect(api.addBrandSource).toHaveBeenCalledWith('acme', { kind: 'codebase', path: '/Users/me/dev/api' }));
@@ -168,7 +150,7 @@ describe('Brand · codebase source, sources panel', () => {
     show();
     const side = await screen.findByRole('complementary', { name: 'Sources' });
     await userEvent.click(within(side).getByRole('radio', { name: 'From a codebase' }));
-    await userEvent.type(within(side).getByLabelText('Codebase folder'), '/nope');
+    await userEvent.click(await within(side).findByRole('button', { name: 'shop' }));
     await userEvent.click(within(side).getByRole('button', { name: 'Add folder' }));
     expect((await within(side).findByRole('alert')).textContent).toBe('Folder not found: /nope');
   });

@@ -1,11 +1,10 @@
 import type { CustomFormatInput, ExportDownload, LocaleTag, Localization, LocalizationIssue, LocalizationRow, BrandFont, EditOp, EditorCompositionView, StagedAsset, StagedSvgEdit, StageRequest, ChromeDownloadOffer, OutputIssue, ExportPrepareResult, ExportFps, ExportQuality, PinFramesView, PreviewSessionInfo, RenderEngineStatus, StoryboardView, AgentCapabilities, ApprovalDecision, ApprovalRequest, QuestionAnswers, LiveMessageOutcome, RedirectOutcome, ProposalActivity, LanguageSetting, Locale, AssetEntry, CreativeReferenceEntry, BrandKit, BrandOverview, BrandProposal, BrandSource, Brief, LinkedCodebase, ReferenceEntry, ConversationEntry, CreativeDetail, CreativeFile, CreativeListItem, CreativeRemovalInfo, RecentCreative, ReviewLinkStatus, ReviewLinkView, ReviewRoundView, DoctorCheck, FormatPreset, JobSummary, Pin, ProjectDetail, ProjectFile, ProjectIcon, ProjectIntegrity, PermissionsFile, ProjectListItem, SecretStatus, KeyCheckResult, ProviderId, UsageReport, VersionEntry, WorkspaceInfo, WorkspaceSettings, StorePack, VariantId, VariantPick, BriefContext, BriefField, BriefForm, BriefFormSave, BriefFormSaved, BriefMessageInput, BriefSendResult, BriefSessionRef, BriefSessionView, SubtitleCue, SubtitleSet, SubtitlesSummary, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettingsPatch, TranscriptionStatus, VideoAnalysisView, WhisperEngine, WhisperFound } from '@motion-studio/shared';
-import type { SetupStatus, UpdatesState } from './legacySetup.ts';
+import type { SetupStatus } from './legacySetup.ts';
 import { PROJECT_LOCK_SCOPE } from '@motion-studio/shared';
 import { currentMessages } from './i18n.tsx';
 import { apiBase } from './platform/base.ts';
 import { lockOfBody, minutesSince, reportLockRefusal } from './platform/lockRefusals.ts';
-import { isPlatformMode, signedOut } from './platform/session.ts';
-import { markPairingNeeded, renewUiToken, uiToken } from './uiToken.ts';
+import { signedOut } from './platform/session.ts';
 
 export { apiBase };
 
@@ -29,44 +28,13 @@ function retryAfter(res: Response): number | undefined {
   return Number(raw.trim());
 }
 
-/** Headers of every API call: the UI token (the server refuses calls without it). */
-function headers(extra: Record<string, string> = {}): Record<string, string> {
-  if (isPlatformMode()) return extra; // the session cookie signs the calls; there is no UI token
-  const token = uiToken();
-  return token ? { ...extra, 'x-motion-studio-ui': token } : extra;
-}
-
-/** A 401 for the UI token: refused before the server did anything, so the call may be sent again with a renewed token. */
-const tokenRefused = async (res: Response): Promise<boolean> => {
-  if (res.status !== 401) return false;
-  const copy = typeof res.clone === 'function' ? res.clone() : res;
-  return ((await copy.json().catch(() => ({}))) as { code?: string }).code === 'ui-token';
-};
-
-/**
- * Sends `send()` with the current token; when the server refuses that token and a newer one is known (desktop: the main
- * process's; browser: another tab's), sends it once more with it (final wave B3). Else the pairing page is asked for.
- */
-async function withToken(send: () => Promise<Response>): Promise<Response> {
-  if (isPlatformMode()) {
-    const res = await send();
-    // The session ended (expired, signed out elsewhere): the sign-in screen takes over.
-    if (res.status === 401) {
-      const copy = typeof res.clone === 'function' ? res.clone() : res;
-      if (((await copy.json().catch(() => ({}))) as { code?: string }).code === 'signed-out') signedOut();
-    }
-    return res;
-  }
-  const used = uiToken();
+/** Sends `send()`; a 401 `signed-out` means the session ended (expired, signed out elsewhere): the sign-in screen takes over. */
+async function sent(send: () => Promise<Response>): Promise<Response> {
   const res = await send();
-  if (!(await tokenRefused(res))) return res;
-  if (renewUiToken(used)) {
-    const again = await send();
-    if (!(await tokenRefused(again))) return again;
-    markPairingNeeded();
-    return again;
+  if (res.status === 401) {
+    const copy = typeof res.clone === 'function' ? res.clone() : res;
+    if (((await copy.json().catch(() => ({}))) as { code?: string }).code === 'signed-out') signedOut();
   }
-  markPairingNeeded();
   return res;
 }
 
@@ -95,18 +63,18 @@ async function parse<T>(res: Response): Promise<T> {
 export interface RequestOptions { keepalive?: boolean }
 
 async function request<T>(method: string, url: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
-  const res = await withToken(() => fetch(url, {
+  const res = await sent(() => fetch(url, {
     method,
-    headers: headers(body === undefined ? {} : { 'content-type': 'application/json' }),
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     ...(opts.keepalive ? { keepalive: true } : {}),
   }));
   return parse<T>(res);
 }
 
-/** A file of an API route as a Blob: the route needs the UI token, so a plain link to it would be refused (401). */
+/** A file of an API route as a Blob (a 401 `signed-out` ends the session as any other call). */
 async function fetchBlob(url: string): Promise<Blob> {
-  const res = await withToken(() => fetch(url, { headers: headers() }));
+  const res = await sent(() => fetch(url));
   if (!res.ok) await parse(res);
   return res.blob();
 }
@@ -168,12 +136,12 @@ const enc = (rel: string) => rel.split('/').map(encodeURIComponent).join('/');
 async function upload<T>(url: string, files: File[]): Promise<T> {
   const form = new FormData();
   for (const f of files) form.append('files', f, f.name);
-  const res = await withToken(() => fetch(url, { method: 'POST', body: form, headers: headers() }));
+  const res = await sent(() => fetch(url, { method: 'POST', body: form }));
   return parse<T>(res);
 }
 
 /** One family of the Google Fonts catalog as the core serves it (the web never talks to Google). */
-export interface GoogleFamily { family: string; category: string; weights: number[]; italic: boolean; variable: boolean; /** Signed, short-lived core URL of the preview subset (FontFace cannot send the UI token). */ previewUrl: string }
+export interface GoogleFamily { family: string; category: string; weights: number[]; italic: boolean; variable: boolean; /** Signed, short-lived core URL of the preview subset. */ previewUrl: string }
 export interface GoogleFontSearch { stale: boolean; fallback: boolean; families: GoogleFamily[]; /** When the signed preview URLs stop working (epoch ms). */ previewExpiresAt?: number }
 /** One voice as the core lists it: the preview is a short-lived signed core URL, never a provider URL. */
 export interface VoiceInfo { id: string; name: string; labels: Record<string, string>; previewUrl: string | null }
@@ -199,7 +167,6 @@ export interface SubtitlesJobState { job: JobSummary | null; pending: Transcript
 export interface ExportProfileBody { quality: ExportQuality; resolution?: number; fps?: ExportFps }
 
 export const api = {
-  getUpdatesState: () => request<{ state: UpdatesState }>('GET', `${apiBase()}/updates`),
   getDoctor: () => request<DoctorCheck[]>('GET', `${apiBase()}/doctor`),
   /** User report 91: the setup's one-click tasks (each only after the user confirmed). */
   getSetup: () => request<SetupStatus>('GET', `${apiBase()}/setup`),
@@ -549,7 +516,7 @@ export const api = {
    */
   subtitleTimingChecked: (slug: string, creative: string, lang: LocaleTag, body: { baseHash: string }) =>
     request<{ hash: string; timing: SubtitleSet['timing'] }>('POST', `${subs(slug, creative)}/${encodeURIComponent(lang)}/timing-checked`, body),
-  /** A subtitle set's `.srt` / `.vtt`, fetched with the UI token (the caller saves it). */
+  /** A subtitle set's `.srt` / `.vtt`, fetched through the API (the caller saves it). */
   subtitleFile: (slug: string, creative: string, lang: LocaleTag, ext: 'srt' | 'vtt') => fetchBlob(subtitleFileUrl(slug, creative, lang, ext)),
   fileUrl: (slug: string, creative: string, rel: string) => `${c(slug, creative)}/files/${rel.split('/').map(encodeURIComponent).join('/')}`,
   // ---- Server phase 5: client review links (platform only; `scope` = `lockScopeOf(creative)`) ----

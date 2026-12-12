@@ -16,7 +16,7 @@ html, body, #root { height: 100%; }
 .ms-logo { width: 26px; height: 26px; border-radius: 7px; background: var(--ink); display: flex; align-items: center; justify-content: center; flex: none; transition: transform var(--d-xs) var(--e-std); }
 .ms-logo:active { transform: scale(.94); }
 .ms-logo path { fill: var(--accent); }
-/* The project bar's logo link (Welcome and Pairing keep the small glyph tile above). */
+/* The project bar's logo link (Welcome keeps the small glyph tile above). */
 .ms-logo-link { display: flex; align-items: center; flex: none; border-radius: 7px; transition: transform var(--d-xs) var(--e-std); }
 .ms-logo-link:active { transform: scale(.94); }
 .ms-logo-mark { display: none; }
@@ -168,7 +168,7 @@ input.ms-palette-input::placeholder { color: var(--faint); }
 .ms-titlebar .ms-topbar-tabs, .ms-titlebar a, .ms-titlebar button, .ms-titlebar input, .ms-titlebar select, .ms-titlebar textarea, .ms-titlebar label, .ms-titlebar [tabindex], .ms-titlebar [role="button"], .ms-titlebar [contenteditable], .ms-titlebar .ms-bar-slot > *, .ms-titlebar .ms-no-drag { -webkit-app-region: no-drag; }
 .ms-titlebar.ms-tb-mac { --ms-tb-mac-inset: 94px; padding-left: var(--ms-tb-mac-inset); }
 .ms-titlebar.ms-tb-overlay { padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)) + 14px); }
-/* Screens without a top bar (boot, Pairing; DragStrip.tsx): an empty strip as tall as the bar, only to move the window. */
+/* Screens without a top bar (boot; DragStrip.tsx): an empty strip as tall as the bar, only to move the window. */
 .ms-drag-strip { position: fixed; top: 0; left: 0; right: 0; height: 52px; z-index: 30; }
 /* Phase 5 of the single agent: a group turn's helpers, one child row per variant under its row. */
 .ms-activity-parent { flex-wrap: wrap; }

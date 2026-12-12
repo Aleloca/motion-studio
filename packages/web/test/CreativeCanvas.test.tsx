@@ -466,8 +466,8 @@ describe('CreativeCanvas · comments', () => {
   it('"Inizia a commentare" in the Comments tab takes a comment on any board', async () => {
     render(<Harness live={emptyLive()} />);
     await ready();
-    // Server phase 5: the Client tab exists only behind the platform.
-    expect(screen.queryByRole('tab', { name: /Cliente/ })).toBeNull();
+    // Server phase 5: the Client tab sits next to it.
+    expect(await screen.findByRole('tab', { name: /Cliente/ })).toBeTruthy();
     await userEvent.click(screen.getByRole('tab', { name: /Commenti/ }));
     expect(screen.getByText('Passa sopra un formato, scegli Commenta e clicca il punto.')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: /^Inizia a commentare/ }));

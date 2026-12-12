@@ -2,8 +2,6 @@ import { domainSchema, type DoctorCheck, type LinkedCodebase, type PermissionsFi
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api, type CodebaseCheck } from '../api.ts';
 import { CodebasePicker } from '../platform/CodebasePicker.tsx';
-import { isPlatformMode } from '../platform/session.ts';
-import { desktop } from '../desktop.ts';
 import type { EventsState } from '../eventsReducer.ts';
 import { formatWhen, useLocale, useT } from '../i18n.tsx';
 import { useIsViewer } from '../platform/role.tsx';
@@ -496,14 +494,11 @@ function InternetCard({ settings, save }: { settings: WorkspaceSettingsView; sav
 function CodeCard({ slug, linked, checks, onLinked }: { slug: string; linked: LinkedCodebase[]; checks: CodebaseCheck[]; onLinked(next: LinkedCodebase[]): void }) {
   const t = useT();
   const c = t.web.projectSettings.code;
-  const bridge = desktop();
   const [adding, setAdding] = useState(false);
-  const [path, setPath] = useState('');
-  const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const current = useRef(linked);
   current.current = linked;
-  const form = useRef<HTMLFormElement>(null);
+  const form = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (adding) void enter(form.current, { y: -6 }); }, [adding]);
 
   const store = async (next: LinkedCodebase[]): Promise<boolean> => {
@@ -516,12 +511,7 @@ function CodeCard({ slug, linked, checks, onLinked }: { slug: string; linked: Li
     if (current.current.some((x) => x.path === p)) { setError(c.alreadyLinked); return; }
     setError(null);
     const entry: LinkedCodebase = rawNote.trim() ? { path: p, note: rawNote.trim() } : { path: p };
-    if (await store([...current.current, entry])) { setPath(''); setNote(''); setAdding(false); }
-  };
-  const start = async () => {
-    if (!bridge?.pickFolder) { setAdding(true); return; }
-    try { const picked = await bridge.pickFolder(c.pickTitle); if (picked) await link(picked); }
-    catch (e) { setError(message(e)); }
+    if (await store([...current.current, entry])) setAdding(false);
   };
   const unlink = async (cb: LinkedCodebase) => {
     const before = current.current;
@@ -556,22 +546,14 @@ function CodeCard({ slug, linked, checks, onLinked }: { slug: string; linked: Li
           </div>
         );
       })}
-      {adding && isPlatformMode() ? (
-        <div className="ms-code-form">
+      {/* A folder is picked among the server's (the codebase picker), never typed. */}
+      {adding ? (
+        <div ref={form} className="ms-code-form">
           <CodebasePicker taken={linked.map((x) => x.path)} onPick={(folder, name) => void link(folder, name)} />
           <Button size="sm" variant="ghost" onClick={() => { setAdding(false); setError(null); }}>{c.cancel}</Button>
         </div>
-      ) : adding ? (
-        <form ref={form} className="ms-code-form" onSubmit={(e) => { e.preventDefault(); void link(path, note); }}>
-          <Input autoFocus value={path} onChange={(e) => { setPath(e.target.value); setError(null); }} placeholder={c.pathPlaceholder} aria-label={c.pathLabel} className="ms-set-mono" />
-          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={c.notePlaceholder} aria-label={c.notePlaceholder} />
-          <div className="ms-set-inline">
-            <Button size="sm" variant="ghost" onClick={() => { setAdding(false); setError(null); }}>{c.cancel}</Button>
-            <Button type="submit" size="sm" variant="ink" disabled={!path.trim()}>{c.add}</Button>
-          </div>
-        </form>
       ) : (
-        <Button size="sm" variant="outline" className={cx('ms-code-add')} onClick={() => void start()}><Icon name="plus" size={12} />{c.link}</Button>
+        <Button size="sm" variant="outline" className={cx('ms-code-add')} onClick={() => setAdding(true)}><Icon name="plus" size={12} />{c.link}</Button>
       )}
       {error ? <p className="ms-set-error" role="alert">{error}</p> : null}
     </Card>

@@ -1,9 +1,10 @@
 import type { TranscriptionStatus } from '@motion-studio/shared';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n.tsx';
 import { __resetToasts } from '../src/ui/toast.tsx';
+import { setProbeMe, signedInMe } from './fixtures/me.ts';
 
 export const STATUS = (over: Partial<TranscriptionStatus> = {}): TranscriptionStatus => ({
   settings: { method: 'ask', model: 'small', custom: null },
@@ -32,6 +33,8 @@ const api = {
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError }));
 const { TranscriptionSettings } = await import('../src/screens/settings/TranscriptionSettings.tsx');
+// The models and the Whisper programs are the whole server's: a server admin installs and chooses them.
+beforeEach(() => { setProbeMe(signedInMe({ isAdmin: true })); });
 afterEach(() => { vi.clearAllMocks(); __resetToasts(); });
 const it_ = () => render(<I18nProvider locale="it"><TranscriptionSettings /></I18nProvider>);
 

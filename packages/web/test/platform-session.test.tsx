@@ -49,7 +49,7 @@ describe('platform mode', () => {
     try {
       const calls = stubFetch((url) => (url === '/api/auth/me' ? reply(401, { code: 'signed-out', error: 'Signed out' }) : undefined));
       const { useSession } = await import('../src/platform/session.ts');
-      function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'single'}</p>; }
+      function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'other'}</p>; }
       render(<Probe />);
       await screen.findByText('platform');
       expect(calls).toContain('GET /api/auth/me');
@@ -65,7 +65,7 @@ describe('platform mode', () => {
     );
     vi.stubGlobal('WebSocket', FakeWebSocket);
     const { useSession } = await import('../src/platform/session.ts');
-    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'single'}</p>; }
+    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'other'}</p>; }
     render(<Probe />);
     await screen.findByText('platform');
     await api.listProjects();
@@ -110,27 +110,27 @@ describe('platform mode', () => {
     expect(FakeWebSocket.urls).toHaveLength(1);
   });
 
-  it('a 401 ui-token on /api/auth/me (the single-user core without its token) is the single-user mode', async () => {
+  it('a 401 with a code other than signed-out is unreachable', async () => {
     stubFetch((url) => (url === '/api/auth/me' ? reply(401, { code: 'ui-token', error: 'Open Motion Studio from its link' }) : undefined));
     const { useSession } = await import('../src/platform/session.ts');
-    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.unreachable ? 'unreachable' : s.platform ? 'platform' : 'single'}</p>; }
+    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.unreachable ? 'unreachable' : s.platform ? 'platform' : 'other'}</p>; }
     render(<Probe />);
-    expect(await screen.findByText('single')).toBeTruthy();
+    expect(await screen.findByText('unreachable')).toBeTruthy();
   });
 
-  it('a 401 without a code is not the platform either', async () => {
+  it('a 401 without a code is unreachable too', async () => {
     stubFetch((url) => (url === '/api/auth/me' ? reply(401, {}) : undefined));
     const { useSession } = await import('../src/platform/session.ts');
-    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'single'}</p>; }
+    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.unreachable ? 'unreachable' : s.platform ? 'platform' : 'other'}</p>; }
     render(<Probe />);
-    expect(await screen.findByText('single')).toBeTruthy();
+    expect(await screen.findByText('unreachable')).toBeTruthy();
   });
 
-  it('once the platform is known, a later 404 on /api/auth/me does not flip the page to single-user', async () => {
+  it('once the platform is known, a later 404 on /api/auth/me changes nothing', async () => {
     let status = 200;
     stubFetch((url) => (url === '/api/auth/me' ? (status === 200 ? reply(200, me('admin')) : reply(status, { error: 'x' })) : undefined));
     const { useSession, sessionAlive } = await import('../src/platform/session.ts');
-    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.platform ? 'platform' : 'single'}</p>; }
+    function Probe() { const s = useSession(); return <p>{s.loading ? 'loading' : s.unreachable ? 'unreachable' : s.platform ? 'platform' : 'other'}</p>; }
     render(<Probe />);
     await screen.findByText('platform');
     status = 404;
@@ -138,12 +138,37 @@ describe('platform mode', () => {
     expect(screen.getByText('platform')).toBeTruthy();
   });
 
-  it('single-user mode (404 on /api/auth/me) keeps /api and the token', async () => {
+  it('a 404 on /api/auth/me is unreachable, never a single-user UI', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket);
-    stubFetch(() => reply(404, { error: 'not found' }));
+    const calls = stubFetch(() => reply(404, { error: 'not found' }));
     render(<App />);
-    await waitFor(() => expect(FakeWebSocket.urls.length).toBeGreaterThan(0));
-    expect(FakeWebSocket.urls[0]).toMatch(/\/api\/events/);
+    expect((await screen.findByRole('alert')).textContent).toBe("Can't reach the server.");
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    // Nothing of the workspace app starts: no events socket, no call but the probe.
+    expect(FakeWebSocket.urls).toEqual([]);
+    expect(calls).toEqual(['GET /api/auth/me']);
+  });
+
+  it('no request carries x-motion-studio-ui', async () => {
+    // A token an old single-user build left behind is never sent.
+    localStorage.setItem('motion-studio-ui-token', 'ab'.repeat(32));
+    history.replaceState(null, '', `/w/${WS}/#/`);
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const sent: Array<{ url: string; headers: Headers }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      sent.push({ url, headers: new Headers(init?.headers) });
+      if (url === '/api/auth/me') return reply(200, me('admin'));
+      if (url === `/api/w/${WS}/workspace`) return reply(200, { path: '/w', settings: { schemaVersion: 1 }, error: null });
+      if (url === `/api/w/${WS}/doctor`) return reply(200, []);
+      return reply(200, []);
+    }));
+    try {
+      render(<App />);
+      await waitFor(() => expect(sent.some((r) => r.url === `/api/w/${WS}/doctor`)).toBe(true));
+      await waitFor(() => expect(sent.length).toBeGreaterThan(3));
+      for (const r of sent) expect(r.headers.has('x-motion-studio-ui'), r.url).toBe(false);
+    } finally { localStorage.clear(); }
   });
 });
 
@@ -163,7 +188,7 @@ describe('viewer', () => {
     await screen.findByText('A crime');
     expect(screen.queryByRole('button', { name: /New creative/i })).toBeNull();
   });
-  it('a member (and the single-user mode) still sees it', async () => {
+  it('a member still sees it', async () => {
     view('member');
     expect(await screen.findByRole('button', { name: /New creative/i })).toBeTruthy();
   });

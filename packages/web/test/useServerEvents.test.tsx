@@ -1,7 +1,7 @@
-import { render } from '@testing-library/react';
+import { render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureUiToken, markPairingNeeded, resetUiTokenForTests } from '../src/uiToken.ts';
 import { useServerEvents } from '../src/useServerEvents.ts';
+import { setProbeMe, TEST_WORKSPACE_ID, workspacePath } from './fixtures/me.ts';
 
 const urls: string[] = [];
 const sockets: FakeWebSocket[] = [];
@@ -12,33 +12,28 @@ class FakeWebSocket {
 }
 function Probe() { useServerEvents(); return null; }
 
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); resetUiTokenForTests(); urls.length = 0; sockets.length = 0; });
+afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); history.replaceState(null, '', '/'); urls.length = 0; sockets.length = 0; });
 
 describe('useServerEvents', () => {
-  it('passes the UI token to the events socket', () => {
-    history.replaceState(null, '', `/#t=${'cd'.repeat(32)}`);
-    captureUiToken();
-    vi.stubGlobal('WebSocket', FakeWebSocket);
-    render(<Probe />);
-    expect(urls[0]).toMatch(new RegExp(`/api/events\\?t=${'cd'.repeat(32)}$`));
-  });
-  it('stops reconnecting while pairing is needed and reconnects with a newly pasted token', () => {
-    vi.useFakeTimers();
+  it('the events socket url has no t= parameter', () => {
+    // What the single-user core's link used to carry, and what an old build left in storage: neither reaches the socket.
+    localStorage.setItem('motion-studio-ui-token', 'cd'.repeat(32));
+    history.replaceState(null, '', `/w/${TEST_WORKSPACE_ID}/#t=${'cd'.repeat(32)}`);
     vi.stubGlobal('WebSocket', FakeWebSocket);
     render(<Probe />);
     expect(urls).toHaveLength(1);
+    expect(urls[0]).toMatch(new RegExp(`/api/w/${TEST_WORKSPACE_ID}/events$`));
+    expect(urls[0]).not.toContain('t=');
+  });
+  it('a dropped socket reconnects while the session is alive, and stops once it is signed out', async () => {
+    history.replaceState(null, '', workspacePath());
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    render(<Probe />);
     sockets[0]!.onclose!();
-    vi.advanceTimersByTime(1500);
-    expect(urls).toHaveLength(2); // normal drop: retried
-    markPairingNeeded();
+    await waitFor(() => expect(urls).toHaveLength(2), { timeout: 3000 });
+    setProbeMe(null);
     sockets[1]!.onclose!();
-    vi.advanceTimersByTime(5000);
-    expect(urls).toHaveLength(2); // refused token: no retry loop
-    history.replaceState(null, '', `/#t=${'ef'.repeat(32)}`);
-    captureUiToken();
-    expect(urls).toHaveLength(3);
-    expect(urls[2]).toMatch(new RegExp(`\\?t=${'ef'.repeat(32)}$`));
-    vi.advanceTimersByTime(5000);
-    expect(urls).toHaveLength(3); // the replaced socket's close does not start another one
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(urls).toHaveLength(2);
   });
 });

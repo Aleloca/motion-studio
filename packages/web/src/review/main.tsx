@@ -1,5 +1,5 @@
 // The client review page's entry (`review.html`, served at `/r/<token>`): the page alone, with the app's fonts and theme
-// tokens, and none of the app shell, session, socket or UI token.
+// tokens, and none of the app shell, session or socket.
 import '@fontsource/schibsted-grotesk/400.css';
 import '@fontsource/schibsted-grotesk/600.css';
 import '@fontsource/schibsted-grotesk/700.css';

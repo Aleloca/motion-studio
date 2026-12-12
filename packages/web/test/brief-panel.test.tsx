@@ -29,8 +29,6 @@ const api = {
 vi.mock('../src/api.ts', () => ({ api, ApiError }));
 const pickFolder = vi.fn(async (_title: string): Promise<string | null> => '/Users/x/app');
 let desktopOn = false;
-let platformOn = false;
-vi.mock('../src/platform/session.ts', async (orig) => ({ ...(await orig<typeof import('../src/platform/session.ts')>()), isPlatformMode: () => platformOn }));
 vi.mock('../src/platform/CodebasePicker.tsx', () => ({ CodebasePicker: ({ onPick }: { onPick(folder: string, name: string): void }) => <button type="button" onClick={() => onPick('/data/workspaces/w/codebases/c1/', 'App')}>Workspace App</button> }));
 vi.mock('../src/desktop.ts', () => ({ desktop: () => (desktopOn ? { isDesktop: true, pickFolder, revealPath: vi.fn() } : null) }));
 const { BriefSessionPanel } = await import('../src/screens/new-creative/BriefSessionPanel.tsx');
@@ -50,8 +48,8 @@ const page = (l: EventsState = initialEventsState) => <I18nProvider locale="it">
 const box = () => screen.getByRole('textbox', { name: "Messaggio all'agente" });
 const openMenu = async () => { await userEvent.click(screen.getByRole('button', { name: 'Aggiungi cartelle o asset' })); return screen.findByRole('menu', { name: 'Aggiungi contesto' }); };
 
-beforeEach(() => { vi.clearAllMocks(); desktopOn = false; platformOn = false; });
-afterEach(() => { desktopOn = false; platformOn = false; });
+beforeEach(() => { vi.clearAllMocks(); desktopOn = false; });
+afterEach(() => { desktopOn = false; });
 
 describe('BriefSessionPanel (decisions 1412–1414)', () => {
   it('the "+" opens the context menu with its three items; Escape closes it', async () => {
@@ -69,22 +67,6 @@ describe('BriefSessionPanel (decisions 1412–1414)', () => {
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     expect(plus.getAttribute('aria-expanded')).toBe('false');
-  });
-
-  it('a folder from the desktop picker becomes a pin; on the web a path with glob characters is refused', async () => {
-    desktopOn = true;
-    const { unmount } = render(page());
-    await userEvent.click(within(await openMenu()).getByRole('menuitem', { name: /Collega una cartella/ }));
-    await waitFor(() => expect(pickFolder).toHaveBeenCalled());
-    expect(await screen.findByRole('button', { name: 'Togli /Users/x/app' })).toBeTruthy();
-    unmount();
-    desktopOn = false;
-    render(page());
-    await userEvent.click(within(await openMenu()).getByRole('menuitem', { name: /Collega una cartella/ }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Percorso della cartella' }), '/Users/x/a*b');
-    await userEvent.click(screen.getByRole('button', { name: 'Collega' }));
-    expect(screen.getByRole('alert').textContent).toContain('/Users/x/a*b');
-    expect(screen.queryByRole('button', { name: /^Togli / })).toBeNull();
   });
 
   it('two assets chosen in the library are two pins', async () => {
@@ -108,10 +90,10 @@ describe('BriefSessionPanel (decisions 1412–1414)', () => {
   });
 
   it('a send opens the session and carries the pins, the form and the user\'s fields; the pins stay on a refusal', async () => {
-    desktopOn = true;
     render(page());
     await userEvent.click(within(await openMenu()).getByRole('menuitem', { name: /Collega una cartella/ }));
-    await screen.findByRole('button', { name: 'Togli /Users/x/app' });
+    await userEvent.click(await screen.findByRole('button', { name: 'Workspace App' }));
+    await screen.findByRole('button', { name: 'Togli /data/workspaces/w/codebases/c1/' });
     await userEvent.click(within(await openMenu()).getByRole('menuitem', { name: /Dagli Asset/ }));
     await userEvent.click(within(await screen.findByRole('dialog', { name: /Acme/ })).getByRole('button', { name: 'casella.png' }));
     await userEvent.keyboard('{Escape}');
@@ -119,17 +101,17 @@ describe('BriefSessionPanel (decisions 1412–1414)', () => {
     await userEvent.type(box(), 'Video di lancio');
     await userEvent.click(screen.getByRole('button', { name: 'Invia' }));
     await waitFor(() => expect(screen.getByText(/sta ancora lavorando/)).toBeTruthy());
-    expect(screen.getByRole('button', { name: 'Togli /Users/x/app' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Togli /data/workspaces/w/codebases/c1/' })).toBeTruthy();
     expect(api.startBriefSession).toHaveBeenCalledWith('acme', { form, userEdited: ['goal'] });
     await userEvent.click(screen.getByRole('button', { name: 'Invia' }));
     await waitFor(() => expect(api.sendBriefMessage).toHaveBeenCalledTimes(2));
     const body = api.sendBriefMessage.mock.calls[1]![2];
-    expect(body).toMatchObject({ text: 'Video di lancio', form, userEdited: ['goal'], baseRevision: 1, context: { codebases: [{ path: '/Users/x/app' }], assets: ['assets/casella.png'] } });
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Togli /Users/x/app' })).toBeNull());
+    expect(body).toMatchObject({ text: 'Video di lancio', form, userEdited: ['goal'], baseRevision: 1, context: { codebases: [{ path: '/data/workspaces/w/codebases/c1/' }], assets: ['assets/casella.png'] } });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Togli /data/workspaces/w/codebases/c1/' })).toBeNull());
   });
 
-  it('behind the platform the folder item offers the workspace codebases, never a free path', async () => {
-    platformOn = true;
+  it('the folder item offers the workspace codebases, never a free path', async () => {
+    desktopOn = true;
     render(page());
     await userEvent.click(within(await openMenu()).getByRole('menuitem', { name: /Collega una cartella/ }));
     expect(screen.queryByRole('textbox', { name: /percorso/i })).toBeNull();

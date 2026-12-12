@@ -6,14 +6,12 @@ import { TranscriptionCard } from '../../components/TranscriptionCard.tsx';
 import { message as errText } from '../../errors.ts';
 import type { EventsState } from '../../eventsReducer.ts';
 import { useT } from '../../i18n.tsx';
-import { desktop } from '../../desktop.ts';
-import { Button, Icon, Input, Pill, cx } from '../../ui/index.ts';
+import { Button, Icon, Pill, cx } from '../../ui/index.ts';
 import { AddContextMenu, ContextPins, ContextRow, folderProblem, type ContextPin } from './BriefContext.tsx';
 import { LibraryPicker, assetPath } from './LibraryPicker.tsx';
 import { ReferenceToggle, type BriefReferences } from './BriefAssets.tsx';
 import type { BriefSession } from './useBriefSession.ts';
 import { CodebasePicker } from '../../platform/CodebasePicker.tsx';
-import { isPlatformMode } from '../../platform/session.ts';
 import './briefsession.css';
 
 export interface BriefSessionPanelProps {
@@ -56,7 +54,6 @@ export function BriefSessionPanel({ slug, projectName, brief, live, snapshot, on
   const pinsRef = useRef(pins);
   pinsRef.current = pins;
   const [folderOpen, setFolderOpen] = useState(false);
-  const [folderPath, setFolderPath] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerAnchor = useRef<HTMLElement | null>(null);
@@ -78,12 +75,8 @@ export function BriefSessionPanel({ slug, projectName, brief, live, snapshot, on
     addPin({ kind: 'folder', path });
     return true;
   };
-  const onFolder = async () => {
-    const bridge = desktop();
-    if (!bridge?.pickFolder || isPlatformMode()) { setFolderOpen(true); setProblem(null); return; }
-    try { const picked = await bridge.pickFolder(b.folder.title); if (picked) linkFolder(picked); }
-    catch (e) { setProblem(errText(e)); }
-  };
+  // A folder is picked among the server's (the codebase picker), never typed.
+  const onFolder = () => { setFolderOpen(true); setProblem(null); };
   const onUpload = async (files: File[]) => {
     if (files.length === 0) return;
     setProblem(null);
@@ -195,18 +188,10 @@ export function BriefSessionPanel({ slug, projectName, brief, live, snapshot, on
         cards={cards}
         composerTop={
           <>
-            {folderOpen && isPlatformMode() ? (
+            {folderOpen ? (
               <div className="ms-brief-folder-form" role="group" aria-label={b.folder.title}>
                 <CodebasePicker taken={pins.filter((x) => x.kind === 'folder').map((x) => x.path)} onPick={(folder) => { if (linkFolder(folder)) setFolderOpen(false); }} />
                 <Button size="sm" variant="ghost" onClick={() => { setFolderOpen(false); setProblem(null); }}>{b.cancel}</Button>
-              </div>
-            ) : folderOpen ? (
-              <div className="ms-brief-folder-form" role="group" aria-label={b.folder.title}>
-                <Input className="ms-brief-folder-input" aria-label={b.folderPath} placeholder={t.web.codebase.pathPlaceholder} value={folderPath} autoFocus
-                  onChange={(e) => { setFolderPath(e.target.value); setProblem(null); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (linkFolder(folderPath)) { setFolderPath(''); setFolderOpen(false); } } if (e.key === 'Escape') { e.preventDefault(); setFolderOpen(false); } }} />
-                <Button size="sm" variant="ghost" onClick={() => { setFolderOpen(false); setProblem(null); }}>{b.cancel}</Button>
-                <Button size="sm" variant="ink" onClick={() => { if (linkFolder(folderPath)) { setFolderPath(''); setFolderOpen(false); } }}>{b.link}</Button>
               </div>
             ) : null}
             {problem ? <p className="ms-composer-error" role="alert">{problem}</p> : null}
@@ -215,7 +200,7 @@ export function BriefSessionPanel({ slug, projectName, brief, live, snapshot, on
         }
         composerTools={
           <>
-            <AddContextMenu disabled={brief.status === 'failed'} onFolder={() => void onFolder()} onLibrary={(el) => { pickerAnchor.current = el; setPickerOpen(true); }} onUpload={() => fileInput.current?.click()} />
+            <AddContextMenu disabled={brief.status === 'failed'} onFolder={onFolder} onLibrary={(el) => { pickerAnchor.current = el; setPickerOpen(true); }} onUpload={() => fileInput.current?.click()} />
             <input ref={fileInput} type="file" multiple hidden aria-hidden="true" tabIndex={-1}
               onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; void onUpload(files); }} />
           </>

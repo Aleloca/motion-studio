@@ -272,11 +272,6 @@ describe('CodebasePicker in the forms', () => {
     expect((await screen.findByRole('button', { name: 'App' })).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByRole('button', { name: 'Other' }).getAttribute('aria-disabled')).toBeNull();
   });
-
-  it('single-user keeps the folder field', () => {
-    render(<I18nProvider locale="en"><CodebaseList value={[]} onChange={() => {}} /></I18nProvider>);
-    expect(screen.getByLabelText('Absolute folder path')).toBeTruthy();
-  });
 });
 
 describe('paid keys', () => {

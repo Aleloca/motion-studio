@@ -10,6 +10,7 @@ import { NOTIFY_APPROVALS_KEY } from '../src/shell/notify.ts';
 import { useAttention } from '../src/shell/useAttention.ts';
 import { Toasts } from '../src/ui/index.ts';
 import { __resetToasts } from '../src/ui/toast.tsx';
+import { setProbeMe, signedInMe, workspacePath } from './fixtures/me.ts';
 
 // Every API call the old screens make resolves to "pending forever" unless a test sets it.
 vi.mock('../src/api.ts', () => {
@@ -96,7 +97,9 @@ const snapshot = (approvals: ApprovalRequest[]): ServerMessage => ({ type: 'snap
 
 beforeEach(() => {
   sockets = [];
-  history.replaceState(null, '', '/#/');
+  // A workspace admin: every request calls for their attention, and they see the whole account menu.
+  setProbeMe(signedInMe({ role: 'admin' }));
+  history.replaceState(null, '', workspacePath('#/'));
   document.title = 'Motion Studio';
 });
 afterEach(() => {
@@ -156,7 +159,7 @@ describe('top bar bell', () => {
     const bell = await startApp();
     await finishAll();
     act(() => {
-      history.replaceState(null, '', '/#/settings/general');
+      history.replaceState(null, '', workspacePath('#/settings/general'));
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
     // Mid-transition: the leaving and the entering page are both on stage.
@@ -168,7 +171,7 @@ describe('top bar bell', () => {
     expect(bell.getAttribute('aria-label')).toBe('Attività, 1 in attesa');
     // A second navigation before the first one finished.
     act(() => {
-      history.replaceState(null, '', '/#/');
+      history.replaceState(null, '', workspacePath('#/'));
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
     send({ type: 'snapshot', jobs: [], approvals: [approval('a1')], locale: 'it', languageSetting: 'system', systemLocale: 'it' });
@@ -459,7 +462,7 @@ describe('command palette', () => {
     vi.mocked(api.listCreatives).mockImplementation(async () => []);
     await startApp();
     vi.mocked(api.listCreatives).mockResolvedValue([{ ok: true, slug: 'lancio', title: 'Lancio estivo', status: 'ready', formats: [], versions: 1, updatedAt: '2026-10-08T10:00:00.000Z', cover: null }]);
-    act(() => { history.replaceState(null, '', '/#/p/acme'); window.dispatchEvent(new HashChangeEvent('hashchange')); });
+    act(() => { history.replaceState(null, '', workspacePath('#/p/acme')); window.dispatchEvent(new HashChangeEvent('hashchange')); });
     await waitFor(() => expect(api.listCreatives).toHaveBeenCalledWith('acme'));
     fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
     const dialog = await screen.findByRole('dialog', { name: 'Vai a' });
@@ -471,7 +474,7 @@ describe('command palette', () => {
 
 describe('project bar', () => {
   it('shows the project switcher and the section tabs', async () => {
-    history.replaceState(null, '', '/#/p/acme/brand');
+    history.replaceState(null, '', workspacePath('#/p/acme/brand'));
     await startApp();
     const switcher = await screen.findByRole('button', { name: 'Progetto Acme, cambia progetto' });
     const nav = screen.getByRole('navigation', { name: 'Sezioni progetto' });
@@ -482,7 +485,7 @@ describe('project bar', () => {
   });
 
   it('changes from Creatives to Brand in place with T2 (soft fade, 6 px lift)', async () => {
-    history.replaceState(null, '', '/#/p/acme');
+    history.replaceState(null, '', workspacePath('#/p/acme'));
     stubAnimations();
     const frames: string[] = [];
     const stubbed = Element.prototype.animate;
@@ -504,20 +507,18 @@ describe('project bar', () => {
   });
 
   it('explains in the project settings when the project cannot be loaded', async () => {
-    history.replaceState(null, '', '/#/p/acme/settings');
+    history.replaceState(null, '', workspacePath('#/p/acme/settings'));
     vi.mocked(api.getProject).mockRejectedValue(new Error('Progetto non trovato'));
     await startApp();
     expect((await screen.findByText(/Impossibile caricare il progetto/)).textContent).toBe('Impossibile caricare il progetto: Progetto non trovato');
   });
 
-  it('opens the account menu with Settings, System check and Replay setup', async () => {
+  it('opens the account menu with Settings and System check, and no Replay setup', async () => {
     await startApp();
     await userEvent.click(screen.getByRole('button', { name: 'Menu account' }));
+    expect(screen.queryByRole('button', { name: 'Rifai la configurazione' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Controllo di sistema' }));
     expect(location.hash).toBe('#/settings/system');
-    await userEvent.click(screen.getByRole('button', { name: 'Menu account' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Rifai la configurazione' }));
-    expect(location.hash).toBe('#/welcome');
   });
 });
 
@@ -569,7 +570,7 @@ describe('activity center requests', () => {
 
 describe('new project from the switcher', () => {
   it('goes to Projects and focuses the name field', async () => {
-    history.replaceState(null, '', '/#/p/acme');
+    history.replaceState(null, '', workspacePath('#/p/acme'));
     await startApp();
     await userEvent.click(await screen.findByRole('button', { name: 'Progetto Acme, cambia progetto' }));
     await userEvent.click(screen.getByRole('button', { name: 'Nuovo progetto' }));
@@ -649,7 +650,7 @@ describe('integrated desktop title bar', () => {
     expect(seen[0]).toBe('ms-titlebar');
   });
 
-  it('screens without a top bar (boot, Pairing) get a drag strip on the desktop only', async () => {
+  it('screens without a top bar (boot) get a drag strip on the desktop only', async () => {
     const { DragStrip } = await import('../src/shell/DragStrip.tsx');
     const web = render(<DragStrip />);
     expect(web.container.innerHTML).toBe('');
@@ -661,7 +662,7 @@ describe('integrated desktop title bar', () => {
     expect(strip.getAttribute('aria-hidden')).toBe('true');
     expect(css('shell/shell.css')).toMatch(/\.ms-drag-strip \{[^}]*position: fixed;[^}]*height: 52px/);
     const app = css('App.tsx');
-    expect(app).toContain('<DragStrip /><Pairing />');
+    expect(app).not.toContain('Pairing');
     expect(app).toMatch(/<DragStrip \/><div className="ms-boot">/);
   });
 
@@ -683,7 +684,7 @@ describe('integrated desktop title bar', () => {
   it('every interactive element of every bar is no-drag (project bar, creative bar with its slots)', async () => {
     titleBridge('darwin');
     const noDrag = regionSelector('shell/shell.css', 'no-drag', '.ms-titlebar');
-    history.replaceState(null, '', '/#/p/acme/brand');
+    history.replaceState(null, '', workspacePath('#/p/acme/brand'));
     await startApp();
     await screen.findByRole('button', { name: 'Progetto Acme, cambia progetto' });
     const check = () => {
@@ -694,7 +695,7 @@ describe('integrated desktop title bar', () => {
     check();
     // A page's own controls portalled into the creative bar's slots (version menu, Export) are covered too.
     act(() => {
-      history.replaceState(null, '', '/#/p/acme/c/lancio');
+      history.replaceState(null, '', workspacePath('#/p/acme/c/lancio'));
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     });
     await waitFor(() => expect(document.querySelector('.ms-bar-end')).toBeTruthy());

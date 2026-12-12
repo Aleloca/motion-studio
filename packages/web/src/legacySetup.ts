@@ -1,11 +1,9 @@
 /**
  * Server phase 6, Task 8: the single-user core's first-run setup and updater shapes. The core and `@motion-studio/shared`
  * no longer have them (no server sends them: the routes answer 404); the screens that still read them (Welcome, the setup
- * buttons, Settings → Updates) go in Tasks 10–11, together with this file.
+ * buttons) go in Task 11, together with this file. Task 10 removed the updater state.
  */
 export {};
-
-export type UpdatesState = 'active' | 'off' | 'unknown';
 
 export interface SetupTaskState {
   state: 'idle' | 'running' | 'done' | 'failed' | 'cancelled';

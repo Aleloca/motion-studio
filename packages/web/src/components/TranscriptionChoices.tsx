@@ -56,7 +56,7 @@ function selectText(el: HTMLElement | null) {
   sel.addRange(range);
 }
 
-/** A command as a code chip with its Copia button (the Pairing page's pattern: a failed copy selects it and says how). */
+/** A command as a code chip with its Copia button (a failed copy selects it and says how). */
 function CommandChip({ command, onCopied }: { command: string; onCopied(state: 'idle' | 'copied' | 'manual'): void }) {
   const tr = useT().transcription;
   const code = useRef<HTMLElement>(null);

@@ -124,7 +124,7 @@ function TranslateInto({ slug, creative, lang }: { slug: string; creative: strin
 
 /**
  * Decision 1640 (spec §6.2): a subtitles job's outcome in the chat. Ready: "Sottotitoli pronti", the set's language and its
- * `.srt` / `.vtt` downloads (fetched with the UI token, then saved: a plain link to the route would be refused); spoken in
+ * `.srt` / `.vtt` downloads (fetched through the API, then saved); spoken in
  * another language than the brief's, the note that says so. No speech, an unsupported language or a failure: the core's own
  * line (a failure with its reason), at its level.
  */

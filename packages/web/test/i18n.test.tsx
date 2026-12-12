@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { workspaceSettingsSchema, type DoctorCheck, type ServerMessage } from '@motion-studio/shared';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = {
   getDoctor: vi.fn(),
@@ -14,7 +14,7 @@ vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error {} }));
 const { App } = await import('../src/App.tsx');
 const { I18nProvider, formatDate, formatNumber, formatWhen, useLocale, useT } = await import('../src/i18n.tsx');
 const { AppSettings } = await import('../src/screens/AppSettings.tsx');
-const { markPairingNeeded, resetUiTokenForTests } = await import('../src/uiToken.ts');
+const { setProbeMe, signedInMe, workspacePath } = await import('./fixtures/me.ts');
 const { browserLanguages } = await import('./setup-locale.ts');
 
 const sockets: FakeWebSocket[] = [];
@@ -23,7 +23,11 @@ class FakeWebSocket {
   constructor() { sockets.push(this); }
   close() {}
 }
-const send = (msg: ServerMessage) => act(() => { sockets[0]!.onmessage!({ data: JSON.stringify(msg) }); });
+// The socket opens once the session is known: wait for it before a message.
+const send = async (msg: ServerMessage) => {
+  await waitFor(() => expect(sockets[0]).toBeTruthy());
+  act(() => { sockets[0]!.onmessage!({ data: JSON.stringify(msg) }); });
+};
 const checks: DoctorCheck[] = [{ id: 'git', label: 'Git', ok: true, required: true, message: 'ok' }];
 const settings = workspaceSettingsSchema.parse({ schemaVersion: 1 });
 
@@ -68,6 +72,8 @@ describe('formatWhen (relative dates, A4)', () => {
 });
 
 describe('language switching', () => {
+  // The language is one setting of the whole server: only a server admin has the picker.
+  beforeEach(() => { setProbeMe(signedInMe({ isAdmin: true })); history.replaceState(null, '', workspacePath()); });
   it('follows the snapshot and the locale event without reloading', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket);
     api.getDoctor.mockResolvedValue(checks);
@@ -85,7 +91,7 @@ describe('language switching', () => {
   });
   it('applies the result of a change made in Settings without waiting for the server event', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket);
-    history.replaceState(null, '', '/#/settings');
+    history.replaceState(null, '', workspacePath('#/settings'));
     api.getDoctor.mockResolvedValue(checks);
     api.getWorkspace.mockResolvedValue({ path: '/w', settings, error: null });
     api.setLanguage.mockResolvedValue({ locale: 'en', languageSetting: 'en', systemLocale: 'it' });
@@ -101,7 +107,7 @@ describe('language switching', () => {
   });
   it('labels System with the language the core resolved, not the browser one', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket);
-    history.replaceState(null, '', '/#/settings');
+    history.replaceState(null, '', workspacePath('#/settings'));
     api.getDoctor.mockResolvedValue(checks);
     api.getWorkspace.mockResolvedValue({ path: '/w', settings, error: null });
     render(<App />);
@@ -112,7 +118,7 @@ describe('language switching', () => {
   });
   it('reloads the doctor checks in the new language', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket);
-    history.replaceState(null, '', '/#/settings/system');
+    history.replaceState(null, '', workspacePath('#/settings/system'));
     let lang: 'it' | 'en' = 'it';
     const sandbox = (): DoctorCheck[] => [...checks, { id: 'sandbox', label: 'Sandbox', ok: false, required: false, message: lang === 'it' ? 'Sandbox non disponibile' : 'Sandbox unavailable' }];
     api.getDoctor.mockImplementation(async () => sandbox());
@@ -133,10 +139,8 @@ describe('language switching', () => {
     api.getDoctor.mockResolvedValue(checks);
     api.getWorkspace.mockResolvedValue({ path: '/w', settings, error: null });
     render(<App />);
-    act(() => markPairingNeeded());
-    try {
-      expect(await screen.findByRole('heading', { name: 'Open Motion Studio from the link in your terminal' })).toBeTruthy();
-    } finally { resetUiTokenForTests(); }
+    expect(await screen.findByRole('button', { name: 'Activity' })).toBeTruthy();
+    expect(document.documentElement.lang).toBe('en');
   });
 });
 

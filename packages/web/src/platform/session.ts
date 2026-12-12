@@ -2,12 +2,14 @@ import type { LoginResponse, MeResponse } from '@motion-studio/shared';
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 /**
- * Platform mode (server phase 1): the page talks to the multi-user server, signed in by the `ms_session` cookie.
- * `GET /api/auth/me` tells: 200 or 401 `signed-out` is the platform; 404, or a 401 with any other code (the single-user
- * core answers `ui-token` to a call without its UI token), is the single-user core (today's UI, unchanged).
+ * The page talks to the multi-user server, signed in by the `ms_session` cookie. `GET /api/auth/me` tells who is signed in:
+ * 200 is a session, 401 `signed-out` none. Nothing else is a server this page can work with.
  */
-type Mode = 'unknown' | 'single' | 'platform';
-/** `unreachable`: the first answer was a 5xx, another status or a network error: the mode is still undecided. */
+type Mode = 'unknown' | 'platform';
+/**
+ * `unreachable`: the first answer was not the platform's (a 404, a 401 with another code, a 5xx, a network error): the page
+ * offers a retry, never another UI.
+ */
 interface Snapshot { mode: Mode; me: MeResponse | null; loading: boolean; unreachable: boolean }
 
 let snap: Snapshot = { mode: 'unknown', me: null, loading: true, unreachable: false };
@@ -30,26 +32,20 @@ export async function call<T>(method: string, url: string, body?: unknown): Prom
   return data as T;
 }
 
-export const isPlatformMode = (): boolean => snap.mode === 'platform';
-
 /**
- * Asks `/api/auth/me` and records the answer (the desktop shell too, server phase 6: it shows a server's pages). 200 and 401 `signed-out` are the platform; 404 and a 401 with another code
- * (the single-user core's `ui-token`) are the single-user core. Anything else (5xx, a network error) leaves an undecided
- * mode `unreachable`, so a platform never falls back to single-user. Once the platform is known it stays: a later 404 or
- * odd 401 (a proxy hiccup, a restart) never flips the page to the single-user UI.
+ * Asks `/api/auth/me` and records the answer (the desktop shell too, server phase 6: it shows a server's pages). 200 and
+ * 401 `signed-out` are the platform; anything else (a 404, a 401 with another code, a 5xx, a network error) leaves an
+ * undecided page `unreachable`. Once the platform is known it stays: a later odd answer (a proxy hiccup, a restart) changes
+ * nothing.
  */
 async function load(): Promise<void> {
   const undecided = () => set(snap.mode === 'unknown' ? { loading: false, unreachable: true } : { loading: false });
-  const single = () => (snap.mode === 'platform' ? undecided() : set({ mode: 'single', me: null, loading: false, unreachable: false }));
   try {
     const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
-    if (res.status === 404) { single(); return; }
     if (res.ok) { set({ mode: 'platform', me: (await res.json()) as MeResponse, loading: false, unreachable: false }); return; }
     if (res.status === 401) {
       const code = ((await res.json().catch(() => ({}))) as { code?: unknown }).code;
-      if (code === 'signed-out') set({ mode: 'platform', me: null, loading: false, unreachable: false });
-      else single();
-      return;
+      if (code === 'signed-out') { set({ mode: 'platform', me: null, loading: false, unreachable: false }); return; }
     }
     undecided();
   } catch {
@@ -64,6 +60,7 @@ export function signedOut(): void { if (snap.mode === 'platform' && snap.me) set
 /** Asks again; true while the session is still signed in (the events socket uses it after a close). */
 export async function sessionAlive(): Promise<boolean> { await load(); return snap.me !== null; }
 
+/** `platform`: the server answered as the platform (false only while the first answer is awaited or never came). */
 export function useSession(): { me: MeResponse | null; loading: boolean; unreachable: boolean; platform: boolean; refresh(): void; retry(): void } {
   const s = useSyncExternalStore(subscribe, () => snap);
   useEffect(() => { if (snap.mode === 'unknown') detecting ??= load().finally(() => { detecting = null; }); }, []);

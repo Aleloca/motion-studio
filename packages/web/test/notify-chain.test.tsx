@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/api.ts';
 import { App } from '../src/App.tsx';
 import { __resetToasts } from '../src/ui/toast.tsx';
+import { setProbeMe, signedInMe, workspacePath } from './fixtures/me.ts';
 
 vi.mock('../src/api.ts', () => {
   const base: Record<string, unknown> = {};
@@ -96,7 +97,9 @@ async function startApp() {
 
 beforeEach(async () => {
   sockets = []; outcomes = []; reached = []; FakeNotification.made = []; FakeNotification.answer = 'show';
-  history.replaceState(null, '', '/#/');
+  // A workspace admin: every request calls for their attention.
+  setProbeMe(signedInMe({ role: 'admin' }));
+  history.replaceState(null, '', workspacePath('#/'));
   await installDesktop();
 });
 afterEach(() => {
