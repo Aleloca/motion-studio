@@ -21,6 +21,22 @@ export function bootStep(s: { saved: string | null; info: ServerInfoResult | nul
   return { kind: 'address-page', address: s.saved, message, retry: true };
 }
 
+/** What the address page shows (ms-shell:init): the address filled in, a message, «Riprova», or a connection under way. */
+export interface AddressState { address?: string; message?: string; retry?: true; connecting?: true }
+
+/** At start with a saved server: a window at once (the address page, «Collegamento…»), while the server is asked. */
+export function connectingState(saved: string): AddressState {
+  return { address: saved, connecting: true };
+}
+
+/**
+ * The server's page redirected the window to another origin (an SSO proxy, a captive portal): the window shows only the
+ * server, so it says so on the address page, the address filled in, with «Riprova».
+ */
+export function redirectedState(origin: string, m: Desktop): AddressState {
+  return { address: origin, retry: true, message: m.address.redirected({ address: origin }) };
+}
+
 export type ConnectResult = { ok: true; origin: string; previewOrigin: string } | { ok: false; message: string };
 
 /** «Collega» on the address page: the typed address checked, then the server asked; the message says what went wrong. */

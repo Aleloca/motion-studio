@@ -1592,6 +1592,7 @@ export const en = {
       unreachable: (p: { address: string }) => `Can't reach ${p.address}`,
       unreachableAtStart: (p: { address: string }) => `Can't reach ${p.address}. Try again or change the address.`,
       notMotionStudio: 'This address is not a Motion Studio server',
+      redirected: (p: { address: string }) => `${p.address} sends the app to another address, which it does not open. Try again or change the address.`,
     },
     invalidRequest: 'Invalid request',
     updateAvailable: (p: { version: string }) => `Motion Studio ${p.version} is available: restart to update`,

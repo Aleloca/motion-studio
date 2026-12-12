@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { messages } from '@motion-studio/shared';
-import { bootStep, connectStep } from '../src/main-flow.ts';
+import { bootStep, connectStep, connectingState, redirectedState } from '../src/main-flow.ts';
 
 const it_ = messages('it').desktop;
 const en = messages('en').desktop;
@@ -58,5 +58,20 @@ describe('connectStep', () => {
 
   it('a non-string address is invalid', async () => {
     expect(await connectStep(42 as unknown as string, async () => info, it_)).toEqual({ ok: false, message: 'Questo indirizzo non è valido' });
+  });
+});
+
+describe('never a blank window (Review Focus 3)', () => {
+  it('a saved server: the address page shows at once, the address filled and «Collegamento…» running, before any answer', () => {
+    expect(connectingState('https://studio.example.com')).toEqual({ address: 'https://studio.example.com', connecting: true });
+  });
+
+  it('a cross-origin redirect of the server page (an SSO proxy): the address page, the address filled, a plain message and «Riprova»', () => {
+    expect(redirectedState('https://studio.example.com', it_)).toEqual({
+      address: 'https://studio.example.com', retry: true,
+      message: 'https://studio.example.com rimanda a un altro indirizzo, che l\'app non apre. Riprova o cambia indirizzo.',
+    });
+    expect(redirectedState('https://studio.example.com', en).message)
+      .toBe('https://studio.example.com sends the app to another address, which it does not open. Try again or change the address.');
   });
 });

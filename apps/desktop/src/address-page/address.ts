@@ -9,6 +9,8 @@ export interface AddressPageState {
   address?: string;
   message?: string;
   retry?: boolean;
+  /** The shell is asking the saved server (at start): the page waits, «Collegamento…» on the button. */
+  connecting?: boolean;
 }
 type ConnectAnswer = { ok: true } | { ok: false; message: string };
 interface ShellBridge { init(): Promise<AddressPageState>; connect(address: string): Promise<ConnectAnswer> }
@@ -55,6 +57,12 @@ async function start(): Promise<void> {
   };
   form.addEventListener('submit', (e) => { e.preventDefault(); void go(); });
   retry.addEventListener('click', () => { void go(); });
+  if (state.connecting) {
+    busy = true;
+    connect.disabled = true; retry.disabled = true; input.disabled = true;
+    connect.textContent = s.connecting;
+    return; // the main process opens the server, or reopens this page with what went wrong
+  }
   input.focus();
   input.select();
 }

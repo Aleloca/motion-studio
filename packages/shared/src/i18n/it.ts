@@ -1573,6 +1573,7 @@ export const it: Messages = {
       unreachable: (p) => `Non riesco a raggiungere ${p.address}`,
       unreachableAtStart: (p) => `Non riesco a raggiungere ${p.address}. Riprova o cambia indirizzo.`,
       notMotionStudio: 'Questo indirizzo non è un server Motion Studio',
+      redirected: (p) => `${p.address} rimanda a un altro indirizzo, che l'app non apre. Riprova o cambia indirizzo.`,
     },
     invalidRequest: 'Richiesta non valida',
     updateAvailable: (p) => `È disponibile Motion Studio ${p.version}: riavvia per aggiornare`,

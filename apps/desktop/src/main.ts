@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { focusOnReady, shellLocale, USER_DATA_ENV, userDataDir, userDataOverride } from './helpers.ts';
 import { currentLocale, setLocale, t } from './i18n.ts';
-import { bootStep, connectStep } from './main-flow.ts';
+import { bootStep, connectStep, connectingState, redirectedState, type AddressState } from './main-flow.ts';
 import { menuTemplate } from './menu.ts';
 import { applyWindowZoom, registerZoomWindow, sendZoom, type ZoomKind } from './zoom.ts';
 import { notificationOptions, registerAttention, sendAttentionClick, showKept } from './notify.ts';
@@ -59,7 +59,7 @@ let server: { origin: string; previewOrigin: string } | null = null;
 let mainWin: BrowserWindow | null = null;
 let addrWin: BrowserWindow | null = null;
 /** What the address page shows when it opens (ms-shell:init). */
-let addrState: { address?: string; message?: string; retry?: true } = {};
+let addrState: AddressState = {};
 let quitting = false;
 const focus = focusOnReady();
 const userData = () => app.getPath('userData');
@@ -139,8 +139,11 @@ function openAddressPage(state: typeof addrState): BrowserWindow {
   return win;
 }
 
-/** Opens the server in the main window (a new one each time: a change of server starts clean). */
-function openServer(origin: string, previewOrigin: string): BrowserWindow {
+/**
+ * Opens the server in the main window (a new one each time: a change of server starts clean). `replaces`: the address
+ * window, closed only once the server window shows (never a moment without a window, Review Focus 3).
+ */
+function openServer(origin: string, previewOrigin: string, replaces?: BrowserWindow | null): BrowserWindow {
   const previous = mainWin;
   server = { origin, previewOrigin };
   drafts.setDrafts(0);
@@ -179,13 +182,29 @@ function openServer(origin: string, previewOrigin: string): BrowserWindow {
     server = null;
     if (!quitting) buildMenu();
   });
-  win.once('ready-to-show', () => { win.show(); focus.ready(win); });
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    win.show(); focus.ready(win);
+    const page = replaces ?? null;
+    if (live(page) && page === addrWin) page.close();
+  });
+  // Back to the address page with `state`: the server window goes (no blank window is ever left).
+  const leave = (state: AddressState) => {
+    if (win.isDestroyed()) return;
+    openAddressPage(state);
+    win.destroy();
+  };
 
   // Only the server's own pages may hand a link to the system browser: a preview frame (no-referrer) never can.
   win.webContents.setWindowOpenHandler((details) => { if (windowOpenToBrowser(details, origin)) void shell.openExternal(details.url); return { action: 'deny' }; });
   const guard = (e: { preventDefault: () => void }, url: string) => { if (!isApp(url)) e.preventDefault(); };
   win.webContents.on('will-navigate', (e, url) => guard(e, url));
-  win.webContents.on('will-redirect', (e, url) => guard(e, url));
+  win.webContents.on('will-redirect', (e, url, _inPlace, isMainFrame) => {
+    if (isApp(url)) return;
+    e.preventDefault();
+    // The server's page redirected to another origin (an SSO proxy): blocked, and said, instead of a blank window.
+    if (isMainFrame) setImmediate(() => leave(redirectedState(origin, t().desktop)));
+  });
   win.webContents.on('will-attach-webview', (e) => e.preventDefault());
   win.webContents.on('will-frame-navigate', (e) => {
     if (e.isMainFrame) guard(e, e.url);
@@ -196,8 +215,7 @@ function openServer(origin: string, previewOrigin: string): BrowserWindow {
   // page, the address filled in, with «Riprova».
   win.webContents.on('did-fail-load', (_e, code, _desc, _url, isMainFrame) => {
     if (!isMainFrame || code === -3 || win.isDestroyed()) return;
-    openAddressPage({ address: origin, message: t().desktop.address.unreachableAtStart({ address: origin }), retry: true });
-    win.destroy();
+    leave({ address: origin, message: t().desktop.address.unreachableAtStart({ address: origin }), retry: true });
   });
   buildMenu();
   void win.loadURL(origin).catch(() => { /* did-fail-load handles it */ });
@@ -243,10 +261,8 @@ function registerIpc() {
       const r = await connectStep(arg, serverInfo, t().desktop);
       if (!r.ok) return r;
       try { writeServerAddress(userData(), r.origin); } catch (err) { console.error(`shell.json not written: ${String(err)}`); }
-      const page = addrWin;
-      openServer(r.origin, r.previewOrigin);
-      // After the answer reaches the page.
-      setImmediate(() => { if (live(page)) page.close(); });
+      // The address window closes once the server window shows.
+      openServer(r.origin, r.previewOrigin, addrWin);
       return { ok: true };
     } finally { connecting = false; }
   });
@@ -316,9 +332,12 @@ function setupShell() {
 async function run() {
   setupShell();
   const saved = readServerAddress(userData());
+  // A window at once (Review Focus 3): with a saved server, the address page waits on «Collegamento…» while it is asked.
+  const waiting = saved ? openAddressPage(connectingState(saved)) : null;
   const info = saved ? await serverInfo(saved) : null;
+  if (quitting) return;
   const step = bootStep({ saved, info }, t().desktop);
-  if (step.kind === 'load') openServer(step.origin, step.previewOrigin);
+  if (step.kind === 'load') openServer(step.origin, step.previewOrigin, waiting);
   else openAddressPage({ ...(step.address ? { address: step.address } : {}), ...(step.message ? { message: step.message } : {}), ...(step.retry ? { retry: step.retry } : {}) });
   // Not awaited and never rejecting: an updater failure is a log line, never a fatal error box. Lazy: development and
   // smoke runs never load electron-updater.

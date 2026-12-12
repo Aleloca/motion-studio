@@ -33,6 +33,16 @@ describe('parseServerAddress', () => {
     expect(parseServerAddress('http://localhost:3000')).toEqual({ ok: true, origin: 'http://localhost:3000' });
   });
 
+  it('edge cases: IPv6 loopback over http is insecure, upper case is lowercased, a backslash never smuggles a .localhost host', () => {
+    expect(parseServerAddress('http://[::1]')).toEqual({ ok: false, reason: 'insecure' });
+    expect(parseServerAddress('http://[::1]:4400')).toEqual({ ok: false, reason: 'insecure' });
+    expect(parseServerAddress('HTTP://LOCALHOST:4400')).toEqual({ ok: true, origin: 'http://localhost:4400' });
+    expect(parseServerAddress('HTTPS://Studio.EXAMPLE.com')).toEqual({ ok: true, origin: 'https://studio.example.com' });
+    expect(parseServerAddress('http://evil.com\\.localhost').ok).toBe(false);
+    expect(parseServerAddress('http://evil.com\\.localhost')).toEqual({ ok: false, reason: 'has-path' });
+    expect(parseServerAddress('http://evil.com%5C.localhost').ok).toBe(false);
+  });
+
   it('a path, query or user:pass is has-path or invalid', () => {
     for (const s of ['https://studio.example.com/app', 'https://studio.example.com/?x=1', 'https://studio.example.com?', 'https://studio.example.com#top',
       'studio.example.com/w/1', 'https://studio.example.com\\app']) {
