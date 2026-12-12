@@ -16,6 +16,7 @@ import { SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
 import { serverDenyPaths } from './agent-isolation.ts';
 import { PlatformAgentRuns } from './agent-runs.ts';
 import { AuditLog } from './audit.ts';
+import { serverTrash } from './server-trash.ts';
 import { reviewHooksFor } from './review-hooks.ts';
 import { ReviewStore } from './review-store.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
@@ -293,7 +294,7 @@ export class WorkspaceHost {
     if ((await appConfig.read()).workspacePath !== projects) await appConfig.setWorkspacePath(projects);
     const app = await this.build({
       ...this.opts.baseDeps,
-      sandbox: this.sandbox,
+      sandbox: this.sandbox, trash: serverTrash(this.opts.dataDir, id),
       language: this.language, integrity: this.integrity,
       appConfig, configDir, uiToken: null, bridge, vault: this.vaultFor(id),
       // Only the workspace's own codebases are linked and read by an agent: no other folder of the server (spec §4).

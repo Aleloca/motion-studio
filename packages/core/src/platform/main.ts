@@ -23,11 +23,12 @@ import { StorageError, type ObjectStore } from './storage/object-store.ts';
 import type { S3Config } from './storage/s3-config.ts';
 import { S3ObjectStore } from './storage/s3-object-store.ts';
 import { StorageService } from './storage/storage-service.ts';
+import { purgeTrash } from './server-trash.ts';
 import { WorkspaceHost } from './workspace-host.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 /** The folders of `dataDir` the server fills while it runs (besides `tmp/`), made at start (Task 6, fix round 1). */
-const SERVER_FOLDERS = ['storage', 'integrity', 'claude-accounts', 'whisper', 'chromium', 'workspaces'];
+const SERVER_FOLDERS = ['storage', 'trash', 'integrity', 'claude-accounts', 'whisper', 'chromium', 'workspaces'];
 const LANGUAGE_KEY = 'language';
 
 export interface PlatformServerOptions {
@@ -245,6 +246,7 @@ export async function startPlatformServer(
   let host: WorkspaceHost | null = null;
   let storage: StorageService | null = null;
   let purgeTimer: NodeJS.Timeout | null = null;
+  let trashTimer: NodeJS.Timeout | null = null;
   let unsubscribeLanguage: (() => void) | null = null;
   let app: Awaited<ReturnType<typeof buildPlatformApp>> | null = null;
   // Server phase 6: the live previews' one composition server, shared by every workspace core and started on first use
@@ -298,6 +300,11 @@ export async function startPlatformServer(
     purge();
     purgeTimer = setInterval(purge, DAY);
     purgeTimer.unref();
+    // Server trash: folders older than 30 days go, once now, then daily.
+    const sweepTrash = () => { void purgeTrash(opts.dataDir).catch((err) => console.error(err)); };
+    sweepTrash();
+    trashTimer = setInterval(sweepTrash, DAY);
+    trashTimer.unref();
 
     // Render work folders a killed render left in the OS temp folder.
     void sweepRenderTempDirs().catch(() => {});
@@ -381,6 +388,7 @@ export async function startPlatformServer(
     const running = app;
     const stop = () => {
       if (purgeTimer) clearInterval(purgeTimer);
+      if (trashTimer) clearInterval(trashTimer);
       unsubscribeLanguage?.();
       restoreTmp();
     };
@@ -391,6 +399,7 @@ export async function startPlatformServer(
     };
   } catch (err) {
     if (purgeTimer) clearInterval(purgeTimer);
+    if (trashTimer) clearInterval(trashTimer);
     unsubscribeLanguage?.();
     restoreTmp();
     // The app closes the store and the host with it; before it exists, they are closed here.
