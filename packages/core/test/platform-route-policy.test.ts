@@ -191,10 +191,11 @@ describe('route policy', () => {
     const changed = await asServerAdmin('PUT', `/api/w/${ws.id}/settings`, { autoApproveSandboxed: false, extraAllowedDomains: ['example.com'] });
     expect(changed.statusCode, changed.body).toBe(200);
     expect(changed.json()).toMatchObject({ sandboxMode: 'auto', autoApproveSandboxed: false, extraAllowedDomains: ['example.com'] });
-    // Task 6: but never turn the sandbox off (the server runs agents only isolated).
+    // Task 6: but never turn the sandbox off (the server runs agents only isolated). Server phase 6: `off` is no longer a
+    // sandbox mode at all, so the settings refuse it as invalid.
     const off = await asServerAdmin('PUT', `/api/w/${ws.id}/settings`, { sandboxMode: 'off' });
     expect(off.statusCode, off.body).toBe(400);
-    expect(off.json()).toMatchObject({ code: 'sandbox-required' });
+    expect(off.json()).toMatchObject({ error: t().errors.invalidSettings({ fields: 'sandboxMode' }) });
     wss.setMember(ws.id, serverAdmin.id, 'member', { isServerAdmin: true });
     const asMemberToo = await as(serverAdmin.email);
     expect((await asMemberToo('PUT', `/api/w/${ws.id}/settings`, { autoApproveSandboxed: false })).statusCode).toBe(200);

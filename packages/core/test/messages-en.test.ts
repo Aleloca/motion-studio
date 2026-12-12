@@ -18,7 +18,7 @@ import { setLocale } from '../src/i18n.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import { requestJson } from '../src/providers/http.ts';
 import { stockSearch } from '../src/providers/stock.ts';
-import { buildTestCore } from './helpers/core-app.ts';
+import { buildTestCore, testConfigDir } from './helpers/core-app.ts';
 import { WorkspaceStore } from '../src/workspace-store.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -43,7 +43,7 @@ describe('English messages', () => {
   });
   it('titles an approval for a file outside the project in English, keeping the stable kind', async () => {
     const shown: ApprovalRequest[] = [];
-    const broker = new ApprovalBroker({ broadcast: (m) => { if (m.type === 'approval') shown.push(m.approval); } });
+    const broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m) => { if (m.type === 'approval') shown.push(m.approval); } });
     void broker.request({ jobId: 'j', projectSlug: 'acme', projectDir: '/w/acme', creativeSlug: null, kind: 'tool', toolName: 'Write', input: { file_path: '/tmp/out.txt' } });
     expect(shown[0]).toMatchObject({ kind: 'tool', toolName: 'Write', title: 'Edit a file outside the project', detail: '/tmp/out.txt' });
     await broker.decide(shown[0]!.id, 'once');
@@ -63,7 +63,7 @@ describe('English messages', () => {
   });
   it('labels a started turn in English and tags it with a stable kind', async () => {
     const base = await mkdtemp(join(tmpdir(), 'ms-en-'));
-    const app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+    const app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
       runner: new ClaudeCodeRunner([process.execPath, fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))], { killGraceMs: 200 }) });
     try {
       await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });

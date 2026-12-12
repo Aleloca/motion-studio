@@ -163,12 +163,18 @@ export interface LauncherDeps {
   /** Who started the job being launched (the queue's actor scope); absent or null: nobody (single-user, a system job). */
   currentActor?: () => PlatformActor | null;
   /**
-   * Server phase 4, Task 6 (spec §10): no run without the sandbox. A run the sandbox would not cover (not available, the
-   * workspace's sandbox mode `off`, or a caller's `sandboxed: false`) is refused with IsolationUnavailableError, before
-   * anything is held or spawned. Each run also gets `TMPDIR=<project>/.cache/tmp` and no `S3_*`, `PLATFORM_*`, `AWS_*`
-   * variable. Set by the platform; absent: the desktop behaviour (a run without the sandbox is allowed).
+   * Server phase 4, Task 6 (spec §10): no run without the sandbox. A run the sandbox would not cover (not available, or a
+   * caller's `sandboxed: false`) is refused with IsolationUnavailableError, before anything is held or spawned. Each run
+   * also gets `TMPDIR=<project>/.cache/tmp` and no `S3_*`, `PLATFORM_*`, `AWS_*` variable. The core always passes it
+   * (ServerDeps.requireSandbox, default true; `false` is a test-only seam). Absent here (launcher unit tests): a run without
+   * the sandbox is allowed.
    */
   requireSandbox?: boolean;
+  /**
+   * Server phase 6 (R10): the folder no stored "Always" rule may cover nor contain (ServerDeps.rulesProtectedDir, the
+   * platform's `<dataDir>`). Absent: `configDir`.
+   */
+  rulesProtectedDir?: string;
   /** Task 6: the server's data a run of `projectDir` must never read (PolicyInput.serverDeny), computed per run. */
   isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[] }>;
   /**
@@ -265,18 +271,12 @@ export class AgentLauncher {
   /** Server phase 5: creative turns have the review tools (the `studio` server is active and the core has the review seam). */
   reviewToolsActive(): boolean { return this.mcpActive() && this.deps.reviewTools === true; }
 
-  /** True when a job started now runs in the sandbox: what prompts may claim about the environment. */
-  async sandboxed(): Promise<boolean> {
-    return this.sandboxOn(await this.deps.settings()) && (await this.deps.sandbox()).available;
-  }
-
   /**
-   * The workspace's sandbox mode as the launcher applies it. Task 6, fix round 1: with `requireSandbox` a stored `off` (saved
-   * before the server refused it) counts as `auto`: stricter only, so such a workspace's runs start sandboxed instead of
-   * being refused.
+   * True when a job started now runs in the sandbox: what prompts may claim about the environment. Server phase 6: the
+   * sandbox has no `off` mode any more (a stored `off` is read as `auto`), so this is the system's support alone.
    */
-  private sandboxOn(settings: WorkspaceSettings): boolean {
-    return this.deps.requireSandbox === true || settings.sandboxMode === 'auto';
+  async sandboxed(): Promise<boolean> {
+    return (await this.deps.sandbox()).available;
   }
 
   /**
@@ -300,7 +300,7 @@ export class AgentLauncher {
     // the protected files match the recorded state again.
     await this.integrity.assertUsable(i.projectDir);
     const settings = await this.deps.settings();
-    const detected = this.sandboxOn(settings) && (await this.deps.sandbox()).available;
+    const detected = (await this.deps.sandbox()).available;
     const sandbox = i.sandboxed === false ? false : detected;
     if (this.deps.requireSandbox && !sandbox) throw new IsolationUnavailableError();
     const autoApproveAtStart = settings.autoApproveSandboxed === true;
@@ -313,7 +313,7 @@ export class AgentLauncher {
     // The file is agent-reachable in the fallback mode: only rules that "Sempre" could have produced are honoured;
     // provider rules are checked by the core before paid calls, they are not agent permissions.
     const stored = await new PermissionsStore(i.projectDir).list().catch(() => []);
-    const rules = stored.map((r) => r.rule).filter((r) => !r.startsWith('provider:') && isAllowedRule(r, { home, configDir, workspaceRoot: dirname(i.projectDir) }));
+    const rules = stored.map((r) => r.rule).filter((r) => !r.startsWith('provider:') && isAllowedRule(r, { home, configDir: this.deps.rulesProtectedDir ?? configDir, workspaceRoot: dirname(i.projectDir) }));
     // Files the core or a later turn executes or loads outside the sandbox: .studio holds the project's permissions
     // (the agent must never grant itself more), .git hooks/config run on every commit, .claude / CLAUDE*.md / .mcp.json
     // configure the next agent turn.

@@ -17,6 +17,12 @@ import { analysisApp, analysisHelpers, wholeWrite, type AnalysisApp } from './he
 import { hasFfmpeg, twoScenes } from './helpers/analysis-fixtures.ts';
 import { fakeWhisper, fixturePath } from './helpers/fake-whisper.ts';
 
+/**
+ * Server phase 6: no bundled Whisper any more. A whisper.cpp found on the PATH (here the fake `whisper-cli` in `dir`) is
+ * what the model download makes usable: the same flows the bundled one used to drive.
+ */
+const detectedCpp = (dir: string) => ({ engine: 'whisper.cpp' as const, program: join(dir, 'whisper-cli'), version: null, model: '', gpu: null, source: 'detected' as const });
+
 let fx: { tone: string; silent: string };
 const model = randomBytes(32 * 1024);
 let server: Server;
@@ -164,11 +170,11 @@ describe.skipIf(!hasFfmpeg)('transcription in the analysis', () => {
     expect((await sidecarOf(t, 'silent.mp4'))!.header.transcript).toBe('none-no-speech');
   }, 60_000);
 
-  it('Whisper chosen with a bundled (fake) whisper-cli: the model is downloaded with the size shown, then the analysis goes on', async () => {
-    const bundled = await mkdtemp(join(tmpdir(), 'ms-tf-bundled-'));
-    await fakeWhisper(bundled, 'whisper-cli', { fixture: fixturePath('whisper-cpp.json') });
+  it('Whisper chosen with a detected (fake) whisper-cli: the model is downloaded with the size shown, then the analysis goes on', async () => {
+    const binDir = await mkdtemp(join(tmpdir(), 'ms-tf-bin-'));
+    await fakeWhisper(binDir, 'whisper-cli', { fixture: fixturePath('whisper-cpp.json') });
     const models: WhisperModelManifest = { ...WHISPER_MODELS, small: { file: 'ggml-small.bin', sizeBytes: model.length, sha256: createHash('sha256').update(model).digest('hex'), url: `${base}/ggml-small.bin` } };
-    const t = await analysisApp({ transcription: { method: 'ask', whisperDir: bundled, models, redirectHosts: [] } });
+    const t = await analysisApp({ transcription: { method: 'ask', detect: async () => [detectedCpp(binDir)], models, redirectHosts: [] } });
     const h = analysisHelpers(t);
     await copyFile(fx.tone, join(t.projectDir, 'assets', 'tone.mp4'));
     const v = await ensured(t, 'assets/tone.mp4');
@@ -182,18 +188,18 @@ describe.skipIf(!hasFfmpeg)('transcription in the analysis', () => {
     const st = (await t.app.inject('/api/transcription')).json() as TranscriptionStatus;
     expect(st.settings.method).toBe('whisper');
     expect(st.models.find((m) => m.id === 'small')).toMatchObject({ installed: true });
-    expect(st.whisper).toMatchObject({ source: 'bundled', engine: 'whisper.cpp' });
+    expect(st.whisper).toMatchObject({ source: 'detected', engine: 'whisper.cpp' });
     expect(st.download).toMatchObject({ state: 'done', model: 'small' });
   }, 60_000);
 
   it('remember + a model download: the other analyses asking go ahead once the model is there, not before', async () => {
-    const bundled = await mkdtemp(join(tmpdir(), 'ms-tf-bundled-'));
-    await fakeWhisper(bundled, 'whisper-cli', { fixture: fixturePath('whisper-cpp.json') });
+    const binDir = await mkdtemp(join(tmpdir(), 'ms-tf-bin-'));
+    await fakeWhisper(binDir, 'whisper-cli', { fixture: fixturePath('whisper-cpp.json') });
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const gated = (async (input: string | URL | Request, init?: RequestInit) => { await gate; return fetch(input, init); }) as typeof fetch;
     const models: WhisperModelManifest = { ...WHISPER_MODELS, small: { file: 'ggml-small.bin', sizeBytes: model.length, sha256: createHash('sha256').update(model).digest('hex'), url: `${base}/ggml-small.bin` } };
-    const t = await analysisApp({ transcription: { method: 'ask', whisperDir: bundled, models, redirectHosts: [], fetch: gated } });
+    const t = await analysisApp({ transcription: { method: 'ask', detect: async () => [detectedCpp(binDir)], models, redirectHosts: [], fetch: gated } });
     const { appendFile } = await import('node:fs/promises');
     await copyFile(fx.tone, join(t.projectDir, 'assets', 'a.mp4'));
     await copyFile(fx.tone, join(t.projectDir, 'assets', 'b.mp4'));
@@ -209,10 +215,10 @@ describe.skipIf(!hasFfmpeg)('transcription in the analysis', () => {
   }, 60_000);
 
   it('a failed model download keeps the dialog with the error', async () => {
-    const bundled = await mkdtemp(join(tmpdir(), 'ms-tf-bundled-'));
-    await fakeWhisper(bundled, 'whisper-cli', {});
+    const binDir = await mkdtemp(join(tmpdir(), 'ms-tf-bin-'));
+    await fakeWhisper(binDir, 'whisper-cli', {});
     const models: WhisperModelManifest = { ...WHISPER_MODELS, small: { file: 'ggml-small.bin', sizeBytes: model.length, sha256: '0'.repeat(64), url: `${base}/ggml-small.bin` } };
-    const t = await analysisApp({ transcription: { method: 'ask', whisperDir: bundled, models, redirectHosts: [] } });
+    const t = await analysisApp({ transcription: { method: 'ask', detect: async () => [detectedCpp(binDir)], models, redirectHosts: [] } });
     const h = analysisHelpers(t);
     await copyFile(fx.tone, join(t.projectDir, 'assets', 'tone.mp4'));
     await ensured(t, 'assets/tone.mp4');
@@ -242,11 +248,11 @@ describe.skipIf(!hasFfmpeg)('transcription in the analysis', () => {
   }, 60_000);
 
   it('a download that fails while Ricontrolla searches keeps its error: the recheck does not overwrite a question that changed (decision 1603)', async () => {
-    const bundled = await mkdtemp(join(tmpdir(), 'ms-tf-bundled-'));
-    await fakeWhisper(bundled, 'whisper-cli', {});
+    const binDir = await mkdtemp(join(tmpdir(), 'ms-tf-bin-'));
+    await fakeWhisper(binDir, 'whisper-cli', {});
     const models: WhisperModelManifest = { ...WHISPER_MODELS, small: { file: 'ggml-small.bin', sizeBytes: model.length, sha256: '0'.repeat(64), url: `${base}/ggml-small.bin` } };
     let gate: Promise<void> | null = null;
-    const t = await analysisApp({ transcription: { method: 'ask', whisperDir: bundled, models, redirectHosts: [], detect: async () => { if (gate) await gate; return []; } } });
+    const t = await analysisApp({ transcription: { method: 'ask', models, redirectHosts: [], detect: async () => { if (gate) await gate; return [detectedCpp(binDir)]; } } });
     await copyFile(fx.tone, join(t.projectDir, 'assets', 'tone.mp4'));
     await ensured(t, 'assets/tone.mp4');
     let release!: () => void;
@@ -298,7 +304,7 @@ describe('transcription settings routes', () => {
     expect((await t.app.inject({ method: 'POST', url: '/api/transcription/models/huge/download', payload: { consent: true, sizeBytes: 1 } })).statusCode).toBe(404);
     expect(net.calls).toEqual([]);
     const st = (await t.app.inject('/api/transcription')).json() as TranscriptionStatus;
-    expect(st).toMatchObject({ bundled: false, whisper: null, detected: [], download: { state: 'idle' }, providers: { openai: false, elevenlabs: false }, prices: { openai: 0.006 } });
+    expect(st).toMatchObject({ whisper: null, detected: [], download: { state: 'idle' }, providers: { openai: false, elevenlabs: false }, prices: { openai: 0.006 } });
     expect(st.models.map((m) => [m.id, m.installed])).toEqual([['small', false], ['large-v3-turbo', false]]);
     expect((await t.app.inject({ method: 'DELETE', url: '/api/transcription/models/small' })).statusCode).toBe(204);
   });

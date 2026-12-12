@@ -336,7 +336,6 @@ describe('transcription settings by role', () => {
     whisper: { engine: 'whisper.cpp', program: '/usr/bin/whisper-cli', version: '1.7.6', model: '/data/ggml-small.bin', gpu: false, source: 'settings' },
     detected: [{ engine: 'openai-whisper', program: '/usr/local/bin/whisper', version: null, model: 'small', gpu: null, source: 'detected' }],
     detection: { state: 'done', at: '2026-10-21T10:00:00.000Z' },
-    bundled: false,
     download: { state: 'idle', model: null, bytes: 0, total: 0 },
     providers: { openai: true, elevenlabs: false },
     prices: { openai: 0.006, elevenlabs: 0.0037 },

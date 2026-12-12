@@ -2,7 +2,6 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { permissionsFileSchema, type PermissionsFile } from '@motion-studio/shared';
 import { sensitiveHomeEntries } from '../agent/sandbox.ts';
-import { defaultConfigDir } from '../app-config.ts';
 import { isPrivateHost } from '../brand/brand-store.ts';
 import { escapeGlob } from '../codebases.ts';
 import { fileLock } from '../file-locks.ts';
@@ -24,7 +23,11 @@ const MAX_LABEL = 300;
 export const MAX_PERMISSIONS = 200;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
-/** workspaceRoot: the folder of the projects, when known (it can never be granted, nor an ancestor of it). */
+/**
+ * workspaceRoot: the folder of the projects, when known (it can never be granted, nor an ancestor of it). configDir: the
+ * folder no rule may cover nor contain (the platform's `<dataDir>`, ServerDeps.rulesProtectedDir); absent (a provider or
+ * studio rule check, which names no folder): no folder rule is allowed at all.
+ */
 export interface RuleEnv { home?: string; platform?: NodeJS.Platform; configDir?: string; workspaceRoot?: string }
 
 /** True when `p` is `base` or lies inside it (case-insensitive when asked). */
@@ -46,7 +49,9 @@ function safeDir(dir: string, env: RuleEnv): string | null {
   if (dir.split('/').some((seg) => PROTECTED_SEGMENTS.has(ci ? seg.toLowerCase() : seg))) return null;
   if (env.workspaceRoot && isInside(resolve(env.workspaceRoot), dir, ci)) return null;
   const { dirs, files } = sensitiveHomeEntries(home);
-  const configDir = resolve(env.configDir ?? defaultConfigDir());
+  // Server phase 6: no default config folder any more; without one, no folder may be granted (fail closed).
+  if (!env.configDir) return null;
+  const configDir = resolve(env.configDir);
   if ([...dirs, ...files, configDir].some((x) => isInside(dir, x, ci) || isInside(x, dir, ci))) return null;
   if ([join(home, '.claude'), join(home, 'Library', 'LaunchAgents'), ...SYSTEM_DIRS].some((x) => isInside(dir, x, ci))) return null;
   return dir;

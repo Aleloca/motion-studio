@@ -134,7 +134,7 @@ export async function startInstanceEnv(prefix: string, extra: Partial<TestCoreDe
   const fake = fakeEngine();
   const downloads = testDownloads(join(base, 'downloads'));
   const ws = join(base, 'ws');
-  const app = await buildTestCore({ workspace: ws,
+  const app = await buildTestCore({ requireSandbox: false, workspace: ws,
     downloads, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

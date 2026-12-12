@@ -4,7 +4,7 @@ import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { DEFAULT_EXPORT_QUALITY, scaledSize, type Composition, type ExportQuality, type FormatPreset, type LocaleTag } from '@motion-studio/shared';
+import { DEFAULT_EXPORT_QUALITY, scaledSize, type Composition, type ExportQuality, type FormatPreset, type LocaleTag, type RenderEngineKind } from '@motion-studio/shared';
 import { RUNTIME_DIST_DIR } from '@motion-studio/composition-runtime/dist';
 import type { RuntimeSubtitles } from '@motion-studio/composition-runtime/page';
 import { startCompositionServer, type CompositionServer, type CompositionSession, type SessionMedia } from '../compositions/composition-server.ts';
@@ -349,7 +349,10 @@ export async function renderComposition(o: RenderCompositionOptions): Promise<Re
 }
 
 export interface RenderEngineOptions {
-  /** An injected provider factory (the desktop app's Electron provider, Task 7). Wins over everything else. */
+  /**
+   * An injected provider factory: a **test seam** (fake providers), wins over everything else. Server phase 6: the
+   * desktop app's Electron provider is gone; the server renders with system Chrome or Chrome for Testing.
+   */
   provider?: ChromiumProviderFactory;
   /** The app data folder: an installed Chrome for Testing is looked for in `<appDataDir>/chromium/`. */
   appDataDir?: string;
@@ -359,7 +362,7 @@ export interface RenderEngineOptions {
 }
 
 export interface RenderEngineInfo {
-  kind: 'electron' | 'system' | 'cft' | 'injected' | null;
+  kind: RenderEngineKind | null;
   exe?: string;
   version?: string;
 }

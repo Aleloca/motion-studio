@@ -35,7 +35,11 @@ export const workspaceSettingsSchema = z.object({
   expertMode: z.boolean().default(false),
   theme: z.enum(['system', 'light', 'dark']).default('system'),
   model: z.string().min(1).nullable().default(null),
-  sandboxMode: z.enum(['auto', 'off']).default('auto'),
+  /**
+   * The agent always runs in the sandbox (server phase 6: the `off` mode went with the desktop app). Kept as a field so a
+   * stored file stays readable: a stored `off` is read as `auto` (`withoutSandboxOff`), and a write of `off` is refused.
+   */
+  sandboxMode: z.literal('auto').default('auto'),
   extraAllowedDomains: z.array(domainSchema).max(100).default([]),
   confirmPaidProviders: z.boolean().default(true),
   /** Allow Bash in a sandboxed job without asking; absent in an old settings.json means on. */
@@ -81,7 +85,16 @@ const withLiveDefaults = (raw: unknown): unknown => (
     ? { ...raw, agentLiveInput: true, agentInterrupt: true, agentLiveDefaults: 804 }
     : raw
 );
-export const storedWorkspaceSettingsSchema = z.preprocess(withLiveDefaults, workspaceSettingsSchema
+/**
+ * Server phase 6: a settings object (a stored file, a hold record) saved with the old `sandboxMode: 'off'` is read as
+ * `auto`, the only mode left: stricter only, so such a workspace's runs start sandboxed. Anything else is left as it is.
+ */
+export const withoutSandboxOff = (raw: unknown): unknown => (
+  raw !== null && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).sandboxMode === 'off'
+    ? { ...raw, sandboxMode: 'auto' }
+    : raw
+);
+export const storedWorkspaceSettingsSchema = z.preprocess((raw) => withLiveDefaults(withoutSandboxOff(raw)), workspaceSettingsSchema
   .extend({ extraAllowedDomains: z.array(z.unknown()).max(100).default([]) })
   .transform(({ extraAllowedDomains, ...rest }) => {
     const kept: string[] = [];

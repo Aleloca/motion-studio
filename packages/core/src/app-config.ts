@@ -1,4 +1,4 @@
-import { homedir, tmpdir, userInfo } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { appConfigSchema, transcriptionSettingsSchema, type AppConfig, type LanguageSetting, type TranscriptionSettings, type TranscriptionSettingsPatch } from '@motion-studio/shared';
 import { JsonFileError, readJsonFile, writeJsonFileAtomic } from './json-file.ts';
@@ -20,19 +20,6 @@ export function assertNotRealUserData(path: string): void {
   const home = realHome();
   const real = [join(home, 'Library', 'Application Support', 'Motion Studio'), join(home, 'MotionStudio'), join(home, '.config', 'motion-studio'), join(home, 'AppData', 'Roaming', 'Motion Studio')];
   if (real.some((d) => inside(path, d))) throw new Error(`test isolation: refusing the real user data path ${path}`);
-}
-
-export function defaultConfigDir(): string {
-  const override = process.env.MOTION_STUDIO_CONFIG_DIR;
-  // Under vitest the default must come from the isolation setup (a temp folder), never from the real home.
-  if (process.env.VITEST) {
-    if (!override || !inside(override, tmpdir())) throw new Error('test isolation: defaultConfigDir() needs MOTION_STUDIO_CONFIG_DIR in the temp folder under vitest');
-    return override;
-  }
-  if (override) return override;
-  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'Motion Studio');
-  if (process.platform === 'win32') return join(process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'), 'Motion Studio');
-  return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'motion-studio');
 }
 
 export class AppConfigStore {

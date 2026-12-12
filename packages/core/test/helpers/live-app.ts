@@ -39,7 +39,7 @@ export async function liveApp(o: { live?: boolean; base?: string; runner?: Contr
   const base = o.base ?? await mkdtemp(join(tmpdir(), 'ms-live-'));
   const runner = o.runner ?? new ControlledRunner();
   const side = new CreativeSideStateStore(join(base, 'config'));
-  const app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+  const app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sideState: side,
     agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),

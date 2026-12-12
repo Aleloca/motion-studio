@@ -458,7 +458,9 @@ describe('an agent settings change that cannot be undone survives no restart (fi
       // Never silent (fix round 3, R2-2): the fields made stricter are named until the user saves the settings.
       const row = (await s.app.inject('/api/doctor')).json().find((c: { id: string }) => c.id === 'workspace-settings');
       expect(row.message).toContain(messages('it').jobs.settingsAdjusted);
-      expect(row.message).toContain('sandboxMode, confirmPaidProviders, agentLiveInput, agentInterrupt');
+      // Server phase 6: a stored `off` is read as `auto`, so the sandbox mode is never a field made stricter.
+      expect(row.message).toContain('confirmPaidProviders, agentLiveInput, agentInterrupt');
+      expect(row.message).not.toContain('sandboxMode');
       await s.app.inject({ method: 'PUT', url: '/api/settings', payload: { theme: 'dark' } });
       expect((await s.app.inject('/api/doctor')).json().some((c: { id: string }) => c.id === 'workspace-settings')).toBe(false);
     } finally {

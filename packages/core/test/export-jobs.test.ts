@@ -94,7 +94,7 @@ beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-export-jobs-'));
   fake = fakeEngine();
   ws = join(base, 'ws');
-  app = await buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+  app = await buildTestCore({ requireSandbox: false, workspace: ws, downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [], render: fake.engine,

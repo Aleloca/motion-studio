@@ -17,7 +17,6 @@ export const STATUS = (over: Partial<TranscriptionStatus> = {}): TranscriptionSt
     { engine: 'openai-whisper', program: '/usr/local/bin/whisper', version: null, model: 'small', gpu: null, source: 'detected', problem: 'exit code 1' },
   ],
   detection: { state: 'done', at: '2026-10-21T10:00:00.000Z' },
-  bundled: false,
   download: { state: 'idle', model: null, bytes: 0, total: 0 },
   providers: { openai: true, elevenlabs: false },
   prices: { openai: 0.006, elevenlabs: 0.0037 },
@@ -40,7 +39,7 @@ describe('Settings → Trascrizione video (Task 22)', () => {
   it('the five methods; switching to OpenAI saves it; ElevenLabs without a key cannot be chosen', async () => {
     it_();
     const methods = await screen.findByRole('radiogroup', { name: 'Metodo' });
-    expect(within(methods).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Chiedi ogni volta', 'Whisper sul Mac', 'OpenAI', 'ElevenLabs', 'Mai']);
+    expect(within(methods).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Chiedi ogni volta', 'Whisper sul server', 'OpenAI', 'ElevenLabs', 'Mai']);
     expect((within(methods).getByRole('radio', { name: 'ElevenLabs' }) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(within(methods).getByRole('radio', { name: 'OpenAI' }));
     expect(api.saveTranscription).toHaveBeenCalledWith({ method: 'openai' });

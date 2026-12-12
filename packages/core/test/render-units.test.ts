@@ -412,11 +412,11 @@ describe('render engine: provider injection and resolution', () => {
     const { createRenderEngine } = await import('../src/render/renderer.ts');
     const { cftExecutableRel, cftPlatform } = await import('../src/render/cft-download.ts');
     const { hostArch } = await import('../src/render/encode.ts');
-    const injected = { kind: 'electron' as const, open: async () => { throw new Error('x'); }, close: async () => {} };
+    const injected = { kind: 'system' as const, open: async () => { throw new Error('x'); }, close: async () => {} };
     const e1 = createRenderEngine({ provider: async () => injected, env: { CHROME_PATH: join(work, 'no-chrome') } });
     expect(await e1.info()).toEqual({ kind: 'injected' });
-    // A factory that says what it is (the desktop's Electron provider) is reported as that.
-    expect(await createRenderEngine({ provider: Object.assign(async () => injected, { kind: 'electron' as const }) }).info()).toEqual({ kind: 'electron' });
+    // A factory that says what it is is reported as that (server phase 6: a test seam; the Electron provider is gone).
+    expect(await createRenderEngine({ provider: Object.assign(async () => injected, { kind: 'system' as const }) }).info()).toEqual({ kind: 'system' });
     expect(await e1.provider()).toBe(injected);
 
     const none = createRenderEngine({ env: { CHROME_PATH: join(work, 'no-chrome') }, appDataDir: join(work, 'empty-app-data') });

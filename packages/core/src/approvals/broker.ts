@@ -57,7 +57,11 @@ export class ApprovalBroker {
   private readonly covers = new Map<string, { rules: ReadonlySet<string> | 'all'; decision: Promise<boolean> }>();
   private readonly timeoutMs: number;
   private readonly now: () => Date;
-  constructor(private readonly opts: { broadcast(m: ServerMessage): void; timeoutMs?: number; now?: () => Date; home?: string; tmpDir?: string }) {
+  /**
+   * `configDir`: the folder no "Always" rule may cover nor contain (server phase 6, R10: the platform's `<dataDir>`, through
+   * ServerDeps.rulesProtectedDir; required, there is no default config folder any more).
+   */
+  constructor(private readonly opts: { broadcast(m: ServerMessage): void; configDir: string; timeoutMs?: number; now?: () => Date; home?: string; tmpDir?: string }) {
     this.timeoutMs = opts.timeoutMs ?? 600_000;
     this.now = opts.now ?? (() => new Date());
   }
@@ -72,7 +76,7 @@ export class ApprovalBroker {
     // A question is shown by its own card from `questions`: no JSON detail, no "Always" rule (user note 8).
     const described = question ? { title: t().approvals.questionTitle, detail: '' } : describeRequest(input.toolName, input.input);
     // Projects live directly in the workspace root.
-    const always = question ? null : ruleFor(input.toolName, input.input, { workspaceRoot: dirname(input.projectDir) });
+    const always = question ? null : ruleFor(input.toolName, input.input, { configDir: this.opts.configDir, workspaceRoot: dirname(input.projectDir) });
     const created = this.now();
     // Agent tool calls only: provider confirmations are summarized by the core itself (title/detail).
     const agentTool = input.kind === 'tool';

@@ -46,16 +46,24 @@ export * from './providers/openai-images.ts';
 export * from './providers/tts.ts';
 export * from './providers/stock.ts';
 export * from './providers/google-fonts.ts';
-// Renderer (phase 10a, Task 4). A Chromium provider is injected with `createRenderEngine({ provider })`; one implements
-// `ChromiumProvider` by wrapping `webContents.debugger` as a `CdpClient` and calling `openCdpRenderPage`.
-export * from './render/renderer.ts';
-export * from './render/chromium-provider.ts';
+// Renderer (phase 10a, Task 4): the engine (system Chrome or Chrome for Testing; an injected provider is a test seam).
+// Server phase 6: `renderComposition`, `RenderError` and `findFfmpeg` stay internal (the desktop app no longer imports the
+// core); a render goes through the engine and the render jobs.
+export {
+  createRenderEngine, toRenderError, RENDER_TEMP_RE, RENDER_OWNER_FILE, DEFAULT_PARALLEL,
+  type RenderEngine, type RenderEngineInfo, type RenderEngineOptions, type RenderResult, type RenderProgress, type RenderCompositionOptions,
+} from './render/renderer.ts';
+export {
+  nativeLauncher, pageScale, pagePixels, layersAtScale, scaleFlags, seekExpression, evaluate, openCdpRenderPage, ALLOWED_EXTRA_FLAG_RE, ChromeProvider,
+  type RenderErrorCode, type RenderFailure, type RenderFailureCode, type RuntimeErrorInfo, type ReadyInfo, type CaptureFormat, type RenderPage,
+  type RawFrame, type OpenPageOptions, type ChromiumProvider, type ChromiumProviderFactory, type PageTimeouts, type ChromeProviderOptions,
+} from './render/chromium-provider.ts';
 export { CdpPipe, CdpError, waitForEvent, type CdpClient, type CdpEvent, type CdpSendOptions } from './render/cdp-pipe.ts';
 export { interceptRequests, allowedPrefix, isAllowedRequest, networkLockdownFlags, DEAD_PROXY, type Interception } from './render/isolation.ts';
 export { startWatchdog, scaledMemoryLimits, samplePidsMemory, pidsMemoryBytes, type Watchdog, type WatchdogLimits, type WatchdogTrip, type GroupMemory } from './render/watchdog.ts';
 export { findSystemChrome, MIN_CHROME_MAJOR, type ChromeInstall } from './render/system-chrome.ts';
 export { cftDownloadInfo, installCft, findInstalledCft, cftPlatform, CftError, CFT_ENDPOINT, type CftDownloadInfo, type CftPlatform } from './render/cft-download.ts';
-export { findFfmpeg, checkVideotoolbox, type FfmpegInfo, type VideoEncoder } from './render/encode.ts';
+export { checkVideotoolbox, type FfmpegInfo, type VideoEncoder } from './render/encode.ts';
 // Render jobs and normalised media (phase 10a, Task 5a).
 export { MediaNormalizer, mediaCacheDir, mediaFileName, pruneMediaCache, MEDIA_RECIPE_VERSION, clipScaleBound, videoNeeds, targetSize, type PrepareMediaOptions, type PreparedMedia, type MediaWarning, type PruneOptions } from './render/media-normalize.ts';
 export { sweepProjectRenders, sweepRenderTempDirs } from './render/render-sweep.ts';

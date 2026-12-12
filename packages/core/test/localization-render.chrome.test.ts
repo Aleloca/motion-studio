@@ -55,7 +55,7 @@ describe.skipIf(!tools.ok)('localized renders in real Chrome', () => {
     mkdirSync(join(work, 'render-tmp'));
     await buildRuntime(dist);
     ws = join(work, 'ws');
-    app = await buildTestCore({ workspace: ws, downloads: testDownloads(),
+    app = await buildTestCore({ requireSandbox: false, workspace: ws, downloads: testDownloads(),
       sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],

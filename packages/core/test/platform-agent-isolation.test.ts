@@ -136,21 +136,6 @@ describe('launcher with requireSandbox', () => {
     expect(runner.calls).toHaveLength(0);
   });
 
-  it('fix round 1: a stored sandboxMode off with requireSandbox counts as auto: the run starts sandboxed', async () => {
-    const { project } = layout();
-    const runner = new FakeRunner();
-    const launcher = isolatedLauncher(runner, AVAILABLE, { settings: { sandboxMode: 'off' } });
-    expect(await launcher.sandboxed()).toBe(true);
-    const events: AgentEvent[] = [];
-    await (await launcher.start({ ...startInput(project), onEvent: (e) => events.push(e) })).done;
-    expect(runner.calls).toHaveLength(1);
-    expect((runner.calls[0]!.settings as { sandbox: { enabled: boolean } }).sandbox.enabled).toBe(true);
-    expect(events.find((e) => e.kind === 'session')).toMatchObject({ sandboxed: true });
-    // Without the sandbox on the machine the same workspace is still refused.
-    await expect(isolatedLauncher(runner, MISSING, { settings: { sandboxMode: 'off' } }).start(startInput(project)))
-      .rejects.toMatchObject({ status: 409, apiCode: 'isolation-unavailable' });
-  });
-
   it('the run\'s policy denies the server\'s data to Bash and to Read', async () => {
     const { project } = layout();
     const runner = new FakeRunner();
@@ -336,7 +321,10 @@ describe('WorkspaceHost wiring (final review A-M11)', () => {
     try {
       await host.get(WS);
       const deps = seen[0]!;
-      expect(deps.requireSandbox).toBe(true);
+      // Server phase 6: requireSandbox is true by default (a test-only seam); the host never turns it off.
+      expect(deps.requireSandbox ?? true).toBe(true);
+      // R10 (decision 2157 point 3): no "Always" rule may cover or contain the server's data folder.
+      expect(deps.rulesProtectedDir).toBe(dataDir);
       const deny = await deps.isolation!(project);
       expect(deny.dirs).toContain(join(dataDir, 'workspaces', OTHER_WS));
       expect(deny.dirs).toContain(join(dataDir, 'claude-accounts'));
@@ -376,28 +364,6 @@ describe('approvals on the platform (final review A-I2)', () => {
     }
     const glob = await app.inject({ method: 'POST', url: '/api/bridge/approve', payload: { tool_name: 'Grep', input: { pattern: 'KEY', path: '/proc' } }, headers: { 'x-motion-studio-bridge': token } });
     expect(glob.json()).toEqual({ behavior: 'deny', message: t().approvals.protectedPath });
-  });
-});
-
-describe('settings route with requireSandbox', () => {
-  let app: FastifyInstance | null = null;
-  afterEach(async () => { await app?.close(); app = null; });
-
-  it('PUT /api/settings with sandboxMode off answers 400 when requireSandbox', async () => {
-    const config = join(dir, 'config');
-    const actor = () => ({ userId: 'u1', label: 'Boss', role: 'server-admin' as const });
-    app = await buildTestCore({ workspace: join(dir, 'ws'), downloads: testDownloads(),
-      sandbox: async () => AVAILABLE, appConfig: new AppConfigStore(config), configDir: config,
-      git: new Git(), doctor: async () => [], runner: new FakeRunner(), mcpCommand: null, chromeInstaller: null,
-      render: {} as never, requireSandbox: true,
-      trustedFront: { publicApiBase: `/api/w/${WS}`, actor, authorize: () => undefined },
-    });
-    const res = await app.inject({ method: 'PUT', url: '/api/settings', payload: { sandboxMode: 'off' } });
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ code: 'sandbox-required' });
-    expect((await app.inject({ url: '/api/workspace' })).json()).toMatchObject({ settings: { sandboxMode: 'auto' } });
-    // Any other change still saves.
-    expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { sandboxMode: 'auto', maxConcurrentJobs: 3 } })).statusCode).toBe(200);
   });
 });
 

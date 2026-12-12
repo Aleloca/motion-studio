@@ -39,7 +39,7 @@ beforeEach(async () => {
   process.env.FAKE_CLAUDE_BRIDGE_LOG = log;
   process.env.FAKE_CLAUDE_PROMPT_FILE = prompts;
   const bridge = new AgentBridge();
-  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+  app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
@@ -131,7 +131,7 @@ describe('the group turn with the fake CLI', () => {
     const projectDir = join(base, 'ws', 'acme');
     await side.updateGroup(projectDir, slug, () => ({ turn: { jobId: 'cut', at: new Date().toISOString() }, session: { sessionId: 'coord-1', at: new Date().toISOString() } }));
     const bridge = new AgentBridge();
-    app = await buildTestCore({ downloads: testDownloads(join(base, 'downloads')),
+    app = await buildTestCore({ requireSandbox: false, downloads: testDownloads(join(base, 'downloads')),
       agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

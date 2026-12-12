@@ -22,7 +22,6 @@ const status: TranscriptionStatus = {
     { engine: 'openai-whisper', program: '/usr/local/bin/whisper', version: null, model: 'small', gpu: null, source: 'detected', problem: 'Traceback (most recent call last): ModuleNotFoundError: No module named \'torch\' — reinstall openai-whisper in its own environment' },
   ],
   detection: { state: 'done', at: '2026-10-21T10:00:00.000Z' },
-  bundled: false,
   download: { state: 'running', model: 'large-v3-turbo', bytes: 406_138_818, total: 1_624_555_275 },
   providers: { openai: true, elevenlabs: true },
   prices: { openai: 0.006, elevenlabs: 0.0037 },

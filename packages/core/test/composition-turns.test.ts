@@ -113,7 +113,7 @@ const ENV = ['FAKE_CLAUDE_VECTOR', 'FAKE_CLAUDE_VECTOR_DARK', 'FAKE_CLAUDE_NO_SC
 
 /** The server under test; `extra` adds deps (the final-wave wiring tests). */
 async function boot(extra: Partial<TestCoreDeps> = {}) {
-  app = await buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+  app = await buildTestCore({ requireSandbox: false, workspace: ws, downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

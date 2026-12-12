@@ -18,6 +18,7 @@ import { t } from '../src/i18n.ts';
 import type { JobQueue } from '../src/jobs/job-queue.ts';
 import { buildServer } from '../src/server/app.ts';
 import { testDownloads } from './helpers/downloads.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
 const ANN: PlatformActor = { userId: 'u-ann', label: 'ann@example.com', role: 'member' };
 const BOB: PlatformActor = { userId: 'u-bob', label: 'bob@example.com', role: 'member' };
@@ -32,10 +33,10 @@ let queue: JobQueue;
 
 async function boot() {
   base = await mkdtemp(join(tmpdir(), 'ms-appr-owner-'));
-  broker = new ApprovalBroker({ broadcast: () => {} });
+  broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} });
   let turns: CreativeTurnService | null = null;
-  app = await buildServer({ downloads: testDownloads(),
-    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(),
+  app = await buildServer({ requireSandbox: false, downloads: testDownloads(),
+    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), configDir: join(base, 'c'), git: new Git(),
     doctor: async () => [], runner: new ClaudeCodeRunner(['true']), approvals: broker,
     onSubtitles: (_s, t) => { turns = t; },
     uiOrigins: () => [], trustedFront: { publicApiBase: '/api', actor: (req) => ACTORS[String(req.headers['x-test-user'])] ?? null, authorize: () => undefined },

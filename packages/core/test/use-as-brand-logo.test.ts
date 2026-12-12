@@ -46,7 +46,7 @@ const seed = async (o: { svg: string | null; set?: boolean; format?: string; dar
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-ubl-'));
-  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [] });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });

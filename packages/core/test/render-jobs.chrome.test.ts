@@ -65,7 +65,7 @@ describe.skipIf(!tools.ok)('render jobs in real Chrome', () => {
   let app: FastifyInstance;
   const providers: ChromeProvider[] = [];
 
-  const build = async () => buildTestCore({ workspace: ws, downloads: testDownloads(),
+  const build = async () => buildTestCore({ requireSandbox: false, workspace: ws, downloads: testDownloads(),
     sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],

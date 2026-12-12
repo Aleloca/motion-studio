@@ -23,7 +23,7 @@ const api = {
   projectFileUrl: (s: string, rel: string) => `/files/${s}/${rel}`,
   createCreative,
   getFirstGenerations: vi.fn(async (): Promise<{ tokens: number[] }> => ({ tokens: [] })),
-  getSecrets: vi.fn(async () => [{ provider: 'openai', configured: true, source: 'keychain' }, { provider: 'elevenlabs', configured: false, source: null }]),
+  getSecrets: vi.fn(async () => [{ provider: 'openai', configured: true, source: 'workspace' }, { provider: 'elevenlabs', configured: false, source: null }]),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error {} }));
 const { NewCreative, titleFromBrief, maxLengthNote, similarRange } = await import('../src/screens/NewCreative.tsx');

@@ -42,7 +42,7 @@ describe.skipIf(!tools.ok)('previews in real Chrome', () => {
     const dist = join(work, 'dist');
     mkdirSync(join(work, 'render-tmp'));
     await buildRuntime(dist);
-    app = await buildTestCore({ workspace: join(work, 'ws'), downloads: testDownloads(),
+    app = await buildTestCore({ requireSandbox: false, workspace: join(work, 'ws'), downloads: testDownloads(),
       sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

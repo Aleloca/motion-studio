@@ -31,7 +31,7 @@ const projectDir = () => join(base, 'ws', 'acme');
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-vr-'));
   process.env.FAKE_CLAUDE_SCENARIO = 'render';
-  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [] });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });

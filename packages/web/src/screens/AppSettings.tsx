@@ -259,8 +259,7 @@ function RenderEngine({ run }: { run: number }) {
   };
   const size = (bytes: number) => megabytes(locale, bytes, r.sizeMb);
   const value = !status ? null
-    : status.kind === 'electron' ? r.engineElectron
-      : status.kind === 'system' ? (status.version ? r.engineSystem({ version: status.version }) : r.engineSystemPlain)
+    : status.kind === 'system' ? (status.version ? r.engineSystem({ version: status.version }) : r.engineSystemPlain)
         : status.kind === 'cft' ? r.engineCft({ version: status.version ?? '' })
           : status.kind === 'injected' ? r.engineInjected : r.engineNone;
   const d = status?.download;
@@ -399,7 +398,7 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck,
   const keep = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (confirming) keep.current?.focus(); }, [confirming]);
   const fromEnv = status?.source === 'env';
-  const inKeychain = status?.source === 'keychain' || status?.source === 'workspace';
+  const inKeychain = status?.source === 'workspace';
 
   // Test: the core probes the key with free, read-only requests (up to 15 s) and answers per capability.
   const [testing, setTesting] = useState<'test' | 'saved' | null>(null);

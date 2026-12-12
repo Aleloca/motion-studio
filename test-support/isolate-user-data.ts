@@ -7,9 +7,10 @@ import './block-provider-network.ts';
 
 /**
  * Global test isolation (decisions log 141, round 5): every test file runs with its own throwaway config folder and home,
- * so no code path that falls back to a default (`defaultConfigDir()`, `os.homedir()`, a `~/…` workspace) can reach the
- * user's real `~/Library/Application Support/Motion Studio` or `~/MotionStudio`. Registered in every package's vitest
- * config. `defaultConfigDir()` also refuses to return a real path under vitest (app-config.ts).
+ * so no code path that falls back to a default (`os.homedir()`, a `~/…` workspace, a script reading
+ * `MOTION_STUDIO_CONFIG_DIR`) can reach the user's real `~/Library/Application Support/Motion Studio` or `~/MotionStudio`.
+ * Registered in every package's vitest config. The stores also refuse a real path under vitest (`assertNotRealUserData`).
+ * Server phase 6: the core has no default config folder any more (`defaultConfigDir()` is gone).
  */
 const root = mkdtempSync(join(tmpdir(), 'ms-test-home-'));
 const home = join(root, 'home');

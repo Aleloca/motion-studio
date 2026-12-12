@@ -30,7 +30,7 @@ import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { reviewHooksFor } from '../src/platform/review-hooks.ts';
 import { ReviewStore } from '../src/platform/review-store.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildTestCore } from './helpers/core-app.ts';
+import { buildTestCore, testConfigDir } from './helpers/core-app.ts';
 import { WorkspaceError } from '../src/workspace-store.ts';
 import { ControlledRunner } from './helpers/controlled-runner.ts';
 import { testDownloads } from './helpers/downloads.ts';
@@ -93,7 +93,7 @@ function harness(review: ReviewHooks = seam(), outcome: (body: ReviewPublishBody
   decision: null, message: null, sentBy: null, sentAt: null, publishedAt: 1, viewedAt: null, notes: [],
 })): Harness {
   const cards: ApprovalRequest[] = [];
-  const approvals = new ApprovalBroker({ broadcast: (m: ServerMessage) => { if (m.type === 'approval') cards.push(m.approval); } });
+  const approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m: ServerMessage) => { if (m.type === 'approval') cards.push(m.approval); } });
   const started: Harness['started'] = [];
   const notes: ConversationEntry[] = [];
   const hooks: TurnSettledHook[] = [];
@@ -341,10 +341,10 @@ async function boot(review: ReviewHooks | null) {
   const runner = new ControlledRunner();
   const bridge = new AgentBridge();
   bridge.setOrigin('http://127.0.0.1:9');
-  const app: FastifyInstance = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+  const app: FastifyInstance = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
-    doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),
+    doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} }),
     mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')], vault: new MemoryVault({}),
     ...(review ? { review } : {}),
   });

@@ -60,7 +60,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -308,6 +308,8 @@ export class WorkspaceHost {
       },
       language: this.language, integrity: this.integrity,
       appConfig, configDir, bridge, vault: this.vaultFor(id),
+      // R10 (decision 2157 point 3): no "Always" approval rule may cover or contain the server's data folder.
+      rulesProtectedDir: this.opts.dataDir,
       // Only the workspace's own codebases are linked and read by an agent: no other folder of the server (spec §4).
       codebaseRoots: [codebases],
       // The settings that loosen the agent's containment (sandbox, auto-approval, extra domains): a server admin's alone.
@@ -318,9 +320,9 @@ export class WorkspaceHost {
       ...(this.agentRuns ? { runHooks: this.agentRuns.forWorkspace(id) } : {}),
       // Task 7 (spec §17): agent runs and renders wait for the server's and the workspace's limits.
       ...(this.jobGate ? { jobGate: this.jobGate.forWorkspace(id) } : {}),
-      // Task 6 (spec §10): no run without the sandbox, and each run is denied the server's data: everything in `DATA_DIR`
-      // but its own project and the workspace's codebases, listed when the run starts.
-      requireSandbox: true,
+      // Task 6 (spec §10): no run without the sandbox (ServerDeps.requireSandbox, true by default since server phase 6), and
+      // each run is denied the server's data: everything in `DATA_DIR` but its own project and the workspace's codebases,
+      // listed when the run starts.
       isolation: async (projectDir) => {
         if (dirname(projectDir) !== projects) throw new Error(t().jobs.isolationWrongProject({ path: projectDir }));
         return serverDenyPaths(this.opts.dataDir, id, basename(projectDir));

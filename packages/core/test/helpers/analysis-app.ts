@@ -12,7 +12,7 @@ import { execCommand, type CommandExec } from '../../src/exec.ts';
 import { Git } from '../../src/git.ts';
 import { createFfmpegTools, type MediaTools } from '../../src/media/media-tools.ts';
 import { MemoryVault } from '../../src/secrets/vault.ts';
-import { buildTestCore } from './core-app.ts';
+import { buildTestCore, testConfigDir } from './core-app.ts';
 import type { VideoAnalysisService } from '../../src/analysis/video-analysis.ts';
 import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
 import { testDownloads } from './downloads.ts';
@@ -30,7 +30,7 @@ export interface AnalysisApp {
 
 /**
  * `transcription`: the method saved before the server starts (default `never`: the Phase 1 tests never meet the dialog) and
- * the transcription seams (a fake fetch, the detected Whispers: none by default, a bundled folder, a test model manifest).
+ * the transcription seams (a fake fetch, the detected Whispers: none by default, a test model manifest).
  */
 export async function analysisApp(o: {
   media?: (real: MediaTools) => MediaTools; ffExec?: CommandExec; mcp?: boolean;
@@ -38,7 +38,7 @@ export async function analysisApp(o: {
   precheckMaxMs?: number;
   /** Server phase 4: the platform's queue gate (its view for this core). */
   jobGate?: JobGate;
-  transcription?: { method?: TranscriptionMethod; fetch?: typeof fetch; detect?: () => Promise<WhisperFound[]>; whisperDir?: string; models?: WhisperModelManifest; redirectHosts?: string[] };
+  transcription?: { method?: TranscriptionMethod; fetch?: typeof fetch; detect?: () => Promise<WhisperFound[]>; models?: WhisperModelManifest; redirectHosts?: string[] };
 } = {}): Promise<AnalysisApp> {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'ms-analysis-')));
   const runner = new ControlledRunner();
@@ -50,14 +50,14 @@ export async function analysisApp(o: {
   const tr = o.transcription ?? {};
   await new AppConfigStore(join(base, 'config')).setTranscription({ method: tr.method ?? 'never' });
   const vault = new MemoryVault({});
-  const app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+  const app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
-    doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),
+    doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} }),
     onBroadcast: (m) => sent.push(m), media: o.media ? o.media(real) : real,
     mcpCommand: o.mcp === false ? null : [process.execPath, join(base, 'never-started-mcp.mjs')], vault, agentContract: 'media',
     whisperDetect: tr.detect ?? (async () => []),
-    ...(tr.fetch ? { transcriptionHttp: { fetch: tr.fetch } } : {}), ...(tr.whisperDir ? { whisperDir: tr.whisperDir } : {}),
+    ...(tr.fetch ? { transcriptionHttp: { fetch: tr.fetch } } : {}),
     ...(tr.models ? { whisperModels: tr.models } : {}), ...(tr.redirectHosts ? { whisperRedirectHosts: tr.redirectHosts } : {}),
     ...(o.ffExec ? { analysisFfExec: o.ffExec } : {}), ...(o.precheckMaxMs !== undefined ? { analysisPrecheckMaxMs: o.precheckMaxMs } : {}),
     onVideoAnalyses: (s) => { analyses = s; },

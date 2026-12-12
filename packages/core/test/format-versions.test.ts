@@ -153,7 +153,7 @@ describe('format routes', { timeout: 90_000 }, () => {
 
   beforeEach(async () => {
     base = await mkdtemp(join(tmpdir(), 'ms-fv-routes-'));
-    app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
       agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],

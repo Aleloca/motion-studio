@@ -49,7 +49,7 @@ describe('parseWhisperCpp with VAD: the words on the source\'s clock', () => {
 describe('runWhisper: the remap follows the argv', () => {
   const HELP = 'usage: whisper-cli [options]\n  -np, --no-prints\n  -sns, --suppress-nst\n  -ojf, --output-json-full\n  --vad\n  -vm FNAME, --vad-model FNAME';
   const opts = { language: null, signal: new AbortController().signal, timeoutMs: 20_000, words: true };
-  const found = (program: string, d: string) => ({ engine: 'whisper.cpp' as const, program, version: null, model: join(d, 'm.bin'), gpu: null, source: 'bundled' as const, vadModel: join(d, 'vad.bin') });
+  const found = (program: string, d: string) => ({ engine: 'whisper.cpp' as const, program, version: null, model: join(d, 'm.bin'), gpu: null, source: 'settings' as const, vadModel: join(d, 'vad.bin') });
 
   it('a run with --vad: one run, the words moved to the source\'s clock', async () => {
     const d = await mkdtemp(join(tmpdir(), 'ms-vad-'));

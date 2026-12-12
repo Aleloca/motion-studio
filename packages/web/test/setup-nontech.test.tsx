@@ -154,7 +154,7 @@ describe('first-run setup (user report 91)', () => {
   it('a technical row the user cannot fix is a note, without "Recommended" nor "Check again"', async () => {
     const checks: DoctorCheck[] = [
       ...missing.slice(1, 2),
-      { id: 'shell-path', label: 'Login shell PATH', required: false, ok: false, message: 'Programs are looked up in the usual folders', fix: 'Start Motion Studio from the terminal', technical: true },
+      { id: 'agent-deny-paths', label: 'Login shell PATH', required: false, ok: false, message: 'Programs are looked up in the usual folders', fix: 'Start Motion Studio from the terminal', technical: true },
     ];
     setup(checks);
     await flush(3000);

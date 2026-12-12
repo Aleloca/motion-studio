@@ -52,7 +52,7 @@ const engineOf = (info: RenderEngineInfo): RenderEngine => ({ info: async () => 
 let base: string;
 let app: FastifyInstance;
 const build = async (o: { engine?: RenderEngine; installer?: ChromeInstaller | null }) => {
-  app = await buildTestCore({ downloads: testDownloads(join(base, 'downloads')),
+  app = await buildTestCore({ requireSandbox: false, downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],
@@ -69,10 +69,8 @@ beforeEach(() => { base = mkdtempSync(join(tmpdir(), 'ms-test-engine-')); });
 afterEach(async () => { await app?.close(); rmSync(base, { recursive: true, force: true }); });
 
 describe('GET /api/render-engine', () => {
-  it('names the engine: Electron, system Chrome with its version, none', async () => {
-    await build({ engine: engineOf({ kind: 'electron' }), installer: fakeInstaller() });
-    expect(await status()).toEqual({ kind: 'electron', downloadable: false, download: { state: 'idle', bytes: 0, total: null } });
-    await app.close();
+  it('names the engine: system Chrome with its version, none', async () => {
+    // Server phase 6: the Electron engine went with the desktop app's core.
     await build({ engine: engineOf({ kind: 'system', exe: '/Applications/Google Chrome.app/x', version: '131.0.1.2' }), installer: fakeInstaller() });
     const s = await status();
     expect(s).toMatchObject({ kind: 'system', version: '131.0.1.2', downloadable: false });
@@ -115,9 +113,10 @@ describe('Chrome for Testing download (consent first)', () => {
     expect(r.json().code).toBe('download-size-changed');
     expect(inst.installs).toEqual([]);
   });
-  it('refuses when a Chromium is already there (desktop: Electron)', async () => {
+  it('refuses when a Chromium is already there', async () => {
     const inst = fakeInstaller();
-    await build({ engine: engineOf({ kind: 'electron' }), installer: inst });
+    // Server phase 6: a system Chrome (the Electron engine is gone).
+    await build({ engine: engineOf({ kind: 'system', exe: '/x/chrome', version: '131.0.1.2' }), installer: inst });
     const r = await app.inject({ method: 'POST', url: '/api/render-engine/download', headers: H, payload: { consent: true, sizeBytes: OFFER.sizeBytes } });
     expect(r.statusCode).toBe(409);
     expect(r.json().code).toBe('engine-available');

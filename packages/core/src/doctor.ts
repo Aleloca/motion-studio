@@ -8,8 +8,6 @@ import { t } from './i18n.ts';
 import { folderWithGlobChars, SLUG_RE } from './workspace-store.ts';
 import { execFfVia } from './media/ffmpeg-exec.ts';
 import { capabilitiesFor, parseClaudeVersion, verifiedFor, type CapabilityOptIn } from './agent/agent-capabilities.ts';
-/** The official Claude Code install command a user runs by hand (PowerShell on Windows, a terminal elsewhere). */
-export const claudeManualCommand = (platform: NodeJS.Platform) => (platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash');
 
 const versionIn = (s: string) => s.match(/(\d+\.\d+(?:\.\d+)?)/)?.[1];
 const firstLine = (s: string) => s.split('\n').map((l) => l.trim()).find(Boolean);
@@ -20,11 +18,8 @@ const brokenMessage = (r: CommandResult) => {
   return detail ? t().doctor.brokenDetail({ detail }) : t().doctor.broken;
 };
 
-/** Where the process PATH came from (desktop only: an app started from the Finder has to read it from the login shell). */
-export interface ShellPathOrigin { source: 'login-shell' | 'fallback'; error?: string }
-
 export async function runDoctor(opts: {
-  exec: CommandExec; claudeCommand: string[]; nodeVersion?: string; sandbox?: () => Promise<SandboxSupport>; shellPath?: ShellPathOrigin;
+  exec: CommandExec; claudeCommand: string[]; nodeVersion?: string; sandbox?: () => Promise<SandboxSupport>;
   /** The chosen workspace folder: a path (or a project folder's real path) with glob characters gets a warning row (decision 790). */
   workspacePath?: string | null;
   /**
@@ -46,7 +41,7 @@ export async function runDoctor(opts: {
   agentOptIn?: CapabilityOptIn;
   /**
    * User report 91: the platform the remedies are written for (default `process.platform`). On Windows there is no sandbox
-   * row (Claude Code has no sandbox there) and no login-shell PATH row (Windows has none).
+   * row (Claude Code has no sandbox there).
    */
   platform?: NodeJS.Platform;
 }): Promise<DoctorCheck[]> {
@@ -100,7 +95,8 @@ export async function runDoctor(opts: {
   checks.push(claudeOk
     ? { id: 'claude', label: 'Claude Code', required: true, ok: true, version: versionIn(claude.stdout), message: d.installed }
     : claude.notFound
-      ? { id: 'claude', label: 'Claude Code', required: true, ok: false, message: d.claudeMissing, fix: claudeManualCommand(platform) }
+      // The official Claude Code install command, run by hand (PowerShell on Windows, a terminal elsewhere).
+      ? { id: 'claude', label: 'Claude Code', required: true, ok: false, message: d.claudeMissing, fix: platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash' }
       : { id: 'claude', label: 'Claude Code', required: true, ok: false, message: brokenMessage(claude) });
 
   if (!claudeOk) {
@@ -135,26 +131,12 @@ export async function runDoctor(opts: {
       message: effective.interrupt ? d.interruptSupported : verified.interrupt ? d.interruptOff : d.interruptStopResume,
     });
   }
-  // User report 91: Claude Code has no sandbox on Windows, and Windows has no login shell: those rows do not apply there.
+  // User report 91: Claude Code has no sandbox on Windows: the row does not apply there.
   if (opts.sandbox && platform !== 'win32') {
     const s = await opts.sandbox();
-    checks.push(s.disabled
-      ? { id: 'sandbox', label: d.sandboxLabel, required: false, ok: false, message: s.reason, technical: true }
-      : s.available
+    checks.push(s.available
       ? { id: 'sandbox', label: d.sandboxLabel, required: false, ok: true, message: d.sandboxAvailable, technical: true }
       : { id: 'sandbox', label: d.sandboxLabel, required: false, ok: false, message: s.reason, fix: d.sandboxFix, technical: true });
-  }
-  if (opts.shellPath && platform !== 'win32') {
-    const ok = opts.shellPath.source === 'login-shell';
-    const reason = opts.shellPath.error?.trim();
-    checks.push(ok
-      ? { id: 'shell-path', label: d.shellPathLabel, required: false, ok, message: d.shellPathLoaded, technical: true }
-      : {
-        id: 'shell-path', label: d.shellPathLabel, required: false, ok,
-        // Never "unknown reason": without one the row just says the fallback is in use.
-        message: reason ? d.shellPathFallback({ reason }) : d.shellPathFallbackPlain,
-        fix: d.shellPathFix, technical: true,
-      });
   }
   const globFolder = opts.workspacePath ? await agentFolderWithGlobChars(opts.workspacePath) : null;
   if (globFolder) {

@@ -285,7 +285,7 @@ export type ServerMessage =
   | { type: 'review'; project: string; scope: string; event: 'link' | 'published' | 'note' | 'sent' | 'replied' };
 
 export interface DoctorCheck {
-  id: 'node' | 'git' | 'ffmpeg' | 'claude' | 'claude-auth' | 'sandbox' | 'shell-path' | 'workspace-path' | 'agent-deny-paths' | 'live-messages' | 'interrupt' | 'workspace-settings' | 'updates';
+  id: 'node' | 'git' | 'ffmpeg' | 'claude' | 'claude-auth' | 'sandbox' | 'workspace-path' | 'agent-deny-paths' | 'live-messages' | 'interrupt' | 'workspace-settings' | 'updates';
   label: string;
   ok: boolean;
   required: boolean;

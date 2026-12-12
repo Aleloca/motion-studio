@@ -540,7 +540,7 @@ describe('a creative turn refused by the lock (ruling T8-B)', () => {
     let spawned = 0;
     const runner = new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 });
     const counting = { start: (...a: Parameters<typeof runner.start>) => { spawned += 1; return runner.start(...a); } };
-    const app = await buildTestCore({ workspace: join(dir, 'ws'), downloads: testDownloads(),
+    const app = await buildTestCore({ requireSandbox: false, workspace: join(dir, 'ws'), downloads: testDownloads(),
       sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(dir, 'config')),
       git: new Git(), runner: counting as never, doctor: async () => [],
       runHooks: { begin: async () => { throw new RunLockedError('Bob'); }, agentRunning: () => false },

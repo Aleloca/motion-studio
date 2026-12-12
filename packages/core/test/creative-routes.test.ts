@@ -24,7 +24,7 @@ const brief = { goal: 'Lancio app', message: '', formats: ['instagram-post-1x1',
 let app: FastifyInstance;
 let base: string;
 
-const build = () => buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
+const build = () => buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
   appConfig: new AppConfigStore(join(base, 'config')),
   git: new Git(),
   runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),

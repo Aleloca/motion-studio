@@ -16,12 +16,12 @@ const restricted: KeyCheckResult = { provider: 'elevenlabs', checkedAt: '2026-10
   { capability: 'sfx', status: 'unverified', permission: 'sound_generation' },
   { capability: 'music', status: 'missing', permission: 'music_generation' },
 ] };
-const electron: RenderEngineStatus = { kind: 'electron', downloadable: false, download: { state: 'idle', bytes: 0, total: null } };
+const systemChrome: RenderEngineStatus = { kind: 'system', downloadable: false, download: { state: 'idle', bytes: 0, total: null } };
 const api = {
   getSecrets: vi.fn(async () => structuredClone(secrets)),
   setSecret: vi.fn(async (provider: SecretStatus['provider']) => {
-    secrets = secrets.map((s) => (s.provider === provider ? { provider, configured: true, source: 'keychain' } : s));
-    return { provider, configured: true, source: 'keychain' as const };
+    secrets = secrets.map((s) => (s.provider === provider ? { provider, configured: true, source: 'workspace' } : s));
+    return { provider, configured: true, source: 'workspace' as const };
   }),
   deleteSecret: vi.fn(async (provider: SecretStatus['provider']) => {
     secrets = secrets.map((s) => (s.provider === provider ? { provider, configured: false, source: null } : s));
@@ -32,7 +32,7 @@ const api = {
   getUpdatesState: vi.fn(async (): Promise<{ state: 'active' | 'off' | 'unknown' }> => ({ state: 'active' })),
   setLanguage: vi.fn(),
   updateSettings: vi.fn(),
-  getRenderEngine: vi.fn(async (): Promise<RenderEngineStatus> => electron),
+  getRenderEngine: vi.fn(async (): Promise<RenderEngineStatus> => systemChrome),
   getChromeDownloadInfo: vi.fn(async () => ({ version: '131.0.6778.85', sizeBytes: 98_765_432 })),
   downloadChrome: vi.fn(async (sizeBytes: number): Promise<RenderEngineStatus> => ({ kind: null, downloadable: true, download: { state: 'running', bytes: 0, total: sizeBytes } })),
 };
@@ -63,7 +63,7 @@ beforeEach(() => {
   localStorage.clear();
   checks = { openai: null, elevenlabs: null, pexels: null, unsplash: null };
   secrets = [
-    { provider: 'openai', configured: true, source: 'keychain' },
+    { provider: 'openai', configured: true, source: 'workspace' },
     { provider: 'elevenlabs', configured: false, source: null },
     { provider: 'pexels', configured: true, source: 'env' },
     { provider: 'unsplash', configured: false, source: null },
@@ -133,13 +133,7 @@ describe('App settings · system check', () => {
 
 describe('App settings · system check · render engine (Task 8)', () => {
   const none: RenderEngineStatus = { kind: null, downloadable: true, download: { state: 'idle', bytes: 0, total: null } };
-  afterEach(() => { api.getRenderEngine.mockImplementation(async () => electron); });
-  it('desktop: the built-in Electron engine, nothing to download', async () => {
-    en(page('system'));
-    const row = (await screen.findByText('Built in (Electron)')).closest('.ms-engine') as HTMLElement;
-    expect(within(row).getByText('Render engine')).toBeTruthy();
-    expect(within(row).queryByRole('button')).toBeNull();
-  });
+  afterEach(() => { api.getRenderEngine.mockImplementation(async () => systemChrome); });
   it('system Chrome with its version', async () => {
     api.getRenderEngine.mockResolvedValueOnce({ kind: 'system', version: '131.0.6778.86', downloadable: false, download: { state: 'idle', bytes: 0, total: null } });
     en(page('system'));
@@ -183,7 +177,7 @@ describe('App settings · paid services', () => {
   it('shows each key state and saves a new key, read back from the Keychain', async () => {
     en(page('paid'));
     const openai = (await screen.findByText('OpenAI')).closest('.ms-key') as HTMLElement;
-    expect(within(openai).getByText('Key saved in the Keychain')).toBeTruthy();
+    expect(within(openai).getByText('Saved in the workspace')).toBeTruthy();
     const pexels = screen.getByText('Pexels').closest('.ms-key') as HTMLElement;
     expect(within(pexels).getByText('From the PEXELS_API_KEY environment variable')).toBeTruthy();
     // A key from the environment can only be tested.
@@ -200,7 +194,7 @@ describe('App settings · paid services', () => {
     await userEvent.click(save);
     expect(api.setSecret).toHaveBeenCalledWith('elevenlabs', 'sk-secret');
     await waitFor(() => expect(api.getSecrets).toHaveBeenCalledTimes(2));
-    expect(await within(eleven).findByText('Key saved in the Keychain')).toBeTruthy();
+    expect(await within(eleven).findByText('Saved in the workspace')).toBeTruthy();
     expect(screen.queryByDisplayValue('sk-secret')).toBeNull();
     expect(getToasts().some((x) => x.text === 'ElevenLabs key saved in the Keychain')).toBe(true);
   });

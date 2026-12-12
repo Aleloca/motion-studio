@@ -9,7 +9,7 @@ import { I18nProvider } from '../src/i18n.tsx';
 
 let secrets: SecretStatus[];
 let keyChecks: Record<string, unknown>;
-const secret = (provider: SecretStatus['provider'], configured: boolean): SecretStatus => ({ provider, configured, source: configured ? 'keychain' : null });
+const secret = (provider: SecretStatus['provider'], configured: boolean): SecretStatus => ({ provider, configured, source: configured ? 'workspace' : null });
 const api = {
   getSecrets: vi.fn(async () => secrets),
   getKeyChecks: vi.fn(async () => keyChecks),

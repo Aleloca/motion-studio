@@ -9,9 +9,9 @@ import { CodedError } from '../workspace-store.ts';
 /**
  * The render engine of the System check (Task 8, carry 12): which Chromium renders now, and the on-demand Chrome for
  * Testing download of the CLI (global constraints: only with explicit consent, after showing its size, into the app data
- * folder; never bundled). On desktop the engine is Electron's own Chromium: nothing is offered.
+ * folder; never bundled).
  *
- * - `GET /api/render-engine`: the kind (`electron`, `system` with its version, `cft`, `injected`, or null) and the
+ * - `GET /api/render-engine`: the kind (`system` with its version, `cft`, `injected` by a test, or null) and the
  *   download's state. The executable's path is never sent.
  * - `GET /api/render-engine/download-info`: the version and exact size (metadata only: the manifest and a HEAD request).
  * - `POST /api/render-engine/download` `{ consent: true, sizeBytes }`: starts the download of exactly the size the user

@@ -31,7 +31,7 @@ import { resolveProjectIcon } from '../project-icon.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import type { AgentRunner } from '../agent/runner.ts';
 import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
-import { defaultConfigDir, type AppConfigStore } from '../app-config.ts';
+import type { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
 import { registerBridgeRoutes } from '../bridge/bridge-routes.ts';
 import { downloadTool } from '../bridge/download-tool.ts';
@@ -133,7 +133,17 @@ export interface ServerDeps {
   mcpCommand?: string[] | null;
   /** Extra env for the MCP server process (see LauncherDeps.mcpEnv). */
   mcpEnv?: Record<string, string>;
-  configDir?: string;
+  /**
+   * The core's config folder (bridge tokens, integrity records, the creatives' side state, brief sessions, the settings
+   * hold, fonts): denied to the agent. Required (server phase 6): the platform passes the workspace's own
+   * `<dataDir>/workspaces/<id>/.config`; there is no default folder any more.
+   */
+  configDir: string;
+  /**
+   * Server phase 6 (R10, decision 2157 point 3): the folder no "Always" approval rule may cover nor contain. The platform
+   * passes its `<dataDir>`, so a rule can never reach another workspace's data or the server's own. Absent: `configDir`.
+   */
+  rulesProtectedDir?: string;
   /** Test seam: also told every message the event hub broadcasts. */
   onBroadcast?: (m: ServerMessage) => void;
   /**
@@ -206,9 +216,9 @@ export interface ServerDeps {
    */
   jobGate?: JobGate;
   /**
-   * Server phase 4, Task 6 (spec §10): agents run only in the sandbox (LauncherDeps.requireSandbox), and `PUT /api/settings`
-   * refuses `sandboxMode: 'off'` (400 `sandbox-required`), whoever asks. Set by the platform's WorkspaceHost. Default: the
-   * desktop behaviour.
+   * Server phase 4, Task 6 (spec §10): agents run only in the sandbox (LauncherDeps.requireSandbox). Default `true`, and the
+   * platform never sets it. **Test-only seam** (server phase 6): `false` lets a test run its fake turns on a machine without
+   * the sandbox; nothing else may pass it. There is no `off` sandbox mode any more.
    */
   requireSandbox?: boolean;
   /** Task 6: the server's data a run must never read (LauncherDeps.isolation). Set by the platform's WorkspaceHost. */
@@ -290,7 +300,7 @@ export interface ServerDeps {
   signedUrlTtlMs?: number;
   /**
    * The on-demand Chrome for Testing download of the System check (Task 8). Default: the real one into `configDir` when
-   * there is a renderer and a config folder; null: none (tests inject a fake: no test downloads anything).
+   * there is a renderer; null: none (tests inject a fake: no test downloads anything).
    */
   chromeInstaller?: ChromeInstaller | null;
   /** The ffmpeg runner of the video analyses (default: the system's). Test seam. */
@@ -303,8 +313,6 @@ export interface ServerDeps {
   onSubtitles?: (s: SubtitlesService, turns: CreativeTurnService) => void;
   /** Test seam: told the subtitle translation service once it exists (Task 23). */
   onSubtitleTranslate?: (s: SubtitleTranslateService) => void;
-  /** Spec §7: the folder of the bundled `whisper-cli` (and its VAD model); absent: none bundled. */
-  whisperDir?: string;
   /** Network of the transcription providers and the Whisper model downloads (tests inject a fake fetch; default: the real one). */
   transcriptionHttp?: { fetch: typeof fetch };
   /** The Whispers on the PATH and in Homebrew (test seam; default: detected on `PATH`, none under vitest). */
@@ -417,6 +425,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // (`trustedFront.actor`), so a job queued by the handler keeps that actor (JobQueue) and the jobs run inside their own;
   // the bridge route runs inside its job's (below).
   const front = deps.trustedFront;
+  const { configDir } = deps;
+  const rulesProtectedDir = deps.rulesProtectedDir ?? configDir;
+  // Default true: only a test passes false (see ServerDeps.requireSandbox).
+  const requireSandbox = deps.requireSandbox ?? true;
   const actorScope = new AsyncLocalStorage<PlatformActor | null>();
   app.addHook('onRoute', (r) => {
     if (r.websocket) return; // the events socket starts nothing
@@ -431,7 +443,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const unsubscribe = deps.externalEvents.subscribe((m) => hub.broadcast(m));
     app.addHook('onClose', async () => unsubscribe());
   }
-  const approvals = deps.approvals ?? new ApprovalBroker({ broadcast: (m) => hub.broadcast(m) });
+  const approvals = deps.approvals ?? new ApprovalBroker({ broadcast: (m) => hub.broadcast(m), configDir: rulesProtectedDir });
   // Render jobs have their own lane of one slot (Task 5 M3): a render never blocks an agent turn, nor waits for one.
   /** Phase 13: a creative's translation turn ended: the creative's queue may start (set once the turn service exists). */
   let afterOtherJob: ((key: string, state: string) => void) | null = null;
@@ -493,21 +505,19 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   if (!deps.language && appConfig.language !== 'system') language.apply();
   const languageLock = new KeyedMutex();
   // One integrity store (quarantine and last-good state, decisions log 141) for git and the launcher, active before the
-  // workspace recovery so the core's own maintenance writes already update it. Persisted only in an explicit config folder
-  // (the platform always passes one): a buildServer without it (tests, tools) keeps the records in memory and never writes
-  // into the user's real config folder.
-  const configDir = deps.configDir ?? defaultConfigDir();
-  const integrity = deps.integrity ?? new IntegrityStore(deps.configDir ?? null).activate();
-  // Phase 13 (final review I1): each creative's queue and remembered session, in the config folder the agent is denied
-  // (in memory without an explicit one, like the integrity records). Made before the workspace recovery, which uses it.
-  const sideState = deps.sideState ?? new CreativeSideStateStore(deps.configDir ?? null);
+  // workspace recovery so the core's own maintenance writes already update it, persisted in the config folder (the platform
+  // passes its own IntegrityStore).
+  const integrity = deps.integrity ?? new IntegrityStore(configDir).activate();
+  // Phase 13 (final review I1): each creative's queue and remembered session, in the config folder the agent is denied.
+  // Made before the workspace recovery, which uses it.
+  const sideState = deps.sideState ?? new CreativeSideStateStore(configDir);
   // Decision 1421: the projects' brief sessions (made before the workspace recovery, which reads their files: report 62).
-  const briefStore = new BriefSessionStore(deps.configDir ?? null);
+  const briefStore = new BriefSessionStore(configDir);
   /** Report 62: the project paths the project's open brief session holds (an unreadable session throws: nothing is removed). */
   const briefAssetsOf = async (dir: string) => { const s = await briefStore.open(dir); return s ? [...s.context.assets, ...s.form.assets] : []; };
   // Fix round 1 (I-A): a workspace settings change an unsandboxed agent made and the core could not undo stays held across
-  // restarts (config folder; in memory without an explicit one).
-  const settingsHold = new SettingsHoldStore(deps.configDir ?? null);
+  // restarts (config folder).
+  const settingsHold = new SettingsHoldStore(configDir);
   const configured = appConfig.workspacePath;
   /** Server phase 2: the workspace store opened with this core's codebase roots (absent: any local folder). */
   const codebaseRoots = deps.codebaseRoots ? { codebaseRoots: deps.codebaseRoots } : {};
@@ -543,12 +553,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
     return versionCache.value;
   };
-  // What the Doctor reports is what the agent gets: the workspace setting wins over the system support.
-  const effectiveSandbox = async (): Promise<SandboxSupport> => {
-    // Task 6, fix round 1: with `requireSandbox` a stored `off` is applied as `auto` (LauncherDeps.requireSandbox).
-    const mode = deps.requireSandbox ? 'auto' : await currentSettings().then((s) => s.sandboxMode, () => 'auto' as const);
-    return mode === 'off' ? { available: false, disabled: true, reason: t().doctor.sandboxOff } : sandbox();
-  };
   const actorOfJob = (jobId: string): PlatformActor | null => queue.actorOf(jobId) ?? null;
   const { paidGate, onAppend } = platformHooks(queue, deps);
   // One ledger for the launcher (writes) and the usage report (cached reads); every record reaches the sink when there is one.
@@ -562,7 +566,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     claudeVersion,
     ...(deps.userSettingsOnly ? { userSettingsOnly: true } : {}),
     ...(deps.runHooks ? { runHooks: deps.runHooks } : {}),
-    ...(deps.requireSandbox ? { requireSandbox: true } : {}),
+    requireSandbox, rulesProtectedDir,
     ...(deps.isolation ? { isolation: deps.isolation } : {}),
     // Server phase 5: creative turns get the review tools only behind the platform's review seam.
     ...(deps.review ? { reviewTools: true } : {}),
@@ -612,9 +616,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   // Spec §6–§7: the transcription of the analyses (settings app-wide in config.json, decision 1503).
   const transcription = new TranscriptionService({
-    config: deps.appConfig, vault, ledger: usageLedger, appDataDir: deps.whisperModelsDir ?? deps.configDir ?? null, fetch: deps.transcriptionHttp?.fetch ?? globalThis.fetch,
+    config: deps.appConfig, vault, ledger: usageLedger, appDataDir: deps.whisperModelsDir ?? configDir, fetch: deps.transcriptionHttp?.fetch ?? globalThis.fetch,
     ...(paidGate ? { paidGate } : {}),
-    ...(deps.whisperDir ? { whisperDir: deps.whisperDir } : {}), ...(deps.whisperDetect ? { detect: deps.whisperDetect } : {}),
+    ...(deps.whisperDetect ? { detect: deps.whisperDetect } : {}),
     ...(deps.whisperModels ? { manifest: deps.whisperModels } : {}), ...(deps.whisperRedirectHosts ? { redirectHosts: deps.whisperRedirectHosts } : {}),
   });
   // Decision 1553: the installed Whispers are looked for once in the background; reading the status never runs a program.
@@ -750,7 +754,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/doctor', async () => {
-    const checks = await deps.doctor({ sandbox: effectiveSandbox, workspacePath: workspace?.root ?? null, agentOptIn: await agentOptIn() });
+    const checks = await deps.doctor({ sandbox, workspacePath: workspace?.root ?? null, agentOptIn: await agentOptIn() });
     // Fix round 1 (I-A): an agent change to the workspace settings the core could not undo, held across restarts.
     // Fix round 3: the fields held or made stricter are named, and a record path to remove by hand is given.
     const notice = await workspace?.settingsNotice();
@@ -784,8 +788,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       // Unchanged values (the same domains in another order or case) are not written back: the stored ones stay as they are.
       for (const k of AGENT_SECURITY_SETTINGS) delete patch[k];
     }
-    // Task 6 (spec §10): on the server the sandbox stays on, for a server admin too (others got 403 above).
-    if (deps.requireSandbox && patch.sandboxMode === 'off') throw new CodedError(400, t().platform.sandboxRequired, 'sandbox-required');
     const settings = await requireWorkspace().updateSettings(patch);
     queue.setConcurrency(settings.maxConcurrentJobs);
     return settings;
@@ -1104,7 +1106,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn),
     // The config folder holds the bridge tokens: no permission prompt may open it. Final review A-I2: on
     // the server `/proc` neither (another process's environment); each run's denied server data comes with its context.
-    protectedRoots: [configDir, ...(deps.requireSandbox ? [PROC_DIR] : [])],
+    protectedRoots: [configDir, ...(requireSandbox ? [PROC_DIR] : [])],
     // Read on every permission prompt: a setting changed mid-job applies to the next one.
     settings: () => requireWorkspace().readSettings(),
     extraTools: {
@@ -1139,7 +1141,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch }, mayAnswer: mayActOnJob });
   registerRenderEngineRoutes(app, {
     engine: deps.render,
-    installer: deps.chromeInstaller !== undefined ? deps.chromeInstaller : deps.render && deps.configDir ? defaultChromeInstaller(deps.configDir) : null,
+    installer: deps.chromeInstaller !== undefined ? deps.chromeInstaller : deps.render ? defaultChromeInstaller(configDir) : null,
   });
 
   let billingCache: { value: Promise<UsageBilling>; until: number } | null = null;

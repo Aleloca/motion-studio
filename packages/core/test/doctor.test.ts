@@ -103,23 +103,6 @@ describe('runDoctor', () => {
     const checks = await runDoctor({ exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', sandbox: async () => ({ available: false, reason: 'manca bubblewrap' }) });
     expect(checks.at(-1)).toMatchObject({ id: 'sandbox', ok: false, required: false, message: 'manca bubblewrap' });
   });
-  it('reports where PATH came from only when told (desktop)', async () => {
-    const base = { exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', platform: 'darwin' as const };
-    expect((await runDoctor(base)).some((c) => c.id === 'shell-path')).toBe(false);
-    expect((await runDoctor({ ...base, shellPath: { source: 'login-shell' } })).find((c) => c.id === 'shell-path')).toEqual({
-      id: 'shell-path', label: 'PATH della shell di login', required: false, ok: true, message: 'PATH caricato dalla shell di login', technical: true,
-    });
-    const fallback = await runDoctor({ ...base, shellPath: { source: 'fallback', error: 'timeout dopo 15 s' } });
-    expect(fallback.find((c) => c.id === 'shell-path')).toEqual({
-      id: 'shell-path', label: 'PATH della shell di login', required: false, ok: false, message: 'PATH di riserva: timeout dopo 15 s',
-      fix: 'Se mancano programmi, avvia Motion Studio dal terminale o controlla i file di avvio della shell', technical: true,
-    });
-    expect(hasBlockingFailure(fallback)).toBe(false);
-    // User report 91: never "unknown reason".
-    const noReason = (await runDoctor({ ...base, shellPath: { source: 'fallback' } })).find((c) => c.id === 'shell-path')!;
-    expect(noReason.message).toBe(t().doctor.shellPathFallbackPlain);
-    expect(noReason.message).not.toMatch(/sconosciuto|unknown/i);
-  });
   it('flags a workspace path with glob characters as an optional failed check that names it (decisions 141, 790)', async () => {
     const base = { exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0' };
     for (const p of [null, '/Users/me/Motion Studio']) expect((await runDoctor({ ...base, workspacePath: p })).some((c) => c.id === 'workspace-path')).toBe(false);
@@ -276,9 +259,9 @@ describe('runDoctor Phase 13: version parsing shared with the route', () => {
 describe('runDoctor · rows for each system and plan (user report 91)', () => {
   const sandbox = async () => ({ available: false, reason: t().doctor.sandboxWindows });
   it('Windows: no sandbox row and no login-shell PATH row (they do not apply there)', async () => {
-    const checks = await runDoctor({ exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', platform: 'win32', sandbox, shellPath: { source: 'fallback' } });
+    // Server phase 6: the login-shell PATH row is gone everywhere (core-removals.test.ts); the sandbox row stays off Windows.
+    const checks = await runDoctor({ exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', platform: 'win32', sandbox });
     expect(checks.some((c) => c.id === 'sandbox')).toBe(false);
-    expect(checks.some((c) => c.id === 'shell-path')).toBe(false);
   });
   it('Windows: the Claude Code fix is the official PowerShell installer', async () => {
     const { ['claude --version']: _, ['claude auth status --json']: __, ...rest } = allGood;

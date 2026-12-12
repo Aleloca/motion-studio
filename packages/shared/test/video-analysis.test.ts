@@ -67,7 +67,7 @@ describe('transcription settings and choice', () => {
     expect(JOB_WAIT_REASONS).toContain('transcription-choice');
     expect(usageKindSchema.parse('transcription')).toBe('transcription');
     const it_ = messages('it').transcription;
-    expect(it_.methods).toEqual({ ask: 'Chiedi ogni volta', whisper: 'Whisper sul Mac', openai: 'OpenAI', elevenlabs: 'ElevenLabs', never: 'Mai' });
+    expect(it_.methods).toEqual({ ask: 'Chiedi ogni volta', whisper: 'Whisper sul server', openai: 'OpenAI', elevenlabs: 'ElevenLabs', never: 'Mai' });
     expect(it_.whisperTitle).toBe('Trascrivi con Whisper');
     expect(it_.modelOnce({ model: 'Small', size: '488 MB' })).toBe('modello Small, 488 MB una volta sola');
     expect(it_.withOpenai({ cost: '$0.01' })).toBe('Trascrivi con OpenAI · ~$0.01');
@@ -75,7 +75,7 @@ describe('transcription settings and choice', () => {
     expect(it_.continueWithout).toBe('Continua senza trascrizione');
     expect(it_.remember).toBe('Ricorda la scelta');
     expect(it_.why).toBe('Con la trascrizione l\'agente sa cosa viene detto e quando: può citarlo o sincronizzare i testi.');
-    expect(it_.leavesMac).toBe('L\'audio lascia il Mac.');
+    expect(it_.leavesMac).toBe('L\'audio lascia il server.');
     expect(it_.found({ engine: 'whisper.cpp', version: '1.9.5', model: 'small', gpu: 'sì' })).toBe('Whisper trovato: whisper.cpp, 1.9.5, small, Metal/GPU sì');
     expect(messages('en').web.variantGroup.waitReasons['transcription-choice']).toBeTruthy();
   });

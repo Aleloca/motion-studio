@@ -253,11 +253,6 @@ function IconCard({ slug, name, choice, shown, tick, onSaved }: {
 
 type Save = (patch: Partial<WorkspaceSettings>) => Promise<boolean>;
 
-/**
- * Server phase 4, Task 6: on the platform the agents always run isolated. The server applies a stored `off` as `auto` and
- * refuses to save `off`, so the screen shows `auto` and does not offer `off`.
- */
-const sandboxModeOf = (settings: WorkspaceSettingsView): WorkspaceSettings['sandboxMode'] => (isPlatformMode() ? 'auto' : settings.sandboxMode);
 
 function AgentCard({ settings, save, sandbox, running }: { settings: WorkspaceSettingsView; save: Save; sandbox: DoctorCheck | null; running: number }) {
   const t = useT();
@@ -266,7 +261,8 @@ function AgentCard({ settings, save, sandbox, running }: { settings: WorkspaceSe
   const n = settings.maxConcurrentJobs;
   // Spec §3.2: without the sandbox the setting has no effect, so the switch is off and disabled with the reason. An
   // unknown doctor result (not checked yet) does not disable it.
-  const isolated = sandboxModeOf(settings) !== 'off' && sandbox?.ok !== false;
+  // Server phase 6: the agents always run isolated (`auto` is the only sandbox mode).
+  const isolated = sandbox?.ok !== false;
   const auto = isolated && settings.autoApproveSandboxed;
   const statusId = useId();
   const setAuto = async (on: boolean) => {
@@ -311,17 +307,16 @@ function AdvancedCard({ settings, save, sandbox }: { settings: WorkspaceSettings
   const [model, setModel] = useState(settings.model ?? '');
   useEffect(() => { setModel(settings.model ?? ''); }, [settings.model]);
   const commitModel = () => { const next = model.trim() || null; if (next !== settings.model) void save({ model: next }); };
-  const mode = sandboxModeOf(settings);
-  const modes = isPlatformMode() ? [{ value: 'auto' as const, label: a.isolationAuto }]
-    : [{ value: 'auto' as const, label: a.isolationAuto }, { value: 'off' as const, label: a.isolationOff }];
+  // Server phase 6: one isolation mode; a stored `off` is read as `auto` by the core.
+  const mode = settings.sandboxMode;
+  const modes = [{ value: 'auto' as const, label: a.isolationAuto }];
   return (
     <Card className="ms-set-card" data-enter>
       <div className="ms-set-cardhead"><b>{a.advanced}</b><span className="ms-set-shared">{t.web.projectSettings.everyProject}</span></div>
       <Row title={a.isolation} sub={(
         <>
           {a.isolationSub}
-          {mode === 'off' ? <span className="ms-set-status ms-set-warn">{a.isolationWarning}</span>
-            : sandbox?.ok ? <span className="ms-set-status ms-set-ok">{a.sandboxOn}</span>
+          {sandbox?.ok ? <span className="ms-set-status ms-set-ok">{a.sandboxOn}</span>
             : <span className="ms-set-status ms-set-warn">{sandbox?.message ?? a.sandboxUnknown}</span>}
         </>
       )}>

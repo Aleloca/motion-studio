@@ -22,6 +22,7 @@ import { LibraryStore } from '../src/library/library-store.ts';
 import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
 let projectDir: string;
 let approvals: ApprovalBroker;
@@ -57,7 +58,7 @@ const speechCalls = () => sent.filter((s) => s.url.includes('/audio/speech') || 
 
 beforeEach(async () => {
   projectDir = await mkdtemp(join(tmpdir(), 'ms-voice-batch-'));
-  approvals = new ApprovalBroker({ broadcast: () => {} });
+  approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} });
   sent = [];
   controller = new AbortController();
 });

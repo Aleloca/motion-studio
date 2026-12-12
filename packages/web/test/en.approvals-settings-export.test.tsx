@@ -6,7 +6,7 @@ import { I18nProvider } from '../src/i18n.tsx';
 
 const api = {
   decideApproval: vi.fn(),
-  getSecrets: vi.fn(async () => [{ provider: 'openai', configured: true, source: 'keychain' }, { provider: 'pexels', configured: true, source: 'env' }]),
+  getSecrets: vi.fn(async () => [{ provider: 'openai', configured: true, source: 'workspace' }, { provider: 'pexels', configured: true, source: 'env' }]),
   setSecret: vi.fn(), deleteSecret: vi.fn(), checkSecret: vi.fn(), getKeyChecks: vi.fn(async () => ({ openai: null, elevenlabs: null, pexels: null, unsplash: null })), updateSettings: vi.fn(), setLanguage: vi.fn(),
   fileUrl: (s: string, c: string, rel: string) => `/f/${s}/${c}/${rel}`,
   exportPicksJob: vi.fn(async () => ({ job: { id: 'e1', key: 'export:/w:acme:c1:00000000', kind: 'export', label: 'Export · Summer launch', state: 'queued', createdAt: '2026-10-08T10:00:00.000Z' } })),
@@ -34,7 +34,7 @@ describe('approvals, settings and export in English', () => {
     en(<AppSettings section="paid" settings={settings} checks={checks} checking={false} checksRun={1} loadError={null} onRecheck={() => {}}
       language="en" systemLocale="en" onLanguage={() => {}} onSettings={() => {}} />);
     expect(screen.getByRole('heading', { name: 'Paid services' })).toBeTruthy();
-    await waitFor(() => screen.getByText('Key saved in the Keychain'));
+    await waitFor(() => screen.getByText('Saved in the workspace'));
     expect(screen.getByText('From the PEXELS_API_KEY environment variable')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Add key' })).toHaveLength(2);
     expect(screen.getByRole('navigation', { name: 'Settings sections' })).toBeTruthy();

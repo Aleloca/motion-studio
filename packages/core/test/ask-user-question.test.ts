@@ -8,6 +8,7 @@ import { ApprovalBroker } from '../src/approvals/broker.ts';
 import { AgentBridge, type BridgeContext } from '../src/bridge/bridge.ts';
 import { registerBridgeRoutes } from '../src/bridge/bridge-routes.ts';
 import { registerApprovalRoutes } from '../src/server/settings-routes.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
 // User note 8: the agent's AskUserQuestion reaches a question card (kind `question`), and the answer goes back to Claude Code
 // as `allow` with the original input plus `answers` (question text → label(s), several joined with ", ").
@@ -38,7 +39,7 @@ beforeEach(async () => {
   projectDir = await mkdtemp(join(tmpdir(), 'ms-ask-'));
   bridge = new AgentBridge();
   sent = [];
-  approvals = new ApprovalBroker({ broadcast: (m) => sent.push(m) });
+  approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m) => sent.push(m) });
   events = [];
   abort = new AbortController();
   token = register();
@@ -137,7 +138,7 @@ describe('AskUserQuestion through the permission prompt', () => {
     expect((await answer(req2.id, [{ selected: [0] }, { selected: [0] }])).statusCode).toBe(404);
     // Expired: too late.
     await app.close();
-    approvals = new ApprovalBroker({ broadcast: () => {}, timeoutMs: 200 });
+    approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {}, timeoutMs: 200 });
     app = server();
     registerBridgeRoutes(app, { bridge, approvals });
     registerApprovalRoutes(app, approvals);
@@ -164,7 +165,7 @@ describe('AskUserQuestion through the permission prompt', () => {
     expect(approvals.pending()).toEqual([]);
 
     await app.close();
-    approvals = new ApprovalBroker({ broadcast: () => {}, timeoutMs: 50 });
+    approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {}, timeoutMs: 50 });
     app = server();
     registerBridgeRoutes(app, { bridge, approvals });
     registerApprovalRoutes(app, approvals);

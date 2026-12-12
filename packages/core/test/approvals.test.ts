@@ -5,7 +5,10 @@ import type { ServerMessage } from '@motion-studio/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ApprovalBroker, describeRequest } from '../src/approvals/broker.ts';
 import { isAllowedRule, PermissionsStore, ruleFor } from '../src/approvals/permissions-store.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
+/** Server phase 6: a folder rule needs the folder no rule may cover (there is no default config folder any more). */
+const CFG = { configDir: testConfigDir() };
 let projectDir: string;
 let messages: ServerMessage[];
 beforeEach(async () => { projectDir = await mkdtemp(join(tmpdir(), 'ms-appr è ')); messages = []; });
@@ -25,7 +28,7 @@ describe('ruleFor', () => {
     ['mcp__studio__report_progress', {}, 'mcp__studio__report_progress'],
     ['mcp__studio__approve', {}, null],
     ['Unknown', {}, null],
-  ])('%s %j → %s', (tool, inp, rule) => { expect(ruleFor(tool, inp)?.rule ?? null).toBe(rule); });
+  ])('%s %j → %s', (tool, inp, rule) => { expect(ruleFor(tool, inp, CFG)?.rule ?? null).toBe(rule); });
 });
 
 describe('ruleFor hardening', () => {
@@ -87,9 +90,9 @@ describe('isAllowedRule', () => {
   it('accepts what ruleFor produces', () => {
     for (const [t, i] of [['Bash', { command: 'ls -la' }], ['Bash', { command: 'pngquant a.png' }], ['Write', { file_path: '/Users/me/Desktop/out [1]/a.png' }],
       ['Read', { file_path: '/tmp/a/b.txt' }], ['WebFetch', { url: 'https://www.python.org/' }], ['provider:tts-openai', {}], ['provider:openai-images', {}], ['mcp__studio__report_progress', {}]] as const) {
-      const r = ruleFor(t, i);
+      const r = ruleFor(t, i, CFG);
       expect(r, t).not.toBeNull();
-      expect(isAllowedRule(r!.rule), r!.rule).toBe(true);
+      expect(isAllowedRule(r!.rule, CFG), r!.rule).toBe(true);
     }
   });
   it.each([
@@ -131,10 +134,10 @@ describe('always rules never reach .studio or the workspace root', () => {
     expect(isAllowedRule('Edit(//tmp/p/.git/**)')).toBe(false);
     expect(isAllowedRule('Edit(//tmp/p/.claude/hooks/**)')).toBe(false);
     expect(isAllowedRule('Edit(//Users/me/Motion Studio/**)', env)).toBe(false);
-    expect(isAllowedRule('Edit(//tmp/p/out/**)')).toBe(true);
+    expect(isAllowedRule('Edit(//tmp/p/out/**)', CFG)).toBe(true);
   });
   it('the broker offers no "always" rule inside the workspace root of the request', async () => {
-    const broker = new ApprovalBroker({ broadcast: (m) => messages.push(m) });
+    const broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m) => messages.push(m) });
     const p = broker.request(input({ toolName: 'Write', input: { file_path: join(dirname(projectDir), 'x.txt') } }));
     const req = (messages[0] as Extract<ServerMessage, { type: 'approval' }>).approval;
     expect(req.alwaysRule).toBeNull();
@@ -165,7 +168,7 @@ describe('describeRequest', () => {
 
 describe('ApprovalBroker', () => {
   it('broadcasts, resolves once and records "always" rules', async () => {
-    const broker = new ApprovalBroker({ broadcast: (m) => messages.push(m) });
+    const broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m) => messages.push(m) });
     const p = broker.request(input());
     const [req] = broker.pending();
     expect(req).toMatchObject({ projectSlug: 'acme', creativeSlug: 'c1', title: 'Eseguire un comando', alwaysRule: 'Bash(ls:*)' });
@@ -177,12 +180,12 @@ describe('ApprovalBroker', () => {
     expect((await broker.decide(req!.id, 'deny').catch((e) => e)).status).toBe(404);
   });
   it('expires after the timeout', async () => {
-    const broker = new ApprovalBroker({ broadcast: (m) => messages.push(m), timeoutMs: 30 });
+    const broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m) => messages.push(m), timeoutMs: 30 });
     expect(await broker.request(input())).toEqual({ decision: 'expired' });
     expect(broker.pending()).toEqual([]);
   });
   it('a second concurrent decide gets 404 and a failed "always" write still resolves as once', async () => {
-    const broker = new ApprovalBroker({ broadcast: (m) => messages.push(m) });
+    const broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m) => messages.push(m) });
     const p = broker.request(input());
     const [req] = broker.pending();
     const results = await Promise.allSettled([broker.decide(req!.id, 'once'), broker.decide(req!.id, 'deny')]);
@@ -199,7 +202,7 @@ describe('ApprovalBroker', () => {
     expect(messages.at(-1)).toEqual({ type: 'approval_resolved', id: req2!.id, decision: 'once' });
   });
   it('cancels the requests of a job and everything on close', async () => {
-    const broker = new ApprovalBroker({ broadcast: () => {} });
+    const broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} });
     const a = broker.request(input());
     const b = broker.request(input({ jobId: 'j2' }));
     broker.cancelJob('j1');

@@ -166,7 +166,8 @@ describe('Project settings · agent, internet and code', () => {
   it('Task 6: on the platform the isolation is not offered off, and a stored off shows as on', async () => {
     platformOn = true;
     try {
-      en(<ProjectSettings slug="acme" live={live()} settings={{ ...settings, sandboxMode: 'off' }} onSettings={onSettings}
+      // Server phase 6: the core reads a stored off as auto, so the screen only ever gets auto.
+      en(<ProjectSettings slug="acme" live={live()} settings={settings} onSettings={onSettings}
         checks={[{ id: 'sandbox', label: 'Sandbox', ok: true, required: false, message: 'ok' }]} />);
       expect(await screen.findByText('Sandbox on: the agent works isolated in the project folder.')).toBeTruthy();
       expect(screen.queryByText('Without isolation, the agent can write anywhere with the commands you allow.')).toBeNull();
@@ -180,11 +181,7 @@ describe('Project settings · agent, internet and code', () => {
     const { rerender } = en(<ProjectSettings slug="acme" live={live()} settings={settings} onSettings={onSettings}
       checks={[{ id: 'sandbox', label: 'Sandbox', ok: false, required: false, message: 'Seatbelt unavailable' }]} />);
     expect(await screen.findByText('Seatbelt unavailable')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: /^Agent isolation/ }));
-    await userEvent.click(screen.getByRole('option', { name: 'Off' }));
-    expect(api.updateSettings).toHaveBeenCalledWith({ sandboxMode: 'off' });
-    rerender(<I18nProvider locale="en"><ProjectSettings slug="acme" live={live()} settings={{ ...settings, sandboxMode: 'off' }} onSettings={onSettings} checks={[]} /></I18nProvider>);
-    expect(screen.getByText('Without isolation, the agent can write anywhere with the commands you allow.')).toBeTruthy();
+    // Server phase 6: `auto` is the only isolation mode (the Off option and its warning went with it).
     rerender(<I18nProvider locale="en"><ProjectSettings slug="acme" live={live()} settings={settings} onSettings={onSettings}
       checks={[{ id: 'sandbox', label: 'Sandbox', ok: true, required: false, message: 'ok' }]} /></I18nProvider>);
     expect(screen.getByText('Sandbox on: the agent works isolated in the project folder.')).toBeTruthy();
@@ -281,7 +278,9 @@ describe('Project settings · automatic approval (Phase 8)', () => {
   });
 
   it('is disabled with "Needs agent isolation" when isolation is off or the sandbox is unavailable', async () => {
-    const { rerender } = en(<ProjectSettings slug="acme" live={live()} settings={{ ...settings, sandboxMode: 'off' }} onSettings={onSettings} checks={sandboxOk} />);
+    // Server phase 6: no `off` isolation mode any more: the sandbox being unavailable is the one reason left.
+    const { rerender } = en(<ProjectSettings slug="acme" live={live()} settings={settings} onSettings={onSettings}
+      checks={[{ id: 'sandbox', label: 'Sandbox', ok: false, required: false, message: 'Seatbelt unavailable' }]} />);
     const sw = await screen.findByRole('switch', { name: NAME }) as HTMLButtonElement;
     expect(sw.disabled).toBe(true);
     expect(sw.getAttribute('aria-checked')).toBe('false');

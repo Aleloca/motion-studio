@@ -1,6 +1,5 @@
 import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
-import { join } from 'node:path';
 import type {
   TranscribeMethod, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettings, TranscriptionSettingsPatch,
   TranscriptionStatus, TranscriptKind, TranscriptSegment, TranscriptWord, WhisperEngine, WhisperFound,
@@ -11,7 +10,7 @@ import { currentLocale, t } from '../i18n.ts';
 import type { SecretsVault } from '../secrets/vault.ts';
 import type { UsageLedger } from '../usage/usage-ledger.ts';
 import { CodedError } from '../workspace-store.ts';
-import { detectWhispers, identifyWhisper, modelFileOf, probeWhisper, pythonModelCached, resolveWhisper, WHISPER_NAMES, type ResolvedWhisper } from './detect.ts';
+import { detectWhispers, identifyWhisper, modelFileOf, probeWhisper, pythonModelCached, resolveWhisper, WHISPER_NAMES } from './detect.ts';
 import { elevenlabsTranscribe } from './elevenlabs-stt.ts';
 import { pythonModelName, runWhisper } from './engines.ts';
 import { installedModels, installWhisperModel, removeWhisperModel, WHISPER_MODELS, WHISPER_REDIRECT_HOSTS, type WhisperModelManifest } from './models.ts';
@@ -27,8 +26,6 @@ export interface TranscriptionDeps {
   ledger: UsageLedger;
   /** `<appData>`: the models live in `<appData>/whisper/`. Null: no models (nothing is downloaded). */
   appDataDir: string | null;
-  /** The bundled `whisper-cli` folder (desktop resources); absent: none. */
-  whisperDir?: string;
   /** Network of the providers and of the model downloads (tests: a fake fetch). */
   fetch: typeof fetch;
   /** Replaces the whole detection (test seam). Default: `detectWhispers` on `pathEnv`, each found program checked once. */
@@ -139,23 +136,14 @@ export class TranscriptionService {
   }
 
   /** The Whisper that would run now, with its model (lookup order §7), or null. */
-  async whisper(settings?: TranscriptionSettings): Promise<ResolvedWhisper | null> {
+  async whisper(settings?: TranscriptionSettings): Promise<WhisperFound | null> {
     if (!this.deps.appDataDir) return null;
-    return resolveWhisper({ settings: settings ?? await this.settings(), appDataDir: this.deps.appDataDir, ...(this.deps.whisperDir ? { whisperDir: this.deps.whisperDir } : {}), detected: () => this.detectedWhispers() });
+    return resolveWhisper({ settings: settings ?? await this.settings(), appDataDir: this.deps.appDataDir, detected: () => this.detectedWhispers() });
   }
 
-  private bundledProgram(): string | null {
-    return this.deps.whisperDir ? join(this.deps.whisperDir, process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli') : null;
-  }
-
-  /**
-   * Whether the downloaded model alone would make Whisper work: a bundled `whisper-cli`, or a whisper.cpp set in Settings
-   * (without its own model file) or detected.
-   */
+  /** Whether the downloaded model alone would make Whisper work: a whisper.cpp set in Settings (without its own model file) or detected. */
   private async canInstall(settings: TranscriptionSettings): Promise<boolean> {
     if (!this.deps.appDataDir) return false;
-    const bundled = this.bundledProgram();
-    if (bundled && await isExecutable(bundled)) return true;
     if (settings.custom?.engine === 'whisper.cpp' && !settings.custom.modelFile && await isExecutable(settings.custom.program)) return true;
     return this.detection.list.some((d) => d.engine === 'whisper.cpp' && (d.problem === undefined || d.needsModel));
   }
@@ -170,10 +158,9 @@ export class TranscriptionService {
   async offer(audioSec: number, settings?: TranscriptionSettings): Promise<TranscriptionPending> {
     const s = settings ?? await this.settings();
     const found = await this.whisper(s);
-    const bundled = this.bundledProgram();
     const usable = this.detection.list.filter((d) => d.problem === undefined || d.needsModel);
     const custom = s.custom !== null && await isExecutable(s.custom.program);
-    const engine = found?.engine ?? (custom ? s.custom!.engine : null) ?? (bundled && await isExecutable(bundled) ? 'whisper.cpp' : null) ?? usable[0]?.engine ?? null;
+    const engine = found?.engine ?? (custom ? s.custom!.engine : null) ?? usable[0]?.engine ?? null;
     const ownModel = found ? await this.downloadsOwnModel(found) : engine !== null && engine !== 'whisper.cpp';
     return {
       kind: 'transcription', audioSec: Number(audioSec.toFixed(3)),
@@ -272,14 +259,12 @@ export class TranscriptionService {
   /** Settings → Trascrizione video. */
   async status(): Promise<TranscriptionStatus> {
     const settings = await this.settings();
-    const bundled = this.bundledProgram();
     return {
       settings,
       models: this.deps.appDataDir ? await installedModels(this.deps.appDataDir, this.manifest) : (['small', 'large-v3-turbo'] as const).map((id) => ({ id, sizeBytes: this.manifest[id].sizeBytes, installed: false, bytesOnDisk: 0 })),
       whisper: await this.whisper(settings),
       detected: [...this.detection.list],
       detection: { state: this.detection.state, at: this.detection.at },
-      bundled: bundled !== null && await isExecutable(bundled),
       download: { ...this.download },
       providers: { openai: await this.hasKey('openai'), elevenlabs: await this.hasKey('elevenlabs') },
       prices: { openai: STT_PRICES_USD_PER_MIN.openai.usdPerMin, elevenlabs: STT_PRICES_USD_PER_MIN.elevenlabs.usdPerMin },

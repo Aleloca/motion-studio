@@ -56,36 +56,20 @@ abstract class BaseVault implements SecretsVault {
   async status(): Promise<SecretStatus[]> {
     return Promise.all(PROVIDER_IDS.map(async (provider): Promise<SecretStatus> => {
       if (this.fromEnv(provider)) return { provider, configured: true, source: 'env' };
-      return (await this.read(provider)) ? { provider, configured: true, source: 'keychain' } : { provider, configured: false, source: null };
+      return (await this.read(provider)) ? { provider, configured: true, source: 'workspace' } : { provider, configured: false, source: null };
     }));
   }
 }
 
+/**
+ * A vault in memory (tests and tools): the environment first, then the keys set on it, reported as `workspace`, the
+ * server's own source (the platform's cores use WorkspaceVault). Server phase 6: the system keychain is gone with the
+ * desktop app's core.
+ */
 export class MemoryVault extends BaseVault {
   private readonly store = new Map<ProviderId, string>();
   constructor(env: NodeJS.ProcessEnv = {}) { super(env); }
   protected async read(p: ProviderId) { return this.store.get(p) ?? null; }
   protected async write(p: ProviderId, v: string) { this.store.set(p, v); }
   protected async remove(p: ProviderId) { this.store.delete(p); }
-}
-
-export class KeyringVault extends BaseVault {
-  private readonly service: string;
-  private warned = false;
-  constructor(opts: { env?: NodeJS.ProcessEnv; service?: string } = {}) { super(opts.env ?? process.env); this.service = opts.service ?? 'Motion Studio'; }
-  private async entry(p: ProviderId) {
-    const { AsyncEntry } = await import('@napi-rs/keyring');
-    return new AsyncEntry(this.service, p, { linux: { store: 'secret-service' } });
-  }
-  protected async read(p: ProviderId) {
-    try { return (await (await this.entry(p)).getPassword()) ?? null; }
-    catch (e) { if (!this.warned) { this.warned = true; console.warn(`Keychain not available: ${(e as Error).message}`); } return null; }
-  }
-  protected async write(p: ProviderId, v: string) {
-    try { await (await this.entry(p)).setPassword(v); }
-    catch (e) { throw new WorkspaceError(500, t().errors.keychainUnavailable({ detail: (e as Error).message })); }
-  }
-  protected async remove(p: ProviderId) {
-    try { await (await this.entry(p)).deletePassword(); } catch { /* already absent */ }
-  }
 }

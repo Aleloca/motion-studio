@@ -17,6 +17,7 @@ import { escapeGlob } from '../src/codebases.ts';
 import { t } from '../src/i18n.ts';
 import { PROVIDER_ENV } from '../src/secrets/vault.ts';
 import { testLauncher } from './helpers/launcher.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const cleanup: string[] = [];
@@ -69,8 +70,6 @@ describe('AgentLauncher sandbox caches', () => {
     const off = await launch({});
     expect(off.cacheEnv.npm_config_cache).toBe(process.env.npm_config_cache ?? null);
     expect(off.cacheEnv.PUPPETEER_SKIP_DOWNLOAD).toBe(null);
-    const sandboxOff = await launch({ sandbox: async () => ({ available: true, reason: 'ok' }), settings: { sandboxMode: 'off' } });
-    expect(sandboxOff.cacheEnv.PIP_CACHE_DIR).toBe(null);
   });
 });
 
@@ -79,11 +78,11 @@ describe('AgentLauncher sandbox decision', () => {
     const dir = await newProject();
     const argsFile = join(dir, 'args.json');
     process.env.FAKE_CLAUDE_ARGS_FILE = argsFile;
-    let mode: 'auto' | 'off' = 'auto';
-    const base = testLauncher(new ClaudeCodeRunner([process.execPath, FAKE]), { sandbox: async () => ({ available: true, reason: 'ok' }) });
-    const launcher = new AgentLauncher({ ...(base as unknown as { deps: LauncherDeps }).deps, settings: async () => workspaceSettingsSchema.parse({ schemaVersion: 1, sandboxMode: mode }) });
+    // Server phase 6: no `off` sandbox mode any more; the sandbox becoming unavailable is the change left.
+    let available = true;
+    const launcher = testLauncher(new ClaudeCodeRunner([process.execPath, FAKE]), { sandbox: async () => ({ available, reason: available ? 'ok' : 'gone' }) });
     const decided = await launcher.sandboxed(); // what the prompt claims
-    mode = 'off'; // toggled after the prompt was built
+    available = false; // changed after the prompt was built
     const run = await launcher.start({ kind: 'creative', jobId: 'j1', projectSlug: 'acme', projectDir: dir, codebases: [], request: { prompt: 'ciao' }, onEvent: () => {}, sandboxed: decided });
     await run.done;
     const { cacheEnv, args } = JSON.parse(await readFile(argsFile, 'utf8'));
@@ -119,10 +118,6 @@ describe('AgentLauncher', () => {
     const { args } = await launch({ sandbox: async () => ({ available: true, reason: 'ok' }) });
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]!);
     expect(settings.sandbox.enabled).toBe(true);
-  });
-  it('honours sandboxMode off', { timeout: 90_000 }, async () => {
-    const { args } = await launch({ sandbox: async () => ({ available: true, reason: 'ok' }), settings: { sandboxMode: 'off' } });
-    expect(args).not.toContain('--settings');
   });
   it('with a bridge origin wires the MCP server through a private file, the prompt tool, the env and frees the token at the end', { timeout: 90_000 }, async () => {
     const bridge = new AgentBridge();
@@ -352,7 +347,7 @@ describe('AgentLauncher', () => {
     expect(again.args).not.toContain('Bash(ls:*)');
   });
   it('cancel denies the job approvals and cancels the run; done frees the approvals too', async () => {
-    const approvals = new ApprovalBroker({ broadcast: () => {} });
+    const approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} });
     let cancelled = false;
     let finish: (v: { status: 'succeeded' }) => void = () => {};
     const runner: AgentRunner = { start: () => ({ done: new Promise((r) => { finish = r; }), cancel: () => { cancelled = true; } }) };
@@ -495,7 +490,7 @@ describe('AgentLauncher', () => {
     const projectDir = await newProject();
     process.env.FAKE_CLAUDE_ARGS_FILE = join(projectDir, 'args.json');
     const launcher = new AgentLauncher({
-      runner: new ClaudeCodeRunner([process.execPath, FAKE]), bridge: new AgentBridge(), approvals: new ApprovalBroker({ broadcast: () => {} }),
+      runner: new ClaudeCodeRunner([process.execPath, FAKE]), bridge: new AgentBridge(), approvals: new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} }),
       sandbox: async () => ({ available: true, reason: '' }), configDir: projectDir, mcpCommand: null,
       settings: async () => { reads++; return workspaceSettingsSchema.parse({ schemaVersion: 1 }); },
     });
@@ -512,10 +507,10 @@ describe('AgentLauncher', () => {
         return { done: Promise.resolve({ status: 'succeeded' as never }), cancel: () => {} };
       },
     };
-    for (const [available, mode, expected] of [[true, 'auto', true], [false, 'auto', false], [true, 'off', false]] as const) {
+    for (const [available, mode, expected] of [[true, 'auto', true], [false, 'auto', false]] as const) {
       const got: unknown[] = [];
       const launcher = new AgentLauncher({
-        runner, bridge: new AgentBridge(), approvals: new ApprovalBroker({ broadcast: () => {} }),
+        runner, bridge: new AgentBridge(), approvals: new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} }),
         sandbox: async () => ({ available, reason: '' }), configDir: projectDir, mcpCommand: null,
         settings: async () => workspaceSettingsSchema.parse({ schemaVersion: 1, sandboxMode: mode }),
       });
@@ -663,7 +658,8 @@ describe('Integrity with the sandbox off (decisions log 141, round 4)', () => {
   const acting = (act: () => Promise<void>): AgentRunner => ({
     start: () => ({ done: (async () => { await act(); return { status: 'succeeded' as const }; })(), cancel: () => {} }),
   });
-  const off = { settings: { sandboxMode: 'off' as const } };
+  // Server phase 6: an unsandboxed run is one whose sandbox is unavailable (there is no `off` mode any more).
+  const off = { sandbox: async () => ({ available: false, reason: 'off' }) };
   async function gitProject() {
     const dir = await newProject();
     await new Git().init(dir);

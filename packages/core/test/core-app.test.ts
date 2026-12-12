@@ -20,7 +20,7 @@ beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'ms-core-app-')); }
 afterEach(async () => { await rm(base, { recursive: true, force: true }); });
 
 const deps = (): Omit<ServerDeps, 'trustedFront'> => ({
-  appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), runner: new ClaudeCodeRunner(['claude']),
+  appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner: new ClaudeCodeRunner(['claude']),
   doctor: async () => [], downloads: testDownloads(join(base, 'downloads')), uiOrigins: () => [],
 });
 
@@ -45,7 +45,7 @@ describe('the core without the single-user server', () => {
   });
 
   it('buildTestCore: a pass-through front, /api URLs, health without a pid', async () => {
-    const app = await buildTestCore({ ...deps(), workspace: join(base, 'ws') });
+    const app = await buildTestCore({ requireSandbox: false, ...deps(), workspace: join(base, 'ws') });
     try {
       expect((await app.inject('/api/health')).json()).toEqual({ ok: true });
       expect((await app.inject('/api/workspace')).json()).toMatchObject({ path: null, error: null, settings: { maxConcurrentJobs: 2 } });

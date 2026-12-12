@@ -30,7 +30,7 @@ const { BriefLanguages } = await import('../src/screens/creative/BriefLanguages.
 const { RenderLanguagesDialog } = await import('../src/screens/creative/RenderLanguagesDialog.tsx');
 const { ExportDialog } = await import('../src/screens/ExportDialog.tsx');
 
-const secret = (provider: SecretStatus['provider'], configured: boolean): SecretStatus => ({ provider, configured, source: configured ? 'keychain' : null });
+const secret = (provider: SecretStatus['provider'], configured: boolean): SecretStatus => ({ provider, configured, source: configured ? 'workspace' : null });
 const baseBrief: Brief = { goal: 'g', message: '', formats: ['instagram-reel-9x16', 'instagram-post-1x1'], durationSec: 6, assets: [], notes: '' };
 const comp = (format: string) => ({ format, folder: format, hash: 'h'.repeat(64) });
 const row = (locale: LocalizationRow['locale'], instanceId: string, over: Partial<LocalizationRow> = {}): LocalizationRow =>

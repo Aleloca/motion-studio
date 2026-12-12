@@ -100,9 +100,8 @@ describe.skipIf(!TOKEN || !tools.ok)('live: client review links with the server 
       systemLocales: ['it'], log: (line) => state.logs.push(line), objectStore: new MemoryObjectStore(),
     });
     state.close = s.close;
-    // The server moved this process's TMPDIR into `<dataDir>/tmp`; the test isolation's MOTION_STUDIO_CONFIG_DIR must stay
-    // inside the temp folder (`defaultConfigDir()` throws under vitest otherwise, and every approval card the agent asks
-    // for, which names it through the "Always" rule, would answer 500 instead of reaching the starter).
+    // The server moved this process's TMPDIR into `<dataDir>/tmp`; the test isolation's MOTION_STUDIO_CONFIG_DIR is kept
+    // inside the temp folder (server phase 6: the core no longer reads it, the approval broker is given `<dataDir>`).
     state.configDirBefore = process.env.MOTION_STUDIO_CONFIG_DIR;
     process.env.MOTION_STUDIO_CONFIG_DIR = join(tmpdir(), 'test-config');
     const send = async <T = unknown>(path: string, method: string, cookie: string | null, body?: unknown, o: { okOnly?: boolean; headers?: Record<string, string> } = {}) => {

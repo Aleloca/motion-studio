@@ -10,6 +10,7 @@ import { AgentBridge } from '../src/bridge/bridge.ts';
 import { registerBridgeRoutes } from '../src/bridge/bridge-routes.ts';
 import { BrandStore } from '../src/brand/brand-store.ts';
 import { readConfinedBytes, readConfinedFile } from '../src/brand/agent-guard.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
 let app: FastifyInstance;
 let bridge: AgentBridge;
@@ -22,7 +23,7 @@ beforeEach(async () => {
   projectDir = await mkdtemp(join(tmpdir(), 'ms-br-'));
   await new BrandStore(projectDir).writeKit({ schemaVersion: 1, colors: [{ id: 'blu', name: 'Blu', hex: '#1E3A5F', role: 'primary', source: { kind: 'manual', ref: null } }] });
   bridge = new AgentBridge();
-  approvals = new ApprovalBroker({ broadcast: () => {} });
+  approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} });
   events = [];
   token = bridge.register({ jobId: 'j1', kind: 'creative', projectSlug: 'acme', projectDir, creativeSlug: 'c1', sandboxed: false, autoApproveAtStart: false, emit: (e) => events.push(e), signal: new AbortController().signal, validateComposition: async (format?: string) => ({ problems: [`Manca ${format ?? 'tutto'}`] }), previewFrames: async (a) => ({ asked: a, images: [] }) });
   app = Fastify();
@@ -89,7 +90,7 @@ describe('bridge', () => {
   });
   it('carries tool_use_id on the request, the resolution and the logged decision (count work)', async () => {
     const resolved: unknown[] = [];
-    const broker = new ApprovalBroker({ broadcast: (m) => { if (m.type === 'approval_resolved') resolved.push(m); } });
+    const broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m) => { if (m.type === 'approval_resolved') resolved.push(m); } });
     const app2 = Fastify();
     registerBridgeRoutes(app2, { bridge, approvals: broker });
     const ask = (tool_use_id: unknown, command: string) => app2.inject({ method: 'POST', url: '/api/bridge/approve', payload: { tool_name: 'Bash', input: { command }, tool_use_id }, headers: { 'x-motion-studio-bridge': token } });
@@ -129,7 +130,7 @@ describe('bridge', () => {
     expect((await pending).json()).toEqual({ behavior: 'deny', message: 'Il lavoro è stato annullato.' });
   });
   it('denies the prompt when nobody answers in time', async () => {
-    const quick = new ApprovalBroker({ broadcast: () => {}, timeoutMs: 10 });
+    const quick = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {}, timeoutMs: 10 });
     const app2 = Fastify();
     registerBridgeRoutes(app2, { bridge, approvals: quick });
     const res = await app2.inject({ method: 'POST', url: '/api/bridge/approve', payload: { tool_name: 'Bash', input: { command: 'ls' } }, headers: { 'x-motion-studio-bridge': token } });

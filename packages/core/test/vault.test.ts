@@ -10,7 +10,7 @@ describe('MemoryVault', () => {
     expect(await v.status()).toEqual([
       { provider: 'openai', configured: true, source: 'env' },
       { provider: 'elevenlabs', configured: false, source: null },
-      { provider: 'pexels', configured: true, source: 'keychain' },
+      { provider: 'pexels', configured: true, source: 'workspace' },
       { provider: 'unsplash', configured: false, source: null },
     ]);
     await v.delete('pexels');

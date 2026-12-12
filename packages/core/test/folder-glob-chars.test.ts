@@ -106,7 +106,7 @@ describe('an existing workspace with glob characters: agent runs refused before 
     const config = new AppConfigStore(join(env.base, 'config'));
     await config.setWorkspacePath(root);
     const counting: AgentRunner = { start: () => { starts++; return { done: Promise.resolve({ status: 'failed' as const, error: 'should not run' }), cancel: () => {} }; } };
-    app = await buildTestCore({ downloads: testDownloads(join(env.base, 'downloads')),
+    app = await buildTestCore({ requireSandbox: false, downloads: testDownloads(join(env.base, 'downloads')),
       sandbox: async () => ({ available: false, reason: 'test' }), appConfig: config, git: new Git(), runner: counting,
       doctor: async () => [], render: env.fake.engine, uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''],
     });

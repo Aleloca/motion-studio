@@ -278,7 +278,7 @@ describe('POST /brand/sources with a codebase', () => {
     base = await temp('ms-brs-');
     vi.stubEnv('MOTION_STUDIO_CONFIG_DIR', join(base, 'config'));
     const { runner } = recordingRunner();
-    app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), doctor: async () => [], runner });
+    app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), doctor: async () => [], runner });
     await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   });
   afterEach(async () => { await app.close(); vi.unstubAllEnvs(); });

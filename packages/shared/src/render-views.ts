@@ -87,8 +87,8 @@ export interface StoryboardView { format: string; hash: string; width: number; e
 /** `POST …/export/prepare`: the render jobs a ★ export waits for (one per version; empty: nothing to render). */
 export interface ExportPrepareResult { renders: Array<{ version: number; formats: string[]; job: JobSummary; covers: boolean }> }
 
-/** The Chromium renders use: Electron's (desktop), a system Chrome, a downloaded Chrome for Testing, an injected one. */
-export type RenderEngineKind = 'electron' | 'system' | 'cft' | 'injected';
+/** The Chromium renders use: a system Chrome, a downloaded Chrome for Testing, or one a test injected. */
+export type RenderEngineKind = 'system' | 'cft' | 'injected';
 
 /** The on-demand Chrome for Testing download (CLI only). `total` is the size agreed to. */
 export interface ChromeDownloadState { state: 'idle' | 'running' | 'done' | 'failed'; bytes: number; total: number | null; error?: string }

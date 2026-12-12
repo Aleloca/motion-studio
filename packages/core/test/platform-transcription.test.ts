@@ -42,7 +42,7 @@ const fakeRunner = new ClaudeCodeRunner([process.execPath, '-e', ''], { killGrac
 /** A core behind a fake front (the actor's role is `actorRole`), its own config folder, the shared models folder `<dir>`. */
 async function core(name: string, opts: { serverOnly?: boolean; models?: boolean } = {}) {
   const config = join(dir, name, 'config');
-  const app = await buildServer({ downloads: testDownloads(),
+  const app = await buildServer({ requireSandbox: false, downloads: testDownloads(),
     sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(config), configDir: config,
     git: new Git(), doctor: async () => [], runner: fakeRunner, vault: new MemoryVault(), mcpCommand: null, chromeInstaller: null, uiOrigins: () => [],
     whisperDetect: async () => [], whisperModels: MANIFEST,

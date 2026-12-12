@@ -66,7 +66,7 @@ afterEach(async () => { await app?.close(); rmSync(base, { recursive: true, forc
 async function boot(trusted: boolean | 'without-authorize') {
   const vault = new MemoryVault();
   await vault.set('elevenlabs', 'xi-secret-key-0123456789');
-  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+  app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
     git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, render: engine,
     mcpCommand: [process.execPath, '-e', ''], chromeInstaller: null,
@@ -107,9 +107,10 @@ describe('trustedFront', () => {
 describe('agentSecurityServerAdminOnly', () => {
   it('absent, a trusted front\'s workspace admin may change the sandbox settings as before', async () => {
     const h = await boot(true);
-    const res = await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload: { sandboxMode: 'off', autoApproveSandboxed: false } });
+    // Server phase 6: `off` is no longer a sandbox mode; the other agent-security settings still change as before.
+    const res = await app.inject({ method: 'PUT', url: '/api/settings', headers: h, payload: { autoApproveSandboxed: false, extraAllowedDomains: ['example.com'] } });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json()).toMatchObject({ sandboxMode: 'off', autoApproveSandboxed: false });
+    expect(res.json()).toMatchObject({ sandboxMode: 'auto', autoApproveSandboxed: false, extraAllowedDomains: ['example.com'] });
   });
 });
 

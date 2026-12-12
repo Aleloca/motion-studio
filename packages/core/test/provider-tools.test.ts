@@ -12,6 +12,7 @@ import { availableTools, providerTools } from '../src/bridge/provider-tools.ts';
 import { LibraryStore } from '../src/library/library-store.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
 let projectDir: string;
 let ctx: BridgeContext;
@@ -42,7 +43,7 @@ beforeEach(async () => {
   messages = [];
   sent = [];
   controller = new AbortController();
-  approvals = new ApprovalBroker({ broadcast: () => {} });
+  approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} });
   ctx = { jobId: 'j1', kind: 'creative', projectSlug: 'acme', projectDir, creativeSlug: 'c1', sandboxed: false, autoApproveAtStart: false, emit: () => {}, signal: controller.signal };
 });
 const tools = (settings = {}, env: Record<string, string> = { OPENAI_API_KEY: 'sk-test' }, fetchImpl: typeof fetch = fakeFetch) => providerTools({

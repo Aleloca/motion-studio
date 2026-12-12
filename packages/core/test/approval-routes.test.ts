@@ -8,7 +8,7 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { ApprovalBroker } from '../src/approvals/broker.ts';
 import { Git } from '../src/git.ts';
-import { buildTestCore } from './helpers/core-app.ts';
+import { buildTestCore, testConfigDir } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 let app: FastifyInstance;
@@ -16,8 +16,8 @@ let broker: ApprovalBroker;
 let base: string;
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-ar-'));
-  broker = new ApprovalBroker({ broadcast: () => {} });
-  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']), approvals: broker });
+  broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} });
+  app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']), approvals: broker });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
 });
 afterEach(() => app.close());
@@ -48,7 +48,7 @@ describe('approvals API', () => {
     ws.close();
     await app.close();
     expect(await pending).toEqual({ decision: 'cancelled' });
-    app = await buildTestCore({ downloads: testDownloads(), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c2')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
+    app = await buildTestCore({ requireSandbox: false, downloads: testDownloads(), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c2')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
   });
   it('does not cut a long-pending request (approvals wait for the user for minutes)', () => {
     expect(app.server.requestTimeout).toBe(0);

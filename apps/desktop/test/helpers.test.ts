@@ -7,7 +7,7 @@ describe('desktop helpers', () => {
   it('keeps Electron\'s own data outside the Motion Studio config folder', () => {
     const appData = join(homedir(), 'Library', 'Application Support');
     expect(userDataDir(appData)).toBe(join(appData, 'Motion Studio Electron'));
-    // The macOS default of defaultConfigDir() (which refuses to compute a real path under vitest, test isolation).
+    // The old local app's macOS config folder (its core, and the config folder default, are gone since server phase 6).
     expect(userDataDir(appData)).not.toBe(join(appData, 'Motion Studio'));
   });
   it('remembers a focus request that arrives before the window is ready', () => {

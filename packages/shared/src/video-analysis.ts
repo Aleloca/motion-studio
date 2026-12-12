@@ -104,7 +104,7 @@ export type VideoAnalysisState = 'none' | 'queued' | 'running' | 'waiting' | 're
 /**
  * What a held analysis asks the user. `long`: a video over 20 minutes (`tokens`: frames × TOKENS_PER_FRAME). `transcription`:
  * the video has speech and no transcription method is set or available (spec §6): the dialog offers Whisper (its model's
- * size; `canInstall` only with a bundled binary), the providers with a saved key (estimated cost in USD) and "without".
+ * size; `canInstall` when a whisper.cpp only lacks its model), the providers with a saved key (estimated cost in USD) and "without".
  */
 export type VideoAnalysisPending =
   | { kind: 'long'; frames: number; reducedFrames: number; tokens: number; reducedTokens: number }
@@ -113,14 +113,14 @@ export interface TranscriptionPending {
   kind: 'transcription';
   audioSec: number;
   whisper: {
-    /** An engine was found (settings, bundled or detected). */
+    /** An engine was found (settings or detected). */
     available: boolean;
     /** The model it needs is present (always true for a Python engine: it keeps its own models). */
     installed: boolean;
     /** The model of the setting: what "Installa Whisper" downloads. */
     model: TranscriptionModelId;
     sizeBytes: number;
-    /** Downloading the model alone makes Whisper work (a bundled whisper-cli, or a whisper.cpp set or detected). */
+    /** Downloading the model alone makes Whisper work (a whisper.cpp set or detected). */
     canInstall: boolean;
     /** The engine "Whisper" would use (null: none found). */
     engine: WhisperEngine | null;
@@ -178,7 +178,7 @@ export const transcriptionChoiceSchema = z.object({
 }).strict();
 export type TranscriptionChoice = z.infer<typeof transcriptionChoiceSchema>;
 
-/** A Whisper that works: found through the settings, bundled with the app, or detected on the PATH / in Homebrew. */
+/** A Whisper that works: found through the settings or detected on the PATH / in Homebrew. */
 export interface WhisperFound {
   engine: WhisperEngine;
   program: string;
@@ -187,7 +187,7 @@ export interface WhisperFound {
   model: string;
   /** Metal/GPU in use (whisper.cpp's own report); null: unknown (the Python engines). */
   gpu: boolean | null;
-  source: 'settings' | 'bundled' | 'detected';
+  source: 'settings' | 'detected';
   /** A detected program that failed its check (decision 1551): listed with the reason, never used. */
   problem?: string;
   /** A whisper.cpp that can only be checked once a model is downloaded (it is then usable with it). */
@@ -206,8 +206,6 @@ export interface TranscriptionStatus {
   detected: WhisperFound[];
   /** The detection (decision 1553): at server start and on `POST /api/transcription/detect`; reading the status runs nothing. */
   detection: { state: 'idle' | 'running' | 'done'; at: string | null };
-  /** A bundled whisper-cli exists (the dialog can offer "Installa Whisper"). */
-  bundled: boolean;
   download: { state: 'idle' | 'running' | 'done' | 'failed'; model: TranscriptionModelId | null; bytes: number; total: number; error?: string };
   /** Providers with a saved key. */
   providers: { openai: boolean; elevenlabs: boolean };

@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, lstat, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, join } from 'node:path';
 import type { TranscriptionSettings, WhisperEngine, WhisperFound } from '@motion-studio/shared';
@@ -18,8 +18,6 @@ export const WHISPER_NAMES: Record<WhisperEngine, string[]> = {
 };
 /** The Homebrew folders (Apple Silicon, Intel), searched besides the login-shell PATH. */
 export const HOMEBREW_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
-/** The bundled VAD model's file name (whisper.cpp's Silero, spec §7). */
-export const SILERO_FILE = 'ggml-silero-v6.2.0.bin';
 const IDENTIFY_TIMEOUT_MS = 10_000;
 /** The test-run of a whisper.cpp (it loads its model and transcribes one second). */
 const PROBE_TIMEOUT_MS = 120_000;
@@ -110,28 +108,19 @@ export async function probeWhisper(program: string, engine: WhisperEngine, o: { 
   }
 }
 
-export type ResolvedWhisper = WhisperFound & { vadModel?: string };
-
 /**
- * The Whisper an analysis uses now (spec §7, lookup order): the program set in Settings → the bundled `whisper-cli`
- * (`whisperDir`) with the model downloaded into `<appData>/whisper/` → the first one detected. A whisper.cpp without a
- * model file counts as not available, and so does a detected one that failed its check. VAD only with the bundled binary and
- * its bundled Silero model (decision 1550; the run drops it when the binary's `--help` lacks `--vad`). Runs no program.
+ * The Whisper an analysis uses now (spec §7, lookup order): the program set in Settings → the first one detected, each with
+ * the model downloaded into `<appData>/whisper/` for a whisper.cpp. A whisper.cpp without a model file counts as not
+ * available, and so does a detected one that failed its check. Server phase 6: no Whisper is bundled any more (it came with
+ * the desktop app), so no run gets the bundled VAD model either. Runs no program.
  */
-export async function resolveWhisper(o: { settings: TranscriptionSettings; whisperDir?: string; appDataDir: string; detected: () => Promise<WhisperFound[]> }): Promise<ResolvedWhisper | null> {
+export async function resolveWhisper(o: { settings: TranscriptionSettings; appDataDir: string; detected: () => Promise<WhisperFound[]> }): Promise<WhisperFound | null> {
   const ownModel = modelFileOf(o.appDataDir, o.settings.model);
   const c = o.settings.custom;
   if (c && await isExecutable(c.program)) {
     if (c.engine !== 'whisper.cpp') return { engine: c.engine, program: c.program, version: null, model: pythonModelName(o.settings.model), gpu: null, source: 'settings' };
     const model = c.modelFile ?? ownModel;
     if (await isFile(model)) return { engine: 'whisper.cpp', program: c.program, version: null, model, gpu: null, source: 'settings' };
-  }
-  if (o.whisperDir) {
-    const program = join(o.whisperDir, process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli');
-    if (await isExecutable(program) && await isFile(ownModel)) {
-      const vad = join(o.whisperDir, SILERO_FILE);
-      return { engine: 'whisper.cpp', program, version: null, model: ownModel, gpu: null, source: 'bundled', ...((await lstat(vad).catch(() => null))?.isFile() ? { vadModel: vad } : {}) };
-    }
   }
   for (const d of await o.detected().catch(() => [])) {
     if (d.problem !== undefined || d.needsModel) continue;

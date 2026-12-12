@@ -21,7 +21,7 @@ import { JobQueue } from '../src/jobs/job-queue.ts';
 import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { platformHooks, type ServerDeps } from '../src/server/app.ts';
-import { buildTestCore } from './helpers/core-app.ts';
+import { buildTestCore, testConfigDir } from './helpers/core-app.ts';
 import type { CreativeTurnService } from '../src/creatives/creative-turns.ts';
 import { cid, liveApp, type LiveApp } from './helpers/live-app.ts';
 import { estimateSttCost } from '../src/transcription/pricing.ts';
@@ -48,14 +48,14 @@ const fakeFetch = (async (url: string) => {
   return new Response('no', { status: 404 });
 }) as unknown as typeof fetch;
 
-beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'ms-optins-')); broker = new ApprovalBroker({ broadcast: () => {} }); calls = []; app = null; });
+beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'ms-optins-')); broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} }); calls = []; app = null; });
 afterEach(async () => { await app?.close(); vi.restoreAllMocks(); });
 
 /** A core behind a fake platform front (every request acts for ACTOR), with the opt-ins given. */
 async function boot(extra: Partial<ServerDeps>, settings: { confirmPaidProviders: boolean } = { confirmPaidProviders: false }) {
   const vault = new MemoryVault();
   await vault.set('openai', OPENAI);
-  const a = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+  const a = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, media, generateHttp: { fetch: fakeFetch },
     trustedFront: { publicApiBase: '/api', actor: () => ACTOR, authorize: () => undefined },

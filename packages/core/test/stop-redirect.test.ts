@@ -22,6 +22,7 @@ import { WorkspaceStore } from '../src/workspace-store.ts';
 import { ControlledRunner, type ControlledRun } from './helpers/controlled-runner.ts';
 import { testLauncher } from './helpers/launcher.ts';
 import { cid, liveApp, type LiveApp } from './helpers/live-app.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
 // Phase 13 Task 2: Stop (with the remembered session) and Stop and redirect (spec §3; Review Focus 2 and 4). Paid
 // providers only through a fake fetch and MemoryVault; the controlled runner starts no process; the only child process is
@@ -82,7 +83,7 @@ const setupService = async (o: { live?: boolean; contract?: 'media' | 'compositi
   const created = await store.create({ title: 'Lancio', brief });
   ref = { root: ws.root, projectSlug: slug, projectDir, creativeSlug: created.slug };
   const broadcast = (_m: ServerMessage) => {};
-  approvals = new ApprovalBroker({ broadcast });
+  approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast });
   bridge = new AgentBridge();
   bridge.setOrigin('http://127.0.0.1:9');
   runner = new ControlledRunner();

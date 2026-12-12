@@ -24,6 +24,7 @@ import { NoMediaTools } from '../src/media/media-tools.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { WorkspaceStore } from '../src/workspace-store.ts';
 import { testLauncher } from './helpers/launcher.ts';
+import { testConfigDir } from './helpers/core-app.ts';
 
 // Load-robust (flaky under a busy machine): a per-file timeout, not a global one; what the tests check is unchanged.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -56,7 +57,7 @@ beforeEach(async () => {
   bridge = new AgentBridge();
   shown = [];
   armShown();
-  approvals = new ApprovalBroker({ broadcast: (m) => { if (m.type === 'approval') { shown.push(m.approval); markShown(); armShown(); } } });
+  approvals = new ApprovalBroker({ configDir: testConfigDir(), broadcast: (m) => { if (m.type === 'approval') { shown.push(m.approval); markShown(); armShown(); } } });
   events = [];
   autoApprove = true;
   claudeRoot = await mkdtemp(join(tmpdir(), 'ms-claude-root-'));
@@ -309,7 +310,8 @@ describe('LaunchInput.sandboxed can only downgrade', () => {
     return { b, seen, runner };
   };
   it('sandboxed: true while the sandbox is unavailable (or off) runs unsandboxed: no sandbox settings, no cache env', async () => {
-    for (const [available, mode] of [[false, 'auto'], [true, 'off']] as const) {
+    // Server phase 6: the `off` sandbox mode is gone; an unavailable sandbox is the one case left.
+    for (const [available, mode] of [[false, 'auto']] as const) {
       const { b, seen, runner } = capture();
       const l = testLauncher(runner, { bridge: b, mcpCommand: ['node', '/x'], sandbox: async () => ({ available, reason: 'x' }), settings: { sandboxMode: mode, autoApproveSandboxed: true } });
       // What callers must put in the prompt: the launcher's own decision.
@@ -449,7 +451,6 @@ describe('auto_approved events follow the job event path', () => {
     const cases = [
       { sandbox: true, mode: 'auto' as const, expected: true },
       { sandbox: false, mode: 'auto' as const, expected: false },
-      { sandbox: true, mode: 'off' as const, expected: false },
     ];
     for (const c of cases) {
       const l = testLauncher(runner, { bridge: b, mcpCommand: ['node', '/x'], sandbox: async () => ({ available: c.sandbox, reason: 'x' }), settings: { sandboxMode: c.mode, autoApproveSandboxed: true } });

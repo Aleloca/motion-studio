@@ -28,7 +28,7 @@ beforeEach(async () => {
   answer = () => new Response('{}', { status: 200 });
   keyChecks = new KeyCheckCache();
   vault = new MemoryVault({ UNSPLASH_ACCESS_KEY: 'env-key-0123456789' });
-  app = await buildTestCore({ downloads: testDownloads(), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']),
+  app = await buildTestCore({ requireSandbox: false, downloads: testDownloads(), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']),
     vault, keyChecks, keyCheckHttp: { fetch: fakeFetch } });
 });
 afterEach(async () => { vi.restoreAllMocks(); await app.close(); });
@@ -36,10 +36,10 @@ afterEach(async () => { vi.restoreAllMocks(); await app.close(); });
 describe('secrets API', () => {
   it('sets, reports and deletes keys without ever returning them', async () => {
     const put = await app.inject({ method: 'PUT', url: '/api/secrets/openai', payload: { value: 'sk-secret-123' } });
-    expect(put.json()).toMatchObject({ provider: 'openai', configured: true, source: 'keychain' });
+    expect(put.json()).toMatchObject({ provider: 'openai', configured: true, source: 'workspace' });
     const list = await app.inject('/api/secrets');
     expect(list.body).not.toContain('sk-secret-123');
-    expect(list.json()[0]).toEqual({ provider: 'openai', configured: true, source: 'keychain' });
+    expect(list.json()[0]).toEqual({ provider: 'openai', configured: true, source: 'workspace' });
     expect((await app.inject({ method: 'DELETE', url: '/api/secrets/openai' })).json()).toEqual({ provider: 'openai', configured: false, source: null });
   });
   it('rejects unknown providers, invalid values and env-managed keys', async () => {
@@ -55,7 +55,7 @@ describe('secrets API', () => {
     const put = await app.inject({ method: 'PUT', url: '/api/secrets/elevenlabs', payload: { value: KEY } });
     expect(put.statusCode).toBe(200);
     const body = put.json();
-    expect(body).toMatchObject({ provider: 'elevenlabs', configured: true, source: 'keychain', check: { provider: 'elevenlabs' } });
+    expect(body).toMatchObject({ provider: 'elevenlabs', configured: true, source: 'workspace', check: { provider: 'elevenlabs' } });
     const st = Object.fromEntries(body.check.capabilities.map((c: { capability: string; status: string }) => [c.capability, c.status]));
     expect(st).toEqual({ key: 'ok', account: 'missing', voices: 'ok', tts: 'unverified', sfx: 'unverified', music: 'unverified' });
     expect(probes.every((p) => p.auth === KEY)).toBe(true);
@@ -73,7 +73,7 @@ describe('secrets API', () => {
   it('PUT with check: false only saves; a replaced key forgets the old results', async () => {
     keyChecks.record('openai', 'images', 'missing', 'model.request');
     const put = await app.inject({ method: 'PUT', url: '/api/secrets/openai', payload: { value: 'sk-other-0123456789', check: false } });
-    expect(put.json()).toEqual({ provider: 'openai', configured: true, source: 'keychain', check: null });
+    expect(put.json()).toEqual({ provider: 'openai', configured: true, source: 'workspace', check: null });
     expect(probes).toEqual([]);
     expect(keyChecks.get('openai')).toBeNull();
   });

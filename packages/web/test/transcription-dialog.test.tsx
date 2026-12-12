@@ -13,7 +13,7 @@ export const ask = (over: Partial<TranscriptionPending> = {}): TranscriptionPend
 const waiting = (pending: VideoAnalysisView['pending'], file = 'assets/demo.mp4'): VideoAnalysisView =>
   ({ file, state: 'waiting', jobId: 'j1', error: null, pending, header: null, body: null });
 const status = (download: Partial<TranscriptionStatus['download']>): TranscriptionStatus => ({
-  settings: { method: 'ask', model: 'small', custom: null }, models: [], whisper: null, detected: [], bundled: true, detection: { state: 'done', at }, providers: { openai: false, elevenlabs: false },
+  settings: { method: 'ask', model: 'small', custom: null }, models: [], whisper: null, detected: [], detection: { state: 'done', at }, providers: { openai: false, elevenlabs: false },
   prices: { openai: 0.006, elevenlabs: 0.0037 }, download: { state: 'running', model: 'small', bytes: 0, total: 487_601_967, ...download },
 });
 const api = {
@@ -50,7 +50,7 @@ describe('the transcription choices (Task 20, spec §6; report 64: Whisper first
     const buttons = within(list).getAllByRole('button');
     expect(buttons.map((b) => /^Trascrivi con (Whisper|OpenAI|ElevenLabs)/.exec(b.textContent!)?.[1])).toEqual(['Whisper', 'OpenAI', 'ElevenLabs']);
     expect(buttons[0]!.classList.contains('ms-tchoice-primary')).toBe(true);
-    expect(buttons[0]!.textContent).toContain('Gratis · l\'audio resta sul Mac · modello Small, 488 MB una volta sola');
+    expect(buttons[0]!.textContent).toContain('Gratis · l\'audio resta sul server · modello Small, 488 MB una volta sola');
     expect(buttons[1]!.classList.contains('ms-tchoice-primary')).toBe(false);
     expect(within(list).getByText('A pagamento')).toBeTruthy();
     // "Continua senza trascrizione" is a quiet action outside the options.
@@ -90,7 +90,7 @@ describe('the transcription choices (Task 20, spec §6; report 64: Whisper first
     expect(recheck.compareDocumentPosition(screen.getByRole('button', { name: 'Continua senza trascrizione' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.click(recheck);
     expect(api.recheckTranscription).toHaveBeenCalledWith('acme', 'assets/demo.mp4');
-    expect(await screen.findByText('Ancora nessun Whisper trovato su questo Mac.')).toBeTruthy();
+    expect(await screen.findByText('Ancora nessun Whisper trovato sul server.')).toBeTruthy();
     api.recheckTranscription.mockImplementationOnce(async () => waiting(ask({ whisper: installable() })));
     await userEvent.click(within(list).getByRole('button', { name: 'Ricontrolla' }));
     const install = await screen.findByRole('button', { name: /^Trascrivi con Whisper.*488 MB una volta sola/ });
@@ -119,7 +119,7 @@ describe('the transcription choices (Task 20, spec §6; report 64: Whisper first
     expect(screen.getByText('A pagamento')).toBeTruthy();
     const line = screen.getByRole('button', { name: /Trascrivi con OpenAI · ~/ });
     expect(line.textContent).toMatch(/0,018\s\$/);
-    expect(line.textContent).toContain('L\'audio lascia il Mac.');
+    expect(line.textContent).toContain('L\'audio lascia il server.');
     await userEvent.click(line);
     expect(api.transcriptionChoice).toHaveBeenCalledWith('acme', { file: 'assets/demo.mp4', choice: 'openai', remember: false });
     expect(onDone).toHaveBeenCalled();

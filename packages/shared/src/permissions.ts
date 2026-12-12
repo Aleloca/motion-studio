@@ -6,7 +6,7 @@ export type ProviderId = typeof PROVIDER_IDS[number];
 export interface SecretStatus {
   provider: ProviderId;
   configured: boolean;
-  source: 'env' | 'keychain' | 'workspace' | null;
+  source: 'env' | 'workspace' | null;
   /** Source `workspace` only (the server): the display name of who saved the key (null when unknown), never their id. */
   setBy?: string | null;
   /** Source `workspace` only: when the key was saved (epoch ms). */

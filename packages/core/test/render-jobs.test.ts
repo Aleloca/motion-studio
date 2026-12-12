@@ -100,7 +100,7 @@ let app: FastifyInstance;
 let fake: Fake;
 let ws: string;
 
-const build = (o: { engine?: RenderEngine | null } = {}) => buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+const build = (o: { engine?: RenderEngine | null } = {}) => buildTestCore({ requireSandbox: false, workspace: ws, downloads: testDownloads(join(base, 'downloads')),
   sandbox: async () => ({ available: false, reason: 'test' }),
   appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
   runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],
@@ -621,7 +621,7 @@ describe('a turn and a render on the same creative (M9)', { timeout: 180_000 }, 
     process.env.FAKE_CLAUDE_SCENARIO = 'composition';
     process.env.FAKE_CLAUDE_WAIT_FILE_CREATIVE = wait;
     try {
-      app = await buildTestCore({ downloads: testDownloads(join(base, 'downloads')),
+      app = await buildTestCore({ requireSandbox: false, downloads: testDownloads(join(base, 'downloads')),
         sandbox: async () => ({ available: false, reason: 'test' }),
         appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
         runner: new ClaudeCodeRunner([process.execPath, join(import.meta.dirname, 'fixtures', 'fake-claude.mjs')], { killGraceMs: 200 }), doctor: async () => [],

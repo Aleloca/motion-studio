@@ -10,7 +10,7 @@ import { AgentBridge } from '../../src/bridge/bridge.ts';
 import { Git } from '../../src/git.ts';
 import { MemoryVault } from '../../src/secrets/vault.ts';
 import type { MediaTools } from '../../src/media/media-tools.ts';
-import { buildTestCore } from './core-app.ts';
+import { buildTestCore, testConfigDir } from './core-app.ts';
 import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
 import { testDownloads } from './downloads.ts';
 
@@ -33,10 +33,10 @@ export async function briefApp(o: { live?: boolean; settings?: Record<string, un
   // Never contacted: the controlled runner starts no MCP server; the bridge only needs an origin to hand out tokens.
   bridge.setOrigin('http://127.0.0.1:9');
   const sent: ServerMessage[] = [];
-  const app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+  const app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
-    doctor: async () => [], claudeVersion: async () => (o.live ? '2.1.301' : '2.1.0'), bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),
+    doctor: async () => [], claudeVersion: async () => (o.live ? '2.1.301' : '2.1.0'), bridge, approvals: new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} }),
     // Every message the hub sends, as a client would see it.
     onBroadcast: (m) => sent.push(m),
     mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')], vault: new MemoryVault({}), agentContract: 'media',

@@ -16,27 +16,12 @@ import { killGroup, killGroupIfMarked, scaledMemoryLimits, startWatchdog, sweepB
 /**
  * Where the render browser comes from (spec §5.3) and the page it drives.
  *
- * **Provider injection (Task 7).** The core never decides alone which Chromium renders. A `ChromiumProviderFactory` is
- * injected (`createSharedCoreDeps({ renderProvider })`, `createRenderEngine({ provider })`, or straight into
- * `renderComposition({ provider })`); without one the core falls back to system Chrome, then an installed Chrome for
- * Testing. The desktop app injects its Electron provider (kind `electron`), which drives a hidden offscreen window through
- * `webContents.debugger`: it wraps that debugger as a `CdpClient` and calls `openCdpRenderPage`, so the page logic, the
- * request interception and the timeouts are the same code as for Chrome. A provider instance serves ONE render:
+ * **Providers.** The core renders with system Chrome, else an installed Chrome for Testing (`ChromeProvider`), driven over
+ * the CDP pipe; `openCdpRenderPage` is the page logic, the request interception and the timeouts for any CDP transport. A
+ * `ChromiumProviderFactory` may still be injected (`createRenderEngine({ provider })`, or straight into
+ * `renderComposition({ provider })`): that is a **test seam** for fake providers, never set by the platform. Server phase
+ * 6: the desktop app's Electron provider is gone with the core it ran. A provider instance serves ONE render:
  * `renderComposition` always calls `close()` at the end, on success or failure.
- *
- * The Electron provider (apps/desktop/src/render-window.ts, Task 7) does this:
- * - **A real flat session id.** `webContents.debugger` reports its own target's events with an empty session id, and the
- *   interception matches every event by session. Attach to the page target with
- *   `Target.attachToTarget({ targetId, flatten: true })` (target id from `Target.getTargets`) and pass THAT session id to
- *   `openCdpRenderPage`; send every page command on it.
- * - **Layer 3 per session, never app-wide.** No command-line proxy or resolver switches (they would cut the UI off too):
- *   give the render window its own non-persistent partition and call `session.setProxy({ proxyRules: 'http://127.0.0.1:9',
- *   proxyBypassRules: '<-loopback>;127.0.0.1:<port>' })` on it, plus `session.webRequest` allowing only the composition
- *   server (it also sees WebSockets, which CDP Fetch does not), and the WebRTC policy `disable_non_proxied_udp`.
- * - **Workers and popups.** CDP has no browser-level `TargetGate` there: deny `setWindowOpenHandler`, and let
- *   `session.webRequest` refuse every service or shared worker script (they are not composition files).
- * - **Processes.** No process group: every window is closed on cancel, failure, close and app quit, and the watchdog
- *   samples the windows' renderer pids (`samplePidsMemory`, with `app.getAppMetrics()` as another reading).
  */
 
 export interface RuntimeErrorInfo { code: string; message: string; clipId?: string }
@@ -140,7 +125,7 @@ export function scaleFlags(scale: number): string[] {
 }
 
 export interface ChromiumProvider {
-  readonly kind: 'electron' | 'system' | 'cft';
+  readonly kind: 'system' | 'cft';
   open(o: OpenPageOptions): Promise<RenderPage>;
   /** Set once the browser failed on its own (watchdog, crash, an isolation failure): the render reports this reason. */
   readonly failure?: RenderFailure | null;
@@ -149,8 +134,8 @@ export interface ChromiumProvider {
 }
 
 /**
- * Makes a provider for one render. `kind`, when set, is what the engine reports for an injected factory (the desktop's
- * Electron provider says `electron`); without it the engine reports `injected`.
+ * Makes a provider for one render. `kind`, when set, is what the engine reports for an injected factory (test seam);
+ * without it the engine reports `injected`.
  */
 export type ChromiumProviderFactory = (() => Promise<ChromiumProvider>) & { readonly kind?: ChromiumProvider['kind'] };
 
@@ -206,8 +191,8 @@ function readyInfo(v: unknown): ReadyInfo | null {
 }
 
 /**
- * Opens the render page on a fresh, paused `about:blank` target session of any CDP transport (Chrome pipe or Electron's
- * `webContents.debugger`; `sessionId` must be a real flat session id, see the module comment): request interception on it and every child (isolation.ts), viewport, navigation, then
+ * Opens the render page on a fresh, paused `about:blank` target session of any CDP transport (`sessionId` must be a real
+ * flat session id): request interception on it and every child (isolation.ts), viewport, navigation, then
  * `__ms.ready()`. `resume` resumes the target first (a fresh about:blank auto-attached with
  * `waitForDebuggerOnStart`: nothing loads before `Page.navigate`). `closeTarget` ends it.
  */

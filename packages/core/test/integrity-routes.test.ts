@@ -19,7 +19,7 @@ let dir: string;
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-integ-'));
-  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), configDir: join(base, 'config'), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
+  app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), configDir: join(base, 'config'), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
   expect((await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } })).statusCode).toBe(201);
   dir = join(base, 'ws', 'acme');
 });

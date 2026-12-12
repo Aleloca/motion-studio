@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
-import { workspaceSettingsSchema, type WorkspaceSettings } from '@motion-studio/shared';
+import { withoutSandboxOff, workspaceSettingsSchema, type WorkspaceSettings } from '@motion-studio/shared';
 import { assertNotRealUserData } from './app-config.ts';
 
 /**
@@ -26,7 +26,8 @@ export const heldOf = (s: WorkspaceSettings): HeldSettings => ({
  */
 export function tightenHeld(a: HeldSettings, b: HeldSettings): HeldSettings {
   return {
-    sandboxMode: a.sandboxMode === 'auto' || b.sandboxMode === 'auto' ? 'auto' : 'off',
+    // Server phase 6: `auto` is the only sandbox mode.
+    sandboxMode: 'auto',
     autoApproveSandboxed: a.autoApproveSandboxed && b.autoApproveSandboxed,
     confirmPaidProviders: a.confirmPaidProviders || b.confirmPaidProviders,
     agentLiveInput: a.agentLiveInput && b.agentLiveInput,
@@ -41,7 +42,8 @@ const heldSchema = workspaceSettingsSchema.pick({
   sandboxMode: true, autoApproveSandboxed: true, confirmPaidProviders: true, agentLiveInput: true, agentInterrupt: true,
   extraAllowedDomains: true, model: true, maxConcurrentJobs: true,
 });
-const recordSchema = z.object({ schemaVersion: z.literal(2), root: z.string(), held: heldSchema, at: z.string() });
+// A record written with the old `sandboxMode: 'off'` is read as `auto` (server phase 6), never as a broken hold.
+const recordSchema = z.object({ schemaVersion: z.literal(2), root: z.string(), held: z.preprocess(withoutSandboxOff, heldSchema), at: z.string() });
 
 /** The hold record could not be read or written: the hold is not reliable (loud: doctor row, unsandboxed runs refused). */
 export class SettingsHoldError extends Error {

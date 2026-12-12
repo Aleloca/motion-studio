@@ -3,8 +3,7 @@ import { join } from 'node:path';
 import { execCommand, type CommandExec } from '../exec.ts';
 import { t } from '../i18n.ts';
 
-/** `disabled`: the system may support it but the workspace settings turned it off. */
-export interface SandboxSupport { available: boolean; reason: string; disabled?: boolean }
+export interface SandboxSupport { available: boolean; reason: string }
 
 export const DEFAULT_ALLOWED_DOMAINS: readonly string[] = [
   'registry.npmjs.org', '*.npmjs.org', 'registry.yarnpkg.com', 'pypi.org', 'files.pythonhosted.org',

@@ -3,8 +3,3 @@ packages:
   - apps/*
 onlyBuiltDependencies:
   - electron
-# Both macOS architectures get their native modules. The desktop shell ships none since server phase 6 (no core, no keyring
-# inside); the core's own keyring goes with its vault (server phase 6, Task 9).
-supportedArchitectures:
-  os: [current]
-  cpu: [arm64, x64]

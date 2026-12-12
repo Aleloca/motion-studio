@@ -58,7 +58,7 @@ describe('version and flags come only from what the program really says', () => 
     const wav = join(d, 'a.wav');
     await writeSilentWav(wav, 1);
     const program = await fakeWhisper(d, 'whisper-cli', { fixture: fixturePath('whisper-cpp.json'), help: 'usage: whisper-cli [options]\n  -l LANG' });
-    await runWhisper({ engine: 'whisper.cpp', program, version: null, model: join(d, 'm.bin'), gpu: null, source: 'bundled', vadModel: join(d, 'vad.bin') }, wav, { language: null, signal: new AbortController().signal, timeoutMs: 20_000 });
+    await runWhisper({ engine: 'whisper.cpp', program, version: null, model: join(d, 'm.bin'), gpu: null, source: 'settings', vadModel: join(d, 'vad.bin') }, wav, { language: null, signal: new AbortController().signal, timeoutMs: 20_000 });
     const run = (await callsOf(program)).find((a) => a.includes('-f'))!;
     expect(run).not.toContain('--vad');
     expect(run).not.toContain('-sns');
@@ -113,30 +113,17 @@ describe('probeWhisper', () => {
   });
 });
 
-describe('resolveWhisper: settings → bundled → detected (never runs a program)', () => {
+describe('resolveWhisper: settings → detected (never runs a program)', () => {
   const detected = (program: string) => async () => [{ engine: 'openai-whisper' as const, program, version: null, model: 'small', gpu: null, source: 'detected' as const }];
-  it('the program set in Settings wins over the bundled one', async () => {
+  it('the program set in Settings wins over the detected one', async () => {
+    // Server phase 6: no bundled Whisper any more (it came with the desktop app).
     const d = await temp(), app = await temp();
     const custom = await fakeWhisper(join(d, 'custom'), 'whisper', {});
-    const bundled = join(d, 'bundled');
-    await fakeWhisper(bundled, 'whisper-cli', {});
     await mkdir(join(app, 'whisper'), { recursive: true });
     await writeFile(join(app, 'whisper', 'ggml-small.bin'), 'x');
-    const r = await resolveWhisper({ settings: settings({ model: 'large-v3-turbo', custom: { program: custom, engine: 'openai-whisper' } }), whisperDir: bundled, appDataDir: app, detected: detected('/x') });
+    const r = await resolveWhisper({ settings: settings({ model: 'large-v3-turbo', custom: { program: custom, engine: 'openai-whisper' } }), appDataDir: app, detected: detected('/x') });
     expect(r).toMatchObject({ source: 'settings', engine: 'openai-whisper', program: custom, model: 'large-v3-turbo' });
     expect(await callsOf(custom)).toEqual([]);
-  });
-  it('bundled with its model (and the bundled VAD model); without the model file it falls to the detected one', async () => {
-    const d = await temp(), app = await temp();
-    const bundled = join(d, 'bundled');
-    await fakeWhisper(bundled, 'whisper-cli', {});
-    await writeFile(join(bundled, 'ggml-silero-v6.2.0.bin'), 'v');
-    expect(await resolveWhisper({ settings: settings(), whisperDir: bundled, appDataDir: app, detected: detected('/usr/local/bin/whisper') }))
-      .toMatchObject({ source: 'detected', program: '/usr/local/bin/whisper' });
-    await mkdir(join(app, 'whisper'), { recursive: true });
-    await writeFile(join(app, 'whisper', 'ggml-small.bin'), 'x');
-    expect(await resolveWhisper({ settings: settings(), whisperDir: bundled, appDataDir: app, detected: detected('/usr/local/bin/whisper') }))
-      .toMatchObject({ source: 'bundled', engine: 'whisper.cpp', program: join(bundled, 'whisper-cli'), model: join(app, 'whisper', 'ggml-small.bin'), vadModel: join(bundled, 'ggml-silero-v6.2.0.bin') });
   });
   it('a custom whisper.cpp without a model file is not available; nothing at all → null', async () => {
     const d = await temp(), app = await temp();
