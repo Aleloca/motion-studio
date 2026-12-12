@@ -39,7 +39,10 @@ describe('platform: no single-user setup', () => {
     server(meOf('member'), { ready: false });
     render(<App />);
     expect(await screen.findByText("The server isn't ready yet. Contact an admin.")).toBeTruthy();
-    expect(screen.queryByText('Claude Code is not installed')).toBeNull();
+    // A member never sees the server's checks: no list, no remedy, no reason, no "Check again".
+    expect(screen.queryByRole('list', { name: 'System checks' })).toBeNull();
+    expect(screen.queryByText(/Claude Code is not installed/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Get started|Continue/ })).toBeNull();
   });
 
