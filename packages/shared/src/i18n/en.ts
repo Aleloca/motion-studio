@@ -2787,7 +2787,7 @@ export const en = {
         title: 'Notifications',
         scope: 'Only for this browser or this desktop app.',
         approvals: 'When the agent needs your OK',
-        approvalsSub: 'A banner, the Dock badge and a notification, even when the window is open.',
+        approvalsSub: 'A banner and a notification, even when the window is open (in the desktop app also the Dock badge).',
         approvalsLabel: 'Notify for approvals',
         ready: 'When a creative is ready',
         readySub: 'Only when the Motion Studio window or tab is not in front.',

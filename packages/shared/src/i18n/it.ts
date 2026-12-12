@@ -2754,7 +2754,7 @@ export const it: Messages = {
         title: 'Notifiche',
         scope: 'Solo per questo browser o per questa app desktop.',
         approvals: 'Quando l’agente ha bisogno del tuo OK',
-        approvalsSub: 'Un banner, il badge sul Dock e una notifica, anche a finestra aperta.',
+        approvalsSub: 'Un banner e una notifica, anche a finestra aperta (nell\'app desktop anche il badge sul Dock).',
         approvalsLabel: 'Notifica le approvazioni',
         ready: 'Quando una creatività è pronta',
         readySub: 'Solo quando la finestra o la scheda di Motion Studio non è in primo piano.',
