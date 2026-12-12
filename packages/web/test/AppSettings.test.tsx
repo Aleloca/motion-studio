@@ -35,6 +35,7 @@ const api = {
   getRenderEngine: vi.fn(async (): Promise<RenderEngineStatus> => systemChrome),
   getChromeDownloadInfo: vi.fn(async () => ({ version: '131.0.6778.85', sizeBytes: 98_765_432 })),
   downloadChrome: vi.fn(async (sizeBytes: number): Promise<RenderEngineStatus> => ({ kind: null, downloadable: true, download: { state: 'running', bytes: 0, total: sizeBytes } })),
+  getServerInfo: vi.fn(async () => ({ version: '9.8.7', previewOrigin: 'https://preview.example.test' })),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error {} }));
 const { AppSettings } = await import('../src/screens/AppSettings.tsx');
@@ -177,7 +178,7 @@ describe('App settings · paid services', () => {
   // A workspace admin changes, tests and removes the keys (a member reads the rows).
   beforeEach(() => { setProbeMe(signedInMe({ role: 'admin' })); history.replaceState(null, '', workspacePath('#/settings/paid')); });
   afterEach(() => { history.replaceState(null, '', '/'); });
-  it('shows each key state and saves a new key, read back from the Keychain', async () => {
+  it('shows each key state and saves a new key, read back from the workspace', async () => {
     en(page('paid'));
     const openai = (await screen.findByText('OpenAI')).closest('.ms-key') as HTMLElement;
     expect(within(openai).getByText('Saved in the workspace')).toBeTruthy();
@@ -199,7 +200,7 @@ describe('App settings · paid services', () => {
     await waitFor(() => expect(api.getSecrets).toHaveBeenCalledTimes(2));
     expect(await within(eleven).findByText('Saved in the workspace')).toBeTruthy();
     expect(screen.queryByDisplayValue('sk-secret')).toBeNull();
-    expect(getToasts().some((x) => x.text === 'ElevenLabs key saved in the Keychain')).toBe(true);
+    expect(getToasts().some((x) => x.text === 'ElevenLabs key saved in the workspace')).toBe(true);
   });
 
   it('after saving it says "Saved · checking…", then shows the results per capability with the permissions to enable', async () => {
@@ -253,7 +254,7 @@ describe('App settings · paid services', () => {
     expect((await within(openai).findByRole('alert')).textContent).toBe('Test not run: core offline');
   });
 
-  it('removes a key from the Keychain only after an inline confirmation', async () => {
+  it('removes a key from the workspace only after an inline confirmation', async () => {
     en(page('paid'));
     const openai = (await screen.findByText('OpenAI')).closest('.ms-key') as HTMLElement;
     await userEvent.click(within(openai).getByRole('button', { name: 'Remove OpenAI key' }));
@@ -270,12 +271,40 @@ describe('App settings · paid services', () => {
   });
 
   it('explains a failed save', async () => {
-    api.setSecret.mockRejectedValueOnce(new Error('keychain locked'));
+    api.setSecret.mockRejectedValueOnce(new Error('storage locked'));
     en(page('paid'));
     const eleven = (await screen.findByText('ElevenLabs')).closest('.ms-key') as HTMLElement;
     await userEvent.click(within(eleven).getByRole('button', { name: 'Add key' }));
     await userEvent.type(within(eleven).getByLabelText('ElevenLabs API key'), 'x{Enter}');
-    expect((await within(eleven).findByRole('alert')).textContent).toBe('Key not saved: keychain locked');
+    expect((await within(eleven).findByRole('alert')).textContent).toBe('Key not saved: storage locked');
+  });
+});
+
+describe('App settings · server-only', () => {
+  afterEach(() => { history.replaceState(null, '', '/'); });
+  it('AppSettings has no Updates state, no keychain wording, and is read-only for a member', async () => {
+    history.replaceState(null, '', workspacePath('#/settings/paid'));
+    // A member (the default signed-in user): the keys are read, never added, replaced, removed or tested.
+    const { unmount } = en(page('paid'));
+    const openai = (await screen.findByText('OpenAI')).closest('.ms-key') as HTMLElement;
+    expect(within(openai).getByText('Saved in the workspace')).toBeTruthy();
+    expect(await screen.findByText('Only a workspace administrator can change the keys.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Add key|Replace|Remove|Test/ })).toBeNull();
+    expect(api.getKeyChecks).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/keychain/i);
+    unmount();
+    // Updates: the server's version only (GET /api/server-info), with no update state.
+    en(page('updates'));
+    expect(await screen.findByText('Motion Studio 9.8.7')).toBeTruthy();
+    expect(screen.queryByText(/up to date|automatically|not active|check for updates|restart/i)).toBeNull();
+    expect(within(screen.getByRole('main')).queryAllByRole('button')).toHaveLength(0);
+    // No keychain wording in either language, and no updater keys.
+    const { messages } = await import('@motion-studio/shared');
+    for (const m of [messages('en'), messages('it')]) {
+      expect(JSON.stringify(m.web.appSettings, (_k, v: unknown) => (typeof v === 'function' ? String(v) : v))).not.toMatch(/keychain|portachiavi/i);
+      expect(Object.keys(m.web.appSettings.paid)).not.toContain('inKeychain');
+      expect(Object.keys(m.web.appSettings.updates)).toEqual(['title', 'version']);
+    }
   });
 });
 
@@ -303,7 +332,7 @@ describe('App settings · notifications and updates', () => {
   });
 
   describe('test notification and visibility', () => {
-    const setBridge = (b: object) => { (window as unknown as { motionStudio: object }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: vi.fn(), revealPath: vi.fn(), ...b }; };
+    const setBridge = (b: object) => { (window as unknown as { motionStudio: object }).motionStudio = { isDesktop: true, platform: 'darwin', ...b }; };
     afterEach(() => { delete (window as unknown as { motionStudio?: object }).motionStudio; vi.unstubAllGlobals(); });
 
     it('desktop: the test button goes through notify with the validated args and the sound setting', async () => {
@@ -420,20 +449,24 @@ describe('App settings · notifications and updates', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('in the desktop app: the version only, never claiming it is up to date, with no fake buttons', async () => {
-    (window as unknown as { motionStudio: object }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: vi.fn(), revealPath: vi.fn() };
+  it('in the desktop app: the server’s version only, never claiming it is up to date, with no fake buttons', async () => {
+    (window as unknown as { motionStudio: object }).motionStudio = { isDesktop: true, platform: 'darwin' };
     try {
       en(page('updates'));
-      expect(screen.getByText(`Motion Studio ${__APP_VERSION__}`)).toBeTruthy();
+      expect(await screen.findByText('Motion Studio 9.8.7')).toBeTruthy();
+      expect(api.getServerInfo).toHaveBeenCalled();
       expect(screen.queryByText(/up to date|automatically|not active/i)).toBeNull();
       const main = screen.getByRole('main');
       expect(within(main).queryAllByRole('button')).toHaveLength(0);
     } finally { delete (window as unknown as { motionStudio?: object }).motionStudio; }
   });
 
-  it('in a browser: only the version (AS5), no sentence about the desktop app', () => {
+  it('in a browser: only the version (AS5), the page’s own when the server’s cannot be read, no sentence about the desktop app', async () => {
+    api.getServerInfo.mockRejectedValueOnce(new Error('offline'));
     en(page('updates'));
     expect(screen.getByText(`Motion Studio ${__APP_VERSION__}`)).toBeTruthy();
+    await waitFor(() => expect(api.getServerInfo).toHaveBeenCalled());
+    expect(await screen.findByText(`Motion Studio ${__APP_VERSION__}`)).toBeTruthy();
     expect(screen.queryByText(/desktop app/i)).toBeNull();
   });
 });
@@ -443,7 +476,7 @@ describe('notify when a creative is ready', () => {
     ({ j1: { id: 'j1', key: 'creative:acme/launch', kind, label: 'Summer launch', state, createdAt: '2026-10-08T10:00:00.000Z' } });
   const bridge = () => {
     const notify = vi.fn(async () => {});
-    (window as unknown as { motionStudio: object }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: vi.fn(), revealPath: vi.fn(), notify, setBadge: vi.fn() };
+    (window as unknown as { motionStudio: object }).motionStudio = { isDesktop: true, platform: 'darwin', notify, setBadge: vi.fn() };
     return notify;
   };
   afterEach(() => { delete (window as unknown as { motionStudio?: object }).motionStudio; vi.restoreAllMocks(); });

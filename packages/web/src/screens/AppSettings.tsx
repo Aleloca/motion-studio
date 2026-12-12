@@ -13,12 +13,12 @@ import { desktop } from '../desktop.ts';
 import { Button, Card, Empty, Icon, Input, Pill, ProgressBar, Select, Spinner, Toggle, cx, toast, type PillTone } from '../ui/index.ts';
 import { rovingIndex } from '../ui/roving.ts';
 import { Alert, Head, Row, SectionMain, message } from './common.tsx';
-import { SystemChecks } from './Welcome.tsx';
+import { SystemChecks } from './SystemChecks.tsx';
 import { TranscriptionSettings } from './settings/TranscriptionSettings.tsx';
 import './settings.css';
 
 const SECTIONS: readonly SettingsSection[] = ['general', 'system', 'paid', 'transcription', 'usage', 'notifications', 'updates'];
-/** Provider, display name, the environment variable that overrides the Keychain, and the mark's letters. */
+/** Provider, display name, the server's environment variable that stands in for the workspace's key, and the mark's letters. */
 const PROVIDERS: ReadonlyArray<[ProviderId, string, string, string]> = [
   ['openai', 'OpenAI', 'OPENAI_API_KEY', 'AI'],
   ['elevenlabs', 'ElevenLabs', 'ELEVENLABS_API_KEY', '11'],
@@ -47,7 +47,7 @@ export interface AppSettingsProps {
 /**
  * App settings (spec §6.2 #13, visual test point 1), ported from the prototype's AppSettingsPage and the AppSettings
  * boards: General (language, theme with previews), System check (the full doctor with "Check again"), Paid services
- * (keys in the Keychain, "Save"), Usage (Phase 8, spec §5.4), Notifications and Updates. The old expert mode is gone
+ * (the workspace's keys, "Save"), Usage (Phase 8, spec §5.4), Notifications and Updates (the version). The old expert mode is gone
  * (spec §3.2).
  */
 export function AppSettings(props: AppSettingsProps) {
@@ -62,13 +62,14 @@ export function AppSettings(props: AppSettingsProps) {
     return () => { alive = false; };
   }, [s]);
   const configured = secrets?.filter((x) => x.configured).length;
+  const version = useServerVersion();
   const failing = checks?.filter((c) => !c.ok && c.required).length ?? 0;
   const dot = checking || !checks ? 'ms-busy' : failing ? 'ms-warn' : '';
 
   const trailing: Partial<Record<SettingsSection, ReactNode>> = {
     system: <span className={cx('ms-set-dot', dot)} aria-hidden="true" />,
     paid: configured !== undefined ? <span className="ms-n">{s.configured({ n: configured, total: PROVIDERS.length })}</span> : null,
-    updates: <span className="ms-n ms-set-mono">{__APP_VERSION__}</span>,
+    updates: <span className="ms-n ms-set-mono">{version}</span>,
   };
   return (
     <div className="ms-settings">
@@ -88,7 +89,7 @@ export function AppSettings(props: AppSettingsProps) {
           : section === 'transcription' ? <TranscriptionSettings />
           : section === 'usage' ? <Usage />
           : section === 'notifications' ? <Notifications />
-          : <Updates />}
+          : <Updates version={version} />}
       </SectionMain>
     </div>
   );
@@ -172,8 +173,8 @@ function StatusCard({ checks, checking, loadError, onRecheck }: Pick<AppSettings
   const problems = checks?.filter((c) => !c.ok && c.required) ?? [];
   const notes = checks?.filter((c) => !c.ok && !c.required) ?? [];
   const busy = checking || (!checks && !loadError);
-  const title = busy ? st.checking : loadError ? t.web.welcome.serverUnreachable({ detail: loadError }) : problems.length ? st.problems({ count: problems.length }) : notes.length ? st.notes({ count: notes.length }) : st.ok;
-  const line = (checks ?? []).map((c) => (c.ok && c.id !== 'updates' ? `${c.label}${c.version ? ` ${c.version}` : ''}` : null)).filter(Boolean).join(' · ');
+  const title = busy ? st.checking : loadError ? t.web.systemChecks.serverUnreachable({ detail: loadError }) : problems.length ? st.problems({ count: problems.length }) : notes.length ? st.notes({ count: notes.length }) : st.ok;
+  const line = (checks ?? []).map((c) => (c.ok ? `${c.label}${c.version ? ` ${c.version}` : ''}` : null)).filter(Boolean).join(' · ');
   return (
     <Card className="ms-status" data-enter>
       <div className="ms-status-head">
@@ -193,7 +194,7 @@ function StatusCard({ checks, checking, loadError, onRecheck }: Pick<AppSettings
 function System({ checks, checking, checksRun, loadError, onRecheck }: AppSettingsProps) {
   const t = useT();
   const s = t.web.appSettings;
-  // The rows on screen at the first visit show at once; a recheck reveals them one by one (as in the setup).
+  // The rows on screen at the first visit show at once; a recheck reveals them one by one.
   const revealedRun = useRef<number | null>(checksRun);
   return (
     <div className="ms-set-narrow">
@@ -390,12 +391,12 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck,
   const [error, setError] = useState<string | null>(null);
   const form = useRef<HTMLFormElement>(null);
   useEffect(() => { if (open) void enter(form.current, { y: -6 }); }, [open]);
-  // Removing a key cannot be undone (the Keychain keeps no copy): it asks first, inline.
+  // Removing a key cannot be undone (the workspace keeps no copy): it asks first, inline.
   const [confirming, setConfirming] = useState(false);
   const keep = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (confirming) keep.current?.focus(); }, [confirming]);
   const fromEnv = status?.source === 'env';
-  const inKeychain = status?.source === 'workspace';
+  const inWorkspace = status?.source === 'workspace';
 
   // Test: the core probes the key with free, read-only requests (up to 15 s) and answers per capability.
   const [testing, setTesting] = useState<'test' | 'saved' | null>(null);
@@ -407,7 +408,7 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck,
     finally { setTesting(null); }
   };
 
-  // Save: the key goes to the Keychain, then the status is read back to check it is really stored there; then the test.
+  // Save: the key goes to the workspace, then the status is read back to check it is really stored there; then the test.
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!value.trim() || saving) return;
@@ -443,8 +444,8 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck,
         <span className={cx('ms-key-mark', !status?.configured && 'ms-off')} aria-hidden="true">{mark}</span>
         <div className="ms-key-text">
           <b><span>{name}</span> <span className="ms-set-faint">· {p.uses[id]}</span></b>
-          {fromEnv ? <span>{p.fromEnv({ env })}</span> : inKeychain ? <span className="ms-ok">{status?.source === 'workspace' ? p.inWorkspace : p.inKeychain}</span> : <span>{p.notConnected}</span>}
-          {/* Behind the platform: who saved the workspace's key, and when. */}
+          {fromEnv ? <span>{p.fromEnv({ env })}</span> : inWorkspace ? <span className="ms-ok">{p.inWorkspace}</span> : <span>{p.notConnected}</span>}
+          {/* Who saved the workspace's key, and when. */}
           {status?.source === 'workspace' && status.setAt !== undefined ? (() => {
             const date = formatDate(locale, new Date(status.setAt).toISOString(), { day: 'numeric', month: 'short', year: 'numeric' });
             return <span className="ms-set-faint">{status.setBy ? p.savedBy({ name: status.setBy, date }) : p.savedOn({ date })}</span>;
@@ -457,13 +458,13 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck,
         ) : null}
         {fromEnv || readOnly ? null : (
           <div className="ms-key-actions">
-            {inKeychain && confirming ? (
+            {inWorkspace && confirming ? (
               <span className="ms-key-confirm" role="group" aria-label={p.removeConfirm({ name })}>
                 <span>{p.removeConfirm({ name })}</span>
                 <Button size="sm" variant="danger" onClick={() => void remove()}>{p.remove}</Button>
                 <Button ref={keep} size="sm" variant="ghost" onClick={() => setConfirming(false)}>{p.cancel}</Button>
               </span>
-            ) : inKeychain ? (
+            ) : inWorkspace ? (
               <>
                 <Button size="sm" aria-label={p.replaceLabel({ name })} onClick={() => { setOpen(true); setValue(''); }}>{p.replace}</Button>
                 <Button size="sm" variant="ghost" aria-label={p.removeLabel({ name })} onClick={() => { setOpen(false); setConfirming(true); }}>{p.remove}</Button>
@@ -552,16 +553,27 @@ function Notifications() {
 }
 
 /**
- * The version. How updates arrive is no longer reported (the single-user core's updater state is gone): the page claims
- * neither an up-to-date app nor a check it cannot run.
+ * The server's version (`GET /api/server-info`), the page's own (`__APP_VERSION__`, built from the same root package.json)
+ * until it answers or when it cannot be read.
  */
-function Updates() {
+function useServerVersion(): string {
+  const [version, setVersion] = useState(__APP_VERSION__);
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve().then(() => api.getServerInfo()).then((x) => { if (alive && x.version) setVersion(x.version); }).catch(() => { /* the page's own stays */ });
+    return () => { alive = false; };
+  }, []);
+  return version;
+}
+
+/** The version only: the page claims neither an up-to-date app nor a check it cannot run. */
+function Updates({ version }: { version: string }) {
   const u = useT().web.appSettings.updates;
   return (
     <div className="ms-set-narrow">
       <Head title={u.title} />
       <Card className="ms-set-card" data-enter>
-        <Row title={u.version({ version: __APP_VERSION__ })} />
+        <Row title={u.version({ version })} />
       </Card>
     </div>
   );

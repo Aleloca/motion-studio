@@ -285,18 +285,16 @@ export type ServerMessage =
   | { type: 'review'; project: string; scope: string; event: 'link' | 'published' | 'note' | 'sent' | 'replied' };
 
 export interface DoctorCheck {
-  id: 'node' | 'git' | 'ffmpeg' | 'claude' | 'claude-auth' | 'sandbox' | 'workspace-path' | 'agent-deny-paths' | 'live-messages' | 'interrupt' | 'workspace-settings' | 'updates';
+  id: 'node' | 'git' | 'ffmpeg' | 'claude' | 'claude-auth' | 'sandbox' | 'workspace-path' | 'agent-deny-paths' | 'live-messages' | 'interrupt' | 'workspace-settings';
   label: string;
   ok: boolean;
   required: boolean;
   version?: string;
   message: string;
   fix?: string;
-  /** Informational only: shown with a neutral mark and left out of the passed count (the updates row). */
-  info?: true;
   /** User report 91: the row waits for another one (the sign-in waits for Claude Code): no remedy box, nothing to do here. */
   waitsFor?: 'claude';
-  /** User report 91: a technical row: the first-run setup shows it under "Technical details" (Settings shows every row). */
+  /** User report 91: a technical row: when it fails and is not required, it is a neutral note with its advice. */
   technical?: true;
 }
 

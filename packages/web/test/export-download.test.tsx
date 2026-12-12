@@ -106,7 +106,7 @@ describe('export downloads in the dialog', () => {
   it('with a desktop bridge exposing saveFiles, Salva in una cartella calls it with absolute same-origin urls and the export names', async () => {
     const saveFiles = vi.fn(async (_p: { files: Array<{ url: string; name: string }>; suggestedFolderName: string }) => ({ folder: '/Users/me/Downloads/summer-launch', saved: ['a.mp4', 'pack/b.png'] }));
     const openSavedFolder = vi.fn(async () => {});
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {}, saveFiles, openSavedFolder };
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', saveFiles, openSavedFolder };
     open();
     const dialog = await exportAndFinish(download(['a.mp4', 'pack/b.png'], 4096));
     const save = await within(dialog).findByRole('button', { name: 'Salva in una cartella…' });
@@ -127,7 +127,7 @@ describe('export downloads in the dialog', () => {
 
   it('a saveFiles refused because the download expired shows the expired message', async () => {
     const saveFiles = vi.fn(async () => { throw new Error("Error invoking remote method 'ms:save-files': download-expired"); });
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {}, saveFiles };
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', saveFiles };
     open();
     const dialog = await exportAndFinish(download(['a.mp4', 'b.mp4'], 4096));
     await userEvent.click(await within(dialog).findByRole('button', { name: 'Salva in una cartella…' }));
@@ -147,7 +147,7 @@ describe('export downloads in the dialog', () => {
 describe('the export toast and a version’s download', () => {
   const wrapper = ({ children }: { children: ReactNode }) => createElement(I18nProvider, { locale: 'it', children });
   it('the export-done toast offers Scarica and no Show in Finder', () => {
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: vi.fn(async () => {}) };
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin' };
     const job = (state: JobSummary['state'], over: Partial<JobSummary> = {}) => ({ e1: exportJob({ key: 'export:/w:acme:lancio:0a1b2c3d', state, ...over }) });
     const h = renderHook(({ jobs }) => useExportNotice(jobs), { initialProps: { jobs: job('running') }, wrapper });
     h.rerender({ jobs: job('succeeded', { export: { stage: 'done', pct: 100, files: ['a.mp4'], download: download(['a.mp4'], 10) } }) });

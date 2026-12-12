@@ -12,7 +12,7 @@ afterEach(() => { delete (window as unknown as { motionStudio?: unknown }).motio
 describe('desktop()', () => {
   it('is null in the browser and returns the bridge in the app', () => {
     expect(desktop()).toBeNull();
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => '/x', revealPath: async () => {} };
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin' };
     expect(desktop()?.platform).toBe('darwin');
   });
   it('requires only isDesktop === true (server phase 6: the shell has no folder or file members)', () => {

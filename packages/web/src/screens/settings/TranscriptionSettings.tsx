@@ -1,7 +1,6 @@
 import type { TranscriptionMethod, TranscriptionModelId, TranscriptionStatus, WhisperEngine, WhisperFound } from '@motion-studio/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../../api.ts';
-import { desktop } from '../../desktop.ts';
 import { formatNumber, useLocale, useT } from '../../i18n.tsx';
 import { useSession } from '../../platform/session.ts';
 import { costText } from '../../shell/Tokens.tsx';
@@ -20,17 +19,17 @@ const baseName = (p: string) => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndex
 /**
  * Settings → Trascrizione video (spec §6–§7): the method, the Whisper model (installed state, size, Installa with its size as
  * the consent, the download's progress, Rimuovi), what transcription is for, and "Usa un Whisper già installato": the Whisper in
- * use, the ones found on the Mac (with their problem when one does not work; "Cerca di nuovo"), and a program (and for
- * whisper.cpp a model file) chosen with "Scegli…" — the desktop file dialog, a path field in a browser — test-run before saving.
+ * use, the ones found on the server (with their problem when one does not work; "Cerca di nuovo"), and a program (and for
+ * whisper.cpp a model file) typed as a path on the server, test-run before saving.
  */
 export function TranscriptionSettings() {
   const t = useT();
   const tr = t.transcription;
   const locale = useLocale();
-  // Behind the platform the models and the Whisper programs are the whole server's: only a server admin installs,
-  // searches or points to one (the route policy refuses the others); single-user keeps every control.
-  const session = useSession();
-  const serverAdmin = !session.platform || Boolean(session.me?.user.isAdmin);
+  // The models and the Whisper programs are the whole server's: only a server admin installs, searches or points to one
+  // (the route policy refuses the others).
+  const { me } = useSession();
+  const serverAdmin = Boolean(me?.user.isAdmin);
   const [status, setStatus] = useState<TranscriptionStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -90,22 +89,6 @@ export function TranscriptionSettings() {
     } catch (e) { setProblem(message(e)); }
     finally { setBusy(null); }
   };
-  const choose = async (what: 'program' | 'model') => {
-    const bridge = desktop();
-    if (!bridge?.pickFile) return;
-    try {
-      const picked = await bridge.pickFile(what === 'program' ? tr.program : tr.modelFile);
-      if (!picked) return;
-      if (what === 'program') {
-        setProgram(picked);
-        // The program's name tells its engine (the same names the detection looks for).
-        const n = baseName(picked).toLowerCase();
-        setEngine(n.startsWith('faster-whisper') || n.startsWith('whisper-ctranslate2') ? 'faster-whisper' : n === 'whisper' ? 'openai-whisper' : 'whisper.cpp');
-      } else setModelFile(picked);
-      setProblem(null);
-    } catch (e) { setProblem(tr.pickFailed({ detail: message(e) })); }
-  };
-  const canPick = Boolean(desktop()?.pickFile);
   const useFound = (w: WhisperFound) => {
     setProgram(w.program); setEngine(w.engine); setModelFile('');
     void run(`use:${w.program}`, () => api.saveTranscription({ custom: { program: w.program, engine: w.engine } }));
@@ -188,7 +171,6 @@ export function TranscriptionSettings() {
             <div className="ms-tset-pick">
               <Input id="ms-tset-program" className="ms-tset-mono" value={program} placeholder={tr.programPlaceholder} spellCheck={false}
                 onChange={(e) => { setProgram(e.target.value); setProblem(null); }} />
-              {canPick ? <Button size="sm" variant="outline" onClick={() => void choose('program')}>{tr.choose}</Button> : null}
             </div>
           </div>
           <div className="ms-tset-field">
@@ -201,7 +183,6 @@ export function TranscriptionSettings() {
               <div className="ms-tset-pick">
                 <Input id="ms-tset-modelfile" className="ms-tset-mono" value={modelFile} placeholder={tr.modelFilePlaceholder} spellCheck={false}
                   onChange={(e) => { setModelFile(e.target.value); setProblem(null); }} />
-                {canPick ? <Button size="sm" variant="outline" onClick={() => void choose('model')}>{tr.choose}</Button> : null}
               </div>
             </div>
           ) : <p className="ms-tset-note">{tr.pythonCache}</p>}

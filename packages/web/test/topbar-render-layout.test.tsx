@@ -95,7 +95,7 @@ async function barMarkup(desktopApp: boolean, state: BarState = 'idle'): Promise
   live = { approvals: {}, jobs: state === 'exporting' ? { e1: exportJob } : {}, events: {}, creativeTicks: {}, projectTicks: {} } as unknown as EventsState;
   location.hash = `#/p/acme/c/lancio/f/${VIDEO}`;
   const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
-  if (desktopApp) (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {} };
+  if (desktopApp) (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin' };
   try {
     render(<Harness />);
     const bar = () => document.querySelector('.ms-topbar') as HTMLElement;

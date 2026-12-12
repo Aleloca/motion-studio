@@ -22,7 +22,7 @@ export interface SelectProps<T extends string> {
   className?: string;
   /** The value stays visible; the list cannot open (e.g. a read-only brand kit). */
   disabled?: boolean;
-  /** `pill`: a compact rounded trigger sized to its content (e.g. the Welcome language control). */
+  /** `pill`: a compact rounded trigger sized to its content (e.g. the playback speed). */
   variant?: 'field' | 'pill';
   /** An icon before the value (e.g. a globe for the language). */
   icon?: IconName;

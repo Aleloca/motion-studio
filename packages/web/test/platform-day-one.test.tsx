@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App.tsx';
@@ -15,14 +15,14 @@ const settings = { schemaVersion: 1, maxConcurrentJobs: 2, expertMode: false, th
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 class FakeWebSocket { onmessage: unknown; onclose: unknown; onerror: unknown; close() {} }
 
-function server(me: unknown, opts: { ready?: boolean; doctorRefused?: boolean } = {}) {
+function server(me: unknown, opts: { ready?: boolean; doctorRefused?: boolean; noSettings?: boolean } = {}) {
   const ready = opts.ready ?? true;
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url === '/api/auth/me') return reply(200, me);
     if (url.endsWith('/doctor') && opts.doctorRefused) return reply(403, { code: 'role', error: 'Your role does not allow this.' });
     if (url.endsWith('/doctor')) return reply(200, [{ id: 'claude', label: 'Claude Code', ok: ready, required: true, message: ready ? 'ok' : 'Claude Code is not installed' }]);
-    if (url.endsWith('/workspace')) return reply(200, { path: '/w', settings, error: null });
+    if (url.endsWith('/workspace')) return reply(200, { path: '/w', settings: opts.noSettings ? null : settings, error: null });
     if (url.endsWith('/settings/language')) return reply(200, { locale: 'en', languageSetting: 'system', systemLocale: 'en' });
     if (url.startsWith('/api/w/')) return reply(200, []);
     return reply(404, { error: 'not found' });
@@ -49,6 +49,11 @@ describe('platform: no single-user setup', () => {
     render(<App />);
     expect(await screen.findByText("The server isn't ready yet. Contact an admin.")).toBeTruthy();
     expect(screen.getByText(/Claude Code is not installed/)).toBeTruthy();
+    // The same system checks as Settings → System check: the failing row offers "Check again", which reads them again.
+    const doctorCalls = () => vi.mocked(fetch).mock.calls.filter(([u]) => String(u).endsWith('/doctor')).length;
+    const before = doctorCalls();
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    await waitFor(() => expect(doctorCalls()).toBeGreaterThan(before));
     // And a way to the server's administration, where it is set up.
     expect(screen.getByRole('link', { name: 'Open the administration' }).getAttribute('href')).toBe('/admin');
   });
@@ -59,6 +64,14 @@ describe('platform: no single-user setup', () => {
     render(<App />);
     expect(await screen.findByText("The server isn't ready yet. Contact an admin.")).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open the administration' })).toBeNull();
+  });
+
+  it('a workspace with no settings (settings: null) shows the not-ready notice, even with every check passing', async () => {
+    open('#/');
+    server(meOf('member'), { noSettings: true });
+    render(<App />);
+    expect(await screen.findByText("The server isn't ready yet. Contact an admin.")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Account menu' })).toBeNull();
   });
 
   it('a viewer, whose role does not read the server checks, gets the projects, not the notice', async () => {

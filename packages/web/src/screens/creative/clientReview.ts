@@ -20,7 +20,7 @@ export interface ClientReview {
 }
 
 /**
- * The review link of the group `scope` of `project`, read when `enabled` (behind the platform only) and again whenever
+ * The review link of the group `scope` of `project`, read when `enabled` (ClientTab: when no parent read it) and again whenever
  * `tick` changes (`EventsState.reviewTicks['<project>/<scope>']`). A failed read keeps what was shown.
  */
 export function useClientReview(project: string, scope: string, tick: number, enabled: boolean): ClientReview {

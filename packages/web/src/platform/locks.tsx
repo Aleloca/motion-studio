@@ -21,7 +21,7 @@ import './platform.css';
  *   (`LockBanner`: "La sta modificando Marco · da 12 min", with "Chiedi di subentrare") or, to the holder, the request to
  *   take over (`TakeoverPrompt`: Cedi / Tengo io, with the 2 min countdown).
  *
- * Outside the platform (single-user) nothing is asked and nothing is locked.
+ * With no role or no signed-in user known (no RoleProvider) nothing is asked and nothing is locked.
  */
 
 /** No pointer or key event for this long: the heartbeat says the holder is not active (spec §11: inactive for 10 min). */
@@ -65,7 +65,7 @@ const keyOf = (project: string, scope: string) => `${apiBase()} ${project}/${sco
  */
 type Flusher = () => unknown;
 const flushers = new Map<string, Set<Flusher>>();
-/** The key of the LockProvider above (null: none, e.g. single-user screens or a test without one). */
+/** The key of the LockProvider above (null: none, e.g. a screen with no lock or a test without one). */
 const LockKeyContext = createContext<string | null>(null);
 
 /**
@@ -146,9 +146,9 @@ export interface CreativeLock {
 export function useCreativeLock(project: string, rawScope: string): CreativeLock {
   const scope = lockScopeOf(rawScope);
   const role = useWorkspaceRole();
-  const { me, platform } = useSession();
+  const { me } = useSession();
   const meId = me?.user.id ?? null;
-  const enabled = platform && role !== null && meId !== null;
+  const enabled = role !== null && meId !== null;
   const editor = enabled && role !== 'viewer';
   const live = useContext(LiveLocksContext);
   const liveLock = live?.locks[`${project}/${scope}`];

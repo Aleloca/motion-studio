@@ -62,7 +62,6 @@ import { pinchZoom, scrollAfterZoom, stepZoom, ZOOM_MIN, zoomKey } from './canva
 import { setMenuZoomHandler } from '../shell/menuZoom.ts';
 import { LockProvider, useReadOnlyReason } from '../platform/locks.tsx';
 import { useIsViewer } from '../platform/role.tsx';
-import { useSession } from '../platform/session.ts';
 import { ClientTab } from './creative/ClientTab.tsx';
 import { openNotesCount, useClientReview } from './creative/clientReview.ts';
 import './variants/variants.css';
@@ -570,11 +569,10 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
   };
 
   const [tab, setTab] = useState<'chat' | 'comments' | 'brief' | 'client'>('chat');
-  // Server phase 5: the Client tab (review links) exists only behind the platform; the single-user core has no such routes.
-  const { platform } = useSession();
+  // Server phase 5: the Client tab (review links), always present.
   const reviewScope = lockScopeOf(creative);
-  const clientReview = useClientReview(slug, reviewScope, live.reviewTicks?.[`${slug}/${reviewScope}`] ?? 0, platform);
-  useCanvasTabIntent(slug, reviewScope, (next) => { if (platform) setTab(next); });
+  const clientReview = useClientReview(slug, reviewScope, live.reviewTicks?.[`${slug}/${reviewScope}`] ?? 0, true);
+  useCanvasTabIntent(slug, reviewScope, setTab);
   // The job names the creative it exported: the route's, the focused variant or the group's host (whichever the toast saw).
   useExportResultIntent(slug, [routeCreative, creative, group?.host], (jobId) => setExporting({ open: true, snapshot: { versions, states }, resultJob: jobId }));
   /** The publish dialog starts on the ★ version (the newest of the formats' ★), else the newest. */
@@ -1155,7 +1153,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
         <div className="ms-chat-card">
           <Tabs label={c.panel} value={tab} onChange={setTab}
             tabs={[{ value: 'chat', label: c.tabs.chat }, { value: 'comments', label: c.tabs.comments, count: sent.count }, { value: 'brief', label: c.tabs.brief },
-              ...(platform ? [{ value: 'client' as const, label: c.tabs.client, count: openNotesCount(clientReview.view) }] : [])]} />
+              { value: 'client', label: c.tabs.client, count: openNotesCount(clientReview.view) }]} />
           {tab === 'chat' ? (
             <Conversation slug={slug} creative={creative} entries={conversation} approvals={myApprovals} job={chatJob} live={chatJob ? live.events[chatJob.id] ?? [] : []}
               pins={pins} onRemovePin={removePin} onEditPin={(i) => editPin(i + 1)} formatName={formatLabel}
@@ -1171,7 +1169,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
               versionSummary={(n) => { const v = versions.find((x) => x.n === n); return v?.origin === 'editor' && v.request ? v.request : null; }}
               versionNote={(n) => <OutputWarnings outputs={versions.find((v) => v.n === n)?.outputs ?? []} formatLabel={formatLabel} />} />
           ) : null}
-          {tab === 'client' && platform ? (
+          {tab === 'client' ? (
             <ClientTab project={slug} creative={creative} live={live} detail={detail} starred={starred} formatLabel={formatLabel} review={clientReview} />
           ) : null}
           {tab === 'comments' ? <CommentsTab slug={slug} creative={creative} sent={sent} working={working} formatLabel={formatLabel} onStart={lockReason === null ? () => startComment(null) : null} /> : null}

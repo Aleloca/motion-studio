@@ -1,0 +1,27 @@
+/* The server's start-up checks (Settings → System check, and the "server not ready" notice for a server admin). */
+.ms-syschecks { list-style: none; margin: 0; padding: 0; border-radius: 14px; box-shadow: 0 0 0 1px var(--line); background: var(--panel); }
+.ms-syscheck { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 8px 16px; border-bottom: 1px solid var(--line2); min-width: 0; }
+.ms-syscheck:last-child { border-bottom: 0; }
+.ms-syscheck.ms-fail { flex-direction: column; align-items: stretch; gap: 6px; padding: 11px 16px 12px; }
+.ms-syscheck-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ms-syscheck-label { min-width: 0; overflow-wrap: anywhere; }
+.ms-syscheck-label.ms-muted { color: var(--muted); }
+.ms-syscheck-line .ms-pill { margin-left: auto; }
+.ms-syscheck-value { margin-left: auto; font-family: var(--mono); font-size: 11px; line-height: 1.45; color: var(--faint); text-align: right; min-width: 0; overflow-wrap: anywhere; max-width: 60%; }
+.ms-syscheck-mark { width: 18px; height: 18px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; }
+.ms-syscheck-mark.ms-ok { background: var(--okBg); color: var(--ok); }
+.ms-syscheck-mark.ms-warn { background: var(--warnBg); color: var(--warn); }
+.ms-syscheck-mark.ms-note { background: var(--field); color: var(--muted); }
+.ms-syscheck-message { margin: 0 0 0 28px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.ms-remedy { margin-left: 28px; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; background: var(--field); min-width: 0; }
+.ms-syscheck.ms-required .ms-remedy { background: var(--warnBg); box-shadow: inset 0 0 0 1px var(--warnLine); }
+.ms-remedy-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ms-remedy-text code { font-family: var(--mono); font-size: 12px; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; -webkit-user-select: all; }
+.ms-syscheck-error { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 14px; background: var(--warnBg); box-shadow: inset 0 0 0 1px var(--warnLine); }
+.ms-syscheck-error p { margin: 0; flex: 1; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.ms-remedy-cap { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.ms-remedy-plain { color: var(--text); line-height: 1.5; overflow-wrap: anywhere; }
+.ms-syscheck-advice { color: var(--faint); }
+.ms-syscheck-plan { display: flex; align-items: flex-start; gap: 10px; padding: 10px 16px 12px 44px; border-bottom: 1px solid var(--line2); color: var(--muted); line-height: 1.5; }
+.ms-syscheck-plan .ms-icon, .ms-syscheck-plan svg { flex: none; margin-top: 3px; }
+.ms-remedy > .ms-grow { flex: 1; }

@@ -103,14 +103,14 @@ function Tokens() {
   return <TokensButton tokens={todayTokens(live)} />;
 }
 
-/** Account menu (spec §6.1): Settings, System check, Replay setup. */
+/** Account menu (spec §6.1): Settings, System check, then the account's own pages and Sign out. */
 function AccountMenu() {
   const t = useT();
   const s = t.web.shell;
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const pick = (hash: string) => { setOpen(false); go(hash); };
-  const { me, platform } = useSession();
+  const { me } = useSession();
   const canManage = useCanManage();
   return (
     <>
@@ -120,14 +120,7 @@ function AccountMenu() {
       <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-end" width={220}>
         <NavItem data-row="" icon="gear" onClick={() => pick(href.settings('general'))}>{s.settings}</NavItem>
         <NavItem data-row="" icon="shield" onClick={() => pick(href.settings('system'))}>{s.systemCheck}</NavItem>
-        {/* The setup is the single-user app's: behind the platform the server's admins set the server up. */}
-        {platform ? null : (
-          <>
-            <div className="ms-pop-sep" role="separator" />
-            <NavItem data-row="" icon="sparkle" onClick={() => pick(href.welcome())}>{s.replaySetup}</NavItem>
-          </>
-        )}
-        {platform && me ? (
+        {me ? (
           <>
             <div className="ms-pop-sep" role="separator" />
             <NavItem data-row="" icon="user" onClick={() => pick(href.account())}>{t.web.platform.menu.account}</NavItem>
@@ -139,16 +132,16 @@ function AccountMenu() {
             {me.user.isAdmin ? <NavItem data-row="" icon="gear" onClick={() => { setOpen(false); nav.assign('/admin'); }}>{t.web.platform.menu.admin}</NavItem> : null}
           </>
         ) : null}
-        {platform && me ? <NavItem data-row="" icon="lock" onClick={() => { setOpen(false); void logout().catch(() => undefined); }}>{t.web.platform.signOut}</NavItem> : null}
+        {me ? <NavItem data-row="" icon="lock" onClick={() => { setOpen(false); void logout().catch(() => undefined); }}>{t.web.platform.signOut}</NavItem> : null}
       </Popover>
     </>
   );
 }
 
-/** The budget notice, only behind the platform and once signed in. */
-function BannerIfPlatform() {
-  const { me, platform } = useSession();
-  return platform && me ? <BudgetBanner /> : null;
+/** The budget notice, once signed in. */
+function BannerIfSignedIn() {
+  const { me } = useSession();
+  return me ? <BudgetBanner /> : null;
 }
 
 /** Right side shared by every bar. */
@@ -156,7 +149,7 @@ function Status({ running = true }: { running?: boolean }) {
   return (
     <div className="ms-topbar-end">
       <WorkspaceSwitcher />
-      <BannerIfPlatform />
+      <BannerIfSignedIn />
       {running ? <RunningBadge /> : null}
       <Bell />
       <Tokens />

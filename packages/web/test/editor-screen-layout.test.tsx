@@ -133,7 +133,7 @@ async function appMarkup(locale: 'en' | 'it', state: State): Promise<Record<Tab,
   const hashBefore = location.hash;
   location.hash = `#/p/acme/c/lancio/f/${VIDEO}`;
   const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
-  (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {} };
+  (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin' };
   try {
     const { container } = render(<I18nProvider locale={locale}><div className="ms-app" id="app"><Harness live={liveOf(state)} /></div></I18nProvider>);
     const bar = () => container.querySelector('.ms-topbar') as HTMLElement;

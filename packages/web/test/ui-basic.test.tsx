@@ -523,7 +523,7 @@ describe('Markdown', () => {
   });
   it('in the desktop app, links keep their referrer (the window-open handler hands only the app\'s own links to the browser)', () => {
     const w = window as unknown as { motionStudio?: unknown };
-    w.motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {} };
+    w.motionStudio = { isDesktop: true, platform: 'darwin' };
     try {
       render(<Markdown text={'See [docs](https://example.com/a).'} />);
       expect(screen.getByRole('link', { name: 'docs' }).getAttribute('rel')).toBe('noopener');

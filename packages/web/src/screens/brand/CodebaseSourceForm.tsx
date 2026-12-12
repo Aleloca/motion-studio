@@ -7,11 +7,11 @@ import { CodebasePicker } from '../../platform/CodebasePicker.tsx';
 
 /**
  * Adds a codebase as a brand source (Phase 14): a folder picked among the server's, an optional note and the read-only
- * hint. A refusal of the core (overlap, root, missing…) arrives already localized and is shown under the field.
- * `suggestions` and `autoFocus` are left over from the typed path field and no longer used.
+ * hint. A refusal of the core (overlap, root, missing…) arrives already localized and is shown under the picker, which
+ * points to it.
  */
 export function CodebaseSourceForm({ taken, submitLabel, onSubmit }: {
-  suggestions: string[]; taken: string[]; submitLabel: string; autoFocus?: boolean; onSubmit(path: string, note: string): Promise<void>;
+  taken: string[]; submitLabel: string; onSubmit(path: string, note: string): Promise<void>;
 }) {
   const t = useT();
   const c = t.web.brand.codebase;
@@ -33,7 +33,7 @@ export function CodebaseSourceForm({ taken, submitLabel, onSubmit }: {
   };
   return (
     <form className="ms-cbl" onSubmit={(e) => void submit(e)}>
-      <CodebasePicker selected={path} taken={taken} onPick={(folder) => { setPath(folder); setError(null); }} />
+      <CodebasePicker selected={path} taken={taken} describedBy={error ? errorId : undefined} onPick={(folder) => { setPath(folder); setError(null); }} />
       <Input className="ms-cbl-input" aria-label={c.noteAria} placeholder={c.notePlaceholder} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
       <p className="ms-cbl-hint">{c.hint}</p>
       {error ? <p id={errorId} role="alert" className="ms-cbl-error">{error}</p> : null}

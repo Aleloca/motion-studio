@@ -75,7 +75,7 @@ const send = (msg: ServerMessage) => act(() => sockets.at(-1)!.onmessage!({ data
 
 type Bridge = { notify: ReturnType<typeof vi.fn>; setBadge: ReturnType<typeof vi.fn> };
 function desktopBridge(): Bridge {
-  const b = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {}, notify: vi.fn(async () => {}), setBadge: vi.fn(async () => {}) };
+  const b = { isDesktop: true, platform: 'darwin', notify: vi.fn(async () => {}), setBadge: vi.fn(async () => {}) };
   (window as unknown as { motionStudio: unknown }).motionStudio = b;
   return b;
 }
@@ -595,7 +595,7 @@ describe('integrated desktop title bar', () => {
     let cb: ((v: boolean) => void) | null = null;
     const off = vi.fn(() => { cb = null; });
     (window as unknown as { motionStudio: unknown }).motionStudio = {
-      isDesktop: true, platform, pickFolder: async () => null, revealPath: async () => {},
+      isDesktop: true, platform,
       onFullscreenChange: (fn: (v: boolean) => void) => { cb = fn; return off; },
     };
     return { fullscreen: (v) => act(() => cb?.(v)), off };
@@ -638,7 +638,7 @@ describe('integrated desktop title bar', () => {
     expect(titleBarClass('darwin', true)).toBe('ms-titlebar');
     expect(titleBarClass('linux', true)).toBe('ms-titlebar');
     (window as unknown as { motionStudio: unknown }).motionStudio = {
-      isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {}, isFullscreen: () => true,
+      isDesktop: true, platform: 'darwin', isFullscreen: () => true,
       // The subscription says nothing yet: only the synchronous state can avoid the padding.
       onFullscreenChange: () => () => {},
     };
@@ -669,10 +669,6 @@ describe('integrated desktop title bar', () => {
   it('the project tabs scroller is no-drag (trackpad scrolling of overflowing tabs)', () => {
     const noDrag = regionSelector('shell/shell.css', 'no-drag', '.ms-titlebar');
     expect(noDrag).toContain('.ms-titlebar .ms-topbar-tabs');
-  });
-
-  it('the Welcome bar takes the overlay colour (--panel) and the bar border on the desktop', () => {
-    expect(css('screens/welcome.css')).toMatch(/\.ms-welcome-top\.ms-titlebar \{[^}]*background: var\(--panel\);[^}]*border-bottom: 1px solid var\(--line\)/);
   });
 
   it('CSS: the bar drags, the left padding clears the traffic lights, the right one the overlay', () => {
@@ -736,7 +732,7 @@ describe('title bar theme (desktop)', () => {
   it('reports the resolved theme: system, then forced, deduplicated; stops on unsubscribe', async () => {
     const { watchTitleBarTheme } = await import('../src/titleBar.ts');
     const setTitleBarTheme = vi.fn(async () => {});
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'win32', pickFolder: async () => null, revealPath: async () => {}, setTitleBarTheme };
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'win32', setTitleBarTheme };
     const stop = watchTitleBarTheme();
     expect(setTitleBarTheme).toHaveBeenLastCalledWith('light');
     mq.matches = true;
@@ -760,7 +756,7 @@ describe('title bar theme (desktop)', () => {
   it('does nothing in the browser or with an older desktop build', async () => {
     const { watchTitleBarTheme } = await import('../src/titleBar.ts');
     expect(() => watchTitleBarTheme()()).not.toThrow();
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {} };
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin' };
     expect(() => watchTitleBarTheme()()).not.toThrow();
     expect(mq.listeners.size).toBe(0);
   });
@@ -768,7 +764,7 @@ describe('title bar theme (desktop)', () => {
   it('a refused theme call never surfaces as an unhandled rejection', async () => {
     const { watchTitleBarTheme } = await import('../src/titleBar.ts');
     const setTitleBarTheme = vi.fn(() => Promise.reject(new Error('Invalid request')));
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'linux', pickFolder: async () => null, revealPath: async () => {}, setTitleBarTheme };
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'linux', setTitleBarTheme };
     const stop = watchTitleBarTheme();
     await new Promise((r) => setTimeout(r, 0));
     expect(setTitleBarTheme).toHaveBeenCalledWith('light');

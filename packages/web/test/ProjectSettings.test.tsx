@@ -173,6 +173,19 @@ describe('Project settings · agent, internet and code', () => {
     expect(screen.getByRole('option', { name: 'Automatic (recommended)' })).toBeTruthy();
   });
 
+  it('ProjectSettings offers only isolation auto', async () => {
+    const { messages } = await import('@motion-studio/shared');
+    en(<ProjectSettings slug="acme" live={live()} settings={settings} onSettings={onSettings}
+      checks={[{ id: 'sandbox', label: 'Sandbox', ok: true, required: false, message: 'ok' }]} />);
+    await userEvent.click(await screen.findByRole('button', { name: /^Agent isolation/ }));
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Automatic (recommended)']);
+    // The Off mode and its warning are gone from both languages.
+    for (const m of [messages('en'), messages('it')]) {
+      expect(Object.keys(m.web.projectSettings.agent)).not.toContain('isolationOff');
+      expect(Object.keys(m.web.projectSettings.agent)).not.toContain('isolationWarning');
+    }
+  });
+
   it('changes the isolation and the model, and shows the sandbox check', async () => {
     const { rerender } = en(<ProjectSettings slug="acme" live={live()} settings={settings} onSettings={onSettings}
       checks={[{ id: 'sandbox', label: 'Sandbox', ok: false, required: false, message: 'Seatbelt unavailable' }]} />);

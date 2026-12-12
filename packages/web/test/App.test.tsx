@@ -60,7 +60,8 @@ describe('App startup', () => {
     history.replaceState(null, '', workspacePath());
     start(Promise.reject(new Error('Failed to fetch')), Promise.reject(new Error('Failed to fetch')));
     expect(await screen.findByText(NOT_READY)).toBeTruthy();
-    expect(screen.getByText('Failed to fetch')).toBeTruthy();
+    // The reason, in the system checks' own alert (with "Check again").
+    expect(screen.getByRole('alert').textContent).toMatch(/Failed to fetch/);
     expect(screen.queryByRole('button', { name: /^Attività/ })).toBeNull();
   });
   it('shows an error when saving settings fails', async () => {

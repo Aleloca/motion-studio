@@ -40,7 +40,6 @@ function BrandBody({ slug, live }: { slug: string; live: EventsState }) {
   const [assets, setAssets] = useState<AssetEntry[]>([]);
   const [references, setReferences] = useState<ReferenceEntry[]>([]);
   const [projectName, setProjectName] = useState<string | null>(null);
-  const [codebases, setCodebases] = useState<string[]>([]);
   const reload = useCallback(() => setNonce((n) => n + 1), []);
 
   useEffect(() => {
@@ -54,7 +53,7 @@ function BrandBody({ slug, live }: { slug: string; live: EventsState }) {
   }, [slug, tick, nonce]);
   useEffect(() => {
     let alive = true;
-    Promise.resolve().then(() => api.getProject(slug)).then((p) => { if (alive) { setProjectName(p.project.name); setCodebases((p.project.linkedCodebases ?? []).map((c) => c.path)); } }).catch(() => { /* the slug stands in */ });
+    Promise.resolve().then(() => api.getProject(slug)).then((p) => { if (alive) { setProjectName(p.project.name); } }).catch(() => { /* the slug stands in */ });
     return () => { alive = false; };
   }, [slug]);
 
@@ -75,20 +74,20 @@ function BrandBody({ slug, live }: { slug: string; live: EventsState }) {
     );
   }
   if (!overview || !saver.kit) return <div className="ms-brand-center"><Spinner size={20} /></div>;
-  if (!manual && !readOnly && brandIsEmpty(overview, job)) return <EmptyBrand slug={slug} codebases={codebases} onManual={() => setManual(true)} onStarted={reload} />;
+  if (!manual && !readOnly && brandIsEmpty(overview, job)) return <EmptyBrand slug={slug} onManual={() => setManual(true)} onStarted={reload} />;
   return (
     <BrandPageBody slug={slug} live={live} overview={overview} setOverview={setOverview} kit={saver.kit} saver={saver} job={job}
-      assets={assets} setAssets={setAssets} references={references} projectName={projectName} codebases={codebases} reload={reload} />
+      assets={assets} setAssets={setAssets} references={references} projectName={projectName} reload={reload} />
   );
 }
 
 interface BodyProps {
   slug: string; live: EventsState; overview: BrandOverview; setOverview(f: (o: BrandOverview | null) => BrandOverview | null): void;
   kit: BrandKit; saver: BrandSaver; job: JobSummary | undefined; assets: AssetEntry[]; setAssets(a: AssetEntry[]): void;
-  references: ReferenceEntry[]; projectName: string | null; codebases: string[]; reload(): void;
+  references: ReferenceEntry[]; projectName: string | null; reload(): void;
 }
 
-function BrandPageBody({ slug, live, overview, setOverview, kit, saver, job, assets, setAssets, references, projectName, codebases, reload }: BodyProps) {
+function BrandPageBody({ slug, live, overview, setOverview, kit, saver, job, assets, setAssets, references, projectName, reload }: BodyProps) {
   const t = useT();
   const integrity = useIntegrity(slug, live);
   const b = t.web.brand;
@@ -231,7 +230,7 @@ function BrandPageBody({ slug, live, overview, setOverview, kit, saver, job, ass
           {analysis && isActive(analysis) ? <AnalysisCard job={analysis} live={live} /> : null}
           <AnalysisFailure job={job} proposals={overview.proposals} onRetry={reload} />
           <AnalysisNotes job={job} />
-          <Sources overview={overview} job={job} reload={reload} codebases={codebases} />
+          <Sources overview={overview} job={job} reload={reload} />
           <Health />
           <History project={slug} proposals={overview.proposals} undone={undone} />
         </aside>
@@ -275,7 +274,7 @@ function SavePill({ saver }: { saver: BrandSaver }) {
 
 /* ---------- empty project ---------- */
 
-function EmptyBrand({ slug, codebases, onManual, onStarted }: { slug: string; codebases: string[]; onManual(): void; onStarted(): void }) {
+function EmptyBrand({ slug, onManual, onStarted }: { slug: string; onManual(): void; onStarted(): void }) {
   const t = useT();
   const e = t.web.brand.empty;
   const c = t.web.brand.codebase;
@@ -329,7 +328,7 @@ function EmptyBrand({ slug, codebases, onManual, onStarted }: { slug: string; co
             </div>
             {error ? <span className="ms-bwarn" role="alert">{error}</span> : null}
           </form>
-        ) : <CodebaseSourceForm suggestions={codebases} taken={[]} submitLabel={c.addAndAnalyze} autoFocus onSubmit={analyzeCodebase} />}
+        ) : <CodebaseSourceForm taken={[]} submitLabel={c.addAndAnalyze} onSubmit={analyzeCodebase} />}
         <button type="button" className="ms-blink-btn ms-bstart" onClick={onManual}>{e.manual}</button>
       </div>
     </div>

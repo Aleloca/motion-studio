@@ -205,7 +205,7 @@ describe('CreativeCanvas · fit to view', () => {
   it('the desktop View menu\'s zoom (⌘+ / ⌘− / ⌘0 over the bridge) zooms the canvas, not the window (decision 1055)', async () => {
     let menu: ((kind: 'in' | 'out' | 'reset') => void) | null = null;
     const zoomWindow = vi.fn(async () => {});
-    (window as unknown as { motionStudio?: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: vi.fn(), revealPath: vi.fn(),
+    (window as unknown as { motionStudio?: unknown }).motionStudio = { isDesktop: true, platform: 'darwin',
       onZoom: (cb: (kind: 'in' | 'out' | 'reset') => void) => { menu = cb; return () => { menu = null; }; }, zoomWindow };
     const { installMenuZoom } = await import('../src/shell/menuZoom.ts');
     const off = installMenuZoom();

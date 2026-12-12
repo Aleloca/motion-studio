@@ -820,7 +820,7 @@ describe('closing with an unsaved draft', () => {
   });
   it('the desktop app is told the count (its close confirmation is the render guard\'s) and a reload is held back for its dialog', async () => {
     const setDraftsUnsaved = vi.fn(async () => {});
-    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: async () => null, revealPath: async () => {}, setDraftsUnsaved };
+    (window as unknown as { motionStudio: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', setDraftsUnsaved };
     try {
       render(<Guard />);
       await waitFor(() => expect(setDraftsUnsaved).toHaveBeenLastCalledWith(0));

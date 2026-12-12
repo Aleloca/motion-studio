@@ -4,10 +4,10 @@ export type ProjectTab = 'creatives' | 'brand' | 'assets' | 'references' | 'sett
 const TABS: ProjectTab[] = ['brand', 'assets', 'references', 'settings'];
 export type SettingsSection = 'general' | 'system' | 'paid' | 'transcription' | 'usage' | 'notifications' | 'updates';
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'system', 'paid', 'transcription', 'usage', 'notifications', 'updates'];
-export type WelcomeStep = 1 | 2 | 3;
 
 export type Route =
-  | { name: 'welcome'; step?: WelcomeStep }
+  /** The "server not ready" notice (App shows it on every route while the server is not ready; otherwise the projects). */
+  | { name: 'welcome' }
   | { name: 'projects' }
   /** Platform screens (server phase 1): the account, the workspace's members and audit log, the server administration. */
   | { name: 'account' }
@@ -63,8 +63,6 @@ export function parseRoute(hash: string): Route {
     return SETTINGS_SECTIONS.includes(section) ? { name: 'settings', section } : { name: 'projects' };
   }
   if (hash === '#/welcome') return { name: 'welcome' };
-  m = hash.match(/^#\/welcome\/([123])$/);
-  if (m) return { name: 'welcome', step: Number(m[1]) as WelcomeStep };
   // The old editor address (redirected by `redirectOf`) is the format page too.
   m = hash.match(new RegExp(`^#/p/(${SLUG})/c/(${CSLUG})/f/(${FORMAT_SEG})(?:/edit)?$`));
   if (m) return { name: 'format', slug: m[1]!, creative: m[2]!, format: formatOfSeg(m[3]!) };
@@ -93,7 +91,7 @@ function formatOfSeg(seg: string): string {
 }
 
 export const href = {
-  welcome: (step?: WelcomeStep) => (step ? `#/welcome/${step}` : '#/welcome'),
+  welcome: () => '#/welcome',
   projects: () => '#/',
   account: () => '#/account',
   members: () => '#/settings/members',

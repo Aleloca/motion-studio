@@ -7,7 +7,7 @@ type Kind = 'in' | 'out' | 'reset';
 function bridge() {
   let listener: ((kind: Kind) => void) | null = null;
   const b = {
-    isDesktop: true, platform: 'darwin', pickFolder: vi.fn(), revealPath: vi.fn(),
+    isDesktop: true, platform: 'darwin',
     onZoom: vi.fn((cb: (kind: Kind) => void) => { listener = cb; return () => { listener = null; }; }),
     zoomWindow: vi.fn(async () => {}),
   };
@@ -54,7 +54,7 @@ describe('the View menu zoom', () => {
   });
   it('does nothing in a plain browser (no bridge) or with an older desktop build (no onZoom)', () => {
     expect(() => installMenuZoom()()).not.toThrow();
-    (window as unknown as { motionStudio?: unknown }).motionStudio = { isDesktop: true, platform: 'darwin', pickFolder: vi.fn(), revealPath: vi.fn() };
+    (window as unknown as { motionStudio?: unknown }).motionStudio = { isDesktop: true, platform: 'darwin' };
     expect(() => installMenuZoom()()).not.toThrow();
   });
 });

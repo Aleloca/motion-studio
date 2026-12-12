@@ -1,5 +1,4 @@
 import type { CustomFormatInput, ExportDownload, LocaleTag, Localization, LocalizationIssue, LocalizationRow, BrandFont, EditOp, EditorCompositionView, StagedAsset, StagedSvgEdit, StageRequest, ChromeDownloadOffer, OutputIssue, ExportPrepareResult, ExportFps, ExportQuality, PinFramesView, PreviewSessionInfo, RenderEngineStatus, StoryboardView, AgentCapabilities, ApprovalDecision, ApprovalRequest, QuestionAnswers, LiveMessageOutcome, RedirectOutcome, ProposalActivity, LanguageSetting, Locale, AssetEntry, CreativeReferenceEntry, BrandKit, BrandOverview, BrandProposal, BrandSource, Brief, LinkedCodebase, ReferenceEntry, ConversationEntry, CreativeDetail, CreativeFile, CreativeListItem, CreativeRemovalInfo, RecentCreative, ReviewLinkStatus, ReviewLinkView, ReviewRoundView, DoctorCheck, FormatPreset, JobSummary, Pin, ProjectDetail, ProjectFile, ProjectIcon, ProjectIntegrity, PermissionsFile, ProjectListItem, SecretStatus, KeyCheckResult, ProviderId, UsageReport, VersionEntry, WorkspaceInfo, WorkspaceSettings, StorePack, VariantId, VariantPick, BriefContext, BriefField, BriefForm, BriefFormSave, BriefFormSaved, BriefMessageInput, BriefSendResult, BriefSessionRef, BriefSessionView, SubtitleCue, SubtitleSet, SubtitlesSummary, TranscriptionChoice, TranscriptionModelId, TranscriptionPending, TranscriptionSettingsPatch, TranscriptionStatus, VideoAnalysisView, WhisperEngine, WhisperFound } from '@motion-studio/shared';
-import type { SetupStatus } from './legacySetup.ts';
 import { PROJECT_LOCK_SCOPE } from '@motion-studio/shared';
 import { currentMessages } from './i18n.tsx';
 import { apiBase } from './platform/base.ts';
@@ -168,12 +167,8 @@ export interface ExportProfileBody { quality: ExportQuality; resolution?: number
 
 export const api = {
   getDoctor: () => request<DoctorCheck[]>('GET', `${apiBase()}/doctor`),
-  /** User report 91: the setup's one-click tasks (each only after the user confirmed). */
-  getSetup: () => request<SetupStatus>('GET', `${apiBase()}/setup`),
-  setupInstallClaude: () => request<SetupStatus>('POST', `${apiBase()}/setup/claude/install`, { consent: true }),
-  setupSignIn: () => request<SetupStatus>('POST', `${apiBase()}/setup/claude/login`, { consent: true }),
-  setupInstallFfmpeg: () => request<SetupStatus>('POST', `${apiBase()}/setup/ffmpeg/install`, { consent: true }),
-  setupCancel: (task: 'claude-install' | 'claude-login' | 'ffmpeg-install') => request<SetupStatus>('POST', `${apiBase()}/setup/${task}/cancel`),
+  /** The server's version and its preview origin (no session needed): Settings → Updates shows the version. */
+  getServerInfo: () => request<{ version: string; previewOrigin: string }>('GET', '/api/server-info'),
   /**
    * Token and cost usage from the projects' ledgers; defaults to the last 7 local days of the core. With `creative`
    * (and its `project`) and no range: that creative's whole history.
@@ -187,7 +182,6 @@ export const api = {
   getProposalActivity: (slug: string, id: string) => request<ProposalActivity>('GET', `${p(slug)}/brand/proposals/${encodeURIComponent(id)}/activity`),
   getFirstGenerations: (days = 90) => request<{ tokens: number[] }>('GET', `${apiBase()}/usage/first-generations?days=${days}`),
   getWorkspace: () => request<WorkspaceInfo>('GET', `${apiBase()}/workspace`),
-  setWorkspace: (path: string) => request<{ path: string; settings: WorkspaceSettings }>('PUT', `${apiBase()}/workspace`, { path }),
   updateSettings: (patch: Partial<WorkspaceSettings>) => request<WorkspaceSettings>('PUT', `${apiBase()}/settings`, patch),
   setLanguage: (language: LanguageSetting) => request<{ locale: Locale; languageSetting: LanguageSetting; systemLocale: Locale }>('PUT', `${apiBase()}/settings/language`, { language }),
   getSecrets: () => request<SecretStatus[]>('GET', `${apiBase()}/secrets`),

@@ -13,10 +13,7 @@ html, body, #root { height: 100%; }
 
 /* Top bar. */
 .ms-topbar { height: 52px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 14px; min-width: 0; background: var(--panel); border-bottom: 1px solid var(--line); position: relative; z-index: 20; }
-.ms-logo { width: 26px; height: 26px; border-radius: 7px; background: var(--ink); display: flex; align-items: center; justify-content: center; flex: none; transition: transform var(--d-xs) var(--e-std); }
-.ms-logo:active { transform: scale(.94); }
-.ms-logo path { fill: var(--accent); }
-/* The project bar's logo link (Welcome keeps the small glyph tile above). */
+/* The project bar's logo link. */
 .ms-logo-link { display: flex; align-items: center; flex: none; border-radius: 7px; transition: transform var(--d-xs) var(--e-std); }
 .ms-logo-link:active { transform: scale(.94); }
 .ms-logo-mark { display: none; }
@@ -174,3 +171,6 @@ input.ms-palette-input::placeholder { color: var(--faint); }
 .ms-activity-parent { flex-wrap: wrap; }
 .ms-activity-children { list-style: none; margin: 0 0 0 22px; padding: 0; flex: 1 0 100%; min-width: 0; max-width: calc(100% - 22px); }
 .ms-activity-child .ms-activity-text b { font-weight: 600; }
+
+/* First load, before the app knows whether the server is ready (App, PlatformApp). */
+.ms-boot { min-height: 100vh; display: flex; align-items: center; justify-content: center; color: var(--muted); }

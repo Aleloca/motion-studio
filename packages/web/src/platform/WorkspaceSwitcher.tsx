@@ -4,15 +4,15 @@ import { Icon, NavItem, Popover, Pill } from '../ui/index.ts';
 import { useReadOnly } from './role.tsx';
 import { nav, rememberWorkspace, useSession, usePathname, workspaceIdOfPath } from './session.ts';
 
-/** Top bar: the workspace in use, a menu with every workspace of the account, and the "Read only" badge for a viewer. Nothing outside the platform. */
+/** Top bar: the workspace in use, a menu with every workspace of the account, and the "Read only" badge for a viewer. Nothing until signed in. */
 export function WorkspaceSwitcher() {
   const p = useT().web.platform;
-  const { me, platform } = useSession();
+  const { me } = useSession();
   const readOnly = useReadOnly();
   const path = usePathname();
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  if (!platform || !me) return null;
+  if (!me) return null;
   const current = workspaceIdOfPath(path);
   const name = me.workspaces.find((w) => w.id === current)?.name ?? p.switcher.label;
   const pick = (id: string) => { setOpen(false); rememberWorkspace(id); nav.assign(`/w/${id}/`); };

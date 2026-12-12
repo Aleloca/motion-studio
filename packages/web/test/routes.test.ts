@@ -57,7 +57,7 @@ describe('project tabs', () => {
 describe('Phase 7 routes', () => {
   it.each([
     ['#/welcome', { name: 'welcome' }],
-    ['#/welcome/2', { name: 'welcome', step: 2 }],
+    ['#/welcome/2', { name: 'projects' }],
     ['#/welcome/4', { name: 'projects' }],
     ['#/settings/general', { name: 'settings', section: 'general' }],
     ['#/settings/system', { name: 'settings', section: 'system' }],
@@ -74,7 +74,7 @@ describe('Phase 7 routes', () => {
 
   it('round-trips href for the new routes', () => {
     expect(href.welcome()).toBe('#/welcome');
-    expect(parseRoute(href.welcome(3))).toEqual({ name: 'welcome', step: 3 });
+    expect(parseRoute(href.welcome())).toEqual({ name: 'welcome' });
     for (const section of ['general', 'system', 'paid', 'usage', 'notifications', 'updates'] as const) {
       expect(parseRoute(href.settings(section))).toEqual({ name: 'settings', section });
     }

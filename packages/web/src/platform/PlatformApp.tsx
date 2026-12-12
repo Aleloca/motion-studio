@@ -1,7 +1,8 @@
 import type { DoctorCheck } from '@motion-studio/shared';
-import { useEffect, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { detectedLocale, I18nProvider, useT } from '../i18n.tsx';
 import { Button, Spinner } from '../ui/index.ts';
+import { SystemChecks } from '../screens/SystemChecks.tsx';
 import { AcceptInvite } from './AcceptInvite.tsx';
 import { EnrollTotp } from './EnrollTotp.tsx';
 import { RoleProvider } from './role.tsx';
@@ -107,12 +108,16 @@ function UnreachableBody({ onRetry }: { onRetry(): void }) {
 }
 
 /**
- * Behind the platform, in place of the single-user setup: the server's required checks fail (or could not be read). Members
- * are told to contact an admin; a server admin also sees what fails.
+ * The server's required checks fail (or could not be read), or its workspace has no settings. Members are told to contact
+ * an admin; a server admin also sees the checks, with their remedies and "Check again".
  */
-export function ServerNotReady({ checks, loadError }: { checks: DoctorCheck[] | null; loadError: string | null }) {
+export function ServerNotReady({ checks, loadError, checking = false, checksRun = 0, onRecheck = () => {} }: {
+  checks: DoctorCheck[] | null; loadError: string | null; checking?: boolean; checksRun?: number; onRecheck?(): void;
+}) {
   const p = useT().web.platform;
   const { me } = useSession();
+  // The rows on screen when the notice opens show at once; a recheck reveals them one by one.
+  const revealedRun = useRef<number | null>(checksRun);
   const failing = (checks ?? []).filter((c) => c.required && !c.ok);
   return (
     <main className="ms-platform-page">
@@ -121,10 +126,7 @@ export function ServerNotReady({ checks, loadError }: { checks: DoctorCheck[] | 
         {me?.user.isAdmin && (failing.length > 0 || loadError) ? (
           <>
             <p className="ms-platform-note">{p.notReadyChecks}</p>
-            <ul>
-              {failing.map((c) => <li key={c.id}>{c.label}: {c.message}</li>)}
-              {loadError ? <li>{loadError}</li> : null}
-            </ul>
+            <SystemChecks checks={checks} checking={checking} run={checksRun} revealedRun={revealedRun} loadError={loadError} onRecheck={onRecheck} />
           </>
         ) : null}
         {/* Where a server admin sets the server up (outside any workspace). */}

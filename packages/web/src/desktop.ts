@@ -10,14 +10,6 @@ export type DesktopImportFolderResult = ImportResult | { error: 'not-a-project' 
 export interface DesktopBridge {
   isDesktop: true;
   platform: string;
-  /** Server phase 6: the server shell drops it (Task 11 removes it here); older single-user builds still have it. */
-  pickFolder?(title: string, defaultPath?: string): Promise<string | null>;
-  /** A file chosen in the system dialog (Settings → Trascrizione video); null when cancelled. Missing in older desktop builds. */
-  pickFile?(title: string, defaultPath?: string): Promise<string | null>;
-  /** Server phase 6: the server shell drops it (Task 11 removes it here). */
-  revealPath?(path: string): Promise<void>;
-  /** Opens a folder itself in the file manager (user report 21; a plain folder only). Missing in older desktop builds. */
-  openFolder?(path: string): Promise<void>;
   /**
    * Server phase 6 (Task 6 implements it): saves an export's download files into a folder the user picks (the system dialog
    * proposes `~/Downloads/<suggestedFolderName>`). `url`: the file's absolute same-origin URL; `name`: its name in the download
@@ -42,8 +34,6 @@ export interface DesktopBridge {
   notifyStatus?(): Promise<{ supported: boolean }>;
   /** Dock badge with the pending approvals (0 clears it); the Dock bounces once when it grows. */
   setBadge?(n: number): Promise<void>;
-  /** Single-user builds only (renders run on the server now): the page no longer calls it. Task 11 removes it here. */
-  setRendersRunning?(n: number): Promise<void>;
   /** How many editor drafts have edits not saved yet: closing the window with one asks first (Phase 10b). Missing before Phase 10b. */
   setDraftsUnsaved?(n: number): Promise<void>;
   /** Calls `cb` when one of the app's native notifications is clicked; returns the unsubscribe. Missing before Phase 7. */
@@ -54,8 +44,6 @@ export interface DesktopBridge {
   onFullscreenChange?(cb: (fullscreen: boolean) => void): () => void;
   /** The full-screen state now (synchronous), for the first frame after a reload. Missing in early Phase 9 builds. */
   isFullscreen?(): boolean;
-  /** The UI token of the core this window was opened for (synchronous; final wave B3). Missing before Phase 10. */
-  uiToken?(): string | null;
   /** The View menu's zoom (decision 1055): calls `cb` with the kind; returns the unsubscribe. Missing in older builds. */
   onZoom?(cb: (kind: 'in' | 'out' | 'reset') => void): () => void;
   /** Zooms the window as the menu's roles did (the page does not zoom itself here). Missing in older builds. */

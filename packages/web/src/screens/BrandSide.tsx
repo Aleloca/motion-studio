@@ -182,7 +182,7 @@ export function AnalysisFailure({ job, proposals, onRetry }: { job: JobSummary |
   );
 }
 
-export function Sources({ overview, job, reload, codebases = [] }: { overview: BrandOverview; job: JobSummary | undefined; reload(): void; codebases?: string[] }) {
+export function Sources({ overview, job, reload }: { overview: BrandOverview; job: JobSummary | undefined; reload(): void }) {
   const t = useT();
   const s = t.web.brand.sources;
   const locale = useLocale();
@@ -266,7 +266,7 @@ export function Sources({ overview, job, reload, codebases = [] }: { overview: B
           <Input className="ms-grow ms-bsmall" value={url} aria-label={s.addLabel} placeholder={s.addPlaceholder} onChange={(e) => { setUrl(e.target.value); setError(null); }} />
           <Button type="submit" variant="ink" size="sm" loading={busy === 'add'} disabled={!url.trim()}>{s.add}</Button>
         </form>
-      ) : <CodebaseSourceForm suggestions={codebases} taken={overview.sources.flatMap((x) => (x.path ? [x.path] : []))} submitLabel={t.web.brand.codebase.add} onSubmit={addCodebase} />}
+      ) : <CodebaseSourceForm taken={overview.sources.flatMap((x) => (x.path ? [x.path] : []))} submitLabel={t.web.brand.codebase.add} onSubmit={addCodebase} />}
       {error ? <span className="ms-bwarn" role="alert">{error}</span> : null}
       <span className="ms-muted ms-bsmall-text">{images ? s.images({ count: images }) : s.noImages}</span>
       <Button className="ms-bwide" loading={busy === 'analyze'} disabled={active || !usable} onClick={() => void analyze()}>

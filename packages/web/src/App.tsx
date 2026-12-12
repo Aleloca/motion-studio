@@ -291,7 +291,7 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'admin': return <ServerAdminScreen />;
       case 'admin-audit': return <ServerAuditScreen />;
       // While the server is not ready: a full page without the bar, at depth 0 (the server's admins set it up).
-      case 'welcome': return <ServerNotReady checks={checks} loadError={system.loadError} />;
+      case 'welcome': return <ServerNotReady checks={checks} loadError={system.loadError} checking={system.checking} checksRun={system.checksRun} onRecheck={system.onRecheck} />;
     }
   };
 

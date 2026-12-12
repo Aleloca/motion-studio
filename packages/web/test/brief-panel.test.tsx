@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EMPTY_BRIEF_FORM, type AssetEntry, type BriefSessionView, type ConversationEntry, type JobSummary } from '@motion-studio/shared';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n.tsx';
 import { initialEventsState, type EventsState } from '../src/eventsReducer.ts';
 
@@ -27,10 +27,9 @@ const api = {
   stopJob: vi.fn(async () => ({ status: 'stopping' })),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError }));
-const pickFolder = vi.fn(async (_title: string): Promise<string | null> => '/Users/x/app');
-let desktopOn = false;
-vi.mock('../src/platform/CodebasePicker.tsx', () => ({ CodebasePicker: ({ onPick }: { onPick(folder: string, name: string): void }) => <button type="button" onClick={() => onPick('/data/workspaces/w/codebases/c1/', 'App')}>Workspace App</button> }));
-vi.mock('../src/desktop.ts', () => ({ desktop: () => (desktopOn ? { isDesktop: true, pickFolder, revealPath: vi.fn() } : null) }));
+/** The folder the mocked codebase picker hands back (a server folder unless a test says otherwise). */
+const picked = vi.hoisted(() => ({ folder: '/data/workspaces/w/codebases/c1/' }));
+vi.mock('../src/platform/CodebasePicker.tsx', () => ({ CodebasePicker: ({ onPick }: { onPick(folder: string, name: string): void }) => <button type="button" onClick={() => onPick(picked.folder, 'App')}>Workspace App</button> }));
 const { BriefSessionPanel } = await import('../src/screens/new-creative/BriefSessionPanel.tsx');
 const { useBriefSession } = await import('../src/screens/new-creative/useBriefSession.ts');
 
@@ -48,8 +47,7 @@ const page = (l: EventsState = initialEventsState) => <I18nProvider locale="it">
 const box = () => screen.getByRole('textbox', { name: "Messaggio all'agente" });
 const openMenu = async () => { await userEvent.click(screen.getByRole('button', { name: 'Aggiungi cartelle o asset' })); return screen.findByRole('menu', { name: 'Aggiungi contesto' }); };
 
-beforeEach(() => { vi.clearAllMocks(); desktopOn = false; });
-afterEach(() => { desktopOn = false; });
+beforeEach(() => { vi.clearAllMocks(); picked.folder = '/data/workspaces/w/codebases/c1/'; });
 
 describe('BriefSessionPanel (decisions 1412–1414)', () => {
   it('the "+" opens the context menu with its three items; Escape closes it', async () => {
@@ -111,13 +109,20 @@ describe('BriefSessionPanel (decisions 1412–1414)', () => {
   });
 
   it('the folder item offers the workspace codebases, never a free path', async () => {
-    desktopOn = true;
     render(page());
     await userEvent.click(within(await openMenu()).getByRole('menuitem', { name: /Collega una cartella/ }));
     expect(screen.queryByRole('textbox', { name: /percorso/i })).toBeNull();
     await userEvent.click(await screen.findByRole('button', { name: 'Workspace App' }));
     expect(await screen.findByRole('button', { name: 'Togli /data/workspaces/w/codebases/c1/' })).toBeTruthy();
-    expect(pickFolder).not.toHaveBeenCalled();
+  });
+
+  it('a picked folder whose path has glob characters is refused, not pinned', async () => {
+    picked.folder = '/Users/x/a*b';
+    render(page());
+    await userEvent.click(within(await openMenu()).getByRole('menuitem', { name: /Collega una cartella/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Workspace App' }));
+    expect(await screen.findByText(/Il percorso della cartella \/Users\/x\/a\*b contiene/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Togli /Users/x/a*b' })).toBeNull();
   });
 
   it('the context row counts the session\'s folders and assets and removes one', async () => {
