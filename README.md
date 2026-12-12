@@ -8,14 +8,13 @@
 <h1 align="center">Motion Studio</h1>
 
 <p align="center"><strong>Brief in. Motion out.</strong><br>
-A local, open-source app on top of Claude Code that turns a brief into motion-graphics videos for every format.</p>
+An open-source app on top of Claude Code that turns a brief into motion-graphics videos for every format. It runs on a server your team shares.</p>
 
 <p align="center">🇮🇹 <a href="README.it.md">Italiano</a></p>
 
 <p align="center">
   <a href="https://github.com/Aleloca/motion-studio/releases/latest"><img src="https://img.shields.io/github/v/release/Aleloca/motion-studio?label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
-  <a href="https://www.npmjs.com/package/@motion-studio/cli"><img src="https://img.shields.io/npm/v/@motion-studio/cli?label=npm" alt="npm version"></a>
   <a href="https://github.com/Aleloca/motion-studio/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Aleloca/motion-studio/ci.yml?branch=main&label=CI" alt="CI status"></a>
   <a href="https://github.com/Aleloca/motion-studio/actions/workflows/pages.yml"><img src="https://img.shields.io/github/actions/workflow/status/Aleloca/motion-studio/pages.yml?branch=main&label=Pages" alt="Pages status"></a>
 </p>
@@ -27,8 +26,8 @@ A local, open-source app on top of Claude Code that turns a brief into motion-gr
 
 ## Quick start
 
-1. **Get the app.** Download it for macOS, Windows or Linux from [Releases](https://github.com/Aleloca/motion-studio/releases/latest), or run `npx @motion-studio/cli` (Node 22 or newer).
-2. **Have Claude Code ready.** Install [Claude Code](https://docs.claude.com/claude-code) and sign in (`claude auth login`). Motion Studio drives it, so you need a Claude plan that includes Claude Code (a paid plan); Motion Studio itself is free.
+1. **Get a server.** Motion Studio runs on a server; the desktop app opens it, and any browser can too. Until the installation guide arrives (phase 8), see [CONTRIBUTING.md](CONTRIBUTING.md) ("Running the platform server locally") to run one.
+2. **Add a Claude account.** Motion Studio drives [Claude Code](https://docs.claude.com/claude-code) on the server, so you need a Claude plan that includes Claude Code (a paid plan); Motion Studio itself is free. A server admin adds the account in **Amministrazione → Account Claude** (see "Server" below).
 3. **Describe what you want.** Open **Creatives → + New creative**, write the brief, pick the formats and press **Generate**.
 
 ## What it does
@@ -42,44 +41,28 @@ A local, open-source app on top of Claude Code that turns a brief into motion-gr
 - **Subtitles:** transcribed from the voice-over on your computer, drawn on the video in sync, and exported as .srt or .vtt.
 - **Export:** an mp4 for videos and an image for stills, named and organised for each format.
 
-Everything stays on your computer: projects are folders of JSON/Markdown files versioned with git.
+Everything stays on your team's server: projects are folders of JSON/Markdown files versioned with git, mirrored to your own S3 bucket.
 
 > **User guide**: every feature, step by step, with screenshots: https://aleloca.github.io/motion-studio/guide.html
 > Developer guides: [CONTRIBUTING.md](CONTRIBUTING.md), [output contract](docs/output-contract.md), [providers](docs/providers.md), [agent backends](docs/agent-backends.md). The full design is in `docs/superpowers/specs/`.
 
 ## Installation
 
-**Desktop app (Electron).** Download the installer from the project's GitHub [Releases](https://github.com/Aleloca/motion-studio/releases) page:
+**Motion Studio runs on a server; the desktop app opens it.** A team runs one server: everyone signs in to it from a browser or from the desktop app. The server's installation guide comes with phase 8; until then, to run a server see [CONTRIBUTING.md](CONTRIBUTING.md) ("Running the platform server locally").
+
+**Desktop app (Electron).** At first start it asks for the server's address (for example `studio.yourcompany.com`; `https://`, or `http://` only for a server on the same computer), then shows the server's sign-in and its interface. It adds two things to the browser's interface: **Save to a folder…** for the files of an export, and **Import a folder** for a project folder made with the earlier Motion Studio app. **Change Server…** in the app menu goes back to the address. The desktop app for the server is released with the server (phase 8): the 0.1.x installers on the [Releases](https://github.com/Aleloca/motion-studio/releases) page are the earlier app, which ran on one computer.
 - macOS: the `.dmg` for Apple Silicon (`arm64`) or Intel (`x64`), signed and notarized; drag Motion Studio to Applications. Updates are checked at launch and installed on restart.
 - Windows: the `.exe` installer. It is not signed yet: the first time, SmartScreen shows "Windows protected your PC": click **More info**, then **Run anyway**.
 - Linux: the `.AppImage`: make it executable (`chmod +x Motion*.AppImage`) and run it.
 
-**From npm.** `npx @motion-studio/cli` (Node 22 or newer; installed globally the command is called `motion-studio`): it starts Motion Studio and opens it in the browser.
-
-**From source.**
-```bash
-pnpm install
-pnpm motion-studio        # build + start on http://127.0.0.1:4317 and open the browser
-```
-
-Launcher options (after the script name, e.g. `pnpm motion-studio --port 5000 --no-open`):
-- `--port <n>` — port of the local server (1–65535, default 4317).
-- `--no-open` — do not open the browser (if opening fails, the launcher prints the address to open by hand).
-- `--print-url` — print the address of the Motion Studio that is already running, without starting another one (useful if you closed the tab).
-
-The address printed at startup contains an access code (`#t=…`): open Motion Studio from that link. The browser remembers it; if the interface asks you to reopen it from the terminal link, use `--print-url`. The desktop app opens its own window.
-
-Only one Motion Studio runs per configuration folder: if one is already running (from the terminal or as the desktop app), `motion-studio` prints `Motion Studio is already running: <address>`, opens it in the browser (unless `--no-open`) and exits, and the desktop app opens that address instead of starting another (if that Motion Studio quits, the app offers to restart).
+The npm package `@motion-studio/cli` no longer starts Motion Studio: its next version only says that Motion Studio now runs on a server.
 
 ## Requirements
-- [Claude Code](https://code.claude.com/docs/en/setup) installed and signed in (`claude auth login`), with a paid Claude plan (Pro, Max, Team or Enterprise) or a Claude Console account: the free plan does not include Claude Code, and the Claude desktop app alone is not enough. If Claude Code is missing, the first-run setup offers **Install Claude Code** (Anthropic's official installer from claude.ai, for your user only, no administrator rights, only after you confirm) and then **Sign in to Claude**; the manual command is shown too.
-- Git
-- FFmpeg: needed to export videos; images work without it (older creatives without it are shown as "unverified"). The setup's **Install FFmpeg** downloads a pinned static build into Motion Studio's data folder, checked against its SHA-256, only after you confirm: on Windows the "release essentials" build of gyan.dev (GPLv3), on macOS and Linux the release build of ffmpeg.martin-riedl.de (GPL, it includes x264 and x265). Nothing else on the computer changes.
-- For the CLI (`npx`) only: Google Chrome or Chromium, which renders the compositions. Without it, **Settings → System check** offers to download Chrome for Testing into Motion Studio's data folder, only after showing its size and with your consent. The desktop app renders with its own Chromium.
-- Node.js 22+ for `npx` and the sources (not needed for the desktop app)
+- **For the people who use it:** a browser (Chrome or Firefox; Safari works with a server on its own domain) or the desktop app, and an account on the server.
+- **On the server:** Node.js 22.13 or newer, Git, FFmpeg and Google Chrome or Chromium (to render; without one, **Settings → System check** offers to download Chrome for Testing into the server's data folder), and [Claude Code](https://code.claude.com/docs/en/setup) on the `PATH`. The server needs no Claude login of its own: it uses the Claude accounts a server admin adds (a paid Claude plan that includes Claude Code, or an Anthropic API key). On Linux the agent's sandbox needs `bubblewrap` and `socat`.
 
 ## Language
-Motion Studio is available in English and Italian. On first launch it uses your system language: the first of your preferred languages that Motion Studio supports, English if none is. Change it in **Settings → Language** (System / English / Italiano): the interface, the desktop menus and the messages of the terminal launcher switch language, and the agent replies, and writes the texts meant for you, in the chosen language. When the desktop app attaches to a Motion Studio that is already running, its native menu keeps the language it started with; the interface follows the change live. To add another language, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language).
+Motion Studio is available in English and Italian. The language is one setting for the whole server: a server admin changes it in **Settings → Language**; the interface follows it, and the agent replies, and writes the texts meant for you, in that language. The desktop app's own menus and address page use the computer's language. To add another language, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language).
 
 Texts saved in the past (validation problems in a version, conversation messages, brand guidelines) are not translated; only new texts use the current language.
 
@@ -101,13 +84,13 @@ A video that enters a brief (the brief form, the brief agent's chat, an asset ad
 
 - **Assets**: a video's details have an **Analysis** section: its state (Not analysed, In progress, Ready, Out of date, Error), the summary, the scenes and the transcript (a click on a row moves the player to that time), on-screen text and tags, with **Analyse** / **Analyse again** and **Edit** (the text below the header; an edited analysis asks before it is overwritten). An analysed video shows a small mark on its tile; progress is also in the activity centre.
 - **Generate** while an analysis runs: the creative's first turn waits for it, with "Analysing the video (clip.mp4)… · Skip" in the chat; **Skip** starts the turn without it. A failed analysis never stops a creative.
-- **Transcription is optional.** When a video has speech and no method is set, a choice appears (a dialog in the form and Assets, a card in the brief agent's chat): **Install Whisper** (free, on your Mac, with the download size), **Transcribe with OpenAI** or **with ElevenLabs** (paid, estimated cost shown, the audio leaves the Mac; only with a saved key), **Continue without transcription**, and **Remember the choice**. Nothing is downloaded or paid without that click.
-- **Settings → Video transcription**: the method (Ask every time, Whisper on the Mac, OpenAI, ElevenLabs, Never), the Whisper model (Small, about 490 MB, or Large v3 Turbo, about 1.6 GB) with **Install** and **Remove**, and **Use a Whisper already installed**: the Whispers found on the Mac (PATH and Homebrew folders; **Search again**), or a program (and for whisper.cpp a model file) chosen with **Choose…**, test-run on one second of audio before it is saved ("Whisper found: engine, version, model, Metal/GPU"). whisper.cpp, openai-whisper and faster-whisper work; the Python ones download their own models on first use.
-- **Whisper in the app**: the macOS app ships whisper.cpp's `whisper-cli` (with Metal) and only downloads the model. The development app, the npm package, Windows and Linux use an installed Whisper: on a Mac, `brew install whisper-cpp`, then **Install** a model in Settings (or pick an existing `ggml-*.bin`); or `pip install openai-whisper` / `faster-whisper`.
+- **Transcription is optional.** When a video has speech and no method is set, a choice appears (a dialog in the form and Assets, a card in the brief agent's chat): **Install Whisper** (free, on the server, with the download size), **Transcribe with OpenAI** or **with ElevenLabs** (paid, estimated cost shown, the audio leaves the server; only with a saved key), **Continue without transcription**, and **Remember the choice**. Nothing is downloaded or paid without that click.
+- **Settings → Video transcription**: the method (Ask every time, Whisper on the server, OpenAI, ElevenLabs, Never), the Whisper model (Small, about 490 MB, or Large v3 Turbo, about 1.6 GB) with **Install** and **Remove**, and **Use a Whisper already installed**: the Whispers found on the server (PATH and Homebrew folders; **Search again**), or a program (and for whisper.cpp a model file) given by its path on the server, test-run on one second of audio before it is saved ("Whisper found: engine, version, model, Metal/GPU"). whisper.cpp, openai-whisper and faster-whisper work; the Python ones download their own models on first use.
+- **Whisper on the server**: install one there (for example `brew install whisper-cpp` on a Mac, or `pip install openai-whisper` / `faster-whisper`), then **Install** a model in Settings (or point to an existing `ggml-*.bin`).
 
 ### Archiving and deleting a creative
 
-From a creative's **…** menu (on its page or on its card in the project's creatives) you can **Archive** it: it leaves the lists and search and is kept in the project, under **Archived** on the creatives page, where **Restore** brings it back. **Delete** asks first and moves the creative's folder to the system Trash (recoverable until you empty it); its removal is committed to the project, so the git history keeps every version. Neither is possible while a request, a queued request or a render of the creative is in progress. From a group's page both act on all its variants; a variant B–E can be archived or deleted alone from its row menu, and it leaves the group. In the command-line version deleting uses `~/.Trash` on macOS (only for projects on the same disk) and the freedesktop Trash on Linux; elsewhere it is refused. The agent never archives or deletes.
+From a creative's **…** menu (on its page or on its card in the project's creatives) you can **Archive** it: it leaves the lists and search and is kept in the project, under **Archived** on the creatives page, where **Restore** brings it back. **Delete** asks first and moves the creative's folder to the server's trash, where it stays for 30 days (a server admin can move it back by hand); its removal is committed to the project, so the git history keeps every version. Neither is possible while a request, a queued request or a render of the creative is in progress. From a group's page both act on all its variants; a variant B–E can be archived or deleted alone from its row menu, and it leaves the group. The agent never archives or deletes.
 
 ### Talking to the agent while it works
 The composer stays active while the agent works.
@@ -136,7 +119,7 @@ Every agent job (creative turn, fix attempt, brand analysis, asset description) 
 - **Large files:** a video whose bitrate is more than 1.5× a sensible target for its size (for example about 4 Mbps for a 1080×1920 reel at 30 fps) gets a "large" chip with the size, bitrate and target. It is a warning only: it never fails the output.
 
 ### Export
-From the creative's page, **Export** copies the starred (★) version of each format into a folder of your choice (the desktop app also has **Choose…**). Each row shows the final file name, "★ vN" (and "vM newer" when a newer version exists), and "follows …" for a format that follows another: it is exported as its own file from its primary's ★ version. File names come from a pattern with the variables `{title} {channel} {format} {ratio} {v} {date}` (default `{title}-{format}-v{v}`, e.g. `launch-instagram-reel-9x16-v2.mp4`); each value is turned into a slug, other characters become `-`, the name is limited to 120 characters before the extension, `{date}` is the day shown in the dialog (`YYYY-MM-DD`), Windows device names such as `CON` or `NUL` get a `_` and unknown variables are left out (the dialog flags them). The dialog previews the names as you type and **Save as default** stores the pattern for the workspace. If two formats would get the same name (compared ignoring case) the export is refused: add `{format}`. Export never overwrites anything (if the name exists it appends `-2`, `-3`…) and refuses destinations inside the Motion Studio workspace. A ★ whose file is missing, a symlink or a hard link cannot be exported: the dialog disables it and the export refuses it before copying anything. A ★ composition that is not rendered yet (or whose render is out of date) is rendered first, and then copied. The export runs in the background: the dialog can be closed at any time, the **Export** button of the bar shows its progress ("Exporting 26%"), the activity center lists it with **Cancel**, and when the files are in the folder a message with **Show in Finder** appears (a notification too when the app is in the background). **Cancel export** stops it, and the renders it started. **Show in Finder** selects the file when there is one, or opens the folder. **Resolution** (the format size, or 480p to 2160p with the format's ratio, the short side) and **Quality** (Standard: the earlier encode, VideoToolbox allowed; High, the default: libx264 CRF 18; Max: libx264 CRF 16 from lossless frames) apply to the videos made from a composition; a choice other than the format size at High is rendered for that export alone and never replaces the version's render. Stills, identity and store formats keep their size; with other languages the videos stay at the format size and High. The last choice is remembered.
+From the creative's page, **Export** prepares the starred (★) version of each format for download from the server, for 24 hours: **Download** for one file, **Download the zip** for all of them (a very large export, over 4 GB or 65,535 files, has no zip: download its files one by one), and in the desktop app **Save to a folder…**, which saves them all into a folder you choose without overwriting anything. Members export and download; viewers cannot download yet. Each row shows the final file name, "★ vN" (and "vM newer" when a newer version exists), and "follows …" for a format that follows another: it is exported as its own file from its primary's ★ version. File names come from a pattern with the variables `{title} {channel} {format} {ratio} {v} {date}` (default `{title}-{format}-v{v}`, e.g. `launch-instagram-reel-9x16-v2.mp4`); each value is turned into a slug, other characters become `-`, the name is limited to 120 characters before the extension, `{date}` is the day shown in the dialog (`YYYY-MM-DD`), Windows device names such as `CON` or `NUL` get a `_` and unknown variables are left out (the dialog flags them). The dialog previews the names as you type and **Save as default** stores the pattern for the workspace. If two formats would get the same name (compared ignoring case) the export is refused: add `{format}`. A ★ whose file is missing, a symlink or a hard link cannot be exported: the dialog disables it and the export refuses it before copying anything. A ★ composition that is not rendered yet (or whose render is out of date) is rendered first, and then copied. The export runs in the background: the dialog can be closed at any time, the **Export** button of the bar shows its progress ("Exporting 26%"), the activity center lists it with **Cancel**, and when the files are ready a message with **Download** appears (a notification too when the app is in the background). **Cancel export** stops it, and the renders it started. **Resolution** (the format size, or 480p to 2160p with the format's ratio, the short side) and **Quality** (Standard: the earlier encode, VideoToolbox allowed; High, the default: libx264 CRF 18; Max: libx264 CRF 16 from lossless frames) apply to the videos made from a composition; a choice other than the format size at High is rendered for that export alone and never replaces the version's render. Stills, identity and store formats keep their size; with other languages the videos stay at the format size and High. The last choice is remembered.
 
 ### Adding formats
 If you add formats to the brief of an already generated creative and press **Generate** again, Motion Studio asks the agent to add only the missing compositions, reusing the sources already in `work/` and the same style as the previous version. A format linked to another one (for example TikTok following the Reel) needs no agent: it shares its primary's composition and render. On a creative made before compositions, adding only linked formats still needs no agent: they are copies of their primary's video, as before. Adding any other format, or regenerating, converts every format to a composition with the agent; the brief editor says so before **Save and regenerate**, since that turn costs more tokens.
@@ -242,7 +225,7 @@ Motion Studio runs the agent in a sandbox, keeps your API keys away from it and 
 | Sound effects, music, voice list | ElevenLabs | `ELEVENLABS_API_KEY` |
 | Stock photos and videos | Pexels, Unsplash | `PEXELS_API_KEY`, `UNSPLASH_ACCESS_KEY` |
 | Fonts | Google Fonts | none |
-| Speech transcription (video analysis, optional) | OpenAI `whisper-1`, ElevenLabs Scribe v2, or Whisper on the Mac | `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, none |
+| Speech transcription (video analysis, optional) | OpenAI `whisper-1`, ElevenLabs Scribe v2, or Whisper on the server | `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, none |
 
 Stock assets keep the attribution required by Pexels and Unsplash (`attribution` field in `assets/assets.json`). Details in [docs/providers.md](docs/providers.md).
 
@@ -276,39 +259,39 @@ General advice: analyze only websites you trust.
 
 ## Server (multi-user, in development)
 
-Motion Studio is becoming a server that a team shares: workspaces with members and roles, every project mirrored to an S3 bucket. It is not released yet; to run it locally see [CONTRIBUTING.md](CONTRIBUTING.md) ("Running the platform server locally").
+Motion Studio is a server that a team shares: workspaces with members and roles, every project mirrored to an S3 bucket. It is not released yet (phase 8 brings the installation guide); to run it locally see [CONTRIBUTING.md](CONTRIBUTING.md) ("Running the platform server locally").
 
 - **Claude accounts.** On the server the agent never uses a personal login: it uses the Claude accounts a server admin adds in **Amministrazione → Account Claude**, with a token made by `claude setup-token` (or an Anthropic API key). The server checks the token before saving it, keeps it encrypted, and never shows it again. Each workspace gets one or more accounts, in order: when one reaches its usage limit, the agent moves to the next; when all of them are at their limit, new work waits and starts by itself when the first one resets ("until HH:MM").
 - **The queue.** Agent runs and renders wait their turn: by default up to 4 agent runs and 2 renders at once on the whole server, and 2 agent runs and 1 render in each workspace. A server admin changes these limits (from 1 to 16) in Amministrazione → Coda; a workspace admin can only lower their own. A waiting job says why: "in coda sul server" (with its place and an estimate), "in coda nello spazio di lavoro", or "account Claude dello spazio di lavoro al limite".
 - **One person edits a creative at a time.** Whoever opens a creative takes it; the others see "La sta modificando Ann" and follow the changes live, and can ask to take over (the holder has 2 minutes to answer, or it passes). While the agent works on a creative nobody can take it over.
 - **Client review links.** In a creative's **Cliente** tab a member creates a link for the client (in Italian or English) and publishes a version on it. The client needs no account: they open the link, watch the videos and images, leave notes on a moment and a point of the frame, and press Approva or Chiedi modifiche; the team sees the notes on the video and answers them. The server's agent can do the loop itself: it reads the notes, makes the changes, answers every note and, after the person approves the card, publishes the next version on the same link with a short note of what changed, in the client's language. The link can be made read-only, turned off or replaced at any time; the media are served only by the server, through addresses that expire after 6 hours.
+- **Live preview on its own address.** The live preview is served from a host of its own (`PREVIEW_ORIGIN`, for example `preview.studio.example.com`) that points at the same server; a reverse proxy in front must pass the `Host` header unchanged.
 - **Isolated agents.** On the server the agent always runs in the sandbox, away from the server's database, the other workspaces and projects, and the Claude accounts' folders. The live check of this isolation with a real Claude account passed on macOS on 2026-12-11; the checks that exist only on Linux will run on the Linux server in phase 8.
 
 ## Development
 ```bash
 pnpm install
-pnpm dev                  # core (tsx watch, port 4317) + web (Vite, port 5173 with /api proxy); the core prints the link with the access code
+pnpm dev                  # the platform server (tsx watch, port 4400) + web (Vite, port 5173 with /api proxy); needs DATA_DIR and SECRET_KEY, see CONTRIBUTING.md
 pnpm test                 # all tests (they use a fake `claude`, no quota used)
-npx vitest run packages/core/test/server.test.ts   # a single file (from the repository root)
+npx vitest run packages/core/test/export.test.ts   # a single file (from the repository root)
 pnpm typecheck
 pnpm check:i18n           # flags Italian text left in the code outside the language catalogs
-pnpm build                # web + npm package bundle (apps/cli/dist)
-pnpm motion-studio        # build + start the local package
+pnpm build                # composition runtime + web
 
-pnpm --filter motion-studio-desktop dev        # Electron app in development (first: `pnpm --filter @motion-studio/web build && pnpm --filter motion-studio-desktop build`)
-pnpm --filter motion-studio-desktop smoke      # trial start of the app with a temporary configuration
+pnpm --filter motion-studio-desktop dev        # the desktop shell in development (first: `pnpm --filter motion-studio-desktop build`); type the server's address, e.g. http://127.0.0.1:4400
+pnpm --filter motion-studio-desktop smoke      # trial start of the shell with a temporary data folder (address page only, no server)
 pnpm --filter motion-studio-desktop dist:dir   # unpackaged app in apps/desktop/release (only this computer's architecture)
 pnpm --filter motion-studio-desktop dist:mac   # local installer (dist:win, dist:linux; no argument: the current platform)
 ```
 
 Useful variables:
-- `MOTION_STUDIO_CONFIG_DIR` — where to store the app configuration (workspace path).
+- `MOTION_STUDIO_USER_DATA_DIR` — the desktop shell's data folder (its saved server address).
 - `MOTION_STUDIO_CLAUDE_COMMAND` — the agent command as a JSON array, e.g. `["node","/path/fake-claude.mjs"]`.
 
 To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Release
-For maintainers. Align the version in `apps/desktop/package.json` and `apps/cli/package.json`, then create and push the matching `vX.Y.Z` tag: every job of the `.github/workflows/release.yml` workflow stops immediately if the tag does not match both versions. The workflow builds the desktop app on macOS (`arm64` and `x64`), Windows and Linux and creates a **draft** GitHub release (on macOS it first builds whisper.cpp's `whisper-cli` for both architectures with `scripts/build-whisper.sh`, verified on every release; it can also be run on a Mac into `apps/desktop/vendor/whisper/`, which the development app then uses) with the installers (to be published by hand); in parallel it publishes `@motion-studio/cli` to npm with npm Trusted Publishing (no token: the package's npm settings trust this repository's `release.yml`; provenance attached) (a failure in a desktop build does not block it). CI (`ci.yml`) runs the type check, the i18n check and the tests on every push to `main` and on pull requests.
+For maintainers. Align the version in the root `package.json`, `apps/desktop/package.json` and `apps/cli/package.json`, then create and push the matching `vX.Y.Z` tag: each job of the `.github/workflows/release.yml` workflow stops immediately if the tag does not match the versions it checks. The workflow builds the desktop app on macOS (`arm64` and `x64`), Windows and Linux and creates a **draft** GitHub release with the installers (to be published by hand; the desktop app publishes on the `server` update channel, so a 0.1.x app never updates to it); in parallel it publishes `@motion-studio/cli` to npm with npm Trusted Publishing (no token: the package's npm settings trust this repository's `release.yml`; provenance attached) (a failure in a desktop build does not block it). CI (`ci.yml`) runs the type check, the i18n check and the tests on every push to `main` and on pull requests.
 
 Repository secrets used by the workflow (all optional: without them the build is unsigned or npm is skipped):
 - macOS (signing and notarization): `MAC_CERT_P12_BASE64`, `MAC_CERT_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. Without `MAC_CERT_P12_BASE64` signing is off; notarization runs only if the certificate (`MAC_CERT_P12_BASE64`) and all three `APPLE_*` secrets are present, otherwise it is explicitly off.
