@@ -3,7 +3,7 @@
  * no longer have them (no server sends them: the routes answer 404); the screens that still read them (Welcome, the setup
  * buttons, Settings → Updates) go in Tasks 10–11, together with this file.
  */
-import '@motion-studio/shared';
+export {};
 
 export type UpdatesState = 'active' | 'off' | 'unknown';
 

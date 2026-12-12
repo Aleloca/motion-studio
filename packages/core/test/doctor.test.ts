@@ -272,3 +272,47 @@ describe('runDoctor Phase 13: version parsing shared with the route', () => {
     expect(checks.find((c) => c.id === 'live-messages')?.message).toBe('solo in coda (non verificati per questa versione di Claude Code)');
   });
 });
+
+describe('runDoctor · rows for each system and plan (user report 91)', () => {
+  const sandbox = async () => ({ available: false, reason: t().doctor.sandboxWindows });
+  it('Windows: no sandbox row and no login-shell PATH row (they do not apply there)', async () => {
+    const checks = await runDoctor({ exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', platform: 'win32', sandbox, shellPath: { source: 'fallback' } });
+    expect(checks.some((c) => c.id === 'sandbox')).toBe(false);
+    expect(checks.some((c) => c.id === 'shell-path')).toBe(false);
+  });
+  it('Windows: the Claude Code fix is the official PowerShell installer', async () => {
+    const { ['claude --version']: _, ['claude auth status --json']: __, ...rest } = allGood;
+    const checks = await runDoctor({ exec: fakeExec(rest), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', platform: 'win32' });
+    expect(checks.find((c) => c.id === 'claude')).toMatchObject({ fix: 'irm https://claude.ai/install.ps1 | iex' });
+  });
+  it('macOS and Linux keep the sandbox row, as a technical one', async () => {
+    const checks = await runDoctor({ exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', platform: 'linux', sandbox: async () => ({ available: true, reason: '' }) });
+    expect(checks.find((c) => c.id === 'sandbox')).toMatchObject({ ok: true, technical: true });
+  });
+  it('a signed-out Claude Code names the sign-in command', async () => {
+    const checks = await runDoctor({ exec: fakeExec({ ...allGood, 'claude auth status --json': ok(JSON.stringify({ loggedIn: false })) }), claudeCommand: ['claude'], nodeVersion: 'v24.9.0' });
+    expect(checks.find((c) => c.id === 'claude-auth')).toMatchObject({ ok: false, fix: 'claude auth login' });
+  });
+  it('the free plan is named plainly (only subscriptionType is read besides loggedIn)', async () => {
+    const free = JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'free', email: 'x@y.z', orgName: 'Org' });
+    const checks = await runDoctor({ exec: fakeExec({ ...allGood, 'claude auth status --json': ok(free) }), claudeCommand: ['claude'], nodeVersion: 'v24.9.0' });
+    const row = checks.find((c) => c.id === 'claude-auth')!;
+    expect(row).toMatchObject({ ok: false, message: t().doctor.freePlan });
+    expect(row.message).not.toContain('x@y.z');
+    expect(row.message).not.toContain('Org');
+    expect(hasBlockingFailure(checks)).toBe(true);
+    const pro = JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'pro' });
+    expect((await runDoctor({ exec: fakeExec({ ...allGood, 'claude auth status --json': ok(pro) }), claudeCommand: ['claude'], nodeVersion: 'v24.9.0' })).find((c) => c.id === 'claude-auth')!.ok).toBe(true);
+  });
+  it('a missing FFmpeg says what it is for, never blocking', async () => {
+    const { ['ffmpeg -version']: _, ...rest } = allGood;
+    const checks = await runDoctor({ exec: fakeExec(rest), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', platform: 'win32' });
+    expect(checks.find((c) => c.id === 'ffmpeg')).toMatchObject({ ok: false, required: false, message: t().doctor.ffmpegRecommended, fix: t().doctor.ffmpegFix.windows });
+    expect(hasBlockingFailure(checks)).toBe(false);
+  });
+  it('the main rows are not technical; the node row is technical when it passes', async () => {
+    const checks = await runDoctor({ exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0' });
+    for (const id of ['git', 'ffmpeg', 'claude', 'claude-auth']) expect(checks.find((c) => c.id === id)!.technical, id).toBeUndefined();
+    expect(checks.find((c) => c.id === 'node')!.technical).toBe(true);
+  });
+});

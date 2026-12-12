@@ -22,7 +22,7 @@ export interface BridgeRoutesContext {
   /** Claude Code's per-user temp root (tests only; default: claudeTmpRootFor(process.env, uid)). null: no Read is auto-allowed. */
   claudeTmpRoot?: string | null;
   /**
-   * Folders no permission prompt may open (Motion Studio's config folder: the UI token and every live job's bridge token).
+   * Folders no permission prompt may open (Motion Studio's config folder: every live job's bridge token).
    * A request whose path argument resolves inside one is denied at once, without a card.
    */
   protectedRoots?: string[];

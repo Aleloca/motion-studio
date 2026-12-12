@@ -178,7 +178,7 @@ export interface ServerDeps {
    * `<dataDir>/workspaces/<id>/codebases`): a folder strictly inside one of them, compared on real paths. Linking any other
    * folder (creative, variant group, project, brief form and context, brand source) answers 400 `codebase-not-allowed`, and
    * a stored one elsewhere is left out of every agent's context with a line in its chat. Per instance: handed to each
-   * service, never kept in module state. Absent: any local folder (single-user).
+   * service, never kept in module state. Absent: any local folder (tests).
    */
   codebaseRoots?: readonly string[];
   /**
@@ -215,7 +215,7 @@ export interface ServerDeps {
   isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[] }>;
   /**
    * Server phase 5 (spec §2.13): the platform's client review links, for this workspace (`reviewHooksFor`). Set by the
-   * platform's WorkspaceHost. Absent (single-user): no review route, job or tool.
+   * platform's WorkspaceHost. Absent: no review route, job or tool.
    */
   review?: ReviewHooks;
   /**
@@ -231,7 +231,7 @@ export interface ServerDeps {
   serverOnlyTranscription?: boolean;
   /**
    * Server phase 2: told every usage record appended to a project's `usage.jsonl` (paid calls, transcriptions, agent runs),
-   * with the actor of the job it belongs to (null: none, e.g. single-user or a job no request started). Its errors are
+   * with the actor of the job it belongs to (null: none, e.g. a job no request started). Its errors are
    * logged, never thrown into the job. Absent: today's behaviour.
    */
   usageSink?: (e: { projectDir: string; record: UsageRecord; actor: PlatformActor | null }) => void;
@@ -261,7 +261,7 @@ export interface ServerDeps {
   /**
    * The integrity store (quarantine and last-good records) to use, already active. Behind the platform every workspace
    * core shares one, because Git and the routes read the process-wide active store. Absent: one in `configDir`, activated
-   * by this core (single-user behaviour).
+   * by this core (tests).
    */
   integrity?: IntegrityStore;
   /** How Claude Code is paid for (doctor's auth check); cached by the server. Defaults to 'unknown'. */
@@ -1102,7 +1102,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     ...(deps.logError ? { logError: deps.logError } : {}),
     // Server phase 2: a bridge call runs as its job's actor (the run's starter): its paid calls and the jobs it queues keep it.
     inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn),
-    // The config folder holds the UI token and the bridge tokens: no permission prompt may open it. Final review A-I2: on
+    // The config folder holds the bridge tokens: no permission prompt may open it. Final review A-I2: on
     // the server `/proc` neither (another process's environment); each run's denied server data comes with its context.
     protectedRoots: [configDir, ...(deps.requireSandbox ? [PROC_DIR] : [])],
     // Read on every permission prompt: a setting changed mid-job applies to the next one.

@@ -26,6 +26,8 @@ const deps = (): Omit<ServerDeps, 'trustedFront'> => ({
 
 describe('the core without the single-user server', () => {
   it('index.ts exports no startServer, AlreadyRunningError, ui-token or shell-path symbol', () => {
+    // `createSharedCoreDeps` was not deleted: it moved to platform/core-deps.ts (the platform's start uses it); it is just
+    // no longer part of the package's index.
     const gone = [
       'startServer', 'AlreadyRunningError', 'uiOriginsOf', 'isLoopbackHost', 'createSharedCoreDeps',
       'loadOrCreateUiToken', 'readUiToken', 'tokenMatches', 'uiUrl', 'writeServerInfo', 'readServerInfo', 'removeServerInfo', 'isProcessAlive',
