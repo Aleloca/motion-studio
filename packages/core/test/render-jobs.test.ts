@@ -28,7 +28,7 @@ import { Git } from '../src/git.ts';
 import { RenderError } from '../src/render/errors.ts';
 import { sweepProjectRenders, sweepRenderTempDirs } from '../src/render/render-sweep.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 const TOKEN = 'ab'.repeat(32);
@@ -100,8 +100,8 @@ let app: FastifyInstance;
 let fake: Fake;
 let ws: string;
 
-const build = (o: { engine?: RenderEngine | null } = {}) => buildServer({ downloads: testDownloads(join(base, 'downloads')),
-  uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+const build = (o: { engine?: RenderEngine | null } = {}) => buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+  sandbox: async () => ({ available: false, reason: 'test' }),
   appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
   runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],
   ...(o.engine === null ? {} : { render: o.engine ?? fake.engine }),
@@ -110,9 +110,8 @@ const build = (o: { engine?: RenderEngine | null } = {}) => buildServer({ downlo
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-render-jobs-'));
   fake = fakeEngine();
-  app = await build();
   ws = join(base, 'ws');
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
+  app = await build();
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
 });
@@ -171,14 +170,6 @@ const versionOf = async (store: CreativeStore, slug: string, n: number) => (awai
 const manifestOf = (dir: string, n: number) => JSON.parse(readFileSync(join(dir, 'outputs', `v${n}`, 'manifest.json'), 'utf8')) as ManifestV2;
 
 describe('the render route', { timeout: 90_000 }, () => {
-  it('needs the UI token and a local origin, like every API route', async () => {
-    const { slug } = await v2Creative();
-    expect((await post(slug, 1, {}, {})).statusCode).toBe(401);
-    expect((await post(slug, 1, {}, { 'x-motion-studio-ui': 'wrong' })).statusCode).toBe(401);
-    expect((await post(slug, 1, {}, { ...H, origin: 'https://evil.example' })).statusCode).toBe(403);
-    expect(fake.calls).toEqual([]);
-  });
-
   it('refuses an unknown version, a legacy version, unknown formats and a bad body', async () => {
     const { slug, store } = await v2Creative();
     expect((await post(slug, 9)).statusCode).toBe(404);
@@ -630,8 +621,8 @@ describe('a turn and a render on the same creative (M9)', { timeout: 180_000 }, 
     process.env.FAKE_CLAUDE_SCENARIO = 'composition';
     process.env.FAKE_CLAUDE_WAIT_FILE_CREATIVE = wait;
     try {
-      app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-        uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+      app = await buildTestCore({ downloads: testDownloads(join(base, 'downloads')),
+        sandbox: async () => ({ available: false, reason: 'test' }),
         appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
         runner: new ClaudeCodeRunner([process.execPath, join(import.meta.dirname, 'fixtures', 'fake-claude.mjs')], { killGraceMs: 200 }), doctor: async () => [],
         render: fake.engine,

@@ -13,8 +13,6 @@ export * from './agent/claude-code-runner.ts';
 export * from './jobs/job-queue.ts';
 export * from './server/event-hub.ts';
 export * from './server/app.ts';
-export * from './server/main.ts';
-export * from './server/running-instance.ts';
 export * from './creatives/creative-store.ts';
 export * from './creatives/output-contract.ts';
 export * from './creatives/prompt.ts';
@@ -48,9 +46,7 @@ export * from './providers/openai-images.ts';
 export * from './providers/tts.ts';
 export * from './providers/stock.ts';
 export * from './providers/google-fonts.ts';
-export * from './server/ui-token.ts';
-export * from './shell-path.ts';
-// Renderer (phase 10a, Task 4). Task 7 injects its Electron provider with `startServer({ renderProvider })`; it implements
+// Renderer (phase 10a, Task 4). A Chromium provider is injected with `createRenderEngine({ provider })`; one implements
 // `ChromiumProvider` by wrapping `webContents.debugger` as a `CdpClient` and calling `openCdpRenderPage`.
 export * from './render/renderer.ts';
 export * from './render/chromium-provider.ts';

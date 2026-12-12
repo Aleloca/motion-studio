@@ -42,7 +42,7 @@ const baseDeps = () => ({
   runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
   doctor: async () => [],
   sandbox: async () => ({ available: false, reason: 'test' }),
-  chromeInstaller: null,
+  chromeInstaller: null, uiOrigins: () => [],
 });
 
 async function boot(build?: typeof buildServer) {
@@ -104,10 +104,9 @@ describe('route policy', () => {
     expect(routes).toContainEqual({ method: 'HEAD', url: '/api/projects' });
     const unclassified = routes.filter((r) => needFor(r.method, r.url) === undefined);
     expect(unclassified).toEqual([]);
-    // No stale entry: each one names a route the core registers (or one it registers only with optional deps).
+    // No stale entry: each one names a route the core registers.
     const registered = new Set(routes.map((r) => `${r.method} ${r.url}`));
-    const optional = /^(GET|HEAD) \/\*$|^(GET|POST) \/api\/setup(\/|$)/;
-    expect(Object.keys(ROUTE_POLICY).filter((k) => !registered.has(k) && !optional.test(k))).toEqual([]);
+    expect(Object.keys(ROUTE_POLICY).filter((k) => !registered.has(k))).toEqual([]);
   });
 
   it('roles nest: server-admin ⊃ workspace admin ⊃ member ⊃ viewer, and blocked allows nobody', () => {
@@ -260,20 +259,46 @@ describe('route policy', () => {
     expect(new AuditLog(p).query({ action: 'core.request' }).entries).toEqual([]);
   });
 
-  it('PUT /api/workspace answers 403 for a server admin too', async () => {
+  it('the single-user routes are gone: updates, PUT workspace, reveal and setup answer 404 on the platform', async () => {
     await boot();
     const { ws, serverAdmin } = await setup();
     const call = await as(serverAdmin.email);
-    const res = await call('PUT', `/api/w/${ws.id}/workspace`, { path: tmpdir() });
-    expect(res.statusCode).toBe(403);
-    expect(res.json()).toEqual({ code: 'role', error: t().platform.notOnServer });
-    // So do the desktop's own routes, and the bridge (the agent reaches it through the loopback-only route).
-    for (const [method, url] of [['GET', '/updates'], ['POST', '/bridge/approve'], ['POST', '/projects/x/creatives/y/versions/1/reveal']] as const) {
-      const r = await call(method, `/api/w/${ws.id}${url}`, method === 'POST' ? {} : undefined);
-      expect(r.statusCode, url).toBe(403);
+    for (const [method, url] of [
+      ['GET', '/updates'], ['PUT', '/workspace'], ['POST', '/projects/x/creatives/y/versions/1/reveal'],
+      ['GET', '/setup'], ['POST', '/setup/claude/install'], ['POST', '/setup/claude/login'], ['POST', '/setup/ffmpeg/install'], ['POST', '/setup/claude-install/cancel'],
+    ] as const) {
+      const r = await call(method, `/api/w/${ws.id}${url}`, method === 'GET' ? undefined : { path: tmpdir(), consent: true });
+      expect(r.statusCode, `${method} ${url}`).toBe(404);
+      expect(r.json().code, url).toBe('not-found');
     }
-    // Reading still works for them.
+    // The bridge stays blocked (the agent reaches it through the loopback-only route).
+    expect((await call('POST', `/api/w/${ws.id}/bridge/approve`, {})).statusCode).toBe(403);
+    // Reading still works.
     expect((await call('GET', `/api/w/${ws.id}/projects`)).statusCode).toBe(200);
+  });
+
+  it('job keys sent to clients name no server folder (R-T4a)', async () => {
+    await boot();
+    const { ws, member } = await setup();
+    const call = await as(member.email);
+    const w = `/api/w/${ws.id}`;
+    expect((await call('POST', `${w}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+    const project = (await call('GET', `${w}/projects/acme`)).json() as { jobKey: string };
+    expect(project.jobKey).toMatch(/^project:[^:/\\]+:acme$/);
+    const brief = { goal: 'Lancio app', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' };
+    const created = await call('POST', `${w}/projects/acme/creatives`, { title: 'Lancio', brief, generate: false });
+    expect(created.statusCode, created.body).toBeLessThan(300);
+    const slug = (created.json() as { slug: string }).slug;
+    const creative = (await call('GET', `${w}/projects/acme/creatives/${slug}`)).json() as { jobKey: string };
+    expect(creative.jobKey).toMatch(new RegExp(`^creative:[^:/\\\\]+:acme:${slug}$`));
+    const turn = await call('POST', `${w}/projects/acme/turns`, { prompt: 'ciao' });
+    expect(turn.statusCode, turn.body).toBeLessThan(300);
+    const jobs = (await call('GET', `${w}/jobs`)).json() as Array<{ key: string }>;
+    expect(jobs.map((j) => j.key)).toContainEqual(expect.stringMatching(/^project:[^:/\\]+:acme$/));
+    for (const text of [JSON.stringify(project), JSON.stringify(creative), turn.body, JSON.stringify(jobs)]) {
+      expect(text).not.toContain(dir);
+      expect(text).not.toContain(join('workspaces', ws.id));
+    }
   });
 
   it('an unclassified route answers 403 route-unclassified; a path no route matches answers 404', async () => {

@@ -1,7 +1,7 @@
 import type { Git } from '../git.ts';
 import { recoverRenameJournal } from '../library/rename-recovery.ts';
-import { lstat, readdir, realpath, rm } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { lstat, readdir, rm } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, exportDate, type ExportDownload, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey } from '@motion-studio/shared';
 import { z } from 'zod';
@@ -67,7 +67,6 @@ export interface CreativeRoutesContext {
   /** Direct edits saved as versions (Phase 10b). */
   edits: DirectEditService;
   media: MediaTools;
-  openPath: (p: string) => Promise<void>;
   isJobActive: (key: string) => boolean;
   /** Tells the clients a creative changed (e.g. lazy hashes finished after the GET answered). */
   broadcast?: (msg: ServerMessage) => void;
@@ -106,8 +105,6 @@ export interface CreativeRoutesContext {
   /** Server phase 5: publishing for client review (behind the platform only), and who a request acts for. Absent: no route. */
   review?: { service: ReviewPublishService; actor: (req: FastifyRequest) => PlatformActor | null };
 }
-
-const isInsideDir = (p: string, base: string | null) => Boolean(base && p.startsWith(base.endsWith(sep) ? base : base + sep));
 
 /** `formats`: the formats the request applies to (spec §2.5); absent or empty: all of them. */
 /**
@@ -843,20 +840,6 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
       await ctx.turns.assertNotDiscarded(ref);
       return ctx.renders.start(ref, n, body.formats, { ...(body.locales ? { locales: body.locales } : {}), ...(body.force !== undefined ? { force: body.force } : {}) });
     }));
-  });
-
-  app.post<{ Params: { slug: string; c: string; n: string } }>('/api/projects/:slug/creatives/:c/versions/:n/reveal', async (req) => {
-    const ref = await refOf(req.params.slug, req.params.c);
-    const n = Number(req.params.n);
-    const dir = Number.isInteger(n) && n > 0 ? ref.store.outputsDir(ref.creativeSlug, n) : null;
-    // The agent can replace these folders: never open (or reveal) something a link points to outside the creative.
-    const realFolder = async (p: string) => { const st = await lstat(p).catch(() => null); return Boolean(st && !st.isSymbolicLink() && st.isDirectory()); };
-    const creativeDir = ref.store.dir(ref.creativeSlug);
-    const ok = dir !== null && (await realFolder(dirname(dir))) && (await realFolder(dir))
-      && isInsideDir(await realpath(dir).catch(() => ''), await realpath(creativeDir).catch(() => null));
-    if (!ok) throw new WorkspaceError(404, t().errors.outputsFolderNotFound);
-    await ctx.openPath(dir);
-    return { ok: true };
   });
 
   /**

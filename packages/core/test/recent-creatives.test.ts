@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AppConfigStore } from '../src/app-config.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -18,12 +18,11 @@ let base: string;
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-recent-'));
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner(['true']), vault: new MemoryVault(),
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: join(base, 'ws') } });
 });
 afterEach(async () => { await app.close(); await rm(base, { recursive: true, force: true }); });
 
@@ -80,10 +79,5 @@ describe('GET /api/recent-creatives', () => {
     await writeFile(join(base, 'ws', 'gamma', 'creatives', 'broken', 'creative.json'), '{ not json');
     const body = (await get()).json() as Array<{ title: string }>;
     expect(body.map((i) => i.title)).toEqual(['ok']);
-  });
-
-  it('requires the UI token', async () => {
-    expect((await get('', {})).statusCode).toBe(401);
-    expect((await get('', { 'x-motion-studio-ui': 'ef'.repeat(32) })).statusCode).toBe(401);
   });
 });

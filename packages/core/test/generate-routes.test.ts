@@ -13,7 +13,7 @@ import { LibraryStore } from '../src/library/library-store.ts';
 import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -45,11 +45,10 @@ const fakeFetch = (async (url: string, init?: RequestInit) => {
 async function boot(keys: Record<string, string> = { openai: OPENAI, elevenlabs: ELEVEN }, settings: { confirmPaidProviders?: boolean } = { confirmPaidProviders: false }) {
   const vault = new MemoryVault();
   for (const [k, v] of Object.entries(keys)) await vault.set(k as 'openai', v);
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, keyChecks, media, generateHttp: { fetch: fakeFetch },
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   if (Object.keys(settings).length) await app.inject({ method: 'PUT', url: '/api/settings', payload: settings });
 }

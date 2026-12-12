@@ -38,7 +38,7 @@ async function boot() {
   const wss = new Workspaces(p, dir);
   host = new WorkspaceHost({
     dataDir: dir, store: p, secretKey: key,
-    baseDeps: { git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null },
+    baseDeps: { git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] },
   });
   app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
   const admin = (await acc.acceptInvite(acc.createInvite({ email: 'a@x.test', isAdmin: true, createdBy: null }).token, { name: 'Boss', password: PW })).user;

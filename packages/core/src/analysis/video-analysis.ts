@@ -5,6 +5,7 @@ import {
   assetKindOf, CHUNK_FRAMES, LONG_VIDEO_SEC, SILENCE_NO_SPEECH, TOKENS_PER_FRAME, videoAnalysisJobKey,
   type ServerMessage, type SidecarHeader, type TranscribeMethod, type TranscriptionChoice, type TranscriptionPending, type TranscriptKind, type TranscriptSegment, type TranscriptWord,
   type VideoAnalysisPending, type VideoAnalysisView, type VideoAnalysisWrite,
+  jobRootTag,
 } from '@motion-studio/shared';
 import type { AgentLauncher } from '../agent/launcher.ts';
 import type { ProjectRef } from '../brand/brand-analysis.ts';
@@ -211,7 +212,7 @@ export class VideoAnalysisService {
     this.failures.delete(fileKey(ref, file));
     const job = this.deps.queue.enqueue({
       key: shaKey(ref, hash.sha256), kind: 'video-analysis', label: t().jobs.videoAnalysisLabel({ file: basename(file) }),
-      lane: ANALYSIS_LANE, slot: { group: `video-analysis:${ref.root}:${ref.projectSlug}`, limit: 1, reason: 'video-queue' },
+      lane: ANALYSIS_LANE, slot: { group: `video-analysis:${jobRootTag(ref.root)}:${ref.projectSlug}`, limit: 1, reason: 'video-queue' },
       ...(long ? { hold: 'video-long' as const } : check ? { hold: 'transcription-check' as const } : {}),
       run: (signal, jobId) => this.run(entry, signal, jobId),
       onCancelledBeforeStart: () => { this.forget(entry); },

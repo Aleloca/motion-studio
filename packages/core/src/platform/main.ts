@@ -8,7 +8,7 @@ import { detectSystemLocales, LanguageController } from '../i18n.ts';
 import { startCompositionServer, type CompositionServer } from '../compositions/composition-server.ts';
 import { sweepRenderTempDirs } from '../render/render-sweep.ts';
 import type { buildServer } from '../server/app.ts';
-import { createSharedCoreDeps } from '../server/main.ts';
+import { createSharedCoreDeps } from './core-deps.ts';
 import { scrubPlatformEnv } from '../secrets/vault.ts';
 import { defaultChromeInstaller } from '../server/render-engine-routes.ts';
 import { AccountError, Accounts } from './accounts.ts';

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -22,8 +22,8 @@ let billingCalls: number;
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-usr-'));
   billingCalls = 0;
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
     doctor: async () => [],
@@ -33,7 +33,6 @@ beforeEach(async () => {
 afterEach(async () => { await app.close(); delete process.env.FAKE_CLAUDE_SCENARIO; });
 
 const setup = async () => {
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') }, headers });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' }, headers });
 };
 const waitJobs = async () => {
@@ -46,11 +45,6 @@ const waitJobs = async () => {
 };
 
 describe('GET /api/usage', { timeout: 20_000 }, () => {
-  it('requires the UI token', async () => {
-    const res = await app.inject({ url: '/api/usage' });
-    expect(res.statusCode).toBe(401);
-    expect(res.json()).toMatchObject({ code: 'ui-token' });
-  });
 
   it('answers with an empty report before a workspace exists', async () => {
     const r = (await app.inject({ url: '/api/usage', headers })).json() as UsageReport;
@@ -97,10 +91,6 @@ describe('GET /api/usage/first-generations', { timeout: 20_000 }, () => {
     tokens: { input: 100, output: 0, cacheRead: 0, cacheWrite: 0 }, costUsd: 0.01, models: [], durationMs: 1, outcome: 'ok', ...over,
   });
 
-  it('requires the UI token', async () => {
-    const res = await app.inject({ url: '/api/usage/first-generations' });
-    expect(res.statusCode).toBe(401);
-  });
 
   it('is empty before a workspace exists', async () => {
     expect((await app.inject({ url: '/api/usage/first-generations', headers })).json()).toEqual({ tokens: [] });

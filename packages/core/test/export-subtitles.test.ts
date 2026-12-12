@@ -17,7 +17,7 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { exportPicks, exportVersion } from '../src/creatives/export.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { writeSubtitleSet } from '../src/subtitles/store.ts';
 import { readCompositionFolder } from '../src/compositions/composition-files.ts';
 import { execCommand } from '../src/exec.ts';
@@ -25,7 +25,7 @@ import { softRemuxArgs } from '../src/render/encode.ts';
 import { fileURLToPath } from 'node:url';
 import { hasFfmpeg, probe } from './helpers/analysis-fixtures.ts';
 import { FONT } from './helpers/render-env.ts';
-import { H, PRESETS, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { PRESETS, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 import { stagedFolders, testDownloads } from './helpers/downloads.ts';
 
 const set = (lang: 'it' | 'en'): SubtitleSet => ({
@@ -106,9 +106,8 @@ describe('export route with subtitles', () => {
   beforeEach(async () => {
     base = await mkdtemp(join(tmpdir(), 'ms-exp-subs-route-'));
     process.env.FAKE_CLAUDE_SCENARIO = 'render';
-    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+    app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [] });
-    await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
     await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
     const brief = { goal: 'Lancio', message: '', formats: ['instagram-post-1x1'], durationSec: 6, assets: [], notes: '' };
     slug = (await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: { title: 'Lancio', brief, generate: true } })).json().slug;
@@ -184,14 +183,14 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
   }, 60_000);
   beforeEach(async () => {
     env = await startInstanceEnv('ms-test-export-subs-');
-    expect((await env.app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [...PRESETS, STILL] } })).statusCode).toBe(200);
+    expect((await env.app.inject({ method: 'PUT', url: '/api/formats', payload: { presets: [...PRESETS, STILL] } })).statusCode).toBe(200);
   });
   afterEach(async () => { await env?.close(); });
 
   /** A v2 version 1: `test-wide` (with or without the subtitles track), its follower `test-wide-b`, and `extra` formats. */
   async function creative(o: { track?: boolean; still?: boolean; render?: boolean }): Promise<{ slug: string; dir: string }> {
     const formats = ['test-wide', 'test-wide-b', ...(o.still ? ['test-still'] : [])];
-    const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: {
+    const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: {
       title: 'Launch', generate: false, brief: { goal: 'g', message: '', formats, durationSec: DURATION, assets: [], notes: '', links: { 'test-wide-b': 'test-wide' }, locales: { primary: 'it', extra: [] } },
     } });
     expect(r.statusCode, r.body).toBe(201);
@@ -220,12 +219,12 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
   /** Server phase 6: the download folder of the last export that was answered 200. */
   let out = '';
   const exportOf = async (slug: string, payload: object) => {
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { picks: { 'test-wide': 1 }, ...payload } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { picks: { 'test-wide': 1 }, ...payload } });
     if (r.statusCode === 200) out = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
     return r;
   };
   const outFiles = async () => (await readdir(out)).filter((f) => f !== 'meta.json').sort();
-  const exportJobs = async () => ((await env.app.inject({ url: '/api/jobs', headers: H })).json() as JobSummary[]).filter((j) => j.key.startsWith('render-export:'));
+  const exportJobs = async () => ((await env.app.inject({ url: '/api/jobs' })).json() as JobSummary[]).filter((j) => j.key.startsWith('render-export:'));
   const STEM = 'launch-test-wide-v1';
 
   it('drawn: one export render per language with that set drawn, named <stem>-sub-<lang>, the version render untouched', async () => {
@@ -321,7 +320,7 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
   });
 
   it('the creative\'s format summaries say which ★ compositions draw the subtitles (final review I2)', async () => {
-    const formats = async (slug: string) => Object.fromEntries(((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json().formats as Array<{ id: string; subtitlesTrack?: boolean }>)
+    const formats = async (slug: string) => Object.fromEntries(((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json().formats as Array<{ id: string; subtitlesTrack?: boolean }>)
       .map((f) => [f.id, f.subtitlesTrack]));
     const withTrack = await creative({ track: true, still: true, render: false });
     expect(await formats(withTrack.slug)).toEqual({ 'test-wide': true, 'test-wide-b': true, 'test-still': false });
@@ -331,8 +330,8 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
 
   it('soft tracks asked of an App Store preview: rendered with its store audio, the tracks left out with a note (final review M4)', async () => {
     const preview = DEFAULT_FORMATS.find((p) => p.id === 'appstore-preview')!;
-    expect((await env.app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [...PRESETS, STILL, preview] } })).statusCode).toBe(200);
-    const r0 = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: {
+    expect((await env.app.inject({ method: 'PUT', url: '/api/formats', payload: { presets: [...PRESETS, STILL, preview] } })).statusCode).toBe(200);
+    const r0 = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: {
       title: 'Launch', generate: false, brief: { goal: 'g', message: '', formats: ['appstore-preview'], durationSec: DURATION, assets: [], notes: '', locales: { primary: 'it', extra: [] } },
     } });
     expect(r0.statusCode, r0.body).toBe(201);
@@ -445,10 +444,10 @@ describe('export subtitle choices (Task 21)', { timeout: 120_000 }, () => {
     const { slug } = await creative({ track: true });
     const url = `/api/projects/acme/creatives/${slug}/export`;
     for (const subtitles of [{ drawn: ['en'] }, { soft: ['en'] }]) {
-      const r = await env.app.inject({ method: 'POST', url, headers: H, payload: { version: 1, subtitles } });
+      const r = await env.app.inject({ method: 'POST', url, payload: { version: 1, subtitles } });
       expect([r.statusCode, r.json().code]).toEqual([400, 'export-invalid-picks']);
     }
-    const ok = await env.app.inject({ method: 'POST', url, headers: H, payload: { version: 1, subtitles: { files: ['en'] } } });
+    const ok = await env.app.inject({ method: 'POST', url, payload: { version: 1, subtitles: { files: ['en'] } } });
     expect(ok.statusCode, ok.body).toBe(200);
   });
 
@@ -495,7 +494,7 @@ describe('multi-language subtitle exports (Task 27)', { timeout: 120_000 }, () =
 
   /** Version 1 of `test-wide` (with the subtitles track), primary `it`, translated into `de`; sets it, en and de. */
   async function creative(o: { voicedDe?: boolean } = {}): Promise<{ slug: string; dir: string }> {
-    const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: {
+    const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: {
       title: 'Launch', generate: false, brief: { goal: 'g', message: '', formats: ['test-wide'], durationSec: DURATION, assets: [], notes: '', locales: { primary: 'it', extra: ['de'] } },
     } });
     expect(r.statusCode, r.body).toBe(201);
@@ -510,7 +509,7 @@ describe('multi-language subtitle exports (Task 27)', { timeout: 120_000 }, () =
     await writeFile(join(vdir, 'manifest.json'), JSON.stringify({ schemaVersion: 2, compositions, renders: [] } satisfies ManifestV2));
     await store.appendVersion(slug, { n: 1, commit: null, sessionId: null, status: 'complete', createdAt: new Date().toISOString(), request: 'r', outputs: [], problems: [], tools: [],
       renderCommand: null, basedOn: null, compositions });
-    const put = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/test-wide`, headers: H, payload: { texts: { title: 'Hallo' } } });
+    const put = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/test-wide`, payload: { texts: { title: 'Hallo' } } });
     expect(put.statusCode, put.body).toBe(200);
     const dir = store.dir(slug);
     await writeSubtitleSet(dir, lset('it'));
@@ -522,7 +521,7 @@ describe('multi-language subtitle exports (Task 27)', { timeout: 120_000 }, () =
   /** Server phase 6: the download folder of the last export that was answered 200. */
   let out = '';
   const exportOf = async (slug: string, payload: object) => {
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { picks: { 'test-wide': 1 }, ...payload } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { picks: { 'test-wide': 1 }, ...payload } });
     if (r.statusCode === 200) out = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
     return r;
   };
@@ -605,7 +604,7 @@ describe('multi-language subtitle exports (Task 27)', { timeout: 120_000 }, () =
     expect(r.json().excluded).toEqual([expect.objectContaining({ format: 'test-wide', version: 1, locale: 'de', problems: [expect.stringMatching(/title|Titolo|Hallo/i)] })]);
     expect(await outFiles()).toEqual([`${STEM}.mp4`]);
     // "Esporta comunque" (force): the German video is exported, its overflow said as a note (as a forced row render).
-    const forced = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H,
+    const forced = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`,
       payload: { picks: { 'test-wide': 1 }, locales: ['it', 'de'], subtitles: { soft: ['it'] }, force: true } });
     expect(forced.statusCode, forced.body).toBe(200);
     expect(forced.json().excluded).toBeUndefined();

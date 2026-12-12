@@ -104,7 +104,7 @@ describe('through the platform', () => {
     const member = await mk('wm@x.test'); wss.setMember(a.id, member.id, 'member', { isServerAdmin: true });
     const host = new WorkspaceHost({
       dataDir: dir, store: p, secretKey: key,
-      baseDeps: { git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null },
+      baseDeps: { git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] },
     });
     app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
     const login = async (email: string, ip: string) => String((await app!.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: ip })).headers['set-cookie']).split(';')[0]!;

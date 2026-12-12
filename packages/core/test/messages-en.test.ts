@@ -18,7 +18,7 @@ import { setLocale } from '../src/i18n.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import { requestJson } from '../src/providers/http.ts';
 import { stockSearch } from '../src/providers/stock.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { WorkspaceStore } from '../src/workspace-store.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -63,10 +63,9 @@ describe('English messages', () => {
   });
   it('labels a started turn in English and tags it with a stable kind', async () => {
     const base = await mkdtemp(join(tmpdir(), 'ms-en-'));
-    const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+    const app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
       runner: new ClaudeCodeRunner([process.execPath, fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))], { killGraceMs: 200 }) });
     try {
-      await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
       await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
       const res = await app.inject({ method: 'POST', url: '/api/projects/acme/turns', payload: { prompt: 'hello' } });
       expect(res.statusCode).toBe(202);
@@ -84,20 +83,6 @@ describe('English messages', () => {
     setLocale('it');
     expect((await validateOutputs({ dir, requested: ['instagram-image-1x1'], presets: DEFAULT_FORMATS, durationSec: null, media: NoMediaTools })).problems)
       .toEqual(['Manca il formato Instagram · Immagine 1:1 (instagram-image-1x1)']);
-  });
-  it('words the 401 pairing answer in English, keeping the stable code', async () => {
-    const base = await mkdtemp(join(tmpdir(), 'ms-en-'));
-    const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: 'a'.repeat(64), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
-      runner: new ClaudeCodeRunner([process.execPath, fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))], { killGraceMs: 200 }) });
-    try {
-      const res = await app.inject('/api/workspace');
-      expect(res.statusCode).toBe(401);
-      expect(res.json()).toEqual({ code: 'ui-token', error: 'Open Motion Studio from the link shown in the terminal' });
-      const missing = await app.inject({ url: '/api/nope', headers: { 'x-motion-studio-ui': 'a'.repeat(64) } });
-      expect(missing.json()).toEqual({ error: 'Not found' });
-    } finally {
-      await app.close();
-    }
   });
   it('words provider errors in English', async () => {
     await expect(stockSearch({ fetch: globalThis.fetch, apiKey: 'k' }, { provider: 'unsplash', query: 'sea', kind: 'video', limit: 3 }))

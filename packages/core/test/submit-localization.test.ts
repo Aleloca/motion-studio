@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { COMPOSITION_LIMITS, messages, type Localization } from '@motion-studio/shared';
 import { AgentBridge } from '../src/bridge/bridge.ts';
 import { currentLocale } from '../src/i18n.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 let env: InstanceEnv;
 let log: string;
@@ -32,7 +32,7 @@ const full = (locale: string, instanceId: string, rest: object = {}) => ({ local
 const overlayOf = (slug: string, n: number, locale: string, inst: string) =>
   JSON.parse(readFileSync(join(env.store().dir(slug), 'outputs', `v${n}`, 'locales', locale, `${inst}.json`), 'utf8')) as Localization;
 async function localize(slug: string, body: object) {
-  const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/localize`, headers: H, payload: body });
+  const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/localize`, payload: body });
   expect(r.statusCode, r.body).toBe(202);
   const done = await env.waitJob((r.json() as { jobId: string }).jobId);
   expect(done.state, done.error).toBe('succeeded');

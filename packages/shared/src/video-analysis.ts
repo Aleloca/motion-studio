@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { jobRootTag } from './job-root.ts';
 
 /**
  * Video analysis (spec docs/superpowers/specs/2026-10-21-video-analysis-design.md, decisions 1468–1490): a video that enters a
@@ -227,4 +228,4 @@ export interface VideoAnalysisView {
 }
 
 /** Key of a video's analysis job: one per content (sha256) and project, so the same content is never analysed twice at once. */
-export const videoAnalysisJobKey = (root: string, projectSlug: string, sha256: string) => `video-analysis:${root}:${projectSlug}:${sha256}`;
+export const videoAnalysisJobKey = (root: string, projectSlug: string, sha256: string) => `video-analysis:${jobRootTag(root)}:${projectSlug}:${sha256}`;

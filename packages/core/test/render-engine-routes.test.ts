@@ -15,7 +15,7 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
 import { CftError, type CftDownloadInfo } from '../src/render/cft-download.ts';
 import type { RenderEngine, RenderEngineInfo } from '../src/render/renderer.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import type { ChromeInstaller } from '../src/server/render-engine-routes.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -52,8 +52,8 @@ const engineOf = (info: RenderEngineInfo): RenderEngine => ({ info: async () => 
 let base: string;
 let app: FastifyInstance;
 const build = async (o: { engine?: RenderEngine; installer?: ChromeInstaller | null }) => {
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],
     ...(o.engine ? { render: o.engine } : {}), chromeInstaller: o.installer ?? null,
@@ -69,10 +69,6 @@ beforeEach(() => { base = mkdtempSync(join(tmpdir(), 'ms-test-engine-')); });
 afterEach(async () => { await app?.close(); rmSync(base, { recursive: true, force: true }); });
 
 describe('GET /api/render-engine', () => {
-  it('needs the UI token', async () => {
-    await build({ engine: engineOf({ kind: 'system', version: '131.0.1.2' }) });
-    expect((await app.inject({ url: '/api/render-engine' })).statusCode).toBe(401);
-  });
   it('names the engine: Electron, system Chrome with its version, none', async () => {
     await build({ engine: engineOf({ kind: 'electron' }), installer: fakeInstaller() });
     expect(await status()).toEqual({ kind: 'electron', downloadable: false, download: { state: 'idle', bytes: 0, total: null } });

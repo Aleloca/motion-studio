@@ -23,7 +23,7 @@ import { Git } from '../src/git.ts';
 import { RenderError } from '../src/render/errors.ts';
 import { MediaNormalizer } from '../src/render/media-normalize.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { stagedFolders, testDownloads } from './helpers/downloads.ts';
 
 /** Server phase 6: the files a finished export job wrote, in its download, and that folder. */
@@ -93,13 +93,12 @@ let ws: string;
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-export-jobs-'));
   fake = fakeEngine();
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  ws = join(base, 'ws');
+  app = await buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [], render: fake.engine,
   });
-  ws = join(base, 'ws');
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
 });

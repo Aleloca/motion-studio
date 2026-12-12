@@ -36,7 +36,7 @@ const DARIO = 'd'.repeat(43);
 
 const baseDeps = (): WorkspaceBaseDeps => ({
   git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
-  sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null,
+  sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [],
 });
 
 let dir: string;

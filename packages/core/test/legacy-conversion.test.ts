@@ -26,7 +26,7 @@ import { createFfmpegTools, type MediaTools } from '../src/media/media-tools.ts'
 import { frameTime, type RenderFramesOptions, type RenderFramesResult } from '../src/render/frames.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
 import { setLocale } from '../src/i18n.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -99,15 +99,14 @@ let promptFile: string;
 
 async function boot(mediaTools: MediaTools) {
   media = mediaTools;
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  ws = join(base, 'ws');
+  app = await buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     render: fake.engine, uiOrigins: () => ['http://127.0.0.1:5999'], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''],
     media: mediaTools,
   });
-  ws = join(base, 'ws');
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
 }

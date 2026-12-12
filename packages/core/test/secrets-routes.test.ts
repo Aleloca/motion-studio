@@ -8,7 +8,7 @@ import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 let app: FastifyInstance;
@@ -28,7 +28,7 @@ beforeEach(async () => {
   answer = () => new Response('{}', { status: 200 });
   keyChecks = new KeyCheckCache();
   vault = new MemoryVault({ UNSPLASH_ACCESS_KEY: 'env-key-0123456789' });
-  app = await buildServer({ downloads: testDownloads(), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']),
+  app = await buildTestCore({ downloads: testDownloads(), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']),
     vault, keyChecks, keyCheckHttp: { fetch: fakeFetch } });
 });
 afterEach(async () => { vi.restoreAllMocks(); await app.close(); });

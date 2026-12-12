@@ -21,7 +21,7 @@ import type { MediaNormalizer } from '../src/render/media-normalize.ts';
 import { resolveLocalizedItems } from '../src/creatives/export.ts';
 import { readSubtitleSet, removeSubtitleSet, stageSubtitles, writeSubtitleSet } from '../src/subtitles/store.ts';
 import { FONT } from './helpers/render-env.ts';
-import { H, PRESETS, UI_ORIGIN, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { PRESETS, UI_ORIGIN, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 const DURATION = 5;
 
@@ -98,7 +98,7 @@ afterEach(async () => { await env?.close(); });
  * follower `test-wide-b` linked to it.
  */
 async function creative(o: { track?: boolean; locales?: { primary: string; extra: string[] } } = {}): Promise<{ slug: string; dir: string; store: CreativeStore }> {
-  const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: {
+  const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: {
     title: 'Launch', generate: false, brief: { goal: 'g', message: '', formats: ['test-wide', 'test-wide-b'], durationSec: DURATION, assets: [], notes: '',
       links: { 'test-wide-b': 'test-wide' }, ...(o.locales ? { locales: o.locales } : {}) },
   } });
@@ -130,7 +130,7 @@ const done = async (r: { statusCode: number; body: string; json(): unknown }) =>
   expect(j.state, j.error).toBe('succeeded');
   return j;
 };
-const render = (slug: string, payload: object = {}) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload });
+const render = (slug: string, payload: object = {}) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload });
 const manifestOf = (dir: string) => JSON.parse(readFileSync(join(dir, 'outputs', 'v1', 'manifest.json'), 'utf8')) as ManifestV2;
 
 describe('a version render draws the subtitles', { timeout: 120_000 }, () => {
@@ -165,7 +165,7 @@ describe('a version render draws the subtitles', { timeout: 120_000 }, () => {
     const v = (await store.readVersions(slug))[0]!;
     expect(renderState(v, 'test-wide', { it: changed })).toBe('stale');
     expect(renderState(v, 'test-wide')).toBe('rendered');
-    const detail = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail;
+    const detail = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json() as CreativeDetail;
     expect(detail.formats!.find((f) => f.id === 'test-wide')!.starRender).toBe('stale');
     // A new render draws the corrected set.
     await done(await render(slug));
@@ -177,13 +177,13 @@ describe('a version render draws the subtitles', { timeout: 120_000 }, () => {
     const { slug, dir, store } = await creative({ track: true, locales: { primary: 'it', extra: [] } });
     const before = await writeSubtitleSet(dir, set('it'));
     await done(await render(slug));
-    const starRender = async () => ((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail).formats!.find((f) => f.id === 'test-wide')!.starRender;
+    const starRender = async () => ((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json() as CreativeDetail).formats!.find((f) => f.id === 'test-wide')!.starRender;
     // The timing record written again (as "Tempi controllati" does), the detected language and the origin: the file (and its
     // hash, the one save conflicts use) changes, the lines drawn do not.
     const checked = await writeSubtitleSet(dir, set('it', { timing: { version: 1, format: 'test-wide', fingerprint: 'b'.repeat(64) }, detected: 'en', transcript: 'whisper-large-v3-turbo' }));
     expect(checked).not.toBe(before);
     expect(await starRender()).toBe('rendered');
-    const detail = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail;
+    const detail = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json() as CreativeDetail;
     const v = (await store.readVersions(slug))[0]!;
     expect(renderState(v, 'test-wide', subtitleHashesOf(detail.subtitles))).toBe('rendered');
     // The summary keeps the set's own hash for the editor's saves.
@@ -191,7 +191,7 @@ describe('a version render draws the subtitles', { timeout: 120_000 }, () => {
     // A line corrected: stale, here and in the web's map.
     await writeSubtitleSet(dir, set('it', { cues: [{ id: 'c1', start: 0, end: 1200, text: 'Ciao corretto', edited: true }] }));
     expect(await starRender()).toBe('stale');
-    const after = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail;
+    const after = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json() as CreativeDetail;
     expect(renderState(v, 'test-wide', subtitleHashesOf(after.subtitles))).toBe('stale');
   });
 
@@ -222,7 +222,7 @@ describe('a render with the track but no set (review I1)', { timeout: 120_000 },
     const out = async () => (await store.readVersions(slug))[0]!.outputs.find((x) => x.format === 'test-wide')!;
     expect((await out()).subtitles).toEqual({ lang: null, hash: null, seen: [] });
     expect(manifestOf(dir).renders.find((x) => x.format === 'test-wide')!.subtitles).toEqual({ lang: null, hash: null, seen: [] });
-    const star = async () => ((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail).formats!.find((f) => f.id === 'test-wide')!.starRender;
+    const star = async () => ((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json() as CreativeDetail).formats!.find((f) => f.id === 'test-wide')!.starRender;
     expect(await star()).toBe('rendered');
     await writeSubtitleSet(dir, set('it'));
     expect(await star()).toBe('stale');
@@ -247,7 +247,7 @@ describe('a render with the track and only sets it cannot pair (review round 2)'
     await done(await render(slug, { formats: ['test-wide'] }));
     const out = async () => (await store.readVersions(slug))[0]!.outputs.find((x) => x.format === 'test-wide')!;
     expect((await out()).subtitles).toEqual({ lang: null, hash: null, seen: ['en'] });
-    const star = async () => ((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail).formats!.find((f) => f.id === 'test-wide')!.starRender;
+    const star = async () => ((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json() as CreativeDetail).formats!.find((f) => f.id === 'test-wide')!.starRender;
     expect(await star()).toBe('rendered');
     await done(await render(slug, { formats: ['test-wide'] }));
     expect(await star()).toBe('rendered');
@@ -271,7 +271,7 @@ describe('a localized render', { timeout: 120_000 }, () => {
   it('draws its own language\'s set when there is one, else none', async () => {
     const { slug, dir, store } = await creative({ track: true, locales: { primary: 'it', extra: ['de'] } });
     await writeSubtitleSet(dir, set('it'));
-    const put = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/test-wide`, headers: H, payload: {} });
+    const put = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/test-wide`, payload: {} });
     expect(put.statusCode, put.body).toBe(200);
     await done(await render(slug, { formats: ['test-wide'], locales: ['de'] }));
     expect('subtitles' in env.fake.renders.at(-1)!).toBe(false);
@@ -301,7 +301,7 @@ describe('a preview session', { timeout: 120_000 }, () => {
     const { slug, dir } = await creative({ track: true, locales: { primary: 'it', extra: [] } });
     await writeSubtitleSet(dir, set('it'));
     const pageData = async (s: string) => {
-      const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${s}/versions/1/preview-session`, headers: H, payload: { format: 'test-wide', parentOrigin: UI_ORIGIN } });
+      const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${s}/versions/1/preview-session`, payload: { format: 'test-wide', parentOrigin: UI_ORIGIN } });
       expect(r.statusCode, r.body).toBe(200);
       const html = await (await fetch(r.json().url as string)).text();
       const m = /<script type="application\/json" id="ms-composition">(.*?)<\/script>/s.exec(html);

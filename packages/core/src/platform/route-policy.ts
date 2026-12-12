@@ -10,7 +10,7 @@ import type { WorkspaceRole } from '@motion-studio/shared';
  *   language, and whatever points the core at a program of the server (a custom Whisper). Linked codebases are, inside
  *   the core behind the platform, only the workspace's own codebase store (`codebaseRoots`, phase 2), whatever the route:
  *   any other folder of the server answers 400 `codebase-not-allowed`.
- * - `blocked`: meaningless or unsafe on a server, for everyone: choosing the workspace folder, revealing in the Finder, the desktop's setup and updater, and the agent's bridge (the agent reaches it only
+ * - `blocked`: unsafe through the platform, for everyone: the agent's bridge (the agent reaches it only
  *   through the loopback-only `/w/<id>/api/bridge/<tool>`).
  *
  * Keyed on `METHOD pattern` exactly as the core registers the route (the pattern its router matched for the request,
@@ -26,11 +26,9 @@ const V = `${C}/versions/:n`;
 export const ROUTE_POLICY: Record<string, Need> = {
   // ---- the core and the machine ----
   'GET /api/health': 'viewer',
-  'GET /api/updates': 'blocked', // the desktop's updater
   'GET /api/doctor': 'member', // the start-up checks name the server's folders and programs: not a viewer's (the UI skips them)
   'GET /api/agent/capabilities': 'viewer',
   'GET /api/workspace': 'viewer',
-  'PUT /api/workspace': 'blocked', // would point the core at any folder of the server
   'PUT /api/settings': 'workspace-admin',
   'GET /api/settings/language': 'viewer',
   'PUT /api/settings/language': 'server-admin', // one locale for the whole process
@@ -53,15 +51,6 @@ export const ROUTE_POLICY: Record<string, Need> = {
   'POST /api/transcription/probe': 'server-admin', // runs a program at an absolute path of the server
   'POST /api/transcription/models/:id/download': 'server-admin',
   'DELETE /api/transcription/models/:id': 'server-admin',
-  // Registered only with a setup service (the desktop's one-click installs): never on a server.
-  'GET /api/setup': 'blocked',
-  'POST /api/setup/claude/install': 'blocked',
-  'POST /api/setup/claude/login': 'blocked',
-  'POST /api/setup/ffmpeg/install': 'blocked',
-  'POST /api/setup/:task/cancel': 'blocked',
-  // Registered only with a web build: the platform serves the UI itself.
-  'GET /*': 'blocked',
-  'HEAD /*': 'blocked',
 
   // ---- keys and approvals ----
   'GET /api/secrets': 'viewer', // on/off per provider
@@ -210,7 +199,6 @@ export const ROUTE_POLICY: Record<string, Need> = {
   // ---- versions ----
   [`POST ${V}/restore`]: 'member',
   [`POST ${V}/render`]: 'member',
-  [`POST ${V}/reveal`]: 'blocked', // opens the Finder on the server
   [`POST ${V}/export`]: 'member', // phase 6: into a new download
   [`POST ${V}/preview-session`]: 'member', // starts a live preview process
   [`DELETE ${V}/preview-session/:token`]: 'member',

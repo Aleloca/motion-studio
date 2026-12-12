@@ -11,16 +11,13 @@ import { reviewTools } from '../creatives/review-tools.ts';
 import { ReviewPublishService, type ReviewHooks } from '../creatives/review-publish.ts';
 import { PreviewService } from '../creatives/previews.ts';
 import { UrlSigner } from './signed-urls.ts';
-import { DEFAULT_API_BASE } from './api-base.ts';
 import type { AgentContract } from '../creatives/prompt.ts';
-import { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { isLocale, workspaceSettingsSchema, type ExportDownload, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UpdatesState, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
+import { isLocale, workspaceSettingsSchema, type ExportDownload, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
 import { BrandService } from '../brand/brand-analysis.ts';
 import { UPLOAD_LIMITS } from '../library/upload.ts';
 import { CreativeTurnService, type CreativeRef } from '../creatives/creative-turns.ts';
@@ -55,9 +52,7 @@ import { MemoryVault, type SecretsVault } from '../secrets/vault.ts';
 import { ApprovalBroker } from '../approvals/broker.ts';
 import { registerSettingsRoutes } from './settings-routes.ts';
 import { defaultChromeInstaller, registerRenderEngineRoutes, type ChromeInstaller } from './render-engine-routes.ts';
-import { registerSetupRoutes } from './setup-routes.ts';
-import type { SetupService } from '../setup/setup-service.ts';
-import { assertAgentFolders, CodedError, defaultWorkspacePath, expandHome, WorkspaceError, WorkspaceStore } from '../workspace-store.ts';
+import { assertAgentFolders, CodedError, WorkspaceError, WorkspaceStore } from '../workspace-store.ts';
 import { recoverWorkspace, registerCreativeRoutes, type RecoverOptions } from './creative-routes.ts';
 import { noTrash, type TrashFn } from '../trash.ts';
 import { registerFontsRoutes } from './fonts-routes.ts';
@@ -78,7 +73,6 @@ import { registerUsageRoutes } from './usage-routes.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
 import type { CorePaidGate } from '../approvals/confirm-paid.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
-import { tokenMatches } from './ui-token.ts';
 import { chatReplyInstruction, currentLocale, LanguageController, t } from '../i18n.ts';
 import { addCustomFormat } from '../formats/custom-formats.ts';
 import { capabilitiesFor, type AgentCapabilities, type CapabilityOptIn } from '../agent/agent-capabilities.ts';
@@ -104,14 +98,12 @@ import type { WhisperModelManifest } from '../transcription/models.ts';
 import { registerTranscriptionRoutes, sameCustom } from './transcription-routes.ts';
 import type { CommandExec } from '../exec.ts';
 import { z } from 'zod';
-import { LIVE_LIMITS, pinSchema, SESSION_ID_RE, type RedirectOutcome } from '@motion-studio/shared';
+import { jobRootTag, LIVE_LIMITS, pinSchema, renderJobKey, SESSION_ID_RE, type RedirectOutcome } from '@motion-studio/shared';
 
 export interface ServerDeps {
   appConfig: AppConfigStore;
   git: Git;
   runner: AgentRunner;
-  /** Decision 802: whether the desktop updater is on (absent: no updater here, 'unknown'). Read at every request. */
-  updatesState?: () => UpdatesState;
   /** Receives the server's (cached) sandbox detection, so the report includes the sandbox check. */
   doctor: (extra: { sandbox: () => Promise<SandboxSupport>; workspacePath?: string | null; agentOptIn?: CapabilityOptIn }) => Promise<DoctorCheck[]>;
   /**
@@ -119,9 +111,7 @@ export interface ServerDeps {
    * for a minute; absent = unknown, so live input and interrupt stay off (agent-capabilities.ts, decision 804).
    */
   claudeVersion?: () => Promise<string | null>;
-  webDir?: string;
   media?: MediaTools;
-  openPath?: (path: string) => Promise<void>;
   /** Decision 915: moves a deleted creative's folder to the Trash. Absent (tests): deleting is refused, nothing is moved. */
   trash?: TrashFn;
   /**
@@ -172,19 +162,13 @@ export interface ServerDeps {
   /** Sandbox support of the system; defaults to a cached detectSandbox(). */
   sandbox?: () => Promise<SandboxSupport>;
   /**
-   * Secret of the UI: required (header `x-motion-studio-ui`, or `?t=` on the events WebSocket) by every API call except
-   * health, the bridge and the served files. null disables the check (tests only); startServer always sets it.
+   * The platform in front of this core (one core per workspace), which already authenticated the request. The URLs the core
+   * puts in responses start with `publicApiBase` (e.g. `/api/w/<id>`) instead of `/api`. `actor` names who a request acts
+   * for (audit, job ownership, usage). `authorize` runs first on every request once the router has matched it (before body
+   * parsing and any handler, the WebSocket upgrade included): it may answer the request itself (a refusal) and return the
+   * reply, which ends the request there.
    */
-  uiToken: string | null;
-  /**
-   * Set when this core runs behind the platform (one instance per workspace), which already authenticated the request:
-   * the loopback Host/Origin check and the UI-token check are skipped, and the URLs the core puts in responses start
-   * with `publicApiBase` (e.g. `/api/w/<id>`) instead of `/api`. `actor` names who a request acts for (read by later
-   * audit-producing services). `authorize` (required: the checks it replaces are skipped) runs first on every request once
-   * the router has matched it (before body parsing and any handler, the WebSocket upgrade included): it may answer the
-   * request itself (a refusal) and return the reply, which ends the request there. Absent: today's single-user behaviour.
-   */
-  trustedFront?: {
+  trustedFront: {
     publicApiBase: string;
     actor: (req: FastifyRequest) => PlatformActor | null;
     authorize: (req: FastifyRequest, reply: FastifyReply) => FastifyReply | void | Promise<FastifyReply | void>;
@@ -270,7 +254,7 @@ export interface ServerDeps {
   /** Told every route this core registers (method and pattern as registered), HEAD routes included. Absent: nothing. */
   onRoute?: (route: { method: string; url: string }) => void;
   /**
-   * Language state shared with startServer (or, behind the platform, by every workspace core: the locale is process-wide);
+   * Language state shared by every workspace core behind the platform (the locale is process-wide);
    * when given, the language saved in `appConfig` is not applied. Defaults to the saved setting with no system languages.
    */
   language?: LanguageController;
@@ -288,13 +272,11 @@ export interface ServerDeps {
   /** Per-project cap of the normalised media cache (default 5 GB). */
   mediaCacheMaxBytes?: number;
   renderOptions?: Partial<Pick<RenderCompositionOptions, 'distDir' | 'tempDir' | 'parallel' | 'encoder' | 'x264Preset' | 'timeLimitMs' | 'jpegQuality'>>;
-  /** Told the live-preview composition server's origin when it starts, null when it stops. */
-  onCompositionOrigin?: (origin: string | null) => void;
   /**
-   * The exact origins the UI runs on, read at every live preview mint (Task 5b): startServer passes the core's own origin
-   * (known once it listens) plus, in development, Vite's `http://localhost:5173`. Default: none (no live previews).
+   * The exact origins the UI runs on, read at every live preview mint (Task 5b): the platform's WorkspaceHost passes the
+   * platform's origin (plus, in development, Vite's). Empty: no live previews.
    */
-  uiOrigins?: () => readonly string[];
+  uiOrigins: () => readonly string[];
   /**
    * Server phase 6: the platform's one composition server (the live previews of every workspace core, reached through
    * `PREVIEW_ORIGIN`). The core uses it and never closes it. Absent: the core starts its own on first use.
@@ -311,8 +293,6 @@ export interface ServerDeps {
    * there is a renderer and a config folder; null: none (tests inject a fake: no test downloads anything).
    */
   chromeInstaller?: ChromeInstaller | null;
-  /** User report 91: the setup's one-click tasks (install Claude Code, sign in, install FFmpeg). Absent: no setup routes. */
-  setup?: SetupService;
   /** The ffmpeg runner of the video analyses (default: the system's). Test seam. */
   analysisFfExec?: CommandExec;
   /** The base time limit of the video analyses' audio check (default 60 s). Test seam. */
@@ -338,13 +318,6 @@ export interface ServerDeps {
 const BILLING_TTL_MS = 10 * 60 * 1000;
 const BILLING_RETRY_MS = 60 * 1000;
 
-/** Routes reachable without the UI token: health, the MCP bridge (it has its own token) and files shown by <img>/<video>. */
-// The storyboard and pin frame images carry a signed URL instead (signed-urls.ts, fix I4).
-const UI_TOKEN_EXEMPT: Record<string, ReadonlySet<string>> = {
-  GET: new Set(['/api/health', '/api/projects/:slug/files/*', '/api/fonts/google/preview/:weight/:family', '/api/voices/preview/:provider/:id', '/api/projects/:slug/creatives/:c/files/*', '/api/projects/:slug/creatives/:c/storyboard-files/:n/:folder/:hash/:file', '/api/projects/:slug/creatives/:c/pin-frame-files/:n/:file']),
-  HEAD: new Set(['/api/health', '/api/projects/:slug/files/*', '/api/fonts/google/preview/:weight/:family', '/api/voices/preview/:provider/:id', '/api/projects/:slug/creatives/:c/files/*', '/api/projects/:slug/creatives/:c/storyboard-files/:n/:folder/:hash/:file', '/api/projects/:slug/creatives/:c/pin-frame-files/:n/:file']),
-  POST: new Set(['/api/bridge/:tool']),
-};
 /** The workspace settings that loosen the agent's containment (see `agentSecurityServerAdminOnly`). */
 const AGENT_SECURITY_SETTINGS = ['sandboxMode', 'autoApproveSandboxed', 'extraAllowedDomains'] as const satisfies ReadonlyArray<keyof WorkspaceSettings>;
 
@@ -359,27 +332,6 @@ function sameSecuritySetting(key: (typeof AGENT_SECURITY_SETTINGS)[number], sent
   }
   return JSON.stringify(sent) === JSON.stringify(current);
 }
-
-/** `code` is what the UI branches on; `error` is display text in the current language. */
-const uiTokenError = () => ({ code: 'ui-token', error: t().pairing.openFromLink });
-
-const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;
-const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
-
-function isLoopbackHost(host: string | undefined): boolean {
-  return host !== undefined && LOOPBACK_HOST.test(host);
-}
-
-function isLoopbackOrigin(origin: string): boolean {
-  try {
-    const url = new URL(origin);
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.username === '' && url.password === ''
-      && LOOPBACK_HOSTNAMES.has(url.hostname);
-  } catch {
-    return false;
-  }
-}
-
 
 function describeWorkspaceProblem(err: unknown): WorkspaceProblem {
   if (err instanceof WorkspaceError && err.code) return { code: err.code, message: err.message };
@@ -419,7 +371,7 @@ function consoleFreshPrompt(request: string, texts: string[]): string {
 }
 
 /** Key of a project's agent jobs: unique per workspace root, so two workspaces never collide. */
-const projectJobKey = (root: string, slug: string) => `project:${root}:${slug}`;
+const projectJobKey = (root: string, slug: string) => `project:${jobRootTag(root)}:${slug}`;
 
 /** The API's error responses: `{ error }`, plus `code` (and `Retry-After`) for coded errors. */
 export function errorReply(error: unknown, _req: FastifyRequest, reply: FastifyReply): FastifyReply {
@@ -461,20 +413,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const tell = deps.onRoute;
     app.addHook('onRoute', (r) => { for (const method of [r.method].flat()) tell({ method, url: r.url }); });
   }
-  // Server phase 2: who the running code acts for. Behind the platform, every HTTP handler runs inside the scope of its
-  // request's actor (`trustedFront.actor`), so a job queued by the handler keeps that actor (JobQueue) and the jobs run
-  // inside their own; the bridge route runs inside its job's (below). Single-user: no scope, every actor is null.
+  // Server phase 2: who the running code acts for. Every HTTP handler runs inside the scope of its request's actor
+  // (`trustedFront.actor`), so a job queued by the handler keeps that actor (JobQueue) and the jobs run inside their own;
+  // the bridge route runs inside its job's (below).
   const front = deps.trustedFront;
-  const actorScope = front ? new AsyncLocalStorage<PlatformActor | null>() : undefined;
-  if (front && actorScope) {
-    app.addHook('onRoute', (r) => {
-      if (r.websocket) return; // the events socket starts nothing
-      const handler = r.handler;
-      r.handler = function (this: FastifyInstance, req: FastifyRequest, reply: FastifyReply) {
-        return actorScope.run(front.actor(req), () => handler.call(this, req, reply));
-      } as typeof handler;
-    });
-  }
+  const actorScope = new AsyncLocalStorage<PlatformActor | null>();
+  app.addHook('onRoute', (r) => {
+    if (r.websocket) return; // the events socket starts nothing
+    const handler = r.handler;
+    r.handler = function (this: FastifyInstance, req: FastifyRequest, reply: FastifyReply) {
+      return actorScope.run(front.actor(req), () => handler.call(this, req, reply));
+    } as typeof handler;
+  });
   const hub = new EventHub();
   if (deps.onBroadcast) hub.listen(deps.onBroadcast);
   if (deps.externalEvents) {
@@ -492,7 +442,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // `video-analysis` (decision 1481): the videos' analyses, one at a time per project (a slot group), never in a turn's slot:
     // a creative's first turn waits for them. `subtitles` (decision 1640): one subtitles job at a time, app-wide.
     concurrency: 2, lanes: { render: 1, generate: 2, export: 2, [COORDINATOR_LANE]: 2, [ANALYSIS_LANE]: 2, [SUBTITLES_LANE]: 1 },
-    ...(actorScope ? { actorScope } : {}),
+    actorScope,
     ...(deps.jobGate ? { gate: deps.jobGate } : {}),
     onUpdate: (job) => {
       hub.broadcast({ type: 'job', job });
@@ -502,10 +452,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   /**
    * Server phase 4, Task 9 (spec §10, §11; ruling T8-E): behind the platform, a job is acted on (its approvals answered, it
    * stopped, cancelled, redirected or written to) only by the person who started it, a workspace admin or a server admin.
-   * Single-user (no `trustedFront`): anyone.
    */
   const mayActOnJob = (req: FastifyRequest, jobId: string): boolean => {
-    if (!front) return true;
     const actor = front.actor(req);
     if (!actor) return false;
     if (actor.role === 'admin' || actor.role === 'server-admin') return true;
@@ -525,7 +473,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const leftoverBriefs: CreativeRef[] = [];
   const recoverOptions = (root: string): RecoverOptions => ({
     applyPendingBrief: async (ref) => { if (turnsRef) await turnsRef.briefAfterJob(ref); else leftoverBriefs.push(ref); },
-    renderActive: (project, creative) => queue.list().some((j) => (j.state === 'queued' || j.state === 'running') && j.key.startsWith(`render:${root}:${project}:${creative}:`)),
+    renderActive: (project, creative) => queue.list().some((j) => (j.state === 'queued' || j.state === 'running') && j.key.startsWith(renderJobKey(root, project, creative, 0).slice(0, -1))),
     mediaInUse: normalizer.inUse,
     stagingInUse: (dir) => previewsRef?.stagingInUse(dir) ?? false,
     git: deps.git, sideState, media,
@@ -541,12 +489,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   const appConfig = await deps.appConfig.read();
   const language = deps.language ?? new LanguageController(appConfig.language, []);
-  // Without startServer, an explicit saved language is applied here ('system' keeps the current locale: no system languages known).
+  // Without a shared controller, an explicit saved language is applied here ('system' keeps the current locale: no system languages known).
   if (!deps.language && appConfig.language !== 'system') language.apply();
   const languageLock = new KeyedMutex();
   // One integrity store (quarantine and last-good state, decisions log 141) for git and the launcher, active before the
   // workspace recovery so the core's own maintenance writes already update it. Persisted only in an explicit config folder
-  // (startServer always passes one): a buildServer without it (tests, tools) keeps the records in memory and never writes
+  // (the platform always passes one): a buildServer without it (tests, tools) keeps the records in memory and never writes
   // into the user's real config folder.
   const configDir = deps.configDir ?? defaultConfigDir();
   const integrity = deps.integrity ?? new IntegrityStore(deps.configDir ?? null).activate();
@@ -628,10 +576,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const previews = new PreviewService({
     engine: deps.render, normalizer, media,
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
-    uiOrigins: deps.uiOrigins ?? (() => []),
+    uiOrigins: deps.uiOrigins,
     ...(deps.compositionServer ? { compositionServer: deps.compositionServer } : {}),
     ...(deps.renderOptions?.distDir ? { distDir: deps.renderOptions.distDir } : {}),
-    ...(deps.onCompositionOrigin ? { onServerOrigin: deps.onCompositionOrigin } : {}),
   });
   previewsRef = previews;
   // One cache of what is known about the keys: the prompt's tool list, the provider tools, voices, Generate and Settings.
@@ -771,39 +718,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     broadcast: (msg) => hub.broadcast(msg), configDir, ...codebaseRoots,
   });
 
-  const apiBase = deps.trustedFront?.publicApiBase ?? DEFAULT_API_BASE;
+  const apiBase = front.publicApiBase;
   app.setErrorHandler(errorReply);
 
-  // Loopback-only by design: blocks DNS rebinding (Host) and cross-site requests/WebSockets (Origin).
-  // In phase 5 Electron loads the UI from http://127.0.0.1:<port>, so this check stays valid.
+  // The platform's policy check runs first on every request (the router has matched it).
   app.addHook('onRequest', async (req, reply) => {
-    if (deps.trustedFront) {
-      // Fail closed: a trusted front without its policy check would leave the core open to whoever reaches it.
-      if (typeof deps.trustedFront.authorize !== 'function') {
-        if (req.raw.headers.upgrade) reply.raw.once('finish', () => req.raw.socket.destroy());
-        return reply.status(403).send({ code: 'route-unclassified', error: t().platform.routeUnclassified });
-      }
-      return deps.trustedFront.authorize(req, reply);
-    }
-    const origin = req.headers.origin;
-    if (!isLoopbackHost(req.headers.host) || (origin !== undefined && !isLoopbackOrigin(origin))) {
-      // A rejected WebSocket upgrade leaves the raw socket open (nobody owns it any more): close it once the 403 is flushed.
+    // Fail closed: a trusted front without its policy check would leave the core open to whoever reaches it.
+    if (typeof front.authorize !== 'function') {
       if (req.raw.headers.upgrade) reply.raw.once('finish', () => req.raw.socket.destroy());
-      return reply.status(403).send({ error: t().errors.nonLocalOrigin });
+      return reply.status(403).send({ code: 'route-unclassified', error: t().platform.routeUnclassified });
     }
-    // Defence against stray local requests (other sites' scripts cannot read it, and agents without sandbox do not know it).
-    const token = deps.uiToken;
-    const path = req.url.split('?')[0]!;
-    const route = req.routeOptions.url;
-    if (token === null || !(path.startsWith('/api/') || route?.startsWith('/api/'))) return;
-    if (route && UI_TOKEN_EXEMPT[req.method]?.has(route)) return;
-    const presented = route === '/api/events'
-      ? new URLSearchParams(req.url.slice(path.length + 1)).get('t')
-      : req.headers['x-motion-studio-ui'];
-    if (!tokenMatches(presented, token)) {
-      if (req.raw.headers.upgrade) reply.raw.once('finish', () => req.raw.socket.destroy());
-      return reply.status(401).send(uiTokenError());
-    }
+    return front.authorize(req, reply);
   });
 
   // preClose, registered before the websocket plugin's own preClose, so clients still
@@ -823,9 +748,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   await app.register(fastifyWebsocket);
   await app.register(fastifyMultipart, { limits: UPLOAD_LIMITS });
 
-  // pid: lets a second launch check that the recorded server.json pid is really this server (pids get reused).
-  app.get('/api/health', async () => ({ ok: true, pid: process.pid }));
-  app.get('/api/updates', async (): Promise<{ state: UpdatesState }> => ({ state: deps.updatesState?.() ?? 'unknown' }));
+  app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/doctor', async () => {
     const checks = await deps.doctor({ sandbox: effectiveSandbox, workspacePath: workspace?.root ?? null, agentOptIn: await agentOptIn() });
     // Fix round 1 (I-A): an agent change to the workspace settings the core could not undo, held across restarts.
@@ -843,40 +766,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.get('/api/agent/capabilities', async (): Promise<AgentCapabilities> => capabilitiesFor(await claudeVersion(), await agentOptIn()));
 
   app.get('/api/workspace', async (): Promise<WorkspaceInfo> => {
-    // Behind the platform the folder is the server's business (and set by it): no path, no suggestion, for any role.
-    const front = Boolean(deps.trustedFront);
-    const where = (path: string | null): Pick<WorkspaceInfo, 'path' | 'suggestedPath'> =>
-      front ? { path: null } : { path, suggestedPath: defaultWorkspacePath() };
-    if (!workspace) return { ...where(workspaceProblem?.path ?? null), settings: null, error: workspaceProblem?.error ?? null };
+    // The folder is the server's business (and set by it): no path, for any role.
+    if (!workspace) return { path: null, settings: null, error: workspaceProblem?.error ?? null };
     try {
-      return { ...where(workspace.root), settings: await workspace.readSettings(), error: null };
+      return { path: null, settings: await workspace.readSettings(), error: null };
     } catch (err) {
-      return { ...where(workspace.root), settings: null, error: describeWorkspaceProblem(err) };
+      return { path: null, settings: null, error: describeWorkspaceProblem(err) };
     }
-  });
-
-  app.put<{ Body: { path?: unknown } }>('/api/workspace', async (req) => {
-    const raw = req.body?.path;
-    const path = typeof raw === 'string' ? expandHome(raw.trim()) : '';
-    if (!isAbsolute(path)) throw new WorkspaceError(400, t().errors.workspacePathAbsolute);
-    // Decision 790: a workspace whose path (or real path, also of a folder not made yet) has glob characters is refused
-    // before anything is created in it: the agent's protected-file rules would not match under it.
-    await assertAgentFolders(null, path);
-    const ws = await WorkspaceStore.open(path, deps.git, codebaseRoots);
-    await ws.attachSettingsHold(settingsHold);
-    const settings = await ws.readSettings(); // corrupt settings → 422 before the choice is persisted
-    await deps.appConfig.setWorkspacePath(path);
-    // Re-selecting the workspace in use must not mark its running creatives as interrupted.
-    if (workspace?.root !== ws.root) await recoverWorkspace(ws, isJobActive, recoverOptions(ws.root));
-    workspace = ws;
-    workspaceProblem = null;
-    queue.setConcurrency(settings.maxConcurrentJobs);
-    return { path, settings };
   });
 
   app.put<{ Body: Partial<WorkspaceSettings> }>('/api/settings', async (req) => {
     const { schemaVersion: _ignored, ...patch } = (req.body ?? {}) as Partial<WorkspaceSettings>;
-    if (deps.agentSecurityServerAdminOnly && deps.trustedFront?.actor(req)?.role !== 'server-admin') {
+    if (deps.agentSecurityServerAdminOnly && front.actor(req)?.role !== 'server-admin') {
       const current = await requireWorkspace().readSettings();
       const changes = AGENT_SECURITY_SETTINGS.some((k) => k in patch && !sameSecuritySetting(k, patch[k], current[k]));
       if (changes) throw new CodedError(403, t().platform.roleTooLow, 'role');
@@ -1149,16 +1050,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     queue, hooks: deps.review, presets: presetsNow,
     prepare: (ref, body) => prepareExportRenders({ turns, renders, presets: presetsNow }, ref, body),
   }) : null;
-  const review = reviewPublish ? { review: { service: reviewPublish, actor: (req: FastifyRequest) => deps.trustedFront?.actor(req) ?? null } } : {};
+  const review = reviewPublish ? { review: { service: reviewPublish, actor: (req: FastifyRequest) => front.actor(req) ?? null } } : {};
   // Server phase 6: every finished export is told to the platform (its audit), with the job's starter or the request's actor.
   const exportDone = (ref: CreativeRef, outcome: ExportOutcome, actor: PlatformActor | null) => {
     if (!deps.onExportDone || !outcome.download) return;
     try { deps.onExportDone({ project: ref.projectSlug, creative: ref.creativeSlug, download: outcome.download, bytes: outcome.bytes ?? 0, actor }); }
     catch (err) { (deps.logError ?? console.error)(err); }
   };
-  const exportDoneOfRequest = (ref: CreativeRef, outcome: ExportOutcome, req: FastifyRequest) => exportDone(ref, outcome, deps.trustedFront?.actor(req) ?? null);
+  const exportDoneOfRequest = (ref: CreativeRef, outcome: ExportOutcome, req: FastifyRequest) => exportDone(ref, outcome, front.actor(req) ?? null);
   const exportJobs = new ExportJobService({ queue, onDone: (ref, outcome, jobId) => exportDone(ref, outcome, actorOfJob(jobId)) });
-  registerCreativeRoutes(app, { ...review, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, openPath: deps.openPath ?? (async () => {}), isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
+  registerCreativeRoutes(app, { ...review, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
   registerStorePackRoutes(app, { requireWorkspace, turns, renders, media, downloads: deps.downloads, exportDone: exportDoneOfRequest });
   registerDownloadRoutes(app, { downloads: deps.downloads });
 
@@ -1187,7 +1088,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   registerProjectRoutes(app, {
     requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m),
     // Behind the platform a viewer is shown the linked folders by name, never the server's absolute paths.
-    namesOnly: (req) => deps.trustedFront?.actor(req)?.role === 'viewer',
+    namesOnly: (req) => front.actor(req)?.role === 'viewer',
   });
 
   // Decision 917: the agent's actions on the app (creative turns only), through the same services as the routes above.
@@ -1200,7 +1101,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     bridge, approvals,
     ...(deps.logError ? { logError: deps.logError } : {}),
     // Server phase 2: a bridge call runs as its job's actor (the run's starter): its paid calls and the jobs it queues keep it.
-    ...(actorScope ? { inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn) } : {}),
+    inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn),
     // The config folder holds the UI token and the bridge tokens: no permission prompt may open it. Final review A-I2: on
     // the server `/proc` neither (another process's environment); each run's denied server data comes with its context.
     protectedRoots: [configDir, ...(deps.requireSandbox ? [PROC_DIR] : [])],
@@ -1228,14 +1129,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   registerTranscriptionRoutes(app, {
     transcription,
     ...(deps.serverOnlyTranscription ? { guardUpdate: (req, patch, current) => {
-      if (deps.trustedFront?.actor(req)?.role === 'server-admin' || !('custom' in patch)) return patch;
+      if (front.actor(req)?.role === 'server-admin' || !('custom' in patch)) return patch;
       if (!sameCustom(patch.custom ?? null, current.custom)) throw new CodedError(403, t().platform.roleTooLow, 'role');
       // The program is unchanged: it is neither saved again nor test-run on behalf of a workspace admin.
       const { custom: _same, ...rest } = patch;
       return rest;
     } } : {}),
   });
-  registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch }, ...(front ? { mayAnswer: mayActOnJob } : {}) });
+  registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch }, mayAnswer: mayActOnJob });
   registerRenderEngineRoutes(app, {
     engine: deps.render,
     installer: deps.chromeInstaller !== undefined ? deps.chromeInstaller : deps.render && deps.configDir ? defaultChromeInstaller(deps.configDir) : null,
@@ -1253,20 +1154,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return billingCache.value;
   };
   registerUsageRoutes(app, { workspace: () => workspace, ledger: usageLedger, billing });
-  if (deps.setup) {
-    // A new Claude Code or a new sign-in: the version and the billing method are read again.
-    deps.setup.onEnded(() => { versionCache = null; billingCache = null; });
-    registerSetupRoutes(app, { setup: deps.setup });
-  }
 
-  const serveWeb = Boolean(deps.webDir && (await stat(deps.webDir).catch(() => null))?.isDirectory());
-  // Always registered: it provides reply.sendFile to the creative file route; it serves the web build only when present.
-  await app.register(fastifyStatic, { root: serveWeb ? deps.webDir! : tmpdir(), serve: serveWeb });
-  // A single handler (Fastify allows one per context): unknown API routes always get a JSON 404,
-  // other paths fall back to the SPA when the web build is available.
-  app.setNotFoundHandler((req, reply) =>
-    !serveWeb || req.url.startsWith('/api/') ? reply.status(404).send({ error: t().errors.notFound }) : reply.sendFile('index.html'),
-  );
+  // Registered for reply.sendFile (the creative file routes); it serves no folder: the platform serves the UI.
+  await app.register(fastifyStatic, { root: tmpdir(), serve: false });
+  app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: t().errors.notFound }));
 
   return app;
 }

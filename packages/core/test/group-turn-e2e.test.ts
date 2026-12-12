@@ -16,7 +16,7 @@ import { AppConfigStore } from '../src/app-config.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AgentBridge } from '../src/bridge/bridge.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { CreativeSideStateStore } from '../src/creatives/creative-side-state.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -39,14 +39,13 @@ beforeEach(async () => {
   process.env.FAKE_CLAUDE_BRIDGE_LOG = log;
   process.env.FAKE_CLAUDE_PROMPT_FILE = prompts;
   const bridge = new AgentBridge();
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
-    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {},
+    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     bridge, mcpCommand: [process.execPath, '-e', ''],
   });
   bridge.setOrigin(await app.listen({ port: 0, host: '127.0.0.1' }));
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   await app.inject({ method: 'PUT', url: '/api/settings', payload: { singleAgent: true, confirmPaidProviders: false } });
 });
@@ -132,10 +131,10 @@ describe('the group turn with the fake CLI', () => {
     const projectDir = join(base, 'ws', 'acme');
     await side.updateGroup(projectDir, slug, () => ({ turn: { jobId: 'cut', at: new Date().toISOString() }, session: { sessionId: 'coord-1', at: new Date().toISOString() } }));
     const bridge = new AgentBridge();
-    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-      agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+    app = await buildTestCore({ downloads: testDownloads(join(base, 'downloads')),
+      agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
-      runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {},
+      runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
       bridge, mcpCommand: [process.execPath, '-e', ''],
     });
     bridge.setOrigin(await app.listen({ port: 0, host: '127.0.0.1' }));

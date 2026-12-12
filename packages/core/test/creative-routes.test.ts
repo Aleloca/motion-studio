@@ -10,7 +10,7 @@ import { WorkspaceStore } from '../src/workspace-store.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { stagedFolders, testDownloads } from './helpers/downloads.ts';
 import type { ExportDownload } from '@motion-studio/shared';
 
@@ -23,22 +23,18 @@ const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url
 const brief = { goal: 'Lancio app', message: '', formats: ['instagram-post-1x1', 'web-banner-300x250'], durationSec: 10, assets: [], notes: '' };
 let app: FastifyInstance;
 let base: string;
-let opened: string[];
 
-const build = () => buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+const build = () => buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
   appConfig: new AppConfigStore(join(base, 'config')),
   git: new Git(),
   runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
   doctor: async () => [],
-  openPath: async (p) => { opened.push(p); },
 });
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-crr-'));
-  opened = [];
   process.env.FAKE_CLAUDE_SCENARIO = 'render';
   app = await build();
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
 });
 afterEach(async () => { await app.close(); delete process.env.FAKE_CLAUDE_SCENARIO; });
@@ -183,30 +179,11 @@ describe('creatives', { timeout: 90_000 }, () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().brief.formatLabels).toEqual({ 'instagram-post-1x1': 'A' });
   });
-  it('restores a version and reveals its folder', async () => {
+  it('restores a version', async () => {
     const { slug } = await createCreative();
     await waitJobs();
     const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/restore` });
     expect(r.json().resumeFrom).toMatchObject({ version: 1 });
-    expect((await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/reveal` })).json()).toEqual({ ok: true });
-    expect(opened[0]).toMatch(/outputs[/\\]v1$/);
-    expect((await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/9/reveal` })).statusCode).toBe(404);
-  });
-});
-
-describe('reveal safety', { timeout: 90_000 }, () => {
-  it('refuses a symlinked version folder or outputs folder', async () => {
-    const { slug } = await createCreative();
-    await waitJobs();
-    const cdir = join(base, 'ws', 'acme', 'creatives', slug);
-    const outside = await mkdtemp(join(tmpdir(), 'ms-reveal-out-'));
-    await symlink(outside, join(cdir, 'outputs', 'v5'));
-    expect((await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/5/reveal` })).statusCode).toBe(404);
-    await rm(join(cdir, 'outputs'), { recursive: true });
-    await mkdir(join(outside, 'v1'));
-    await symlink(outside, join(cdir, 'outputs'));
-    expect((await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/reveal` })).statusCode).toBe(404);
-    expect(opened).toEqual([]);
   });
 });
 
@@ -543,13 +520,5 @@ describe('creative export', { timeout: 90_000 }, () => {
     const named = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { version: 1, pattern: '{date}_{channel}', date: '2026-01-02' } });
     expect(named.statusCode).toBe(200);
     expect((named.json().download.files as string[]).map((f) => f.replace(/\.[a-z0-9]+$/, ''))).toEqual(['2026-01-02_instagram', '2026-01-02_web']);
-  });
-  it('requires the UI token', async () => {
-    const guarded = await buildServer({ downloads: testDownloads(), agentContract: 'media', uiToken: 'ab'.repeat(32), sandbox: async () => ({ available: false, reason: 'test' }),
-      appConfig: new AppConfigStore(join(base, 'config2')), git: new Git(), doctor: async () => [],
-      runner: new ClaudeCodeRunner([process.execPath, FAKE]) });
-    const r = await guarded.inject({ method: 'POST', url: '/api/projects/acme/creatives/x/versions/1/export', payload: {} });
-    await guarded.close();
-    expect(r.statusCode).toBe(401);
   });
 });

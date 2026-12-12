@@ -1,6 +1,6 @@
 import { appendFile, lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { brandProposalSchema, issuesText, messages, relativeFileSchema, webUrlSchema, type AssetEntry, type BrandPhase, type Locale, type BrandKit, type BrandProposal, type JobSummary, type ServerMessage, type UsageSummary } from '@motion-studio/shared';
+import { brandProposalSchema, jobRootTag, issuesText, messages, relativeFileSchema, webUrlSchema, type AssetEntry, type BrandPhase, type Locale, type BrandKit, type BrandProposal, type JobSummary, type ServerMessage, type UsageSummary } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { AgentLauncher } from '../agent/launcher.ts';
 import type { Git } from '../git.ts';
@@ -22,7 +22,7 @@ import { sumUsage } from '../usage/usage-tracker.ts';
 import { noteCoreChange } from '../core-changes.ts';
 
 export interface ProjectRef { root: string; projectSlug: string; projectDir: string }
-export const brandJobKey = (root: string, slug: string) => `brand:${root}:${slug}`;
+export const brandJobKey = (root: string, slug: string) => `brand:${jobRootTag(root)}:${slug}`;
 export interface BrandServiceDeps { queue: JobQueue; launcher: AgentLauncher; git: Git; media: MediaTools; model: () => Promise<string | null>; broadcast: (m: ServerMessage) => void;
   /** Motion Studio's config folder: never inside or around a codebase source (Phase 14). */
   configDir?: string;

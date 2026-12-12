@@ -15,7 +15,7 @@ import type { JobSummary } from '@motion-studio/shared';
 import { AppConfigStore } from '../src/app-config.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { t } from '../src/i18n.ts';
 import { RunLockedError, type RunLeaseRequest } from '../src/agent/run-hooks.ts';
 import { AuditLog } from '../src/platform/audit.ts';
@@ -292,7 +292,7 @@ describe('locks and agent runs (WorkspaceHost)', () => {
       deps.onRoute?.({ method: 'GET', url: '/api/x' });
       return Fastify();
     };
-    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null };
+    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] };
     const host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never, claudeAccounts: accounts, now });
     const events: unknown[] = [];
     try {
@@ -333,7 +333,7 @@ describe('the lock of an agent run (rulings T8-A, T8-B, T8-C)', () => {
     accounts.assign(ws, [accountId], ADMIN);
     const seen: Array<ServerDeps['runHooks']> = [];
     const build = async (deps: ServerDeps) => { seen.push(deps.runHooks); deps.onRoute?.({ method: 'GET', url: '/api/x' }); return Fastify(); };
-    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null };
+    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] };
     host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never, claudeAccounts: accounts, now });
     await host.get(ws);
     hooks = seen[0]!;
@@ -512,7 +512,7 @@ describe('WorkspaceHost wires the wait to the queue gate (ruling F-B)', () => {
     const gate = new ServerJobGate({ store: p, accounts });
     const seen: Array<ServerDeps['runHooks']> = [];
     const build = async (deps: ServerDeps) => { seen.push(deps.runHooks); deps.onRoute?.({ method: 'GET', url: '/api/x' }); return Fastify(); };
-    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null };
+    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] };
     const host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never, claudeAccounts: accounts, jobGate: gate, now });
     try {
       await host.get(ws);
@@ -540,13 +540,12 @@ describe('a creative turn refused by the lock (ruling T8-B)', () => {
     let spawned = 0;
     const runner = new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 });
     const counting = { start: (...a: Parameters<typeof runner.start>) => { spawned += 1; return runner.start(...a); } };
-    const app = await buildServer({ downloads: testDownloads(),
-      uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(dir, 'config')),
+    const app = await buildTestCore({ workspace: join(dir, 'ws'), downloads: testDownloads(),
+      sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(dir, 'config')),
       git: new Git(), runner: counting as never, doctor: async () => [],
       runHooks: { begin: async () => { throw new RunLockedError('Bob'); }, agentRunning: () => false },
     });
     try {
-      await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(dir, 'ws') } });
       await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
       const created = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: {
         title: 'Promo', generate: false, brief: { goal: 'g', message: '', formats: ['instagram-post-1x1'], durationSec: 4, assets: [], notes: '' },

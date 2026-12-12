@@ -17,7 +17,7 @@ import { killGroup, killGroupIfMarked, scaledMemoryLimits, startWatchdog, sweepB
  * Where the render browser comes from (spec §5.3) and the page it drives.
  *
  * **Provider injection (Task 7).** The core never decides alone which Chromium renders. A `ChromiumProviderFactory` is
- * injected (`startServer({ renderProvider })`, `createRenderEngine({ provider })`, or straight into
+ * injected (`createSharedCoreDeps({ renderProvider })`, `createRenderEngine({ provider })`, or straight into
  * `renderComposition({ provider })`); without one the core falls back to system Chrome, then an installed Chrome for
  * Testing. The desktop app injects its Electron provider (kind `electron`), which drives a hidden offscreen window through
  * `webContents.debugger`: it wraps that debugger as a `CdpClient` and calls `openCdpRenderPage`, so the page logic, the

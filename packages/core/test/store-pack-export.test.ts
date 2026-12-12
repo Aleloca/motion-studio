@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { messages, STORE_LIMITS, type ExportDownload, type FormatPreset, type JobSummary, type StorePack } from '@motion-studio/shared';
 import type { MediaInfo, MediaTools } from '../src/media/media-tools.ts';
 import { currentLocale } from '../src/i18n.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 import { makePng } from './helpers/store-images.ts';
 import { stagedFolders } from './helpers/downloads.ts';
 
@@ -56,8 +56,8 @@ beforeEach(async () => {
   video = {}; alphaIds = []; wrongSizeIds = [];
   env = await startInstanceEnv('ms-test-store-export-', { media: fakeMedia });
   dest = mkdtempSync(join(tmpdir(), 'ms-test-store-export-dest-'));
-  const cur = (await env.app.inject({ url: '/api/formats', headers: H })).json() as { presets: FormatPreset[] };
-  expect((await env.app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [...cur.presets, ...STORE] } })).statusCode).toBe(200);
+  const cur = (await env.app.inject({ url: '/api/formats' })).json() as { presets: FormatPreset[] };
+  expect((await env.app.inject({ method: 'PUT', url: '/api/formats', payload: { presets: [...cur.presets, ...STORE] } })).statusCode).toBe(200);
   env.fake.content = (o) => {
     if (!o.out.endsWith('.png')) return Buffer.from(`fake mp4 ${o.format.id.replace(/@\d+$/, '')}`);
     const id = o.out.split('/').pop()!.replace(/\.(de\.)?png$/, '');
@@ -78,7 +78,7 @@ const pack = (o: Partial<StorePack> = {}): StorePack => ({
   ...o,
 });
 async function createPack(p: StorePack, extra: object = {}): Promise<string> {
-  const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives/store-pack', headers: H, payload: { title: 'Tasky', storePack: p, generate: true, ...extra } });
+  const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives/store-pack', payload: { title: 'Tasky', storePack: p, generate: true, ...extra } });
   expect(r.statusCode, r.body).toBe(201);
   const job = r.json().job as JobSummary;
   const done = await env.waitJob(job.id);
@@ -86,13 +86,13 @@ async function createPack(p: StorePack, extra: object = {}): Promise<string> {
   return r.json().slug as string;
 }
 const renderAll = async (slug: string, payload: object = {}) => {
-  const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload });
+  const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload });
   expect(r.statusCode, r.body).toBe(202);
   const done = await env.waitJob((r.json() as JobSummary).id);
   expect(done.state, done.error).toBe('succeeded');
 };
 const exportPack = (slug: string, payload: object = {}) =>
-  env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/store-pack/export`, headers: H, payload: { destination: dest, ...payload } });
+  env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/store-pack/export`, payload: { destination: dest, ...payload } });
 /** The pack folder of an export answer on disk: its name inside the answer's download. */
 const at = (b: unknown): string => { const x = b as { folder: string; download: { id: string } }; return join(env.downloads.root, x.download.id, x.folder); };
 const tree = (root: string): string[] => readdirSync(root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => relative(root, join(d.parentPath, d.name))).sort();
@@ -128,9 +128,9 @@ describe('store pack export', { timeout: 120_000 }, () => {
 
   it('Phase 14: a store preset picked by hand in the same creative is not part of the pack export', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    const got = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H });
+    const got = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` });
     const brief = (got.json() as { creative: { brief: Record<string, unknown> & { formats: string[] } } }).creative.brief;
-    const put = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { brief: { ...brief, links: undefined, formats: [...brief.formats, 'playstore-tablet'] } } });
+    const put = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { brief: { ...brief, links: undefined, formats: [...brief.formats, 'playstore-tablet'] } } });
     expect(put.statusCode, put.body).toBe(200);
     const r = await exportPack(slug);
     expect(r.statusCode, r.body).toBe(200);
@@ -144,12 +144,12 @@ describe('store pack export', { timeout: 120_000 }, () => {
 
   it('Phase 14: a pack grown over a hand-picked instance takes the next free id; the hand-picked one is not exported and keeps its place', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    const got = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H });
+    const got = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` });
     const brief = (got.json() as { creative: { brief: Record<string, unknown> & { formats: string[] } } }).creative.brief;
-    const picked = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H,
+    const picked = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`,
       payload: { brief: { ...brief, links: undefined, formats: [...brief.formats, 'appstore-iphone-69@3'] } } });
     expect(picked.statusCode, picked.body).toBe(200);
-    const grown = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H,
+    const grown = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`,
       payload: { storePack: pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false, screenshots: [...pack().screenshots, { caption: 'Third', screen: null }] }) } });
     expect(grown.statusCode, grown.body).toBe(200);
     const stored = (grown.json() as { brief: { formats: string[]; storePack: { instances: string[] } } }).brief;
@@ -165,7 +165,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
   it('with languages: one folder per language from the localized renders; a language without a translation is listed, the rest exported', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }), { locales: { primary: 'en', extra: ['de'] } });
     // Only the first screenshot is translated.
-    const put = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/appstore-iphone-69`, headers: H, payload: { texts: { title: 'Hallo' } } });
+    const put = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/appstore-iphone-69`, payload: { texts: { title: 'Hallo' } } });
     expect(put.statusCode, put.body).toBe(200);
     const r = await exportPack(slug);
     expect(r.statusCode, r.body).toBe(200);
@@ -187,7 +187,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false, screenshots: [{ caption: 'One', screen: null }] }),
       { locales: { primary: 'en', extra: ['de'] } });
     const long = 'Herzlich willkommen zur brandneuen Version unserer wunderbaren Anwendung für alle Geräte';
-    expect((await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/appstore-iphone-69`, headers: H, payload: { texts: { title: long } } })).json().problems).toHaveLength(1);
+    expect((await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/appstore-iphone-69`, payload: { texts: { title: long } } })).json().problems).toHaveLength(1);
     const body = (await exportPack(slug)).json() as { written: string[]; failed: Array<{ file: string; reason: string }> };
     expect(body.written).toEqual(['AppStore/en/iPhone-6.9/01-one.png']);
     expect(body.failed).toHaveLength(1);
@@ -229,11 +229,11 @@ describe('store pack export', { timeout: 120_000 }, () => {
   it('I1: a pack format of the brief that the version lacks is listed as "not in version N" (and in the README)', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }), { locales: { primary: 'en', extra: ['de'] } });
     // The pack gained a third screenshot after v1 (Phase 14: edited in the brief): v1 does not have its instance.
-    const edited = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H,
+    const edited = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`,
       payload: { storePack: pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false, screenshots: [...pack().screenshots, { caption: 'Third', screen: null }] }) } });
     expect(edited.statusCode, edited.body).toBe(200);
     for (const inst of ['appstore-iphone-69', 'appstore-iphone-69@2']) {
-      await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/${encodeURIComponent(inst)}`, headers: H, payload: { texts: { title: 'Hallo' } } });
+      await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/${encodeURIComponent(inst)}`, payload: { texts: { title: 'Hallo' } } });
     }
     const body = (await exportPack(slug)).json() as { folder: string; written: string[]; failed: Array<{ file: string; reason: string }> };
     expect(body.written).toHaveLength(4);
@@ -334,17 +334,17 @@ describe('store pack export', { timeout: 120_000 }, () => {
     expect((await exportPack(slug, { destination: join(env.ws, 'inside') })).statusCode).toBe(200);
     expect(existsSync(join(env.ws, 'inside'))).toBe(false);
     const plain = await env.create(['test-wide'], { links: {} });
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${plain}/versions/1/store-pack/export`, headers: H, payload: { destination: dest } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${plain}/versions/1/store-pack/export`, payload: { destination: dest } });
     expect(r.statusCode).toBe(409);
     expect(r.json().code).toBe('not-store-pack');
-    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/9/store-pack/export`, headers: H, payload: { destination: dest } })).statusCode).toBe(404);
+    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/9/store-pack/export`, payload: { destination: dest } })).statusCode).toBe(404);
   });
 
   it('phase 15: a group\'s pack export takes the group selection per format (here the default rule on A) and says so in the README', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    const made = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, headers: H, payload: { count: 2 } });
+    const made = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, payload: { count: 2 } });
     expect(made.statusCode, made.body).toBe(201);
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}~b/store-pack/export-group`, headers: H, payload: { destination: dest } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}~b/store-pack/export-group`, payload: { destination: dest } });
     expect(r.statusCode, r.body).toBe(200);
     const body = r.json() as { folder: string; written: string[]; failed: unknown[] };
     expect(body.failed).toEqual([]);
@@ -352,7 +352,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
     expect(readFileSync(join(at(body), 'README.txt'), 'utf8')).toMatch(/final selection|selezione finale/);
     // An ungrouped pack: 409 on the group route; its own route is untouched.
     const solo = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${solo}/store-pack/export-group`, headers: H, payload: { destination: dest } })).statusCode).toBe(409);
+    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${solo}/store-pack/export-group`, payload: { destination: dest } })).statusCode).toBe(409);
   });
 
   it('report 48: a selection of the pack exports only those files, with their store folders and numbers, and renders only them', async () => {
@@ -379,7 +379,7 @@ describe('store pack export', { timeout: 120_000 }, () => {
 
   it('report 48: the selection is multiplied by the languages asked', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }), { locales: { primary: 'en', extra: ['de'] } });
-    await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/appstore-iphone-69`, headers: H, payload: { texts: { title: 'Hallo' } } });
+    await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/de/appstore-iphone-69`, payload: { texts: { title: 'Hallo' } } });
     const body = (await exportPack(slug, { formats: ['appstore-iphone-69'] })).json() as { written: string[]; failed: unknown[] };
     expect([...body.written].sort()).toEqual(['AppStore/de/iPhone-6.9/01-all-your-tasks.png', 'AppStore/en/iPhone-6.9/01-all-your-tasks.png']);
     expect(body.failed).toEqual([]);
@@ -387,9 +387,9 @@ describe('store pack export', { timeout: 120_000 }, () => {
 
   it('report 48: a selection with a format that is not this pack\'s, or an empty one, is refused (400)', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    const got = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H });
+    const got = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` });
     const brief = (got.json() as { creative: { brief: Record<string, unknown> & { formats: string[] } } }).creative.brief;
-    await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { brief: { ...brief, links: undefined, formats: [...brief.formats, 'playstore-tablet'] } } });
+    await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { brief: { ...brief, links: undefined, formats: [...brief.formats, 'playstore-tablet'] } } });
     for (const formats of [['appstore-iphone-69', 'playstore-tablet'], ['playstore-feature'], ['../x'], []]) {
       const r = await exportPack(slug, { formats });
       expect(r.statusCode, JSON.stringify(formats)).toBe(400);
@@ -401,19 +401,19 @@ describe('store pack export', { timeout: 120_000 }, () => {
 
   it('report 48: a group\'s pack export takes the selection too, and refuses a format that is not the pack\'s', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, headers: H, payload: { count: 2 } })).statusCode).toBe(201);
+    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, payload: { count: 2 } })).statusCode).toBe(201);
     const url = `/api/projects/acme/creatives/${slug}/store-pack/export-group`;
-    const r = await env.app.inject({ method: 'POST', url, headers: H, payload: { destination: dest, formats: ['appstore-iphone-69@2'] } });
+    const r = await env.app.inject({ method: 'POST', url, payload: { destination: dest, formats: ['appstore-iphone-69@2'] } });
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json()).toMatchObject({ written: ['AppStore/iPhone-6.9/02-share-with-your-team.png'], failed: [] });
-    const bad = await env.app.inject({ method: 'POST', url, headers: H, payload: { destination: dest, formats: ['playstore-feature'] } });
+    const bad = await env.app.inject({ method: 'POST', url, payload: { destination: dest, formats: ['playstore-feature'] } });
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('store-pack-foreign-format');
   });
 
   it('decision 1333: a group\'s pack files are the host\'s, whichever member asks, even when that member\'s brief lags behind', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, headers: H, payload: { count: 2 } })).statusCode).toBe(201);
+    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, payload: { count: 2 } })).statusCode).toBe(201);
     // B's brief lags: it still has two screenshots while the host's pack has three.
     const hostFile = join(env.store().dir(slug), 'creative.json');
     const host = JSON.parse(readFileSync(hostFile, 'utf8')) as { brief: { formats: string[]; formatLabels?: Record<string, string>; storePack: StorePack & { instances?: string[] } } };
@@ -425,22 +425,22 @@ describe('store pack export', { timeout: 120_000 }, () => {
     const member = JSON.parse(readFileSync(join(env.store().dir(`${slug}~b`), 'creative.json'), 'utf8')) as { brief: { formats: string[] } };
     expect(member.brief.formats).not.toContain('appstore-iphone-69@3');
     for (const asker of [slug, `${slug}~b`]) {
-      const r = await env.app.inject({ url: `/api/projects/acme/creatives/${asker}/store-pack/group-files`, headers: H });
+      const r = await env.app.inject({ url: `/api/projects/acme/creatives/${asker}/store-pack/group-files` });
       expect(r.statusCode, r.body).toBe(200);
       expect(r.json()).toEqual({ formats: ['appstore-iphone-69', 'appstore-iphone-69@2', 'appstore-iphone-69@3'], labels: { 'appstore-iphone-69': '1 · All your tasks', 'appstore-iphone-69@2': '2 · Share with your team', 'appstore-iphone-69@3': '3 · Third' } });
     }
     // The export takes that list as the pack's own: the third screenshot is accepted (not refused as foreign).
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}~b/store-pack/export-group`, headers: H, payload: { destination: dest, formats: ['appstore-iphone-69@3'] } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}~b/store-pack/export-group`, payload: { destination: dest, formats: ['appstore-iphone-69@3'] } });
     expect(r.statusCode, r.body).toBe(200);
     // Outside a group: 409; not a pack: 409 not-store-pack.
     const solo = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false }));
-    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${solo}/store-pack/group-files`, headers: H })).statusCode).toBe(409);
+    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${solo}/store-pack/group-files` })).statusCode).toBe(409);
   });
 
   it('residual fix: a discarded variant\'s own pack export that would render is refused (409 variant-discarded)', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false, screenshots: [{ caption: 'One', screen: null }] }));
-    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, headers: H, payload: { count: 2, baseFrom: { slug, version: 1 } } })).statusCode).toBe(201);
-    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants/b/discard`, headers: H })).statusCode).toBe(200);
+    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, payload: { count: 2, baseFrom: { slug, version: 1 } } })).statusCode).toBe(201);
+    expect((await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants/b/discard` })).statusCode).toBe(200);
     const before = env.fake.renders.length;
     const r = await exportPack(`${slug}~b`);
     expect(r.statusCode, r.body).toBe(409);
@@ -451,12 +451,12 @@ describe('store pack export', { timeout: 120_000 }, () => {
   it('final wave I3: a group\'s pack renders a missing translation in the member the selection picked, as the single pack does', async () => {
     const slug = await createPack(pack({ stores: ['appstore'], devices: { appstore: ['iphone-69'] }, preview: false, screenshots: [{ caption: 'One', screen: null }] }),
       { locales: { primary: 'en', extra: ['de'] } });
-    const made = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, headers: H, payload: { count: 2, baseFrom: { slug, version: 1 } } });
+    const made = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/variants`, payload: { count: 2, baseFrom: { slug, version: 1 } } });
     expect(made.statusCode, made.body).toBe(201);
     const b = `${slug}~b`;
-    expect((await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/variants/picks/appstore-iphone-69`, headers: H, payload: { slug: b, version: 1 } })).statusCode).toBe(200);
-    expect((await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${b}/versions/1/localizations/de/appstore-iphone-69`, headers: H, payload: { texts: { title: 'Hallo' } } })).statusCode).toBe(200);
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/store-pack/export-group`, headers: H, payload: { destination: dest } });
+    expect((await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/variants/picks/appstore-iphone-69`, payload: { slug: b, version: 1 } })).statusCode).toBe(200);
+    expect((await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${b}/versions/1/localizations/de/appstore-iphone-69`, payload: { texts: { title: 'Hallo' } } })).statusCode).toBe(200);
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/store-pack/export-group`, payload: { destination: dest } });
     expect(r.statusCode, r.body).toBe(200);
     const body = r.json() as { written: string[]; failed: unknown[] };
     expect(body.failed).toEqual([]);

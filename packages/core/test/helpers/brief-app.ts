@@ -10,7 +10,7 @@ import { AgentBridge } from '../../src/bridge/bridge.ts';
 import { Git } from '../../src/git.ts';
 import { MemoryVault } from '../../src/secrets/vault.ts';
 import type { MediaTools } from '../../src/media/media-tools.ts';
-import { buildServer } from '../../src/server/app.ts';
+import { buildTestCore } from './core-app.ts';
 import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
 import { testDownloads } from './downloads.ts';
 
@@ -33,8 +33,8 @@ export async function briefApp(o: { live?: boolean; settings?: Record<string, un
   // Never contacted: the controlled runner starts no MCP server; the bridge only needs an origin to hand out tokens.
   bridge.setOrigin('http://127.0.0.1:9');
   const sent: ServerMessage[] = [];
-  const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  const app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => (o.live ? '2.1.301' : '2.1.0'), bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),
     // Every message the hub sends, as a client would see it.
@@ -43,7 +43,6 @@ export async function briefApp(o: { live?: boolean; settings?: Record<string, un
     ...(o.media ? { media: o.media } : {}),
     ...(o.codebaseRoots ? { codebaseRoots: o.codebaseRoots(base) } : {}),
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   if (o.settings) await app.inject({ method: 'PUT', url: '/api/settings', payload: o.settings });
   const code = join(base, 'code');

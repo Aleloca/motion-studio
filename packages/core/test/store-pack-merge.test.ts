@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_FORMATS, storePackFormats, withAgentNames, type Brief, type CreativeFile, type StorePack } from '@motion-studio/shared';
 import { mergeStorePack, storePackBrief } from '../src/store-pack/brief.ts';
-import { H, PRESETS, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { PRESETS, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 const shots = (n: number) => Array.from({ length: n }, (_, i) => ({ caption: `Caption ${i + 1}`, screen: null }));
 const pack = (n: number, over: Partial<StorePack> = {}): StorePack => ({
@@ -163,14 +163,14 @@ describe('mergeStorePack (Review Focus 4)', () => {
 describe('the routes', { timeout: 60_000 }, () => {
   let env: InstanceEnv;
   afterEach(async () => { await env?.close(); });
-  const put = (c: string, payload: object) => env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${c}`, headers: H, payload });
+  const put = (c: string, payload: object) => env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${c}`, payload });
   // Report 59: a brief names only formats of the catalog; these briefs use shipped presets beside the test ones.
   const start = async () => {
     const e = await startInstanceEnv('ms-test-store-merge-');
-    expect((await e.app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [...PRESETS, ...DEFAULT_FORMATS] } })).statusCode).toBe(200);
+    expect((await e.app.inject({ method: 'PUT', url: '/api/formats', payload: { presets: [...PRESETS, ...DEFAULT_FORMATS] } })).statusCode).toBe(200);
     return e;
   };
-  const create = (storePack: StorePack, formats: string[]) => env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H,
+  const create = (storePack: StorePack, formats: string[]) => env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives',
     payload: { title: 'Mixed', generate: false, brief: { goal: 'g', message: '', formats, durationSec: null, assets: [], notes: '', storePack } } });
 
   it('create with a pack: the pack route is not needed; a pack missing its instances is completed; a bad screen is refused', async () => {
@@ -233,7 +233,7 @@ describe('the routes', { timeout: 60_000 }, () => {
     expect(final.brief.storePack).toBeUndefined();
     expect(final.brief.formatLabels).toEqual({ [HAND]: 'My own' });
     // The last format cannot go; a pack sent with a whole brief on a creative without one says to use the entry.
-    const lone = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives/store-pack', headers: H, payload: { title: 'Lone', storePack: pack(2) } });
+    const lone = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives/store-pack', payload: { title: 'Lone', storePack: pack(2) } });
     expect(lone.statusCode).toBe(201);
     const loneSlug = (lone.json() as { slug: string }).slug;
     const last = await put(loneSlug, { storePack: null });
@@ -250,7 +250,7 @@ describe('the routes', { timeout: 60_000 }, () => {
 
   it('the old store-pack route still creates a pack creative', async () => {
     env = await start();
-    const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives/store-pack', headers: H, payload: { title: 'Old way', storePack: pack(2) } });
+    const r = await env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives/store-pack', payload: { title: 'Old way', storePack: pack(2) } });
     expect(r.statusCode, r.body).toBe(201);
     const { creative, slug } = r.json() as { creative: CreativeFile; slug: string };
     expect(creative.brief.formats).toEqual([PHONE(1), PHONE(2)]);

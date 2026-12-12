@@ -19,15 +19,13 @@ import { noteCoreTemp } from '../../src/core-temps.ts';
 import { Git } from '../../src/git.ts';
 import { frameTime, type RenderFramesOptions, type RenderFramesResult } from '../../src/render/frames.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../../src/render/renderer.ts';
-import { buildServer } from '../../src/server/app.ts';
+import { buildTestCore, type TestCoreDeps } from './core-app.ts';
 import { estimateLines } from '../../src/localization/validate.ts';
 import { FONT } from './render-env.ts';
 import { testDownloads } from './downloads.ts';
 import type { DownloadArea } from '../../src/creatives/download-area.ts';
 
 const FAKE = fileURLToPath(new URL('../fixtures/fake-claude.mjs', import.meta.url));
-export const TOKEN = 'f1'.repeat(32);
-export const H = { 'x-motion-studio-ui': TOKEN };
 export const UI_ORIGIN = 'http://127.0.0.1:5995';
 export const PRESETS: FormatPreset[] = [
   { id: 'test-wide', channel: 'Test', name: 'Wide', width: 320, height: 180, kind: 'video', extensions: ['mp4'] },
@@ -131,20 +129,19 @@ export interface InstanceEnv {
 }
 
 /** `extra`: more server dependencies (e.g. a fake Google Fonts network, Phase 12 Task 3). */
-export async function startInstanceEnv(prefix: string, extra: Partial<Parameters<typeof buildServer>[0]> = {}): Promise<InstanceEnv> {
+export async function startInstanceEnv(prefix: string, extra: Partial<TestCoreDeps> = {}): Promise<InstanceEnv> {
   const base = mkdtempSync(join(tmpdir(), prefix));
   const fake = fakeEngine();
   const downloads = testDownloads(join(base, 'downloads'));
-  const app = await buildServer({
-    downloads, uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  const ws = join(base, 'ws');
+  const app = await buildTestCore({ workspace: ws,
+    downloads, sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     render: fake.engine, uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''], ...extra,
   });
-  const ws = join(base, 'ws');
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
-  await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
-  expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
+  await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
+  expect((await app.inject({ method: 'PUT', url: '/api/formats', payload: { presets: PRESETS } })).statusCode).toBe(200);
   const prompts = join(base, 'prompts.jsonl');
   process.env.FAKE_CLAUDE_PROMPT_FILE = prompts;
   process.env.FAKE_CLAUDE_SCENARIO = 'composition';
@@ -155,7 +152,7 @@ export async function startInstanceEnv(prefix: string, extra: Partial<Parameters
   const promptTexts = () => (existsSync(prompts) ? readFileSync(prompts, 'utf8').trim().split('\n').filter(Boolean).map((l) => (JSON.parse(l) as { prompt: string }).prompt) : []);
   const waitJob = async (id: string): Promise<JobSummary> => {
     for (let i = 0; i < 3000; i++) {
-      const j = ((await app.inject({ url: '/api/jobs', headers: H })).json() as JobSummary[]).find((x) => x.id === id);
+      const j = ((await app.inject({ url: '/api/jobs' })).json() as JobSummary[]).find((x) => x.id === id);
       if (j && j.state !== 'queued' && j.state !== 'running') return j;
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -168,14 +165,14 @@ export async function startInstanceEnv(prefix: string, extra: Partial<Parameters
     waitJob,
     async waitRunning(id) {
       for (let i = 0; i < 3000; i++) {
-        const j = ((await app.inject({ url: '/api/jobs', headers: H })).json() as JobSummary[]).find((x) => x.id === id);
+        const j = ((await app.inject({ url: '/api/jobs' })).json() as JobSummary[]).find((x) => x.id === id);
         if (j?.state === 'running') return;
         await new Promise((r) => setTimeout(r, 20));
       }
       throw new Error('timeout waiting for the job to run');
     },
     async create(formats, o = {}) {
-      const r = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: {
+      const r = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: {
         title: 'Launch', generate: true, brief: { goal: 'g', message: '', formats, durationSec: 4, assets: [], notes: '', ...(o.links ? { links: o.links } : {}), ...(o.formatLabels ? { formatLabels: o.formatLabels } : {}), ...(o.locales ? { locales: o.locales } : {}), ...o.brief },
       } });
       expect(r.statusCode, r.body).toBe(201);
@@ -184,13 +181,13 @@ export async function startInstanceEnv(prefix: string, extra: Partial<Parameters
       return r.json().slug as string;
     },
     async turn(slug, payload) {
-      const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/turns`, headers: H, payload });
+      const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/turns`, payload });
       expect(r.statusCode, r.body).toBe(202);
       const done = await waitJob((r.json() as JobSummary).id);
       expect(done.state, done.error).toBe('succeeded');
     },
     async render(slug, n) {
-      const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/${n}/render`, headers: H, payload: {} });
+      const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/${n}/render`, payload: {} });
       expect(r.statusCode, r.body).toBe(202);
       const done = await waitJob((r.json() as JobSummary).id);
       expect(done.state, done.error).toBe('succeeded');

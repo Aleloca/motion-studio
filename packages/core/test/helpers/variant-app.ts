@@ -10,7 +10,8 @@ import { ApprovalBroker } from '../../src/approvals/broker.ts';
 import { AgentBridge } from '../../src/bridge/bridge.ts';
 import { Git } from '../../src/git.ts';
 import { MemoryVault } from '../../src/secrets/vault.ts';
-import { buildServer, type ServerDeps } from '../../src/server/app.ts';
+import type { ServerDeps } from '../../src/server/app.ts';
+import { buildTestCore } from './core-app.ts';
 import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
 import { testDownloads } from './downloads.ts';
 import type { DownloadArea } from '../../src/creatives/download-area.ts';
@@ -59,8 +60,8 @@ export async function variantApp(o: { keys?: Record<string, string>; settings?: 
     return new Response('nope', { status: 404 });
   }) as unknown as typeof fetch;
   const downloads = testDownloads(join(base, 'downloads'));
-  const app = await buildServer({
-    downloads, agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  const app = await buildTestCore({ workspace: join(base, 'ws'),
+    downloads, agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => o.claudeVersion ?? '2.1.0', bridge, approvals,
     mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')],
@@ -70,7 +71,6 @@ export async function variantApp(o: { keys?: Record<string, string>; settings?: 
     ...(o.runHooks ? { runHooks: o.runHooks } : {}),
     providerHttp: { fetch: fakeFetch, lookup: async () => [{ address: '93.184.216.34', family: 4 as const }] },
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   // Phase 3 of the single agent: these tests drive the per-variant turns of phase 15 (the group's single agent off), unless a
   // test turns it on (`settings.singleAgent`).

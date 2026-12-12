@@ -32,7 +32,7 @@ import { frameTime, type RenderFramesOptions, type RenderFramesResult } from '..
 import { PreviewLane, PreviewLaneBusyError } from '../src/render/preview-lane.ts';
 import { RenderError } from '../src/render/errors.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore, type TestCoreDeps } from './helpers/core-app.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { testDownloads } from './helpers/downloads.ts';
@@ -114,9 +114,9 @@ let bridge: AgentBridge;
 const ENV = ['FAKE_CLAUDE_VECTOR', 'FAKE_CLAUDE_VECTOR_DARK', 'FAKE_CLAUDE_NO_SCENES', 'FAKE_CLAUDE_SYMLINKS', 'FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_PROMPT_FILE', 'FAKE_CLAUDE_COMP_TAG', 'FAKE_CLAUDE_STRAY', 'FAKE_CLAUDE_DIRS', 'FAKE_CLAUDE_ALWAYS_INVALID', 'FAKE_CLAUDE_BRIDGE_CALLS', 'FAKE_CLAUDE_BRIDGE_LOG'];
 
 /** The server under test; `extra` adds deps (the final-wave wiring tests). */
-async function boot(extra: Partial<Parameters<typeof buildServer>[0]> = {}) {
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+async function boot(extra: Partial<TestCoreDeps> = {}) {
+  app = await buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     render: fake.engine, uiOrigins: () => [UI_ORIGIN], bridge, mcpCommand: [process.execPath, '-e', ''],
@@ -128,9 +128,8 @@ beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-comp-turns-'));
   fake = fakeEngine();
   bridge = new AgentBridge();
-  await boot();
   ws = join(base, 'ws');
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
+  await boot();
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
   promptFile = join(base, 'prompts.jsonl');
@@ -196,7 +195,6 @@ describe('final wave wiring through buildServer', { timeout: 120_000 }, () => {
     await boot({ vault, keyChecks });
     // The MCP tools are listed only when the bridge has an address (never contacted here: the fake agent makes no call).
     bridge.setOrigin('http://127.0.0.1:1');
-    await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
     expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
     await create(['test-wide']);
     const prompt = prompts()[0]!.prompt;
@@ -257,7 +255,6 @@ describe('a composition turn', { timeout: 120_000 }, () => {
     expect(body.hash).toBe(wideHash);
     expect(Date.parse(body.expiresAt) - Date.now()).toBeGreaterThan(9 * 60_000);
     expect(body.frames[0]!.url).toContain(`/storyboard-files/1/test-wide/${wideHash.slice(0, 16)}/f-0.jpg?s=`);
-    expect((await app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/storyboards/test-wide` })).statusCode).toBe(401);
     const img = await app.inject({ url: body.frames[0]!.url });
     expect(img.statusCode).toBe(200);
     expect(img.headers['cross-origin-resource-policy']).toBe('same-origin');
@@ -685,12 +682,10 @@ describe('report 41: each format shown as soon as the agent\'s check passes', { 
 });
 
 describe('live preview sessions', { timeout: 120_000 }, () => {
-  it('need the UI token, a UI origin as parent, and mint a preview session on the composition server', async () => {
+  it('need a UI origin as parent, and mint a preview session on the composition server', async () => {
     const slug = await create(['test-wide', 'test-wide-b']);
     const url = `/api/projects/acme/creatives/${slug}/versions/1/preview-session`;
     const payload = { format: 'test-wide', parentOrigin: UI_ORIGIN };
-    expect((await app.inject({ method: 'POST', url, payload })).statusCode).toBe(401);
-    expect((await app.inject({ method: 'POST', url, payload, headers: { ...H, origin: 'https://evil.example' } })).statusCode).toBe(403);
     const foreign = await app.inject({ method: 'POST', url, headers: H, payload: { ...payload, parentOrigin: 'http://localhost:6000' } });
     expect(foreign.statusCode).toBe(403);
     expect(foreign.json().code).toBe('preview-origin');
@@ -725,7 +720,6 @@ describe('live preview sessions', { timeout: 120_000 }, () => {
     expect(await page()).toBe(200);
     const del = (c: string, n: number | string, token = s.token, headers: Record<string, string> = H) =>
       app.inject({ method: 'DELETE', url: `/api/projects/acme/creatives/${c}/versions/${n}/preview-session/${token}`, headers });
-    expect((await del(slug, 1, s.token, {})).statusCode).toBe(401);
     // Another creative, another version, a malformed token: nothing is touched.
     expect((await del(other, 1)).statusCode).toBe(404);
     expect((await del(slug, 2)).statusCode).toBe(404);
@@ -737,360 +731,5 @@ describe('live preview sessions', { timeout: 120_000 }, () => {
     expect(await page()).toBe(404);
     expect((await del(slug, 1)).statusCode).toBe(404);
   });
-
-  it('reports the live composition server origin when it starts, and null when the app closes (desktop pins its frames to it)', async () => {
-    const seen: Array<string | null> = [];
-    const other = await buildServer({ downloads: testDownloads(),
-      uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
-      appConfig: new AppConfigStore(join(base, 'config2')), git: new Git(),
-      runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
-      render: fake.engine, uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''],
-      onCompositionOrigin: (o) => seen.push(o),
-    });
-    try {
-      expect(seen).toEqual([]);
-      const origin = ((await other.inject({ url: '/api/preview/origin', headers: H })).json() as { origin: string }).origin;
-      expect(seen).toEqual([origin]);
-    } finally {
-      await other.close();
-    }
-    expect(seen.at(-1)).toBeNull();
-  });
 });
 
-describe('export of v2 versions', { timeout: 120_000 }, () => {
-  it('renders a missing ★ render first, then copies; a rendered one is copied as it is', async () => {
-    const slug = await create(['test-wide', 'test-still']);
-    const prep = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export/prepare`, headers: H, payload: { picks: { 'test-wide': 1 } } });
-    expect(prep.statusCode, prep.body).toBe(200);
-    const job = (prep.json() as { renders: Array<{ version: number; formats: string[]; job: JobSummary }> }).renders;
-    expect(job.map((x) => [x.version, x.formats])).toEqual([[1, ['test-wide']]]);
-    await waitJob(job[0]!.job.id);
-    const dest = join(base, 'out');
-    const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1, 'test-still': 1 } } });
-    expect(r.statusCode, r.body).toBe(200);
-    const body = r.json() as { files: string[]; rendered?: unknown };
-    expect(body.rendered).toEqual([{ version: 1, formats: ['test-still'] }]);
-    expect([...body.files].sort()).toEqual(['launch-test-still-v1.png', 'launch-test-wide-v1.mp4']);
-    expect(fake.renders.map((x) => x.format.id)).toEqual(['test-wide', 'test-still']);
-    // Again: everything is rendered, nothing is rendered twice.
-    const again = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 } } });
-    expect(again.statusCode, again.body).toBe(200);
-    expect((again.json() as { rendered?: unknown }).rendered).toBeUndefined();
-    expect(fake.renders).toHaveLength(2);
-  });
-
-  it('a render that fails: 409 export-render-failed, nothing copied', async () => {
-    const slug = await create(['test-wide']);
-    fake.fail['test-wide'] = 'boom';
-    const dest = join(base, 'out2');
-    const r = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: dest, picks: { 'test-wide': 1 } } });
-    expect(r.statusCode).toBe(409);
-    expect(r.json().code).toBe('export-render-failed');
-    expect(existsSync(dest)).toBe(false);
-  });
-
-  it('starFileMissing is for legacy files; an unrendered v2 ★ is notRendered, and a ★ may be picked on it', async () => {
-    const slug = await create(['test-wide']);
-    const star = async () => (await detail(slug)).formats!.find((f) => f.id === 'test-wide')!;
-    expect(await star()).toMatchObject({ starFileMissing: false, starRender: 'notRendered', exportVersion: 1 });
-    await render(slug, 1);
-    expect(await star()).toMatchObject({ starFileMissing: false, starRender: 'rendered' });
-    const out = (await versionOf(slug, 1)).outputs[0]!;
-    rmSync(join(store().dir(slug), 'outputs', 'v1', out.file));
-    expect(await star()).toMatchObject({ starFileMissing: false, starRender: 'notRendered' });
-    // A later legacy version whose file is gone: missing, as in phase 9.
-    await store().appendVersion(slug, { n: 2, commit: null, sessionId: null, status: 'complete', createdAt: new Date().toISOString(), request: 'r', problems: [], tools: [], renderCommand: null, basedOn: 1,
-      outputs: [{ format: 'test-wide', file: 'test-wide.mp4', width: 320, height: 180, durationSec: 4, verified: true, preview: null, sha256: 'a'.repeat(64), problems: [] }] });
-    expect(await star()).toMatchObject({ exportVersion: 2, starFileMissing: true, starRender: 'missing' });
-    // A ★ pick on the unrendered v2 version is allowed (export renders it).
-    const pick = await app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/export-picks`, headers: H, payload: { format: 'test-wide', version: 1 } });
-    expect(pick.statusCode, pick.body).toBe(200);
-    expect(await star()).toMatchObject({ exportVersion: 1, starFileMissing: false, starRender: 'notRendered' });
-  });
-});
-
-describe('units', () => {
-  it('the startup sweep removes old storyboard temp folders only', async () => {
-    const pdir = mkdtempSync(join(tmpdir(), 'ms-test-sb-sweep-'));
-    try {
-      const v = join(pdir, '.studio', 'cache', 'storyboards', 'c1', 'v2');
-      for (const name of ['test-wide.0123456789ab.tmp', 'test-wide', 'test-wide.tmp', 'test-tall.ffffffffffff.tmp']) mkdirSync(join(v, name), { recursive: true });
-      const later = Date.now() + 11 * 60_000;
-      expect((await sweepStoryboardTemps(pdir, { now: later })).sort()).toEqual(['c1/v2/test-tall.ffffffffffff.tmp', 'c1/v2/test-wide.0123456789ab.tmp']);
-      expect(readdirSync(v).sort()).toEqual(['test-wide', 'test-wide.tmp']);
-      mkdirSync(join(v, 'x.0123456789ab.tmp'));
-      expect(await sweepStoryboardTemps(pdir)).toEqual([]); // too recent: may be written right now
-    } finally {
-      rmSync(pdir, { recursive: true, force: true });
-    }
-  });
-
-  it('storyboard plan and frame times', () => {
-    expect(storyboardPlan({ duration: 0, fps: 30, scenes: [] })).toEqual([{ t: 0, kind: 'poster' }]);
-    expect(storyboardPlan({ duration: 0.5, fps: 30, scenes: [{ id: 'b', start: 0.2, duration: 0.3 }, { id: 'a', start: 0, duration: 0.2 }] }))
-      .toEqual([{ t: 0, kind: 'scene', scene: 'a' }, { t: 0.2, kind: 'scene', scene: 'b' }, { t: 7 / 30, kind: 'poster' }]);
-    // Decision 1040: the poster is the middle of the video (its first second looks alike in every variant), on a frame.
-    expect(storyboardPlan({ duration: 6, fps: 30, scenes: [] })).toEqual([{ t: 3, kind: 'poster' }]);
-    expect(storyboardPlan({ duration: 1, fps: 24, scenes: [] })).toEqual([{ t: 12 / 24, kind: 'poster' }]);
-    expect(storyboardPlan({ duration: 0.1, fps: 30, scenes: [] })).toEqual([{ t: 1 / 30, kind: 'poster' }]);
-    expect(frameTime({ duration: 2, fps: 30 }, 5)).toBeCloseTo(59 / 30);
-    expect(frameTime({ duration: 2, fps: 30 }, 1)).toBe(1);
-    expect(frameTime({ duration: 0, fps: 30 }, 3)).toBe(0);
-  });
-
-  it('the preview lane is bounded: slots, a short queue, refusal beyond it, aborted waiters leave', async () => {
-    const lane = new PreviewLane({ slots: 1, maxWaiting: 1 });
-    let release!: () => void;
-    const first = lane.run(() => new Promise<string>((r) => { release = () => r('a'); }));
-    const ctl = new AbortController();
-    const waiting = lane.run(async () => 'b', ctl.signal);
-    await expect(lane.run(async () => 'c')).rejects.toBeInstanceOf(PreviewLaneBusyError);
-    ctl.abort(new Error('gone'));
-    await expect(waiting).rejects.toThrow('gone');
-    const third = lane.run(async () => 'd');
-    release();
-    expect(await first).toBe('a');
-    expect(await third).toBe('d');
-    expect(lane.load).toEqual({ active: 0, waiting: 0 });
-  });
-
-  it('acceptedDurationsOf: only a duration the user chose in the editor, recorded, clean, and only while the brief is unchanged (decisions log 270)', () => {
-    const entry = (format: string, o: { problems?: string[]; userDuration?: { durationSec: number; briefDurationSec: number }; followsFormat?: string } = {}) =>
-      ({ format, dir: `compositions/${format}`, hash: 'a'.repeat(64), problems: o.problems ?? [], ...(o.userDuration ? { userDuration: o.userDuration } : {}), ...(o.followsFormat ? { followsFormat: o.followsFormat } : {}) });
-    const version = (compositions: unknown[], origin?: 'editor') => ({ n: 3, commit: null, sessionId: null, status: 'complete', createdAt: '2026-10-13T10:00:00.000Z', request: 'r', outputs: [], problems: [], tools: [], renderCommand: null, basedOn: 2, compositions, ...(origin ? { origin } : {}) }) as unknown as VersionEntry;
-    // An agent version at 10 s, the brief since changed to 6 s: nothing recorded, so nothing accepted (flagged again).
-    expect(acceptedDurationsOf(version([entry('test-wide')]), ['test-wide'], PRESETS, 6).size).toBe(0);
-    // An editor version that chose 7 s against a 4 s brief: accepted while the brief still says 4 s.
-    const edited = version([entry('test-wide', { userDuration: { durationSec: 7, briefDurationSec: 4 } }), entry('test-wide-b', { problems: ['p'], userDuration: { durationSec: 7, briefDurationSec: 4 } }), entry('test-short', { followsFormat: 'test-wide', userDuration: { durationSec: 7, briefDurationSec: 4 } })], 'editor');
-    expect([...acceptedDurationsOf(edited, ['test-wide', 'test-wide-b', 'test-short', 'missing'], PRESETS, 4)]).toEqual([['test-wide', 7]]);
-    // The brief changed since (to 6 s, or to 7 s itself): the choice no longer holds.
-    expect(acceptedDurationsOf(edited, ['test-wide'], PRESETS, 6).size).toBe(0);
-    expect(acceptedDurationsOf(edited, ['test-wide'], PRESETS, 7).size).toBe(0);
-    expect(acceptedDurationsOf(edited, ['test-wide'], PRESETS, null).size).toBe(0);
-    expect(acceptedDurationsOf(undefined, ['test-wide'], PRESETS, 4).size).toBe(0);
-  });
-
-  it('an old store composition with an HTML/CSS device frame layer still validates (decision 803)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ms-test-comp-'));
-    try {
-      // The frame layer is a real clip of a visual track, so the check reads and validates it (not an orphan file).
-      mkdirSync(join(dir, 'layers'));
-      writeFileSync(join(dir, 'layers', 'device-frame.html'), '<!doctype html><html><body><div style="border-radius:40px;border:12px solid #222;width:160px;height:300px"></div></body></html>');
-      const frame = { id: 'frame', type: 'html', src: 'layers/device-frame.html', start: 0, duration: 2, props: { x: 0, y: 0, width: 320, height: 180 } };
-      writeFileSync(join(dir, 'composition.json'), JSON.stringify({ $schema: 'motion-studio/composition@1', width: 320, height: 180, fps: 30, duration: 2, background: '#000000', fonts: [], scenes: [], tracks: [{ id: 'visual', kind: 'visual', clips: [frame] }] }));
-      await writeNormalized(dir);
-      expect(JSON.parse(readFileSync(join(dir, 'composition.json'), 'utf8')).tracks[0].clips.map((c: { src?: string }) => c.src)).toEqual(['layers/device-frame.html']);
-      const r = await checkComposition(dir, 'test-wide', PRESETS[0]!, 2);
-      expect(r.problems).toEqual([]);
-      expect(r.ok).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('names equal after NFC are a clear problem; links are refused; the json is normalised after the agent', async () => {
-    expect(folderProblem(new CompositionFolderError('ambiguous', 'assets/é.png')).key).toBe('composition.ambiguousNames');
-    const dir = mkdtempSync(join(tmpdir(), 'ms-test-comp-'));
-    try {
-      const preset = PRESETS[0]!;
-      writeFileSync(join(dir, 'composition.json'), JSON.stringify({ $schema: 'motion-studio/composition@1', width: 320, height: 180, fps: 30, duration: 2, background: '#000000', fonts: [], scenes: [], tracks: [] }));
-      await writeNormalized(dir);
-      expect(JSON.parse(readFileSync(join(dir, 'composition.json'), 'utf8')).scenes).toEqual([{ id: 'scene-1', start: 0, duration: 2 }]);
-      expect((await checkComposition(dir, 'test-wide', preset, 2)).ok).toBe(true);
-      // Far from the brief's duration: a problem (the phase 8 rule).
-      expect((await checkComposition(dir, 'test-wide', preset, 10)).problems.map((p) => p.key)).toEqual(['composition.durationOffBrief']);
-      // A duration the base accepted (a direct edit's) is not off the brief while it is kept; another one is (decisions log 262).
-      expect((await checkComposition(dir, 'test-wide', preset, 10, 2)).ok).toBe(true);
-      expect((await checkComposition(dir, 'test-wide', preset, 10, 3)).problems.map((p) => p.key)).toEqual(['composition.durationOffBrief']);
-      // No brief duration (a direct save): never checked.
-      expect((await checkComposition(dir, 'test-wide', preset, null)).ok).toBe(true);
-      mkdirSync(join(dir, 'layers'));
-      writeFileSync(join(dir, 'layers', 'x.html'), '<script>new Worker("w.js")</script>');
-      const warned = await checkComposition(dir, 'test-wide', preset, 2);
-      expect(warned.ok).toBe(true);
-      expect(warned.warnings.map((w) => w.key)).toContain('composition.layerWorker');
-      symlinkSync('/etc/hosts', join(dir, 'assets-link'));
-      const linked = await checkComposition(dir, 'test-wide', preset, 2);
-      expect(linked).toMatchObject({ ok: false, hash: null });
-      expect(linked.problems.map((p) => p.key)).toEqual(['composition.folderUnreadable']);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('review fixes (Task 5b)', { timeout: 150_000 }, () => {
-  it('I1: pin frames go to the protected cache through real folders and a fresh temp, never through a planted link', async () => {
-    const slug = await create(['test-wide']);
-    const pins = [{ format: 'test-wide', x: 0.5, y: 0.5, timeSec: 1 }];
-    const cache = join(projectDir(), '.studio', 'cache', 'pin-frames', slug);
-    // v2: a normal pinned turn.
-    await turn(slug, { text: 'bigger', pins });
-    const frame = join(cache, 'v2', '2-1.jpg');
-    expect(lstatSync(frame).isFile()).toBe(true);
-    expect(prompts()[1]!.prompt).toContain(`.studio/cache/pin-frames/${slug}/v2/2-1.jpg`);
-    expect(existsSync(join(store().dir(slug), 'work', '.feedback'))).toBe(false);
-    // v3: its folder is a link to another folder: nothing is written there, no attachment.
-    const outside = mkdtempSync(join(tmpdir(), 'ms-test-outside-'));
-    try {
-      symlinkSync(outside, join(cache, 'v3'));
-      await turn(slug, { text: 'again', pins });
-      expect(readdirSync(outside)).toEqual([]);
-      expect(prompts()[2]!.prompt).not.toContain('pin-frames');
-      // v4: a link planted at the file's own name is replaced as an entry; its target is untouched.
-      mkdirSync(join(cache, 'v4'));
-      writeFileSync(join(outside, 'victim.txt'), 'keep');
-      symlinkSync(join(outside, 'victim.txt'), join(cache, 'v4', '4-1.jpg'));
-      await turn(slug, { text: 'once more', pins });
-      expect(readFileSync(join(outside, 'victim.txt'), 'utf8')).toBe('keep');
-      expect(lstatSync(join(cache, 'v4', '4-1.jpg')).isFile()).toBe(true);
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
-  });
-
-  it('T10: a range ending at the duration of a composition never rendered gets its end frame, grabbed at the last frame', async () => {
-    const slug = await create(['test-wide']);
-    const c = JSON.parse(readFileSync(join(store().dir(slug), 'outputs', 'v1', 'compositions', 'test-wide', 'composition.json'), 'utf8')) as { duration: number; fps: 24 | 25 | 30 | 50 | 60 };
-    expect(renderState((await store().readVersions(slug))[0]!, 'test-wide')).not.toBe('rendered');
-    const before = fake.frames.length;
-    await turn(slug, { text: 'end', pins: [{ format: 'test-wide', x: 0.5, y: 0.5, timeSec: 1, range: { start: 1, end: c.duration } }] });
-    // The pin frames are single-time grabs (a storyboard asks for several times at once, and may land meanwhile).
-    const asked = fake.frames.slice(before).filter((o) => o.imageFormat === 'jpeg' && o.times.length === 1).map((o) => o.times[0]!);
-    expect(asked[0]).toBe(frameTime(c, 1));
-    // The end: the last frame, never the duration itself.
-    expect(asked[1]).toBeCloseTo(c.duration - 1 / c.fps, 6);
-    const cache = join(projectDir(), '.studio', 'cache', 'pin-frames', slug, 'v2');
-    expect(readdirSync(cache).filter((f) => f.endsWith('.jpg')).sort()).toEqual(['2-1.jpg', '2-1e.jpg']);
-  });
-
-  it('I2: an export waits for a render job of other formats, then renders its own', async () => {
-    const slug = await create(['test-wide', 'test-still']);
-    let release!: () => void;
-    fake.gate = new Promise((r) => { release = r; });
-    const reel = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload: { formats: ['test-wide'] } });
-    expect(reel.statusCode).toBe(202);
-    const prep = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export/prepare`, headers: H, payload: { picks: { 'test-still': 1 } } });
-    // A follow-up job for the still is queued behind the running one (I3): it covers the export's formats.
-    const prepared = (prep.json() as { renders: Array<{ covers: boolean; job: { formats?: string[]; state: string } }> }).renders[0]!;
-    expect(prepared.covers).toBe(true);
-    expect(prepared.job).toMatchObject({ formats: ['test-still'], state: 'queued' });
-    const exp = app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: join(base, 'out'), picks: { 'test-still': 1 } } });
-    await new Promise((r) => setTimeout(r, 300));
-    release();
-    fake.gate = null;
-    const r = await exp;
-    expect(r.statusCode, r.body).toBe(200);
-    expect(fake.renders.map((x) => x.format.id)).toEqual(['test-wide', 'test-still']);
-    expect((r.json() as { files: string[] }).files).toEqual(['launch-test-still-v1.png']);
-  });
-
-  it('I2: an export does not copy a render it just made that has problems; once the user ticks it again, it is copied', async () => {
-    const slug = await create(['test-wide', 'test-tiny']);
-    const picks = { 'test-wide': 1, 'test-tiny': 1 };
-    const first = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: join(base, 'out1'), picks } });
-    expect(first.statusCode, first.body).toBe(200);
-    const r1 = first.json() as { files: string[]; skipped: string[]; excluded: Array<{ format: string; version: number; problems: string[]; issues: Array<{ code: string }> }> };
-    expect(r1.files).toEqual(['launch-test-wide-v1.mp4']);
-    // Stated apart, with its problems and their codes (P2): never a silent exclusion, never mixed with missing files.
-    expect(r1.skipped).toEqual([]);
-    expect(r1.excluded).toEqual([{ format: 'test-tiny', version: 1, problems: [expect.any(String)], issues: [{ code: 'tooLarge', params: { size: expect.any(Number), max: 0.00001 } }] }]);
-    // The render with problems is now on record: a second export (the row ticked again) copies it.
-    const again = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { destination: join(base, 'out2'), picks: { 'test-tiny': 1 } } });
-    expect(again.statusCode, again.body).toBe(200);
-    expect((again.json() as { files: string[] }).files).toEqual(['launch-test-tiny-v1.mp4']);
-    // Only the problem render, made now: nothing exported, a localized 409 naming the problem.
-    const slug2 = await create(['test-tiny']);
-    const only = await app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug2}/export`, headers: H, payload: { destination: join(base, 'out3'), picks: { 'test-tiny': 1 } } });
-    expect(only.statusCode).toBe(409);
-    expect(only.json()).toMatchObject({ code: 'export-render-problems' });
-  });
-
-  it('I3: a composition turn never shows the agent a render command, even from a legacy base', async () => {
-    const r = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: {
-      title: 'Old', generate: false, brief: { goal: 'g', message: '', formats: ['test-wide'], durationSec: 4, assets: [], notes: '' } } });
-    const slug = r.json().slug as string;
-    await store().appendVersion(slug, { n: 1, commit: null, sessionId: 's1', status: 'complete', createdAt: new Date().toISOString(), request: 'r', problems: [], tools: ['remotion'],
-      renderCommand: 'npx remotion render Main outputs/v1/test-wide.mp4', basedOn: null,
-      outputs: [{ format: 'test-wide', file: 'test-wide.mp4', width: 320, height: 180, durationSec: 4, verified: true, preview: null, sha256: 'b'.repeat(64), problems: [] }] });
-    const c = (await detail(slug)).creative;
-    await app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { brief: { ...c.brief, formats: ['test-wide', 'test-tall'] } } });
-    await turn(slug, {});
-    const p = prompts()[0]!.prompt;
-    const request = p.slice(p.indexOf('## Request\n') + 11, p.indexOf('\n\n', p.indexOf('## Request\n')));
-    expect(request).toContain('test-tall');
-    expect(request).not.toMatch(/render|remotion|npx|renderCommand/i);
-    expect((await versionOf(slug, 2)).request).not.toMatch(/render|remotion/i);
-  });
-
-  it('stray removal never follows links the agent planted', async () => {
-    const outside = mkdtempSync(join(tmpdir(), 'ms-test-outside-'));
-    try {
-      writeFileSync(join(outside, 'keep.txt'), 'keep');
-      process.env.FAKE_CLAUDE_SYMLINKS = JSON.stringify([['x', outside], ['compositions/test-tall', outside]]);
-      const slug = await create(['test-wide']);
-      expect(readdirSync(outside)).toEqual(['keep.txt']);
-      expect(readdirSync(join(store().dir(slug), 'outputs', 'v1')).sort()).toEqual(['compositions', 'manifest.json']);
-      expect(readdirSync(join(store().dir(slug), 'outputs', 'v1', 'compositions'))).toEqual(['test-wide']);
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
-  });
-
-  it('the agent\'s original is kept before normalising, and validate_composition reports the final hash', async () => {
-    const url = await app.listen({ port: 0, host: '127.0.0.1' });
-    bridge.setOrigin(url);
-    const log = join(base, 'bridge.jsonl');
-    process.env.FAKE_CLAUDE_NO_SCENES = '1';
-    process.env.FAKE_CLAUDE_BRIDGE_LOG = log;
-    process.env.FAKE_CLAUDE_BRIDGE_CALLS = JSON.stringify([['validate_composition', { format: 'test-wide' }]]);
-    const slug = await create(['test-wide']);
-    const v1 = await versionOf(slug, 1);
-    const call = JSON.parse(readFileSync(log, 'utf8').trim()) as { body: { formats: Array<{ hash: string }> } };
-    expect(call.body.formats[0]!.hash).toBe(v1.compositions![0]!.hash);
-    const original = JSON.parse(readFileSync(join(projectDir(), '.studio', 'cache', 'agent-originals', slug, 'v1', 'test-wide.json'), 'utf8'));
-    expect(original.scenes).toEqual([]);
-    expect(JSON.parse(readFileSync(join(compDir(slug, 1, 'test-wide'), 'composition.json'), 'utf8')).scenes).toHaveLength(1);
-  });
-
-  it('a linked target composition folder is refused without following it', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'ms-test-linked-'));
-    try {
-      const outside = join(root, 'outside');
-      mkdirSync(outside);
-      writeFileSync(join(outside, 'composition.json'), '{"secret": true}');
-      const versionDir = join(root, 'creative', 'outputs', 'v1');
-      mkdirSync(join(versionDir, 'compositions'), { recursive: true });
-      symlinkSync(outside, join(versionDir, 'compositions', 'test-wide'));
-      const r = await checkTargets({ versionDir, targets: ['test-wide'], presets: PRESETS, briefDurationSec: null, locale: 'en' });
-      expect(r.checks).toEqual([]);
-      expect(r.problems).toHaveLength(1);
-      expect(r.problems[0]).toContain('cannot be read safely');
-      expect(r.problems[0]).not.toContain('outside');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('signed URLs: bound to the path, refused once expired, compared in constant time', () => {
-    let now = 1_000;
-    const s = new UrlSigner(500, () => now);
-    const { url, expiresAt } = s.sign('/a/b/f-0.jpg');
-    const token = new URLSearchParams(url.split('?')[1]).get('s');
-    expect(expiresAt).toBe(1_500);
-    expect(s.verify('/a/b/f-0.jpg', token)).toBe(true);
-    expect(s.verify('/a/b/f-1.jpg', token)).toBe(false);
-    expect(s.verify('/a/b/f-0.jpg', undefined)).toBe(false);
-    expect(new UrlSigner(500, () => now).verify('/a/b/f-0.jpg', token)).toBe(false); // another process key
-    now = 1_500;
-    expect(s.verify('/a/b/f-0.jpg', token)).toBe(false);
-  });
-
-  it('creative files are same-origin resources too (CORP)', async () => {
-    const slug = await create(['test-wide']);
-    const r = await app.inject({ url: `/api/projects/acme/creatives/${slug}/files/outputs/v1/manifest.json` });
-    expect(r.statusCode).toBe(200);
-    expect(r.headers['cross-origin-resource-policy']).toBe('same-origin');
-  });
-});

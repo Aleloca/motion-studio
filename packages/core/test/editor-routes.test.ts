@@ -1,7 +1,7 @@
 // @vitest-environment node
 /**
  * The editor's core routes (Phase 10b, Task 3) through the real app and the fake agent: the composition view (a primary, a
- * follower answered with its primary's, 404 for a legacy version) and the staging route (body checks, the UI token, a
+ * follower answered with its primary's, 404 for a legacy version) and the staging route (body checks, a
  * live session of the same creative, a file served under the session token). No agent runs for any of them.
  */
 import { createHash } from 'node:crypto';
@@ -19,7 +19,7 @@ import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { stagingDirOf } from '../src/creatives/editor-staging.ts';
 import { Git } from '../src/git.ts';
 import { currentLocale } from '../src/i18n.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { FONT } from './helpers/render-env.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -40,14 +40,13 @@ let calls: string;
 
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-editor-routes-'));
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  ws = join(base, 'ws');
+  app = await buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''],
   });
-  ws = join(base, 'ws');
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
   calls = join(base, 'prompts.jsonl');
@@ -109,12 +108,11 @@ describe('the editor composition view', { timeout: 120_000 }, () => {
     const f = await view(slug, 1, 'test-wide-b');
     expect(f.statusCode, f.body).toBe(200);
     expect(f.json()).toMatchObject({ n: 1, format: 'test-wide-b', primaryFormat: 'test-wide', hash: entry.hash, composition: v.composition });
-    // Unknown format, version, malformed number, no UI token.
+    // Unknown format, version, malformed number.
     expect((await view(slug, 1, 'nope')).statusCode).toBe(404);
     expect((await view(slug, 1, 'nope')).json().code).toBe('composition-not-found');
     expect((await view(slug, 9, 'test-wide')).statusCode).toBe(404);
     expect((await view(slug, '1x', 'test-wide')).statusCode).toBe(404);
-    expect((await view(slug, 1, 'test-wide', {})).statusCode).toBe(401);
     // A legacy version (media, no compositions): 404.
     await new CreativeStore(projectDir()).appendVersion(slug, { n: 2, commit: null, sessionId: null, status: 'complete', createdAt: new Date().toISOString(), request: 'r', problems: [],
       tools: ['remotion'], renderCommand: 'npx remotion render', basedOn: 1, outputs: [] });
@@ -131,7 +129,7 @@ describe('the editor composition view', { timeout: 120_000 }, () => {
 });
 
 describe('the staging route', { timeout: 120_000 }, () => {
-  it('checks the body and the UI token, needs a live session of this creative, and serves the staged file under its token', async () => {
+  it('checks the body, needs a live session of this creative, and serves the staged file under its token', async () => {
     const slug = await create(['test-wide']);
     const other = await create(['test-wide']);
     writeFileSync(join(projectDir(), 'assets', 'logo.svg'), SVG);
@@ -139,7 +137,6 @@ describe('the staging route', { timeout: 120_000 }, () => {
     const runs = agentRuns();
     const s = await mint(slug);
     const ok = { token: s.token, from: { kind: 'library', file: 'logo.svg' } };
-    expect((await stage(slug, ok, {})).statusCode).toBe(401);
     for (const bad of [{}, { token: s.token }, { ...ok, extra: 1 }, { ...ok, token: 'short' }, { ...ok, from: { kind: 'path', file: '/etc/hosts' } },
       { ...ok, from: { kind: 'library', file: 'logo.svg', abs: '/etc/hosts' } }, { ...ok, from: { kind: 'brandFont' } }, { ...ok, from: { kind: 'library', file: 'x'.repeat(301) } }]) {
       expect((await stage(slug, bad)).statusCode, JSON.stringify(bad)).toBe(400);

@@ -22,7 +22,7 @@ import { stagingIdOf } from '../src/creatives/editor-staging.ts';
 import { directEditBodySchema } from '../src/creatives/direct-edit.ts';
 import { EDITOR_SAVE_STAGED_MAX } from '@motion-studio/shared';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { variantApp, type VariantApp } from './helpers/variant-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -41,13 +41,12 @@ let v: VariantApp | undefined;
 
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-svg-edit-'));
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''],
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
   process.env.FAKE_CLAUDE_SCENARIO = 'composition';

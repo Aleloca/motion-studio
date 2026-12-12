@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { keptAttachments } from '../src/creatives/attachments.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -28,10 +28,9 @@ beforeEach(async () => {
   promptFile = join(base, 'prompts.jsonl');
   process.env.FAKE_CLAUDE_SCENARIO = 'render';
   process.env.FAKE_CLAUDE_PROMPT_FILE = promptFile;
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
-    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {} });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
+    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [] });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
 });
 afterEach(async () => { await app.close(); delete process.env.FAKE_CLAUDE_SCENARIO; delete process.env.FAKE_CLAUDE_PROMPT_FILE; });

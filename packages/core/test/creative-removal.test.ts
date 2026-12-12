@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CreativeListItem, CreativeRemovalInfo, JobSummary } from '@motion-studio/shared';
+import { jobRootTag, type CreativeListItem, type CreativeRemovalInfo, type JobSummary } from '@motion-studio/shared';
 import { creativeBusy } from '../src/creatives/creative-removal.ts';
 import { variantApp, variantBrief, type VariantApp } from './helpers/variant-app.ts';
 import { rename } from 'node:fs/promises';
@@ -107,10 +107,11 @@ describe('creative archive and delete', () => {
   it('creativeBusy: a turn, the group\'s directions turn or a render of that creative, queued or running; never another one', () => {
     const ref = { root: '/w', projectSlug: 'acme', projectDir: '/w/acme', creativeSlug: 'x' };
     const job = (key: string, state: JobSummary['state'] = 'running') => ({ key, state }) as JobSummary;
-    expect(creativeBusy([job('creative:/w:acme:x')], ref)).toBe('turn');
-    expect(creativeBusy([job('variant-directions:creative:/w:acme:x', 'queued')], ref)).toBe('turn');
-    expect(creativeBusy([job('render:/w:acme:x:v3:2', 'queued')], ref)).toBe('render');
-    expect(creativeBusy([job('creative:/w:acme:x', 'succeeded'), job('render:/w:acme:x-2:v1'), job('creative:/w:acme:x~b')], ref)).toBeNull();
+    const w = jobRootTag('/w');
+    expect(creativeBusy([job(`creative:${w}:acme:x`)], ref)).toBe('turn');
+    expect(creativeBusy([job(`variant-directions:creative:${w}:acme:x`, 'queued')], ref)).toBe('turn');
+    expect(creativeBusy([job(`render:${w}:acme:x:v3:2`, 'queued')], ref)).toBe('render');
+    expect(creativeBusy([job(`creative:${w}:acme:x`, 'succeeded'), job(`render:${w}:acme:x-2:v1`), job(`creative:${w}:acme:x~b`)], ref)).toBeNull();
   });
 
   it('a group from variant A: refused without all=1; with it every variant is archived, restored, then deleted', async () => {

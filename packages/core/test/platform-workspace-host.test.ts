@@ -51,7 +51,7 @@ const baseDeps = (git = new Git()) => ({
   doctor: async () => [],
   // Task 6: the server runs agents only in the sandbox (the fake claude ignores its settings).
   sandbox: async () => ({ available: true, reason: 'test' }),
-  chromeInstaller: null,
+  chromeInstaller: null, uiOrigins: () => [],
 });
 
 async function boot(build?: typeof buildServer, extra: { storage?: StorageService; git?: Git } = {}) {

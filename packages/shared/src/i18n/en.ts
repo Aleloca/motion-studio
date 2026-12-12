@@ -15,7 +15,6 @@ export const en = {
     notFound: 'Not found',
     codebaseNotAllowed: "Choose one of the workspace's codebases",
     fileNotFoundShort: 'File not found',
-    nonLocalOrigin: 'Request not allowed: non-local origin',
     kitUnreadable: 'Brand kit unreadable',
     invalidBridgeAccess: 'Invalid bridge access',
     internalError: 'Internal Motion Studio error',
@@ -35,10 +34,6 @@ export const en = {
     chromeDownloadFailed: (p: { code: string }) => `The Chrome for Testing download did not complete (${p.code}). The details are in the Motion Studio log.`,
     chromeConsentRequired: 'Chrome for Testing is downloaded only after you agree to its size',
     chromeDownloadUnavailable: 'Chrome for Testing cannot be downloaded here',
-    setupConsentRequired: 'Confirm first: nothing is installed without your OK',
-    setupNotLoopback: 'Motion Studio is open to the network here: for safety it installs nothing. Install by hand, or start Motion Studio only on this computer',
-    setupBusy: 'Already running',
-    setupUnavailable: 'Not available on this computer: install it by hand',
     chromeInfoFailed: (p: { code: string }) => `Could not read the Chrome for Testing download (${p.code}). The details are in the Motion Studio log.`,
     chromeSizeChanged: 'The Chrome for Testing download changed since you agreed: check its size again',
     renderEngineAvailable: 'A browser to render with is already available',
@@ -91,7 +86,6 @@ export const en = {
     integrityRecordUnreadable: 'the integrity record in the Motion Studio settings folder could not be read',
     invalidRequest: 'Invalid request',
     invalidRequestDetail: (p: { detail: string }) => `Invalid request: ${p.detail}`,
-    outputsFolderNotFound: 'Outputs folder not found',
     useAsLogoNoSvg: 'This format has no logo file to use: render it first (an app icon has no SVG)',
     useAsLogoNotChecked: 'This version has no checked logo yet: render the format first',
     useAsLogoMissing: 'The logo file of this version is missing: render the format again',
@@ -100,7 +94,6 @@ export const en = {
     useAsLogoBadVariant: 'Choose the primary logo or the icon',
     versionNotFound: 'Version not found',
     noWorkspace: 'No workspace configured: choose a working folder',
-    workspacePathAbsolute: 'Enter an absolute path for the workspace',
     promptRequired: 'Write a request for the agent',
     invalidSessionId: 'Invalid session id',
     textMissing: 'Text is missing',
@@ -111,7 +104,6 @@ export const en = {
     questionNeedsAnswer: 'Answer the question with one of its options or your own words',
     invalidAnswer: 'The answer does not fit the question',
     ruleMissing: 'Rule is missing',
-    revealFailed: 'Can\'t show the outputs folder in Finder',
     invalidKey: 'Invalid key: paste the provider key on a single line',
     keychainUnavailable: (p: { detail: string }) => `The system keychain is not available: ${p.detail}`,
     invalidPath: (p: { file: string }) => `Invalid path: ${p.file}`,
@@ -147,7 +139,6 @@ export const en = {
     creativeBusyRender: 'A render of this creative is running or queued: wait for it to end',
     creativeGroupAll: (p: { count: number }) => `This is variant A of a group of ${p.count} variants: archive or delete the whole group`,
     trashUnavailable: (p: { detail: string }) => `Can't move the creative to the Trash: ${p.detail}`,
-    trashOtherVolume: 'the project is on a different disk than the Trash',
     trashUnsupported: 'Motion Studio cannot use the Trash of this system',
     variantUnknown: (p: { letter: string }) => `This creative has no variant ${p.letter}`,
     variantAddFanout: (p: { letter: string }) => `This request was sent to several variants: variant ${p.letter} adds the new variants. Do not add one here`,
@@ -224,8 +215,6 @@ export const en = {
     claudeCommandInvalidJson: (p: { detail: string }) => `MOTION_STUDIO_CLAUDE_COMMAND is not valid JSON (${p.detail}): use a JSON array of strings`,
     claudeCommandNotArray: 'MOTION_STUDIO_CLAUDE_COMMAND must be a JSON array of strings',
     claudeCommandEmpty: 'claudeCommand is empty',
-    alreadyRunning: (p: { port: number }) => `Motion Studio is already running (port ${p.port})`,
-    bootBusy: 'Another Motion Studio is starting with the same configuration: try again shortly',
     formatCatalogInvalid: (p: { detail: string }) => `Invalid format catalog: ${p.detail}`,
     formatCatalogUnreadable: (p: { detail: string }) => `The format catalog cannot be read, so it was not changed: ${p.detail}`,
     customFormatNotFound: (p: { id: string }) => `There is no custom format "${p.id}"`,
@@ -694,8 +683,6 @@ export const en = {
     workspacePathFix: 'Move the workspace to a folder whose path has none of these characters, then choose it again',
     folderGlobChars: (p: { path: string }) => `The path ${p.path} contains ( ) [ ] { } * ? or \\: the agent\'s rules protecting Motion Studio\'s files cannot match it safely, so every agent run there is refused (browsing and exporting still work)`,
     folderGlobFix: 'Rename the folder that has these characters (for a project folder that is a link: rename its target, then link it again), then choose the workspace again',
-    updatesLabel: 'Automatic updates',
-    updatesOff: 'Not active in this version',
     denyPathsLabel: 'Home and config folder paths',
     denyPathsGlob: (p: { paths: string; count: number }) => p.count === 1
       ? `The path ${p.paths} contains ( ) [ ] { } * ? or \\: the agent\'s deny rules for it (tokens, secret files) may not apply`
@@ -1405,9 +1392,6 @@ export const en = {
       },
     },
   },
-  pairing: {
-    openFromLink: 'Open Motion Studio from the link shown in the terminal',
-  },
   keyChecks: {
     refused: 'The service refused the request: press Test again or check the key and its permissions',
     timeout: (p: { seconds: number }) => `No answer within ${p.seconds} s`,
@@ -1608,25 +1592,6 @@ export const en = {
     importBadAnswer: 'The server sent an answer the app does not understand',
     updateAvailable: (p: { version: string }) => `Motion Studio ${p.version} is available: restart to update`,
     updateCheckFailed: (p: { detail: string }) => `Update check failed: ${p.detail}`,
-  },
-  cli: {
-    help: `Usage: npx @motion-studio/cli [--port 4317] [--no-open]
-       npx @motion-studio/cli --print-url
-(if installed: motion-studio [--port 4317] [--no-open])
-
-Starts Motion Studio locally and opens the browser.
---print-url shows the address (with the access code) of the Motion Studio that is already running.
-Variables: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (JSON array)`,
-    invalidPort: (p: { value: string }) => `Invalid port: ${p.value}`,
-    unknownOption: (p: { option: string }) => `Unknown option: ${p.option}`,
-    invalidOptionValue: (p: { option: string }) => `Invalid value for ${p.option}`,
-    unexpectedArgument: (p: { arg: string }) => `Unexpected argument: ${p.arg}`,
-    notRunning: 'Motion Studio is not running: start it with motion-studio',
-    alreadyRunning: (p: { url: string }) => `Motion Studio is already running: ${p.url}`,
-    running: (p: { url: string }) => `Motion Studio is running at ${p.url}`,
-    openManually: (p: { url: string }) => `Open ${p.url} manually`,
-    closeFailed: (p: { detail: string }) => `Shutdown failed: ${p.detail}`,
-    portInUse: (p: { port: number }) => `Port ${p.port} is already in use: try --port <other>`,
   },
   // Decision 917: the agent's app actions (user note 6), as chat lines and as the errors the agent reads.
   agentActions: {

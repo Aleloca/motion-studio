@@ -9,20 +9,20 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { messages, type CreativeDetail, type JobSummary, type VersionEntry } from '@motion-studio/shared';
 import { readCompositionFolder } from '../src/compositions/composition-files.ts';
 import { currentLocale } from '../src/i18n.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 let env: InstanceEnv;
 beforeEach(async () => { env = await startInstanceEnv('ms-test-duplicate-'); });
 afterEach(async () => { await env?.close(); });
 
 const duplicate = (slug: string, n: number, payload: object) =>
-  env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/${n}/duplicate-format`, headers: H, payload });
-const detail = async (slug: string) => (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail;
+  env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/${n}/duplicate-format`, payload });
+const detail = async (slug: string) => (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json() as CreativeDetail;
 const entry = (v: VersionEntry | undefined, f: string) => v?.compositions?.find((c) => c.format === f);
 const compDir = (slug: string, n: number, folder: string) => join(env.store().dir(slug), 'outputs', `v${n}`, 'compositions', folder);
 const putBrief = async (slug: string, change: (b: CreativeDetail['creative']['brief']) => object) => {
   const d = await detail(slug);
-  const r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { brief: change(d.creative.brief) } });
+  const r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { brief: change(d.creative.brief) } });
   expect(r.statusCode, r.body).toBe(200);
 };
 const v = () => messages(currentLocale()).variants;
@@ -103,14 +103,14 @@ describe('duplicating a format', { timeout: 120_000 }, () => {
   it('refuses while a turn runs (409), without touching the brief', async () => {
     const slug = await env.create(['test-wide'], { links: {} });
     process.env.FAKE_CLAUDE_SCENARIO = 'hang';
-    const t = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/turns`, headers: H, payload: { text: 'go' } });
+    const t = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/turns`, payload: { text: 'go' } });
     expect(t.statusCode, t.body).toBe(202);
     const job = t.json() as JobSummary;
-    for (let i = 0; i < 500 && ((await env.app.inject({ url: '/api/jobs', headers: H })).json() as JobSummary[]).find((x) => x.id === job.id)?.state !== 'running'; i++) await new Promise((res) => setTimeout(res, 20));
+    for (let i = 0; i < 500 && ((await env.app.inject({ url: '/api/jobs' })).json() as JobSummary[]).find((x) => x.id === job.id)?.state !== 'running'; i++) await new Promise((res) => setTimeout(res, 20));
     const r = await duplicate(slug, 1, { instanceId: 'test-wide' });
     expect(r.statusCode).toBe(409);
     expect(r.json().code).toBe('duplicate-busy');
-    await env.app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel`, headers: H });
+    await env.app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel` });
     await env.waitJob(job.id);
     expect((await detail(slug)).creative.brief.formats).toEqual(['test-wide']);
   });
@@ -119,7 +119,7 @@ describe('duplicating a format', { timeout: 120_000 }, () => {
     const slug = await env.create(['test-wide'], { links: {} });
     let release!: () => void;
     env.fake.gate = new Promise((res) => { release = res; });
-    const rr = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload: {} });
+    const rr = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload: {} });
     expect(rr.statusCode, rr.body).toBe(202);
     const job = rr.json() as JobSummary;
     await env.waitRunning(job.id);
@@ -137,7 +137,7 @@ describe('duplicating a format', { timeout: 120_000 }, () => {
   it('a freed id taken again is a primary with no pick: link @2 → bare, remove @2, duplicate the bare one (review repro)', async () => {
     const slug = await env.create(['test-wide', 'test-wide@2'], { links: {} });
     await env.turn(slug, { text: 'again' });
-    const linked = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/links`, headers: H, payload: { follower: 'test-wide@2', primary: 'test-wide' } });
+    const linked = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/links`, payload: { follower: 'test-wide@2', primary: 'test-wide' } });
     expect(linked.statusCode, linked.body).toBe(200);
     await putBrief(slug, (br) => ({ ...br, formats: ['test-wide'] }));
     const r = await duplicate(slug, 2, { instanceId: 'test-wide' });
@@ -181,7 +181,7 @@ describe('duplicating a format', { timeout: 120_000 }, () => {
     c.exportPicks = { 'test-wide@2': 1, 'test-tall': 1 };
     writeFileSync(file, JSON.stringify(c));
     const url = `/api/projects/acme/creatives/${slug}`;
-    const r = await env.app.inject({ method: 'PUT', url, headers: H, payload: { formats: ['test-wide', 'test-tall'] } });
+    const r = await env.app.inject({ method: 'PUT', url, payload: { formats: ['test-wide', 'test-tall'] } });
     expect(r.statusCode, r.body).toBe(200);
     const d = await detail(slug);
     expect(d.creative.brief.formats).toEqual(['test-wide', 'test-tall']);

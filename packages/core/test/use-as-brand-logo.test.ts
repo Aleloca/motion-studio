@@ -8,7 +8,7 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
@@ -46,10 +46,9 @@ const seed = async (o: { svg: string | null; set?: boolean; format?: string; dar
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-ubl-'));
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
-    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {} });
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: join(base, 'ws') } });
+    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [] });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   const brief = { goal: 'Logo', message: '', formats: [FORMAT], durationSec: null, assets: [], notes: '' };
   slug = (await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: { title: 'Logo', brief, generate: false } })).json().slug;
@@ -174,12 +173,6 @@ describe('use as brand logo (Phase 14, decision 733)', () => {
     expect((await post({ variant: 'primary' }, 1, 'identity-logo@2')).statusCode).toBe(409);
   });
 
-  it('refuses without the UI token', async () => {
-    await seed({ svg: GOOD });
-    const r = await app.inject({ method: 'POST', url: url(), payload: { variant: 'primary' } });
-    expect(r.statusCode).toBe(401);
-    expect(await brandFiles()).toEqual([]);
-  });
 
   it('refuses a symlinked version folder and a ".." in the set folder, writing nothing', async () => {
     await seed({ svg: GOOD });

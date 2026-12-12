@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ISO639_2, SUBTITLES_SCHEMA_ID, SUBTITLE_LIMITS, SUBTITLES_DIR, fromSrt, fromVtt, parseSubtitleSet, subtitleLangOf, subtitleSetHash,
-  subtitleSetSchema, subtitleSetText, subtitlesJobKey, toSrt, toVtt, SUPPORTED_LOCALES, type SubtitleSet,
+  subtitleSetSchema, subtitleSetText, subtitlesJobKey, jobRootTag, toSrt, toVtt, SUPPORTED_LOCALES, type SubtitleSet,
 } from '../src/index.ts';
 
 const set = (over: Record<string, unknown> = {}) => ({
@@ -56,7 +56,7 @@ describe('constants and languages', () => {
   it('has the limits, dir and job key', () => {
     expect(SUBTITLE_LIMITS).toEqual({ cues: 2000, words: 60, text: 200, fileBytes: 1_048_576 });
     expect(SUBTITLES_DIR).toBe('subtitles');
-    expect(subtitlesJobKey('r', 'p', 'c')).toBe('subtitles:r:p:c');
+    expect(subtitlesJobKey('r', 'p', 'c')).toBe(`subtitles:${jobRootTag('r')}:p:c`);
   });
   it('maps every supported locale to ISO 639-2', () => {
     for (const l of SUPPORTED_LOCALES) expect(ISO639_2[l.tag]).toMatch(/^[a-z]{3}$/);

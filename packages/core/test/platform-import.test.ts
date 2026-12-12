@@ -99,7 +99,7 @@ describe('project import', { timeout: 60_000 }, () => {
       dataDir: dir, store: p, secretKey: key, storage,
       baseDeps: {
         git: coreGit, runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
-        doctor: async () => [], sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null,
+        doctor: async () => [], sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [],
       },
     });
     app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, storage, logError: () => {}, log: () => {} });

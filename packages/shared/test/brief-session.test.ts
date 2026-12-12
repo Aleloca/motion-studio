@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BRIEF_FIELDS, briefContextSchema, briefFillSchema, briefFormSaveSchema, briefFormSchema, briefJobKey, briefMessageSchema } from '../src/index.ts';
+import { BRIEF_FIELDS, briefContextSchema, briefFillSchema, briefFormSaveSchema, briefFormSchema, briefJobKey, jobRootTag, briefMessageSchema } from '../src/index.ts';
 
 const form = { goal: '', message: '', notes: '', durationSec: null, assets: [], linkedCodebases: [], formats: [], variants: 1 };
 
@@ -51,7 +51,7 @@ describe('briefMessageSchema', () => {
 
 describe('briefJobKey', () => {
   it('keys the brief job by root and project', () => {
-    expect(briefJobKey('/w', 'acme')).toBe('brief:/w:acme');
+    expect(briefJobKey('/w', 'acme')).toBe(`brief:${jobRootTag('/w')}:acme`);
     expect(BRIEF_FIELDS).toContain('variants');
   });
 });

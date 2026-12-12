@@ -14,7 +14,7 @@ import { existsSync } from 'node:fs';
 import { messages, workspaceSettingsSchema, type ApprovalRequest, type BriefServices, type JobSummary, type Localization } from '@motion-studio/shared';
 import { AgentBridge } from '../src/bridge/bridge.ts';
 import { currentLocale } from '../src/i18n.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 import { ApprovalBroker } from '../src/approvals/broker.ts';
 import { PermissionsStore } from '../src/approvals/permissions-store.ts';
 import { voiceBatch, type VoiceBatchItem } from '../src/bridge/provider-tools.ts';
@@ -212,7 +212,7 @@ describe('translated voices in a localize turn', { timeout: 120_000 }, () => {
   const submit = (locale: string, rest: object) => ['submit_localization', { locale, instanceId: 'test-wide', texts: { title: `T-${locale}` }, params: {}, voiceScripts: {}, fit: {}, ...rest }] as const;
   const create = (brief: Record<string, unknown> = {}) => env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de', 'fr'] }, brief });
   const startJob = async (slug: string, body: object) => {
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/localize`, headers: H, payload: body });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/localize`, payload: body });
     expect(r.statusCode, r.body).toBe(202);
     return (r.json() as { jobId: string }).jobId;
   };
@@ -223,9 +223,9 @@ describe('translated voices in a localize turn', { timeout: 120_000 }, () => {
   };
   async function answer(decision: 'once' | 'always' | 'deny'): Promise<ApprovalRequest> {
     for (let i = 0; i < 1500; i++) {
-      const [req] = (await env.app.inject({ url: '/api/approvals', headers: H })).json() as ApprovalRequest[];
+      const [req] = (await env.app.inject({ url: '/api/approvals' })).json() as ApprovalRequest[];
       if (req) {
-        expect((await env.app.inject({ method: 'POST', url: `/api/approvals/${req.id}`, headers: H, payload: { decision } })).statusCode).toBe(200);
+        expect((await env.app.inject({ method: 'POST', url: `/api/approvals/${req.id}`, payload: { decision } })).statusCode).toBe(200);
         return req;
       }
       await new Promise((res) => setTimeout(res, 20));
@@ -270,7 +270,7 @@ describe('translated voices in a localize turn', { timeout: 120_000 }, () => {
       const src = (await overlayOf(slug, 'de')).voices.vo!.src;
       copied = existsSync(join(o.dir, 'outputs', 'v1', 'compositions', 'test-wide', ...src.split('/')));
     };
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload: { locales: ['de'] } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload: { locales: ['de'] } });
     expect(r.statusCode, r.body).toBe(202);
     expect((await env.waitJob((r.json() as JobSummary).id)).state).toBe('succeeded');
     expect(copied).toBe(true);
@@ -297,7 +297,7 @@ describe('translated voices in a localize turn', { timeout: 120_000 }, () => {
     const original = await readFile(file);
     await writeFile(file, 'someone else');
     const before = env.fake.renders.length;
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload: { locales: ['de'] } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload: { locales: ['de'] } });
     expect(r.statusCode, r.body).toBe(202);
     const job = await env.waitJob((r.json() as JobSummary).id);
     expect(job.state).toBe('failed');
@@ -307,7 +307,7 @@ describe('translated voices in a localize turn', { timeout: 120_000 }, () => {
     expect((await rowOf(slug, 'de')).issues).toContainEqual({ code: 'assetChanged', clipId: 'vo', message: vt().assetChanged({ file: src }) });
     // Restored: the next render checks again, clears the problem and renders.
     await writeFile(file, original);
-    const again = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload: { locales: ['de'] } });
+    const again = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload: { locales: ['de'] } });
     expect(again.statusCode, again.body).toBe(202);
     const ok = await env.waitJob((again.json() as JobSummary).id);
     expect(ok.state, ok.error).toBe('succeeded');
@@ -332,7 +332,7 @@ describe('translated voices in a localize turn', { timeout: 120_000 }, () => {
     const v2row = (await env.versionOf(slug, 2))!.localizations!.find((r) => r.locale === 'de')!;
     expect(v2row.assetHashes).toEqual(hashes);
     const before = env.fake.renders.length;
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/2/render`, headers: H, payload: { locales: ['de'] } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/2/render`, payload: { locales: ['de'] } });
     expect(r.statusCode, r.body).toBe(202);
     const job = await env.waitJob((r.json() as JobSummary).id);
     expect(job.state).toBe('failed');
@@ -359,7 +359,7 @@ describe('translated voices in a localize turn', { timeout: 120_000 }, () => {
     process.env.FAKE_CLAUDE_LOCALIZE_CALLS = JSON.stringify([submit('de', {}), submit('fr', {})]);
     await finished(await startJob(slug, { locales: ['de', 'fr'], voice: { de: 'translate', fr: 'muted' } }));
     expect(speech).toEqual([]);
-    expect((await env.app.inject({ url: '/api/approvals', headers: H })).json()).toEqual([]);
+    expect((await env.app.inject({ url: '/api/approvals' })).json()).toEqual([]);
     expect(await rowOf(slug, 'de')).toMatchObject({ voice: 'original', voiceFallback: 'off' });
     expect(await rowOf(slug, 'fr')).toMatchObject({ voice: 'muted' });
     expect(env.promptTexts().at(-1)).not.toContain('voice "vo"');

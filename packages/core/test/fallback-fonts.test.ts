@@ -15,7 +15,7 @@ import { LibraryStore } from '../src/library/library-store.ts';
 import { ensureFallbackFont, FallbackFontUnavailable } from '../src/localization/fallback-fonts.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import { fetchTransport } from '../src/providers/safe-fetch.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 let urls: string[];
 let offline: boolean;
@@ -78,7 +78,7 @@ describe('fallback fonts in the overlays', { timeout: 120_000 }, () => {
   beforeEach(async () => { env = await startInstanceEnv('ms-test-fallback-int-', { fontsHttp: http() }); });
   afterEach(async () => { await env?.close(); });
   const put = (slug: string, inst: string, payload: object) =>
-    env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/ja/${inst}`, headers: H, payload });
+    env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/1/localizations/ja/${inst}`, payload });
 
   it('a Japanese overlay gets Noto Sans JP (downloaded once for the project) and the render uses it as a fallback', async () => {
     const slug = await env.create(['test-wide', 'test-tall'], { links: {}, locales: { primary: 'en', extra: ['ja'] } });
@@ -89,7 +89,7 @@ describe('fallback fonts in the overlays', { timeout: 120_000 }, () => {
     const fetched = urls.length;
     expect((await put(slug, 'test-tall', { texts: { title: 'こんにちは' } })).json().overlay.fonts).toHaveLength(1);
     expect(urls).toHaveLength(fetched);
-    const job = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload: { formats: ['test-wide'], locales: ['ja'] } });
+    const job = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload: { formats: ['test-wide'], locales: ['ja'] } });
     expect(job.statusCode, job.body).toBe(202);
     const done = await env.waitJob((job.json() as JobSummary).id);
     expect(done.state, done.error).toBe('succeeded');
@@ -105,7 +105,7 @@ describe('fallback fonts in the overlays', { timeout: 120_000 }, () => {
     const pending = put(slug, 'test-wide', { texts: { title: 'こんにちは' } });
     for (let i = 0; i < 200 && urls.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
     expect(urls.length).toBeGreaterThan(0);
-    const dup = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, headers: H, payload: { instanceId: 'test-wide' } });
+    const dup = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, payload: { instanceId: 'test-wide' } });
     expect(dup.statusCode, dup.body).toBe(200);
     open();
     expect((await pending).statusCode).toBe(200);

@@ -8,14 +8,14 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CreativeDetail } from '@motion-studio/shared';
-import { H, UI_ORIGIN, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { UI_ORIGIN, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 let env: InstanceEnv;
 beforeEach(async () => { env = await startInstanceEnv('ms-test-instances-'); });
 afterEach(async () => { await env?.close(); });
 
-const detail = async (slug: string) => (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}`, headers: H })).json() as CreativeDetail;
-const exportTo = (slug: string, payload: object) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: { date: '2026-10-13', ...payload } });
+const detail = async (slug: string) => (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}` })).json() as CreativeDetail;
+const exportTo = (slug: string, payload: object) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: { date: '2026-10-13', ...payload } });
 /** Server phase 6: the files of an export answer, by their names in its download. */
 const names = (r: { json(): unknown }) => [...(r.json() as { files: string[] }).files].sort();
 /** The "Required formats" lines and the motion-studio block of a prompt. */
@@ -33,7 +33,7 @@ describe('a creative without instances', { timeout: 120_000 }, () => {
     await env.render(slug, 1);
     await env.turn(slug, { text: 'Only the tall one', formats: ['test-tall'] });
     const v2 = (await env.versionOf(slug, 2))!;
-    const pick = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/export-picks`, headers: H, payload: { format: 'test-tall', version: 1 } });
+    const pick = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/export-picks`, payload: { format: 'test-tall', version: 1 } });
     expect(pick.statusCode, pick.body).toBe(200);
     const d = await detail(slug);
     const dest = join(env.base, 'out-default');
@@ -126,7 +126,7 @@ describe('two instances of the same preset (Review Focus 3)', { timeout: 120_000
 
   it('@2 can follow its bare primary: the link is checked, the entry follows, the render copies the primary under its own name', async () => {
     const slug = await env.create(['test-wide', 'test-wide@2'], { links: {} });
-    const linked = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/links`, headers: H, payload: { follower: 'test-wide@2', primary: 'test-wide' } });
+    const linked = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/links`, payload: { follower: 'test-wide@2', primary: 'test-wide' } });
     expect(linked.statusCode, linked.body).toBe(200);
     const d = linked.json() as CreativeDetail;
     expect(d.creative.brief.links).toEqual({ 'test-wide@2': 'test-wide' });
@@ -142,9 +142,9 @@ describe('two instances of the same preset (Review Focus 3)', { timeout: 120_000
     const outs = (await env.versionOf(slug, 2))!.outputs;
     expect(outs.map((o) => [o.format, o.file]).sort()).toEqual([['test-wide', 'test-wide.mp4'], ['test-wide@2', 'test-wide@2.mp4']]);
     // An instance of another size cannot follow (size), whatever its preset.
-    const tall = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { brief: { ...d.creative.brief, formats: ['test-wide', 'test-wide@2', 'test-tall@2'] } } });
+    const tall = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { brief: { ...d.creative.brief, formats: ['test-wide', 'test-wide@2', 'test-tall@2'] } } });
     expect(tall.statusCode, tall.body).toBe(200);
-    const bad = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/links`, headers: H, payload: { follower: 'test-tall@2', primary: 'test-wide' } });
+    const bad = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/links`, payload: { follower: 'test-tall@2', primary: 'test-wide' } });
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('link-incompatible');
   });
@@ -158,10 +158,10 @@ describe('two instances of the same preset (Review Focus 3)', { timeout: 120_000
     ]);
     expect(env.fake.renders.map((r) => r.out.split('/').pop()).sort()).toEqual(['test-tall.mp4', 'test-wide-b.mp4', 'test-wide.mp4', 'test-wide@2.mp4']);
     // Served to the UI under its own name.
-    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/files/outputs/v1/test-wide@2.mp4`, headers: H })).statusCode).toBe(200);
-    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/files/outputs/v1/test-wide%402.mp4`, headers: H })).statusCode).toBe(200);
+    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/files/outputs/v1/test-wide@2.mp4` })).statusCode).toBe(200);
+    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/files/outputs/v1/test-wide%402.mp4` })).statusCode).toBe(200);
     await env.turn(slug, { text: 'Again, the second only', formats: ['test-wide@2'] });
-    const pick = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/export-picks`, headers: H, payload: { format: 'test-wide@2', version: 1 } });
+    const pick = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/export-picks`, payload: { format: 'test-wide@2', version: 1 } });
     expect(pick.statusCode, pick.body).toBe(200);
     expect((pick.json() as CreativeDetail).creative.exportPicks).toEqual({ 'test-wide@2': 1 });
     const def = await exportTo(slug, { destination: join(env.base, 'a'), picks: { 'test-wide': 1, 'test-wide@2': 1, 'test-tall': 1 } });
@@ -197,7 +197,7 @@ describe('two instances of the same preset (Review Focus 3)', { timeout: 120_000
     const saved = readFileSync(versionsFile, 'utf8');
     const d = await detail(slug);
     const { formatLabels: _labels, ...rest } = d.creative.brief;
-    const r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { brief: { ...rest, formats: ['test-wide'] } } });
+    const r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { brief: { ...rest, formats: ['test-wide'] } } });
     expect(r.statusCode, r.body).toBe(200);
     expect(readFileSync(versionsFile, 'utf8')).toBe(saved);
     expect(Object.keys(filesOf(slug, 1, 'test-wide@2'))).toContain('composition.json');
@@ -211,23 +211,23 @@ describe('two instances of the same preset (Review Focus 3)', { timeout: 120_000
     const slug = await env.create(['test-wide', 'test-wide@2', 'test-wide-b', 'test-tall'], { links: {} });
     await env.turn(slug, { text: 'again' });
     for (const [follower, primary] of [['test-wide@2', 'test-wide'], ['test-wide-b', 'test-wide']]) {
-      const r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/links`, headers: H, payload: { follower, primary } });
+      const r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/links`, payload: { follower, primary } });
       expect(r.statusCode, r.body).toBe(200);
     }
     for (const format of ['test-wide', 'test-tall']) {
-      const r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/export-picks`, headers: H, payload: { format, version: 1 } });
+      const r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/export-picks`, payload: { format, version: 1 } });
       expect(r.statusCode, r.body).toBe(200);
     }
     const versions = readFileSync(join(env.store().dir(slug), 'versions.json'), 'utf8');
     // Removing the primary: both links that name it go, and its pick; the tall pick stays.
     let d = await detail(slug);
-    let r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { brief: { ...d.creative.brief, formats: ['test-wide@2', 'test-wide-b', 'test-tall'] } } });
+    let r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { brief: { ...d.creative.brief, formats: ['test-wide@2', 'test-wide-b', 'test-tall'] } } });
     expect(r.statusCode, r.body).toBe(200);
     d = await detail(slug);
     expect(d.creative.brief.links).toEqual({});
     expect(d.creative.exportPicks).toEqual({ 'test-tall': 1 });
     // Removing the last picked format: no picks at all.
-    r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { brief: { ...d.creative.brief, formats: ['test-wide@2', 'test-wide-b'] } } });
+    r = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { brief: { ...d.creative.brief, formats: ['test-wide@2', 'test-wide-b'] } } });
     expect(r.statusCode, r.body).toBe(200);
     expect((await detail(slug)).creative.exportPicks).toBeUndefined();
     expect(readFileSync(join(env.store().dir(slug), 'versions.json'), 'utf8')).toBe(versions);
@@ -237,23 +237,23 @@ describe('two instances of the same preset (Review Focus 3)', { timeout: 120_000
     const slug = await env.create(['test-wide', 'test-wide@2'], { links: {} });
     const v1 = (await env.versionOf(slug, 1))!;
     // The storyboard of @2: its own folder, served through a signed URL.
-    const sb = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/storyboards/test-wide@2`, headers: H });
+    const sb = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/storyboards/test-wide@2` });
     expect(sb.statusCode, sb.body).toBe(200);
     const board = sb.json() as { format: string; hash: string; frames: Array<{ url: string }> };
     expect(board.format).toBe('test-wide@2');
     expect(board.hash).toBe(hashOf(v1, 'test-wide@2'));
     const img = await env.app.inject({ url: board.frames[0]!.url });
     expect(img.statusCode).toBe(200);
-    const live = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/preview-session`, headers: H, payload: { format: 'test-wide@2', parentOrigin: UI_ORIGIN } });
+    const live = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/preview-session`, payload: { format: 'test-wide@2', parentOrigin: UI_ORIGIN } });
     expect(live.statusCode, live.body).toBe(200);
     // The editor's view of @2, then a direct edit of @2 alone: the bare instance is carried byte-identical.
-    const view = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide@2`, headers: H });
+    const view = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide@2` });
     expect(view.statusCode, view.body).toBe(200);
     const vw = view.json() as { hash: string; composition: { tracks: Array<{ clips: Array<{ id: string; props: Record<string, unknown> }> }> } };
     const comp = structuredClone(vw.composition);
     comp.tracks.flatMap((t) => t.clips).find((k) => k.id === 'title')!.props.text = 'Second';
     const before = filesOf(slug, 1, 'test-wide');
-    const saved = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/edits`, headers: H, payload: {
+    const saved = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/edits`, payload: {
       baseVersion: 1, format: 'test-wide@2', baseHash: vw.hash, composition: comp, staged: [], ops: [], token: 'A'.repeat(43),
     } });
     expect(saved.statusCode, saved.body).toBe(200);

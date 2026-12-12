@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appConfigSchema, messages, sidecarHeaderSchema, transcriptionChoiceSchema, transcriptionSettingsSchema, videoAnalysisJobKey, writeVideoAnalysisSchema, JOB_WAIT_REASONS, usageKindSchema } from '../src/index.ts';
+import { appConfigSchema, messages, sidecarHeaderSchema, transcriptionChoiceSchema, transcriptionSettingsSchema, videoAnalysisJobKey, jobRootTag, writeVideoAnalysisSchema, JOB_WAIT_REASONS, usageKindSchema } from '../src/index.ts';
 
 const SHA = 'ab'.repeat(32);
 const header = {
@@ -34,7 +34,8 @@ describe('sidecarHeaderSchema', () => {
 
 describe('video analysis job and copy', () => {
   it('keys a job by root, project and content', () => {
-    expect(videoAnalysisJobKey('/w', 'acme', SHA)).toBe(`video-analysis:/w:acme:${SHA}`);
+    expect(videoAnalysisJobKey('/w', 'acme', SHA)).toBe(`video-analysis:${jobRootTag('/w')}:acme:${SHA}`);
+    expect(videoAnalysisJobKey('/w', 'acme', SHA)).not.toContain('/w');
   });
   it('adds the wait reasons, the usage kind and the copy in both languages', () => {
     expect(JOB_WAIT_REASONS).toContain('video-long');

@@ -21,7 +21,7 @@ import { imageSize } from '../src/render/capture.ts';
 import { ChromeProvider } from '../src/render/chromium-provider.ts';
 import { createRenderEngine } from '../src/render/renderer.ts';
 import { liveGroupCount } from '../src/render/watchdog.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { buildRuntime, renderTools } from './helpers/render-env.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -42,8 +42,8 @@ describe.skipIf(!tools.ok)('previews in real Chrome', () => {
     const dist = join(work, 'dist');
     mkdirSync(join(work, 'render-tmp'));
     await buildRuntime(dist);
-    app = await buildServer({ downloads: testDownloads(),
-      uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+    app = await buildTestCore({ workspace: join(work, 'ws'), downloads: testDownloads(),
+      sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
       render: createRenderEngine({ provider: async () => new ChromeProvider({ exe: tools.chrome!.exe, kind: 'system', limits: { timeLimitMs: 10 * 60_000 } }) }),
@@ -51,7 +51,6 @@ describe.skipIf(!tools.ok)('previews in real Chrome', () => {
       uiOrigins: () => [UI_ORIGIN], bridge, mcpCommand: [process.execPath, '-e', ''],
     });
     bridge.setOrigin(await app.listen({ port: 0, host: '127.0.0.1' }));
-    await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: join(work, 'ws') } });
     await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
     await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [PRESET] } });
   }, 600_000);

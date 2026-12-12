@@ -22,7 +22,7 @@ import { createFfmpegTools, NoMediaTools } from '../src/media/media-tools.ts';
 import { LibraryStore } from '../src/library/library-store.ts';
 import { ChromeProvider } from '../src/render/chromium-provider.ts';
 import { createRenderEngine } from '../src/render/renderer.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { buildRuntime, FONT, renderTools } from './helpers/render-env.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -55,15 +55,14 @@ describe.skipIf(!tools.ok)('localized renders in real Chrome', () => {
     mkdirSync(join(work, 'render-tmp'));
     await buildRuntime(dist);
     ws = join(work, 'ws');
-    app = await buildServer({ downloads: testDownloads(),
-      uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+    app = await buildTestCore({ workspace: ws, downloads: testDownloads(),
+      sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],
       media: await createFfmpegTools(),
       render: createRenderEngine({ provider: async () => new ChromeProvider({ exe: tools.chrome!.exe, kind: 'system', limits: { timeLimitMs: 10 * 60_000 } }) }),
       renderOptions: { distDir: dist, tempDir: join(work, 'render-tmp'), parallel: 1, encoder: 'libx264' },
     });
-    await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
     await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
     await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [PRESET, SAFE] } });
   }, 600_000);

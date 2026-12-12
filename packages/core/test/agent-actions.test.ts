@@ -20,7 +20,7 @@ import { parseStudioBlock } from '../src/creatives/prompt.ts';
 import { Git } from '../src/git.ts';
 import { currentLocale, t } from '../src/i18n.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { ControlledRunner, type ControlledRun } from './helpers/controlled-runner.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -37,13 +37,12 @@ beforeEach(async () => {
   const bridge = new AgentBridge();
   // Never contacted: the controlled runner starts no MCP server; the bridge only needs an origin to hand out tokens.
   bridge.setOrigin('http://127.0.0.1:9');
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),
     mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')], vault: new MemoryVault({}),
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
 });
 afterEach(async () => {

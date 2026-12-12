@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { LocalizationRow } from '@motion-studio/shared';
 import { readOverlay, setLocalizationRow, writeOverlay } from '../src/localization/store.ts';
-import { H, startInstanceEnv, UI_ORIGIN, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, UI_ORIGIN, type InstanceEnv } from './helpers/instance-server.ts';
 
 let env: InstanceEnv;
 beforeEach(async () => { env = await startInstanceEnv('ms-test-l10n-preview-'); });
@@ -20,7 +20,7 @@ const base = (slug: string, rest: string) => `/api/projects/acme/creatives/${slu
 
 async function setup() {
   const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['ja'] } });
-  const put = await env.app.inject({ method: 'PUT', url: base(slug, '').replace(/\/$/, ''), headers: H, payload: { texts: { title: 'こんにちは' } } });
+  const put = await env.app.inject({ method: 'PUT', url: base(slug, '').replace(/\/$/, ''), payload: { texts: { title: 'こんにちは' } } });
   expect(put.statusCode, put.body).toBe(200);
   const dir = join(env.projectDir(), 'assets');
   mkdirSync(join(dir, 'fonts'), { recursive: true });
@@ -35,7 +35,7 @@ async function setup() {
   const row = (await env.versionOf(slug, 1))!.localizations![0]!;
   const next: LocalizationRow = { ...row, hash, assetHashes: { 'assets/fonts/NotoSansJP-400.woff2': sha('font-bytes'), 'assets/audio/other.mp3': sha('other') } };
   await setLocalizationRow(env.store(), slug, 1, next);
-  const mint = (await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/preview-session`, headers: H, payload: { format: 'test-wide', parentOrigin: UI_ORIGIN } })).json() as { url: string; token: string; origin: string };
+  const mint = (await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/preview-session`, payload: { format: 'test-wide', parentOrigin: UI_ORIGIN } })).json() as { url: string; token: string; origin: string };
   return { slug, mint };
 }
 
@@ -45,7 +45,7 @@ describe('preview assets of a localized preview', { timeout: 120_000 }, () => {
     const root = `${mint.origin}/${mint.token}/outputs/v1/compositions/test-wide`;
     const fetchStatus = async (rel: string) => (await fetch(`${root}/${rel}`)).status;
     expect(await fetchStatus('assets/fonts/NotoSansJP-400.woff2')).toBe(404);
-    const r = await env.app.inject({ method: 'POST', url: base(slug, 'preview-assets'), headers: H, payload: { token: mint.token } });
+    const r = await env.app.inject({ method: 'POST', url: base(slug, 'preview-assets'), payload: { token: mint.token } });
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json()).toEqual({ files: ['assets/fonts/NotoSansJP-400.woff2'] });
     const res = await fetch(`${root}/assets/fonts/NotoSansJP-400.woff2`);
@@ -63,16 +63,15 @@ describe('preview assets of a localized preview', { timeout: 120_000 }, () => {
     const url = base(slug, 'preview-assets');
     // A session of the same creative but another format (the post is not the row's format).
     await env.turn(slug, { text: 'again' });
-    const other = (await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/2/preview-session`, headers: H, payload: { format: 'test-wide', parentOrigin: UI_ORIGIN } })).json() as { token: string };
-    expect((await env.app.inject({ method: 'POST', url, headers: H, payload: { token: other.token } })).statusCode).toBe(404);
+    const other = (await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/2/preview-session`, payload: { format: 'test-wide', parentOrigin: UI_ORIGIN } })).json() as { token: string };
+    expect((await env.app.inject({ method: 'POST', url, payload: { token: other.token } })).statusCode).toBe(404);
   });
-  it('refuses an unknown session, another language\'s missing row, a bad body and a request without the UI token', async () => {
+  it('refuses an unknown session, another language\'s missing row and a bad body', async () => {
     const { slug, mint } = await setup();
     const url = base(slug, 'preview-assets');
-    expect((await env.app.inject({ method: 'POST', url, headers: H, payload: { token: 'a'.repeat(43) } })).statusCode).toBe(404);
-    expect((await env.app.inject({ method: 'POST', url, headers: H, payload: { token: 'short' } })).statusCode).toBe(400);
-    expect((await env.app.inject({ method: 'POST', url, headers: H, payload: { token: mint.token, extra: 1 } })).statusCode).toBe(400);
-    expect((await env.app.inject({ method: 'POST', url: url.replace('/ja/', '/de/'), headers: H, payload: { token: mint.token } })).statusCode).toBe(404);
-    expect((await env.app.inject({ method: 'POST', url, payload: { token: mint.token } })).statusCode).toBe(401);
+    expect((await env.app.inject({ method: 'POST', url, payload: { token: 'a'.repeat(43) } })).statusCode).toBe(404);
+    expect((await env.app.inject({ method: 'POST', url, payload: { token: 'short' } })).statusCode).toBe(400);
+    expect((await env.app.inject({ method: 'POST', url, payload: { token: mint.token, extra: 1 } })).statusCode).toBe(400);
+    expect((await env.app.inject({ method: 'POST', url: url.replace('/ja/', '/de/'), payload: { token: mint.token } })).statusCode).toBe(404);
   });
 });

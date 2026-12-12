@@ -8,7 +8,7 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
 import { LibraryStore } from '../src/library/library-store.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { multipart } from './helpers/multipart.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -19,9 +19,8 @@ const P = '/api/projects/acme';
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-lr-'));
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }) });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
 });
 afterEach(async () => { vi.restoreAllMocks(); await app.close(); });
@@ -96,14 +95,6 @@ describe('project settings API', () => {
     expect(r.json().project.linkedCodebases).toEqual([{ path: dir, note: 'iOS' }, { path: join(base, 'missing') }]);
     expect((await app.inject(`${P}/codebases`)).json()).toEqual([{ path: dir, note: 'iOS', exists: true }, { path: join(base, 'missing'), exists: false }]);
     expect((await app.inject({ method: 'PUT', url: P, payload: { linkedCodebases: [{ path: 'rel' }] } })).statusCode).toBe(400);
-  });
-});
-
-describe('loopback guard on new routes', () => {
-  it('rejects non-local Host on multipart uploads and file serving', async () => {
-    const up = await app.inject({ method: 'POST', url: `${P}/assets`, ...multipart([{ name: 'a.png', content: 'x' }]), headers: { ...multipart([]).headers, host: 'evil.example' } });
-    expect(up.statusCode).toBe(403);
-    expect((await app.inject({ method: 'GET', url: `${P}/files/assets/a.png`, headers: { host: 'evil.example' } })).statusCode).toBe(403);
   });
 });
 

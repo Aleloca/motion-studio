@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { multipart } from './helpers/multipart.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -24,9 +24,8 @@ const manual = { kind: 'manual', ref: null };
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-br-'));
   process.env.FAKE_CLAUDE_SCENARIO = 'brand';
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }) });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
 });
 afterEach(async () => { await app.close(); delete process.env.FAKE_CLAUDE_SCENARIO; });
@@ -199,11 +198,4 @@ describe('GET /brand/proposals/:id/activity (commands that ran)', () => {
     await rm(outside, { recursive: true, force: true });
   });
 
-  it('requires the UI token', async () => {
-    const secured = await buildServer({ downloads: testDownloads(), uiToken: 'ab'.repeat(32), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config2')), git: new Git(), doctor: async () => [],
-      runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }) });
-    const res = await secured.inject(`${P}/brand/proposals/${id}/activity`);
-    expect(res.statusCode).toBe(401);
-    await secured.close();
-  });
 });

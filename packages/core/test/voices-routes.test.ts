@@ -10,7 +10,7 @@ import { Git } from '../src/git.ts';
 import { fetchTransport } from '../src/providers/safe-fetch.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
 import { isElevenLabsPreviewUrl, OPENAI_VOICES } from '../src/providers/voices.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -56,8 +56,8 @@ const fakeFetch = (async (url: string, init?: RequestInit) => {
 async function boot(opts: { key?: boolean; extra?: Record<string, unknown> } = {}) {
   const vault = new MemoryVault();
   if (opts.key !== false) await vault.set('elevenlabs', KEY);
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
+  app = await buildTestCore({ downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
     git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault,
     voicesHttp: { fetch: fakeFetch, transport: fetchTransport(fakeFetch), lookup: async () => [{ address: '142.250.180.3', family: 4 }] }, ...opts.extra,
   });
@@ -69,7 +69,6 @@ afterEach(async () => { await app.close(); vi.restoreAllMocks(); });
 describe('voices routes', () => {
   it('lists the fixed OpenAI voices, filtered by q, without previews and without any network call', async () => {
     const h = await boot();
-    expect((await app.inject('/api/voices?provider=openai')).statusCode).toBe(401);
     const all = (await app.inject({ url: '/api/voices?provider=openai', headers: h })).json();
     expect(all.voices.map((v: { id: string }) => v.id)).toEqual([...OPENAI_VOICES]);
     expect(all.voices.every((v: { previewUrl: unknown }) => v.previewUrl === null)).toBe(true);

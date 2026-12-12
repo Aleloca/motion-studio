@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CREATIVE_SOURCE_RE, DEFAULT_FORMATS, type Brief, type CreativeFile, type VersionEntry } from '@motion-studio/shared';
+import { CREATIVE_SOURCE_RE, creativeJobKey, DEFAULT_FORMATS, type Brief, type CreativeFile, type VersionEntry } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { explainContext } from '../src/approvals/broker.ts';
 import { sweepDerivedCaches } from '../src/creatives/cache-sweep.ts';
@@ -657,7 +657,7 @@ describe('fix round 1', { timeout: 120_000 }, () => {
     // A job of B's key that is not a creative turn (a translation uses the same key).
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
-    const job = queue.enqueue({ id: 'loc-1', key: `creative:${B.root}:${B.projectSlug}:${B.creativeSlug}`, kind: 'localize', label: 'x', run: async () => { await gate; } });
+    const job = queue.enqueue({ id: 'loc-1', key: creativeJobKey(B.root, B.projectSlug, B.creativeSlug), kind: 'localize', label: 'x', run: async () => { await gate; } });
     await turns.updateBrief(host, { brief: { ...brief, locales: { primary: 'it', extra: ['en'] } } });
     expect((await json(B.creativeSlug)).brief.locales).toBeUndefined();
     release();

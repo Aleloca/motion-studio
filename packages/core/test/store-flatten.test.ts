@@ -18,7 +18,7 @@ import { readImageInfo } from '../src/store-pack/requirements.ts';
 import { createFfmpegTools } from '../src/media/media-tools.ts';
 import { renderTools } from './helpers/render-env.ts';
 import { firstPixel, makePng } from './helpers/store-images.ts';
-import { H, PRESETS, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { PRESETS, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 const tools = await renderTools('store render steps');
 const ff = tools.ffmpeg;
@@ -109,9 +109,9 @@ describe('render jobs pass the store steps to the engine', { timeout: 120_000 },
   it('a store screenshot is rendered with flattenOnto, the App Store preview with storeAudio, others with neither', async () => {
     env = await startInstanceEnv('ms-test-store-jobs-');
     const store = DEFAULT_FORMATS.filter((p) => p.id === 'appstore-iphone-69' || p.id === 'appstore-preview');
-    expect((await env.app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [...PRESETS, ...store] } })).statusCode).toBe(200);
+    expect((await env.app.inject({ method: 'PUT', url: '/api/formats', payload: { presets: [...PRESETS, ...store] } })).statusCode).toBe(200);
     const slug = await env.create(['appstore-iphone-69', 'appstore-iphone-69@2', 'appstore-preview', 'test-wide'], { links: {} });
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload: {} });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload: {} });
     expect(r.statusCode, r.body).toBe(202);
     const done = await env.waitJob((r.json() as JobSummary).id);
     expect(done.state, done.error).toBe('succeeded');

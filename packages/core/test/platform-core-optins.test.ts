@@ -1,8 +1,8 @@
 // @vitest-environment node
 /**
- * Core opt-ins for running behind the platform (server phase 1, Task 6): `trustedFront` skips the loopback and UI-token
- * checks (the platform authenticated the request) and makes every client-facing `/api/…` URL start with `publicApiBase`.
- * Without it the core behaves as it always did.
+ * Core opt-ins for running behind the platform (server phase 1, Task 6): `trustedFront` (required since server phase 6)
+ * authorizes every request (the platform authenticated it) and makes every client-facing `/api/…` URL start with
+ * `publicApiBase`.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,13 +20,12 @@ import { fetchTransport } from '../src/providers/safe-fetch.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { frameTime, type RenderFramesOptions, type RenderFramesResult } from '../src/render/frames.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
-import { buildServer } from '../src/server/app.ts';
+import type { ServerDeps } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { apiUrl } from '../src/server/api-base.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
-const TOKEN = 'ab'.repeat(32);
-const H = { 'x-motion-studio-ui': TOKEN };
 const BASE = '/api/w/0b6f1c1e-6f0a-4a43-9d1a-3f6a7d9b2c11';
 const PRESETS: FormatPreset[] = [{ id: 'test-wide', channel: 'Test', name: 'Wide', width: 320, height: 180, kind: 'video', extensions: ['mp4'], targetBitrateKbps: 800 }];
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
@@ -67,31 +66,26 @@ afterEach(async () => { await app?.close(); rmSync(base, { recursive: true, forc
 async function boot(trusted: boolean | 'without-authorize') {
   const vault = new MemoryVault();
   await vault.set('elevenlabs', 'xi-secret-key-0123456789');
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
     git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, render: engine,
     mcpCommand: [process.execPath, '-e', ''], chromeInstaller: null,
     voicesHttp: { fetch: fakeFetch, transport: fetchTransport(fakeFetch), lookup: async () => [{ address: '1.2.3.4', family: 4 }] },
     fontsHttp: { fetch: fakeFetch, transport: fetchTransport(fakeFetch), lookup: async () => [{ address: '142.250.180.3', family: 4 }] },
-    ...(trusted === true ? { trustedFront: { publicApiBase: BASE, actor, authorize: () => undefined } } : {}),
-    // A front that forgot its policy check (only possible past the type): the core must fail closed.
-    ...(trusted === 'without-authorize' ? { trustedFront: { publicApiBase: BASE, actor } as unknown as NonNullable<Parameters<typeof buildServer>[0]['trustedFront']> } : {}),
+    // `false`: a front whose base is the core's own `/api`.
+    trustedFront: trusted === true ? { publicApiBase: BASE, actor, authorize: () => undefined }
+      // A front that forgot its policy check (only possible past the type): the core must fail closed.
+      : trusted === 'without-authorize' ? { publicApiBase: BASE, actor } as unknown as ServerDeps['trustedFront']
+      : { publicApiBase: '/api', actor, authorize: () => undefined },
   });
-  const h = trusted ? {} : H;
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: h, payload: { path: join(base, 'ws') } });
+  const h = {};
   await app.inject({ method: 'POST', url: '/api/projects', headers: h, payload: { name: 'Acme' } });
   await app.inject({ method: 'PUT', url: '/api/formats', headers: h, payload: { presets: PRESETS } });
   return h;
 }
 
 describe('trustedFront', () => {
-  it('without trustedFront a non-loopback Host is still refused', async () => {
-    await boot(false);
-    expect((await app.inject({ url: '/api/projects', headers: { ...H, host: 'studio.example.com' } })).statusCode).toBe(403);
-    expect((await app.inject({ url: '/api/projects', headers: { ...H, origin: 'https://evil.example' } })).statusCode).toBe(403);
-    expect((await app.inject({ url: '/api/projects' })).statusCode).toBe(401);
-  });
-  it('with trustedFront a non-loopback Host and no UI token are accepted', async () => {
+  it('with trustedFront a non-loopback Host is accepted', async () => {
     await boot(true);
     const r = await app.inject({ url: '/api/projects', headers: { host: 'studio.example.com', origin: 'https://studio.example.com' } });
     expect(r.statusCode, r.body).toBe(200);

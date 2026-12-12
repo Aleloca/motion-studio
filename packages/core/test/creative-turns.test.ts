@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_FORMATS, messages as uiMessages, type Brief, type ServerMessage } from '@motion-studio/shared';
+import { DEFAULT_FORMATS, jobRootTag, messages as uiMessages, type Brief, type ServerMessage } from '@motion-studio/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { testLauncher } from './helpers/launcher.ts';
@@ -58,7 +58,8 @@ const finalState = async (jobId: string) => { await queue.whenIdle(); return que
 describe('CreativeTurnService', { timeout: 90_000 }, () => {
   it('generates v1 from the brief: outputs, version, commit, conversation, status', async () => {
     const job = await service.start(ref);
-    expect(job.key).toBe(`creative:${ref.root}:${ref.projectSlug}:${ref.creativeSlug}`);
+    expect(job.key).toBe(`creative:${jobRootTag(ref.root)}:${ref.projectSlug}:${ref.creativeSlug}`);
+    expect(job.key).not.toContain(ref.root);
     expect(await finalState(job.id)).toBe('succeeded');
     const [v1] = await store.readVersions(ref.creativeSlug);
     expect(v1).toMatchObject({ n: 1, status: 'complete', problems: [], sessionId: 'fake-session-1', request: 'Generazione dal brief', basedOn: null, tools: ['fake'] });

@@ -27,7 +27,7 @@ import { ChromeProvider } from '../src/render/chromium-provider.ts';
 import { countVideoFrames } from '../src/render/encode.ts';
 import { createRenderEngine } from '../src/render/renderer.ts';
 import { liveGroupCount } from '../src/render/watchdog.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { readIco } from '../src/identity/ico.ts';
 import { decodePng } from '../src/identity/png.ts';
 import { buildRuntime, decodeStrips, frameCodedVideo, framePts, leftovers, readCode, renderTools } from './helpers/render-env.ts';
@@ -65,8 +65,8 @@ describe.skipIf(!tools.ok)('render jobs in real Chrome', () => {
   let app: FastifyInstance;
   const providers: ChromeProvider[] = [];
 
-  const build = async () => buildServer({ downloads: testDownloads(),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  const build = async () => buildTestCore({ workspace: ws, downloads: testDownloads(),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(work, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [],
     media: await createFfmpegTools(),
@@ -82,7 +82,6 @@ describe.skipIf(!tools.ok)('render jobs in real Chrome', () => {
     await buildRuntime(dist);
     ws = join(work, 'ws');
     app = await build();
-    await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
     await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
     await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [PRESET] } });
   }, 600_000);

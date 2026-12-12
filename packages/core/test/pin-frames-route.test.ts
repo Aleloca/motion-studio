@@ -13,7 +13,7 @@ import type { PinFramesView } from '@motion-studio/shared';
 import { AppConfigStore } from '../src/app-config.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 const TOKEN = 'cd'.repeat(32);
@@ -28,13 +28,12 @@ const framesDir = (n: number) => join(ws, 'acme', '.studio', 'cache', 'pin-frame
 
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-pinframes-'));
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  ws = join(base, 'ws');
+  app = await buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, '-e', ''], { killGraceMs: 200 }), doctor: async () => [], chromeInstaller: null,
   });
-  ws = join(base, 'ws');
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   const r = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', headers: H, payload: {
     title: 'Launch', generate: false, brief: { goal: 'g', message: '', formats: ['tiktok-9x16'], durationSec: 4, assets: [], notes: '' },
@@ -47,9 +46,6 @@ afterEach(async () => { await app?.close(); rmSync(base, { recursive: true, forc
 const list = (n: number | string) => app.inject({ url: `/api/projects/acme/creatives/${slug}/pin-frames/${n}`, headers: H });
 
 describe('GET …/pin-frames/:n', () => {
-  it('needs the UI token', async () => {
-    expect((await app.inject({ url: `/api/projects/acme/creatives/${slug}/pin-frames/2` })).statusCode).toBe(401);
-  });
   it('lists the frames of version n with signed URLs, in pin order', async () => {
     mkdirSync(framesDir(2), { recursive: true });
     for (const f of ['2-10.jpg', '2-2.jpg', '2-1.jpg', '3-1.jpg', 'notes.txt', '.2-4.jpg.abc.tmp']) writeFileSync(join(framesDir(2), f), JPEG);

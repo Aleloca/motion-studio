@@ -2,7 +2,8 @@
  * User report 91: the first-run setup for a non-technical user. The API is a fake: nothing is installed, nothing reaches a
  * server. The rows come as the core sends them (the doctor's `action`, `waitsFor`, `technical`).
  */
-import type { DoctorCheck, SetupStatus, SetupTaskState } from '@motion-studio/shared';
+import type { DoctorCheck } from '@motion-studio/shared';
+import type { SetupStatus, SetupTaskState } from '../src/legacySetup.ts';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/i18n.tsx';
@@ -143,12 +144,11 @@ describe('first-run setup (user report 91)', () => {
     expect(within(ff).getByText('Downloading FFmpeg… 57 MB of 115 MB')).toBeTruthy();
   });
 
-  it('a server open to the network offers no install button and says why', async () => {
+  it('a server open to the network offers no install button', async () => {
     api.getSetup.mockImplementation(async () => statusOf({}, { allowed: false }));
     setup(missing);
     await flush(3000);
     expect(screen.queryByRole('button', { name: 'Install Claude Code' })).toBeNull();
-    expect(screen.getAllByText(/open to the network here/).length).toBeGreaterThan(0);
   });
 
   it('a technical row the user cannot fix is a note, without "Recommended" nor "Check again"', async () => {

@@ -13,7 +13,6 @@ export const it: Messages = {
     notFound: 'Non trovato',
     codebaseNotAllowed: 'Scegli una delle codebase del workspace',
     fileNotFoundShort: 'File non trovato',
-    nonLocalOrigin: 'Richiesta non consentita: origine non locale',
     kitUnreadable: 'Brand kit non leggibile',
     invalidBridgeAccess: 'Accesso al bridge non valido',
     internalError: 'Errore interno di Motion Studio',
@@ -33,10 +32,6 @@ export const it: Messages = {
     chromeDownloadFailed: (p) => `Il download di Chrome for Testing non è stato completato (${p.code}). I dettagli sono nel log di Motion Studio.`,
     chromeConsentRequired: 'Chrome for Testing si scarica solo dopo che ne hai accettato la dimensione',
     chromeDownloadUnavailable: 'Qui Chrome for Testing non si può scaricare',
-    setupConsentRequired: 'Prima conferma: senza il tuo OK non si installa nulla',
-    setupNotLoopback: 'Qui Motion Studio è aperto alla rete: per sicurezza non installa nulla. Installa a mano, oppure avvia Motion Studio solo su questo computer',
-    setupBusy: 'Già in corso',
-    setupUnavailable: 'Non disponibile su questo computer: installalo a mano',
     chromeInfoFailed: (p) => `Impossibile leggere il download di Chrome for Testing (${p.code}). I dettagli sono nel log di Motion Studio.`,
     chromeSizeChanged: 'Il download di Chrome for Testing è cambiato da quando hai accettato: controlla di nuovo la dimensione',
     renderEngineAvailable: 'Un browser per i render è già disponibile',
@@ -89,7 +84,6 @@ export const it: Messages = {
     integrityRecordUnreadable: "non è stato possibile leggere il registro di integrità nella cartella delle impostazioni di Motion Studio",
     invalidRequest: 'Richiesta non valida',
     invalidRequestDetail: (p) => `Richiesta non valida: ${p.detail}`,
-    outputsFolderNotFound: 'Cartella degli output non trovata',
     useAsLogoNoSvg: 'Questo formato non ha un file logo da usare: fai prima il render (l’icona app non ha un SVG)',
     useAsLogoNotChecked: 'Questa versione non ha ancora un logo controllato: fai prima il render del formato',
     useAsLogoMissing: 'Il file del logo di questa versione manca: rifai il render del formato',
@@ -98,7 +92,6 @@ export const it: Messages = {
     useAsLogoBadVariant: 'Scegli il logo principale o l’icona',
     versionNotFound: 'Versione non trovata',
     noWorkspace: 'Nessun workspace configurato: scegli una cartella di lavoro',
-    workspacePathAbsolute: 'Indica un percorso assoluto per il workspace',
     promptRequired: 'Scrivi una richiesta per l\'agente',
     invalidSessionId: 'Identificativo della sessione non valido',
     textMissing: 'Testo mancante',
@@ -109,7 +102,6 @@ export const it: Messages = {
     questionNeedsAnswer: 'Rispondi alla domanda con una delle opzioni o con parole tue',
     invalidAnswer: 'La risposta non corrisponde alla domanda',
     ruleMissing: 'Regola mancante',
-    revealFailed: 'Impossibile mostrare la cartella degli output nel Finder',
     invalidKey: 'Chiave non valida: incolla la chiave del provider su una sola riga',
     keychainUnavailable: (p) => `Portachiavi del sistema non disponibile: ${p.detail}`,
     invalidPath: (p) => `Percorso non valido: ${p.file}`,
@@ -145,7 +137,6 @@ export const it: Messages = {
     creativeBusyRender: 'Un render di questa creatività è in corso o in coda: aspetta che finisca',
     creativeGroupAll: (p) => `È la variante A di un gruppo di ${p.count} varianti: archivia o elimina tutto il gruppo`,
     trashUnavailable: (p) => `Impossibile spostare la creatività nel Cestino: ${p.detail}`,
-    trashOtherVolume: 'il progetto è su un disco diverso da quello del Cestino',
     trashUnsupported: 'Motion Studio non può usare il Cestino di questo sistema',
     variantUnknown: (p) => `Questa creatività non ha la variante ${p.letter}`,
     variantAddFanout: (p) => `Questa richiesta è stata inviata a più varianti: le nuove varianti le aggiunge la variante ${p.letter}. Non aggiungerne una qui`,
@@ -222,8 +213,6 @@ export const it: Messages = {
     claudeCommandInvalidJson: (p) => `MOTION_STUDIO_CLAUDE_COMMAND non è JSON valido (${p.detail}): usa un array JSON di stringhe`,
     claudeCommandNotArray: 'MOTION_STUDIO_CLAUDE_COMMAND deve essere un array JSON di stringhe',
     claudeCommandEmpty: 'claudeCommand vuoto',
-    alreadyRunning: (p) => `Motion Studio è già avviato (porta ${p.port})`,
-    bootBusy: 'Un altro Motion Studio si sta avviando con la stessa configurazione: riprova tra poco',
     formatCatalogInvalid: (p) => `Catalogo formati non valido: ${p.detail}`,
     formatCatalogUnreadable: (p) => `Il catalogo formati non si legge, quindi non è stato modificato: ${p.detail}`,
     customFormatNotFound: (p) => `Non c'è un formato personalizzato "${p.id}"`,
@@ -692,8 +681,6 @@ export const it: Messages = {
     workspacePathFix: 'Sposta la cartella di lavoro in un percorso senza questi caratteri, poi sceglila di nuovo',
     folderGlobChars: (p) => `Il percorso ${p.path} contiene ( ) [ ] { } * ? o \\: le regole dell\'agente a protezione dei file di Motion Studio non riescono a confrontarlo in modo sicuro, quindi ogni esecuzione dell\'agente lì è rifiutata (sfogliare ed esportare funzionano ancora)`,
     folderGlobFix: 'Rinomina la cartella con questi caratteri (per una cartella di progetto che è un collegamento: rinomina la destinazione, poi ricrea il collegamento), poi scegli di nuovo la cartella di lavoro',
-    updatesLabel: 'Aggiornamenti automatici',
-    updatesOff: 'Non attivi in questa versione',
     denyPathsLabel: 'Percorsi della cartella home e di configurazione',
     denyPathsGlob: (p) => p.count === 1
       ? `Il percorso ${p.paths} contiene ( ) [ ] { } * ? o \\: le regole che negano all\'agente l\'accesso (token, file segreti) potrebbero non valere lì`
@@ -1388,9 +1375,6 @@ export const it: Messages = {
       },
     },
   },
-  pairing: {
-    openFromLink: 'Apri Motion Studio dal link mostrato nel terminale',
-  },
   keyChecks: {
     refused: 'Il servizio ha rifiutato la richiesta: premi Prova di nuovo o controlla la chiave e i suoi permessi',
     timeout: (p) => `Nessuna risposta entro ${p.seconds} s`,
@@ -1588,25 +1572,6 @@ export const it: Messages = {
     importBadAnswer: 'Il server ha mandato una risposta che l\'app non capisce',
     updateAvailable: (p) => `È disponibile Motion Studio ${p.version}: riavvia per aggiornare`,
     updateCheckFailed: (p) => `Controllo aggiornamenti non riuscito: ${p.detail}`,
-  },
-  cli: {
-    help: `Uso: npx @motion-studio/cli [--port 4317] [--no-open]
-       npx @motion-studio/cli --print-url
-(se installato: motion-studio [--port 4317] [--no-open])
-
-Avvia Motion Studio in locale e apre il browser.
---print-url mostra l'indirizzo (con il codice di accesso) del Motion Studio già avviato.
-Variabili: MOTION_STUDIO_CONFIG_DIR, MOTION_STUDIO_CLAUDE_COMMAND (array JSON)`,
-    invalidPort: (p) => `Porta non valida: ${p.value}`,
-    unknownOption: (p) => `Opzione sconosciuta: ${p.option}`,
-    invalidOptionValue: (p) => `Valore non valido per ${p.option}`,
-    unexpectedArgument: (p) => `Argomento inatteso: ${p.arg}`,
-    notRunning: 'Motion Studio non è in esecuzione: avvialo con motion-studio',
-    alreadyRunning: (p) => `Motion Studio è già avviato: ${p.url}`,
-    running: (p) => `Motion Studio è attivo su ${p.url}`,
-    openManually: (p) => `Apri manualmente ${p.url}`,
-    closeFailed: (p) => `Chiusura non riuscita: ${p.detail}`,
-    portInUse: (p) => `La porta ${p.port} è già in uso: riprova con --port <altra>`,
   },
   agentActions: {
     afterTurn: 'dalla fine di questo turno',

@@ -1,4 +1,5 @@
-import type { DoctorCheck, SetupStatus, SetupTaskState } from '@motion-studio/shared';
+import type { DoctorCheck } from '@motion-studio/shared';
+import type { SetupStatus, SetupTaskState } from '../legacySetup.ts';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { useT } from '../i18n.tsx';
@@ -191,7 +192,6 @@ export function SetupAction({ check, setup, onRecheck }: { check: DoctorCheck & 
         <a className="ms-setup-link" href={CLAUDE_TROUBLESHOOT_URL} target="_blank" rel="noreferrer noopener">{w.troubleshoot}</a>
       ) : null}
       {error ? <p className="ms-setup-status ms-warn" role="alert"><Icon name="warn" size={12} /><span>{error}</span></p> : null}
-      {status && !status.allowed ? <p className="ms-setup-hint">{t.errors.setupNotLoopback}</p> : null}
       <Manual check={check} status={status} />
     </div>
   );

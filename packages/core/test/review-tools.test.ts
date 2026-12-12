@@ -30,7 +30,7 @@ import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { reviewHooksFor } from '../src/platform/review-hooks.ts';
 import { ReviewStore } from '../src/platform/review-store.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { WorkspaceError } from '../src/workspace-store.ts';
 import { ControlledRunner } from './helpers/controlled-runner.ts';
 import { testDownloads } from './helpers/downloads.ts';
@@ -341,14 +341,13 @@ async function boot(review: ReviewHooks | null) {
   const runner = new ControlledRunner();
   const bridge = new AgentBridge();
   bridge.setOrigin('http://127.0.0.1:9');
-  const app: FastifyInstance = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  const app: FastifyInstance = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),
     mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')], vault: new MemoryVault({}),
     ...(review ? { review } : {}),
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   return {
     async turn() {

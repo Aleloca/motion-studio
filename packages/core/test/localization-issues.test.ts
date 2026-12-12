@@ -12,7 +12,7 @@ import { readCompositionFolder } from '../src/compositions/composition-files.ts'
 import { currentLocale } from '../src/i18n.ts';
 import { issueFields, withIssues, withoutIssues } from '../src/localization/issues.ts';
 import { emptyOverlay, finishOverlay, instanceComposition } from '../src/localization/store.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 const PRESETS: FormatPreset[] = [{ id: 'test-wide', channel: 'Test', name: 'Wide', width: 320, height: 180, kind: 'video', extensions: ['mp4'] }];
 const v = () => messages(currentLocale()).variants;
@@ -79,17 +79,17 @@ describe('issues on the routes', { timeout: 120_000 }, () => {
   it('PUT stores the overflow with its clip; GET and the localized composition answer the issues', async () => {
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
     const long = 'Herzlich willkommen zur brandneuen Version unserer wunderbaren Anwendung für alle Geräte';
-    const put = await env.app.inject({ method: 'PUT', url: url(slug, '/de/test-wide'), headers: H, payload: { texts: { title: long } } });
+    const put = await env.app.inject({ method: 'PUT', url: url(slug, '/de/test-wide'), payload: { texts: { title: long } } });
     expect(put.statusCode, put.body).toBe(200);
     // A renderer is free: the browser's measure decides (P5), at the 70% the core tried last.
     const issue = { code: 'textOverflowMeasured', clipId: 'title', message: v().textOverflowMeasured({ clip: 'Title', fit: 70 }) };
     expect(put.json().issues).toEqual([issue]);
     expect((await env.versionOf(slug, 1))!.localizations![0]!.issues).toEqual([issue]);
-    expect((await env.app.inject({ url: url(slug, '/de/test-wide'), headers: H })).json().issues).toEqual([issue]);
-    const comp = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide?locale=de`, headers: H });
+    expect((await env.app.inject({ url: url(slug, '/de/test-wide') })).json().issues).toEqual([issue]);
+    const comp = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide?locale=de` });
     expect(comp.json().localization.issues).toEqual([issue]);
     // A short text clears it, and the row has no issues at all.
-    const ok = await env.app.inject({ method: 'PUT', url: url(slug, '/de/test-wide'), headers: H, payload: { texts: { title: 'Hallo' } } });
+    const ok = await env.app.inject({ method: 'PUT', url: url(slug, '/de/test-wide'), payload: { texts: { title: 'Hallo' } } });
     expect(ok.json().issues).toBeUndefined();
   });
 });

@@ -24,7 +24,8 @@ import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { WorkspaceHost, type WorkspaceBaseDeps } from '../src/platform/workspace-host.ts';
 import { snapshotProtected } from '../src/project-integrity.ts';
-import { buildServer, type ServerDeps } from '../src/server/app.ts';
+import type { ServerDeps } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testLauncher } from './helpers/launcher.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -330,7 +331,7 @@ describe('WorkspaceHost wiring (final review A-M11)', () => {
       deps.onRoute?.({ method: 'GET', url: '/api/x' });
       return Fastify();
     };
-    const baseDeps = { git: new Git(), runner: new FakeRunner(), doctor: async () => [], sandbox: async () => AVAILABLE, chromeInstaller: null };
+    const baseDeps = { git: new Git(), runner: new FakeRunner(), doctor: async () => [], sandbox: async () => AVAILABLE, chromeInstaller: null, uiOrigins: () => [] };
     const host = new WorkspaceHost({ dataDir, store, secretKey: randomBytes(32), baseDeps: baseDeps as unknown as WorkspaceBaseDeps, build: build as never });
     try {
       await host.get(WS);
@@ -359,8 +360,8 @@ describe('approvals on the platform (final review A-I2)', () => {
   it('a Read of /proc/self/environ is refused outright on the platform, with no card', async () => {
     const config = join(dir, 'config');
     const bridge = new AgentBridge();
-    app = await buildServer({ downloads: testDownloads(),
-      uiToken: null, sandbox: async () => AVAILABLE, appConfig: new AppConfigStore(config), configDir: config,
+    app = await buildTestCore({ downloads: testDownloads(),
+      sandbox: async () => AVAILABLE, appConfig: new AppConfigStore(config), configDir: config,
       git: new Git(), doctor: async () => [], runner: new FakeRunner(), mcpCommand: null, chromeInstaller: null,
       render: {} as never, requireSandbox: true, bridge,
     });
@@ -385,13 +386,12 @@ describe('settings route with requireSandbox', () => {
   it('PUT /api/settings with sandboxMode off answers 400 when requireSandbox', async () => {
     const config = join(dir, 'config');
     const actor = () => ({ userId: 'u1', label: 'Boss', role: 'server-admin' as const });
-    app = await buildServer({ downloads: testDownloads(),
-      uiToken: null, sandbox: async () => AVAILABLE, appConfig: new AppConfigStore(config), configDir: config,
+    app = await buildTestCore({ workspace: join(dir, 'ws'), downloads: testDownloads(),
+      sandbox: async () => AVAILABLE, appConfig: new AppConfigStore(config), configDir: config,
       git: new Git(), doctor: async () => [], runner: new FakeRunner(), mcpCommand: null, chromeInstaller: null,
       render: {} as never, requireSandbox: true,
       trustedFront: { publicApiBase: `/api/w/${WS}`, actor, authorize: () => undefined },
     });
-    expect((await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(dir, 'ws') } })).statusCode).toBe(200);
     const res = await app.inject({ method: 'PUT', url: '/api/settings', payload: { sandboxMode: 'off' } });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: 'sandbox-required' });

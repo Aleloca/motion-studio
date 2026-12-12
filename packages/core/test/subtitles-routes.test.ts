@@ -26,7 +26,7 @@ import { execCommand } from '../src/exec.ts';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { audioFingerprint, readSubtitleSet, SubtitleCommits, subtitleSetLocks, writeSubtitleSet } from '../src/subtitles/store.ts';
 import { SUBTITLE_WAVEFORM_PEAKS } from '../src/server/subtitles-routes.ts';
 import { emptyOverlay, setLocalizationRow, writeOverlay } from '../src/localization/store.ts';
@@ -58,8 +58,8 @@ beforeEach(async () => {
   broadcasts = [];
   const config = new AppConfigStore(join(base, 'config'));
   await config.setTranscription({ method: 'ask' });
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: config, configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),
     mcpCommand: [process.execPath, join(base, 'never-started-mcp.mjs')], vault: new MemoryVault({}), whisperDetect: async () => [],
@@ -77,7 +77,6 @@ beforeEach(async () => {
       svc.start = async (ref, o) => { translateStarts.push(o); return start(ref, o); };
     },
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
 });
 afterEach(async () => {

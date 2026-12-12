@@ -236,7 +236,7 @@ describe('the publish route behind the platform', () => {
     const wss = new Workspaces(p, dir);
     const host = new WorkspaceHost({
       dataDir: dir, store: p, secretKey: key,
-      baseDeps: { git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null },
+      baseDeps: { git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] },
     });
     app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
     expect(needFor('POST', '/api/projects/:slug/creatives/:c/review/publish')).toBe('member');

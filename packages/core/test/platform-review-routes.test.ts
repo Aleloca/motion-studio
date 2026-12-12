@@ -52,7 +52,7 @@ beforeEach(async () => {
     dataDir: dir, store: p, secretKey: key,
     baseDeps: {
       git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
-      sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null,
+      sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [],
     },
   });
   app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, origin: ORIGIN, workspaceHost: host, storage: fakeStorage(), logError: (e) => logged.push(e) });

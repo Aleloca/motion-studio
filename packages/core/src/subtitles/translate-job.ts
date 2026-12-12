@@ -2,6 +2,7 @@ import { lstat } from 'node:fs/promises';
 import {
   SUBTITLE_LIMITS, SUBTITLE_RULES, SUBTITLES_DIR, SUBTITLES_SCHEMA_ID, staleCues, subtitleSetSchema, subtitleSetText, normalizeToken, translationSources, wrapLines,
   type JobSummary, type LocaleTag, type ServerMessage, type SubtitleCue, type SubtitleSet,
+  jobRootTag,
 } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { AgentLauncher } from '../agent/launcher.ts';
@@ -44,7 +45,7 @@ export interface SubtitleTranslateDeps {
 export interface SubtitleTranslateStart { target: LocaleTag; ids?: string[]; sourceIds?: string[] }
 
 export const subtitleTranslateJobKey = (ref: CreativeRef, target: LocaleTag): string =>
-  `subtitles-translate:${ref.root}:${ref.projectSlug}:${ref.creativeSlug}:${target}`;
+  `subtitles-translate:${jobRootTag(ref.root)}:${ref.projectSlug}:${ref.creativeSlug}:${target}`;
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');

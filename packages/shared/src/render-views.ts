@@ -1,32 +1,33 @@
 import type { Composition } from './composition/schema.ts';
 import type { JobSummary } from './events.ts';
+import { jobRootTag } from './job-root.ts';
 
-/** The job key of a creative's turns (core creative-turns): `creative:<root>:<project>:<creative>`; the root may hold ':'. */
-export const creativeJobKey = (root: string, projectSlug: string, creativeSlug: string): string => `creative:${root}:${projectSlug}:${creativeSlug}`;
+/** The job key of a creative's turns (core creative-turns): `creative:<workspace tag>:<project>:<creative>`; the tag is `jobRootTag(root)`, never a path. */
+export const creativeJobKey = (root: string, projectSlug: string, creativeSlug: string): string => `creative:${jobRootTag(root)}:${projectSlug}:${creativeSlug}`;
 /** The job key of a project's brief session (decision 1421): one open session, so one key, per project. */
-export const briefJobKey = (root: string, projectSlug: string): string => `brief:${root}:${projectSlug}`;
-/** The job key of the render jobs of version n (core render-jobs): `render:<root>:<project>:<creative>:v<n>`. */
-export const renderJobKey = (root: string, projectSlug: string, creativeSlug: string, n: number): string => `render:${root}:${projectSlug}:${creativeSlug}:v${n}`;
+export const briefJobKey = (root: string, projectSlug: string): string => `brief:${jobRootTag(root)}:${projectSlug}`;
+/** The job key of the render jobs of version n (core render-jobs): `render:<workspace tag>:<project>:<creative>:v<n>`. */
+export const renderJobKey = (root: string, projectSlug: string, creativeSlug: string, n: number): string => `render:${jobRootTag(root)}:${projectSlug}:${creativeSlug}:v${n}`;
 /** `renderJobKey` from a creative's job key (the creative detail's `jobKey`); null for another kind of key. */
 export function renderJobKeyOf(creativeKey: string, n: number): string | null {
   return creativeKey.startsWith('creative:') ? `render:${creativeKey.slice('creative:'.length)}:v${n}` : null;
 }
 /**
- * The key of an export job (decision 974): `export:<root>:<project>:<creative>:<id>`, one per export (two exports of a creative
- * may run at once). `exportJobPrefixOf` gives `export:<root>:<project>:<creative>:` from the creative's job key.
+ * The key of an export job (decision 974): `export:<workspace tag>:<project>:<creative>:<id>`, one per export (two exports of a creative
+ * may run at once). `exportJobPrefixOf` gives `export:<workspace tag>:<project>:<creative>:` from the creative's job key.
  */
-export const exportJobKey = (root: string, projectSlug: string, creativeSlug: string, id: string): string => `export:${root}:${projectSlug}:${creativeSlug}:${id}`;
+export const exportJobKey = (root: string, projectSlug: string, creativeSlug: string, id: string): string => `export:${jobRootTag(root)}:${projectSlug}:${creativeSlug}:${id}`;
 /** Server phase 5: a publication for client review, one job per request. */
-export const reviewPublishJobKey = (root: string, projectSlug: string, creativeSlug: string, id: string): string => `review-publish:${root}:${projectSlug}:${creativeSlug}:${id}`;
+export const reviewPublishJobKey = (root: string, projectSlug: string, creativeSlug: string, id: string): string => `review-publish:${jobRootTag(root)}:${projectSlug}:${creativeSlug}:${id}`;
 export function exportJobPrefixOf(creativeKey: string): string | null {
   return creativeKey.startsWith('creative:') ? `export:${creativeKey.slice('creative:'.length)}:` : null;
 }
 /**
- * The key of a render made for one export at another quality or size (decision 974): `render-export:<root>:<project>:<creative>:v<n>:<id>`.
+ * The key of a render made for one export at another quality or size (decision 974): `render-export:<workspace tag>:<project>:<creative>:v<n>:<id>`.
  * Never a version's render job (`renderJobKey`): it records nothing in the version and is not reused by another request.
  */
 export const exportRenderJobKey = (root: string, projectSlug: string, creativeSlug: string, n: number, id: string): string =>
-  `render-export:${root}:${projectSlug}:${creativeSlug}:v${n}:${id}`;
+  `render-export:${jobRootTag(root)}:${projectSlug}:${creativeSlug}:v${n}:${id}`;
 
 /** How far a running render job is with `format`: its frames (a format not reached yet is at 0; finishing is 99). */
 export function renderJobPct(job: JobSummary, format: string): number {

@@ -10,7 +10,7 @@ import type { AgentRunner, AgentTurnRequest } from '../src/agent/runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { caseFoldGlob, findCodebaseSecrets, resolveBrandCodebase, secretReadRules, secretSandboxGlobs } from '../src/codebases.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { fixtureCodebase } from './helpers/brand-codebase.ts';
 import { testLauncher } from './helpers/launcher.ts';
 import { legacyPolicy } from './helpers/legacy-policy.ts';
@@ -278,8 +278,7 @@ describe('POST /brand/sources with a codebase', () => {
     base = await temp('ms-brs-');
     vi.stubEnv('MOTION_STUDIO_CONFIG_DIR', join(base, 'config'));
     const { runner } = recordingRunner();
-    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), doctor: async () => [], runner });
-    await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
+    app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), doctor: async () => [], runner });
     await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   });
   afterEach(async () => { await app.close(); vi.unstubAllEnvs(); });

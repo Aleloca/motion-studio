@@ -385,7 +385,7 @@ describe('WorkspaceHost', () => {
       deps.onRoute?.({ method: 'GET', url: '/api/x' });
       return Fastify();
     };
-    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null };
+    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor: async () => [], sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] };
     const host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never, claudeAccounts: accounts });
     await host.get(ws);
     const hooks = seen[0]!;

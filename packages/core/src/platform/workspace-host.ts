@@ -60,7 +60,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'uiToken' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -307,7 +307,7 @@ export class WorkspaceHost {
         });
       },
       language: this.language, integrity: this.integrity,
-      appConfig, configDir, uiToken: null, bridge, vault: this.vaultFor(id),
+      appConfig, configDir, bridge, vault: this.vaultFor(id),
       // Only the workspace's own codebases are linked and read by an agent: no other folder of the server (spec §4).
       codebaseRoots: [codebases],
       // The settings that loosen the agent's containment (sandbox, auto-approval, extra domains): a server admin's alone.

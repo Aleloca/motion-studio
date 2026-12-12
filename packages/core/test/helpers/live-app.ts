@@ -5,7 +5,8 @@ import type { FastifyInstance } from 'fastify';
 import { expect, vi } from 'vitest';
 import { AppConfigStore } from '../../src/app-config.ts';
 import { Git } from '../../src/git.ts';
-import { buildServer, type ServerDeps } from '../../src/server/app.ts';
+import type { ServerDeps } from '../../src/server/app.ts';
+import { buildTestCore } from './core-app.ts';
 import { CreativeSideStateStore } from '../../src/creatives/creative-side-state.ts';
 import { ControlledRunner } from './controlled-runner.ts';
 import { testDownloads } from './downloads.ts';
@@ -38,9 +39,9 @@ export async function liveApp(o: { live?: boolean; base?: string; runner?: Contr
   const base = o.base ?? await mkdtemp(join(tmpdir(), 'ms-live-'));
   const runner = o.runner ?? new ControlledRunner();
   const side = new CreativeSideStateStore(join(base, 'config'));
-  const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
+  const app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sideState: side,
-    agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+    agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
     // Decision 804: live on a verified version (2.1.301); the fallback on an older one (the settings default to on).
     git: new Git(), runner, doctor: async () => [], claudeVersion: async () => (o.live ? '2.1.301' : '2.1.0'),
@@ -49,7 +50,6 @@ export async function liveApp(o: { live?: boolean; base?: string; runner?: Contr
   });
   let slug = o.slug ?? '';
   if (!o.base) {
-    await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
     await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
     if (o.live) await app.inject({ method: 'PUT', url: '/api/settings', payload: { agentLiveInput: true, agentInterrupt: true } });
     slug = (await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: { title: 'Lancio', brief, generate: false } })).json().slug;

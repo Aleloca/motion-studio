@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_FORMATS, briefSchema, type CreativeFile, type StorePack } from '@motion-studio/shared';
 import { storePackBrief, storePackPromptSection } from '../src/store-pack/brief.ts';
 import { buildCreativePrompt } from '../src/creatives/prompt.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 const pack: StorePack = {
   app: { name: 'Tasky', tagline: 'Plan your day in seconds' },
@@ -164,7 +164,7 @@ describe('POST /api/projects/:slug/creatives/store-pack', { timeout: 60_000 }, (
     for (const [f, data] of Object.entries(files)) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), data); }
     writeFileSync(join(dir, 'assets.json'), JSON.stringify({ schemaVersion: 1, assets }));
   }
-  const create = (storePack: unknown, extra: object = {}) => env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives/store-pack', headers: H, payload: { title: 'Tasky pack', storePack, ...extra } });
+  const create = (storePack: unknown, extra: object = {}) => env.app.inject({ method: 'POST', url: '/api/projects/acme/creatives/store-pack', payload: { title: 'Tasky pack', storePack, ...extra } });
 
   it('creates a creative whose brief comes from storePackFormats, with the screens checked in the library', async () => {
     env = await startInstanceEnv('ms-test-store-brief-');

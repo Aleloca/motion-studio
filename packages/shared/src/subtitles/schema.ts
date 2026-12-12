@@ -1,6 +1,7 @@
 // The subtitle set of a creative in one language (decisions 1636-1643): data kept apart from the picture, edited by the user.
 import { z } from 'zod';
 import { sha256Hex } from '../composition/hash.ts';
+import { jobRootTag } from '../job-root.ts';
 import { SUPPORTED_LOCALES, type LocaleTag } from '../localization/locales.ts';
 import { localeTag } from '../localization/schema.ts';
 import { transcriptKindSchema } from '../video-analysis.ts';
@@ -86,7 +87,7 @@ export const subtitleSetHash = (s: SubtitleSet): string => sha256Hex(new TextEnc
  */
 export const subtitleCuesHash = (s: Pick<SubtitleSet, 'lang' | 'cues'>): string => sha256Hex(new TextEncoder().encode(JSON.stringify({ lang: s.lang, cues: s.cues })));
 
-export const subtitlesJobKey = (root: string, projectSlug: string, creativeSlug: string): string => `subtitles:${root}:${projectSlug}:${creativeSlug}`;
+export const subtitlesJobKey = (root: string, projectSlug: string, creativeSlug: string): string => `subtitles:${jobRootTag(root)}:${projectSlug}:${creativeSlug}`;
 
 /** ISO 639-2/T codes, for the language tag of a soft MP4 track. */
 export const ISO639_2: Record<LocaleTag, string> = {

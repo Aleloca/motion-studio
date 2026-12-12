@@ -331,7 +331,7 @@ describe('WorkspaceHost wiring', () => {
     const seen: ServerDeps[] = [];
     const host = new WorkspaceHost({
       dataDir: dir, store: p, secretKey: randomBytes(32), budgets,
-      baseDeps: { git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null },
+      baseDeps: { git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] },
       build: async (deps) => { seen.push(deps); return buildServer(deps); },
     });
     try {

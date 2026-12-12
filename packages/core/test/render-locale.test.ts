@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_EXPORT_NAME_PATTERN, messages, type JobSummary, type ManifestV2, type VersionEntry } from '@motion-studio/shared';
 import { currentLocale } from '../src/i18n.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 import { FONT } from './helpers/render-env.ts';
 import { LibraryStore } from '../src/library/library-store.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
@@ -25,7 +25,7 @@ const destFiles = () => (dest ? readdirSync(dest).filter((f) => f !== 'meta.json
 /** An export of a creative, remembering its download. */
 const exportReq = async (slug: string, payload: object) => {
   dest = '';
-  const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload });
+  const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload });
   if (r.statusCode === 200 && !(r.json() as { job?: unknown }).job) dest = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
   return r;
 };
@@ -34,8 +34,8 @@ afterEach(async () => { await env?.close(); });
 
 const v = () => messages(currentLocale()).variants;
 const put = (slug: string, n: number, locale: string, inst: string, payload: object) =>
-  env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/${n}/localizations/${locale}/${encodeURIComponent(inst)}`, headers: H, payload });
-const render = (slug: string, n: number, payload: object) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/${n}/render`, headers: H, payload });
+  env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/${n}/localizations/${locale}/${encodeURIComponent(inst)}`, payload });
+const render = (slug: string, n: number, payload: object) => env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/${n}/render`, payload });
 const manifest = (slug: string, n: number) => JSON.parse(readFileSync(join(env.store().dir(slug), 'outputs', `v${n}`, 'manifest.json'), 'utf8')) as ManifestV2;
 const create = () => env.create(['test-wide', 'test-tall'], { links: {}, locales: { primary: 'en', extra: ['de', 'fr'] } });
 const done = async (r: { statusCode: number; body: string; json(): unknown }) => {
@@ -82,7 +82,7 @@ describe('render per language', { timeout: 120_000 }, () => {
       const call = env.fake.renders.at(-1)!;
       expect(typeof call.onProgress).toBe('function');
       call.onProgress!({ frames: 4, total: 30 } as never);
-      const seen = ((await env.app.inject({ url: '/api/jobs', headers: H })).json() as JobSummary[]).find((x) => x.id === id)!;
+      const seen = ((await env.app.inject({ url: '/api/jobs' })).json() as JobSummary[]).find((x) => x.id === id)!;
       expect(seen.progress).toEqual({ format: 'test-wide.de', phase: 'frames', done: 4, total: 30 });
     } finally { release(); env.fake.gate = null; }
   });
@@ -94,10 +94,10 @@ describe('render per language', { timeout: 120_000 }, () => {
     expect(r.statusCode, r.body).toBe(400);
     expect(r.json()).toMatchObject({ code: 'locale-not-in-brief', error: reason });
     const body = { picks: { 'test-wide': 1 }, locales: ['ja'] };
-    const e = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, headers: H, payload: body });
+    const e = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export`, payload: body });
     expect(e.statusCode, e.body).toBe(400);
     expect(e.json()).toMatchObject({ code: 'locale-not-in-brief' });
-    const p = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export/prepare`, headers: H, payload: { picks: { 'test-wide': 1 }, locales: ['ja'] } });
+    const p = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export/prepare`, payload: { picks: { 'test-wide': 1 }, locales: ['ja'] } });
     expect(p.statusCode, p.body).toBe(400);
     expect(p.json()).toMatchObject({ code: 'locale-not-in-brief' });
   });
@@ -186,10 +186,10 @@ describe('render problems of a translation (Rulings I, J)', { timeout: 120_000 }
     const slug = await create();
     await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Hallo' } });
     // A direct edit changes the source title: in v2 the German title is outdated, the render shows the new English text.
-    const view = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide`, headers: H })).json() as { hash: string; composition: { tracks: Array<{ clips: Array<{ id: string; props: { text?: string } }> }> } };
+    const view = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide` })).json() as { hash: string; composition: { tracks: Array<{ clips: Array<{ id: string; props: { text?: string } }> }> } };
     const c = structuredClone(view.composition);
     c.tracks.flatMap((t) => t.clips).find((k) => k.id === 'title')!.props.text = 'A much longer English title that wraps';
-    const e = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/edits`, headers: H,
+    const e = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/edits`,
       payload: { baseVersion: 1, format: 'test-wide', baseHash: view.hash, composition: c, staged: [], ops: [], token: 'A'.repeat(43) } });
     expect(e.statusCode, e.body).toBe(200);
     expect((await env.versionOf(slug, 2))!.localizations!.find((r) => r.locale === 'de')!.stale).toEqual(['title']);
@@ -217,10 +217,10 @@ describe('render problems of a translation (Rulings I, J)', { timeout: 120_000 }
   it('the note of an outdated clip is cleared by the next render once the clip is translated and its source fits (F4)', async () => {
     const slug = await create();
     await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Hallo' } });
-    const view = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide`, headers: H })).json() as { hash: string; composition: { tracks: Array<{ clips: Array<{ id: string; props: { text?: string } }> }> } };
+    const view = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide` })).json() as { hash: string; composition: { tracks: Array<{ clips: Array<{ id: string; props: { text?: string } }> }> } };
     const c = structuredClone(view.composition);
     c.tracks.flatMap((t) => t.clips).find((k) => k.id === 'title')!.props.text = 'Goodbye';
-    const e = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/edits`, headers: H,
+    const e = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/edits`,
       payload: { baseVersion: 1, format: 'test-wide', baseHash: view.hash, composition: c, staged: [], ops: [], token: 'A'.repeat(43) } });
     expect(e.statusCode, e.body).toBe(200);
     // The preview measure says the source fits; the render (showing the outdated clip's source) says it overflows.
@@ -242,7 +242,7 @@ describe('render problems of a translation (Rulings I, J)', { timeout: 120_000 }
     env.fake.measure = () => ['title'];
     const p = await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Hallo' } });
     expect(p.json().problems).toEqual([]);
-    const dup = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, headers: H, payload: { instanceId: 'test-wide' } });
+    const dup = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, payload: { instanceId: 'test-wide' } });
     expect(dup.statusCode, dup.body).toBe(200);
     // The carried row keeps the source note (its source text did not change).
     const carried = (await env.versionOf(slug, 2))!.localizations!.find((x) => x.locale === 'de' && x.instanceId === 'test-wide')!;
@@ -262,7 +262,7 @@ describe('render problems of a translation (Rulings I, J)', { timeout: 120_000 }
     expect((await env.versionOf(slug, 1))!.localizations![0]!.issues).toBeUndefined();
     // A new version of the same composition hash is not needed: the preset changes the verdict (another cache key), so the
     // render measures the source again. Here the browser now says the title overflows whatever its text.
-    const f = await env.app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [{ id: 'test-wide', channel: 'Test', name: 'Wide', width: 320, height: 180, kind: 'video', extensions: ['mp4'], safeZone: { top: 0, bottom: 150, left: 0, right: 0 } }, { id: 'test-tall', channel: 'Test', name: 'Tall', width: 180, height: 320, kind: 'video', extensions: ['mp4'] }] } });
+    const f = await env.app.inject({ method: 'PUT', url: '/api/formats', payload: { presets: [{ id: 'test-wide', channel: 'Test', name: 'Wide', width: 320, height: 180, kind: 'video', extensions: ['mp4'], safeZone: { top: 0, bottom: 150, left: 0, right: 0 } }, { id: 'test-tall', channel: 'Test', name: 'Tall', width: 180, height: 320, kind: 'video', extensions: ['mp4'] }] } });
     expect(f.statusCode, f.body).toBe(200);
     env.fake.measure = () => ['title'];
     env.fake.overflows = ['title'];
@@ -276,7 +276,7 @@ describe('render problems of a translation (Rulings I, J)', { timeout: 120_000 }
     // Two presets of the same size (a link needs it) whose safe zones differ (a follower's may only be the larger).
     const safeZone = { top: 5, bottom: 7, left: 11, right: 13 };
     const wide = { id: 'test-wide', channel: 'Test', name: 'Wide', width: 320, height: 180, kind: 'video', extensions: ['mp4'], safeZone: { top: 20, bottom: 20, left: 20, right: 20 } };
-    const f = await env.app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: [wide, { ...wide, id: 'test-wide-b', name: 'Wide B', safeZone }, { id: 'test-tall', channel: 'Test', name: 'Tall', width: 180, height: 320, kind: 'video', extensions: ['mp4'] }] } });
+    const f = await env.app.inject({ method: 'PUT', url: '/api/formats', payload: { presets: [wide, { ...wide, id: 'test-wide-b', name: 'Wide B', safeZone }, { id: 'test-tall', channel: 'Test', name: 'Tall', width: 180, height: 320, kind: 'video', extensions: ['mp4'] }] } });
     expect(f.statusCode, f.body).toBe(200);
     const slug = await env.create(['test-wide', 'test-wide-b'], { links: { 'test-wide-b': 'test-wide' }, locales: { primary: 'en', extra: ['de'] } });
     expect((await put(slug, 1, 'de', 'test-wide-b', { texts: { title: 'Hallo' } })).statusCode).toBe(200);
@@ -293,7 +293,7 @@ describe('render problems of a translation (Rulings I, J)', { timeout: 120_000 }
     // The browser: only a translated title overflows (the source "Hello" fits).
     env.fake.measure = (c) => (c.tracks.flatMap((t) => t.clips).some((x) => x.id === 'title' && x.type === 'text' && x.props.text !== 'Hello') ? ['title'] : []);
     await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Hallo' }, fit: { title: 1 } });
-    const dup = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, headers: H, payload: { instanceId: 'test-wide' } });
+    const dup = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, payload: { instanceId: 'test-wide' } });
     expect(dup.statusCode, dup.body).toBe(200);
     env.fake.overflows = ['title'];
     await done(await render(slug, 2, { formats: ['test-wide'], locales: ['de'], force: true }));
@@ -449,7 +449,7 @@ describe('export per language', { timeout: 120_000 }, () => {
   it('export/prepare starts the translations\' renders too', async () => {
     const slug = await create();
     await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Hallo' } });
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export/prepare`, headers: H, payload: { picks: { 'test-wide': 1 }, locales: ['de'] } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/export/prepare`, payload: { picks: { 'test-wide': 1 }, locales: ['de'] } });
     expect(r.statusCode, r.body).toBe(200);
     const renders = r.json().renders as Array<{ version: number; formats: string[]; locales?: string[]; job: JobSummary }>;
     expect(renders.map((x) => [x.version, x.formats, x.locales])).toEqual([[1, ['test-wide'], ['de']]]);

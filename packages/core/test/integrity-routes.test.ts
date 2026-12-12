@@ -7,7 +7,7 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
 import { activeIntegrityStore, snapshotProtected } from '../src/project-integrity.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 const TOKEN = 'cd'.repeat(32);
@@ -19,8 +19,7 @@ let dir: string;
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-integ-'));
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: TOKEN, configDir: join(base, 'config'), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: join(base, 'ws') } });
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), configDir: join(base, 'config'), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner(['true']) });
   expect((await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } })).statusCode).toBe(201);
   dir = join(base, 'ws', 'acme');
 });
@@ -57,14 +56,6 @@ describe('project integrity routes (decisions log 141, round 5)', () => {
     expect(res.statusCode).toBe(200);
     expect(await get()).toMatchObject({ quarantined: false, files: [] });
     await expect(new Git().commitAll(dir, 'c')).resolves.toMatch(/^[0-9a-f]{40}$/);
-  });
-  it('requires the UI token and a loopback origin', async () => {
-    await quarantineAfter(() => writeFile(join(dir, 'CLAUDE.md'), 'x'), ['CLAUDE.md']);
-    const { token } = await get();
-    expect((await accept(token, {})).statusCode).toBe(401);
-    expect((await app.inject({ method: 'GET', url: `${P}/integrity` })).statusCode).toBe(401);
-    expect((await accept(token, { ...H, origin: 'https://evil.example' })).statusCode).toBe(403);
-    expect((await get()).quarantined).toBe(true);
   });
   it('refuses (409) when the files changed after the list was shown, or the token is wrong', async () => {
     await quarantineAfter(() => writeFile(join(dir, 'CLAUDE.md'), 'x'), ['CLAUDE.md']);

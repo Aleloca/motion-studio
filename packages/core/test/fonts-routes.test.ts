@@ -9,7 +9,7 @@ import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
 import { saveGeneratedFile } from '../src/providers/files.ts';
 import { fetchTransport } from '../src/providers/safe-fetch.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -40,13 +40,12 @@ const fakeFetch = (async (url: string) => {
 }) as unknown as typeof fetch;
 
 async function boot(extra: Record<string, unknown> = {}) {
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'),
     git: new Git(), doctor: async () => [], runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }),
     fontsHttp: { fetch: fakeFetch, transport: fetchTransport(fakeFetch), lookup: async () => [{ address: '142.250.180.3', family: 4 }] }, ...extra,
   });
   const h = { 'x-motion-studio-ui': TOKEN };
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') }, headers: h });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' }, headers: h });
   return h;
 }
@@ -54,9 +53,8 @@ beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'ms-fr-')); urls = 
 afterEach(async () => { await app.close(); });
 
 describe('Google Fonts routes', () => {
-  it('searches the catalog through the core, with the token', async () => {
+  it('searches the catalog through the core', async () => {
     const h = await boot();
-    expect((await app.inject('/api/fonts/google?q=man')).statusCode).toBe(401);
     const r = (await app.inject({ url: '/api/fonts/google?q=man&limit=5', headers: h })).json();
     expect(r).toMatchObject({ stale: false, fallback: false, families: [{ family: 'Manrope', category: 'Sans Serif', weights: [400, 700], italic: false, variable: true }] });
     expect((await app.inject({ url: '/api/fonts/google?category=Serif', headers: h })).json().families.map((f: { family: string }) => f.family)).toEqual(['Lora']);
@@ -86,7 +84,7 @@ describe('Google Fonts routes', () => {
       `/api/fonts/google/preview/700/Manrope?s=${sig}`,
       `/api/fonts/google/preview/400/Manrope?s=${new URL(lora!.previewUrl, 'http://x').searchParams.get('s')}`,
       '/api/fonts/google/preview?family=Manrope&weight=400',
-    ]) expect([bad, (await app.inject(bad)).statusCode]).toEqual([bad, bad.includes('?family') ? 401 : 403]);
+    ]) expect([bad, (await app.inject(bad)).statusCode]).toEqual([bad, bad.includes('?family') ? 404 : 403]);
     expect(urls.length).toBe(before);
   });
   it('an expired preview URL is refused', async () => {

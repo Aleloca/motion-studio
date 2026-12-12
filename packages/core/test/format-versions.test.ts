@@ -17,7 +17,7 @@ import { Git } from '../src/git.ts';
 import { JobQueue } from '../src/jobs/job-queue.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { CodedError, WorkspaceStore } from '../src/workspace-store.ts';
 import { testLauncher } from './helpers/launcher.ts';
 import { testDownloads } from './helpers/downloads.ts';
@@ -153,12 +153,11 @@ describe('format routes', { timeout: 90_000 }, () => {
 
   beforeEach(async () => {
     base = await mkdtemp(join(tmpdir(), 'ms-fv-routes-'));
-    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-      agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+    app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+      agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
       appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     });
-    await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
     await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
     projectDir = join(base, 'ws', 'acme');
     const created = await app.inject({ method: 'POST', url: '/api/projects/acme/creatives', payload: { title: 'Lancio', brief, generate: false } });

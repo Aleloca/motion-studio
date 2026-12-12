@@ -1,7 +1,7 @@
 /**
  * Server phase 4, Task 9 (spec §10 "Permessi e conferme", §11; ruling T8-E): behind the platform, an agent's approval is
  * answered only by the person who started the job or by a workspace admin (or a server admin); the same people, and only
- * they, may stop, cancel, redirect or write to a running job. Single-user (no `trustedFront`): unchanged.
+ * they, may stop, cancel, redirect or write to a running job.
  */
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -30,15 +30,15 @@ let app: FastifyInstance;
 let broker: ApprovalBroker;
 let queue: JobQueue;
 
-async function boot(front: boolean) {
+async function boot() {
   base = await mkdtemp(join(tmpdir(), 'ms-appr-owner-'));
   broker = new ApprovalBroker({ broadcast: () => {} });
   let turns: CreativeTurnService | null = null;
   app = await buildServer({ downloads: testDownloads(),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(),
+    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'c')), git: new Git(),
     doctor: async () => [], runner: new ClaudeCodeRunner(['true']), approvals: broker,
     onSubtitles: (_s, t) => { turns = t; },
-    ...(front ? { trustedFront: { publicApiBase: '/api', actor: (req) => ACTORS[String(req.headers['x-test-user'])] ?? null, authorize: () => undefined } } : {}),
+    uiOrigins: () => [], trustedFront: { publicApiBase: '/api', actor: (req) => ACTORS[String(req.headers['x-test-user'])] ?? null, authorize: () => undefined },
   });
   queue = (turns! as unknown as { deps: { queue: JobQueue } }).deps.queue;
 }
@@ -60,7 +60,7 @@ const as = (user: string, method: 'POST', url: string, payload: unknown) => app.
 afterEach(async () => { await app?.close(); });
 
 describe('approvals behind the platform', () => {
-  beforeEach(() => boot(true));
+  beforeEach(() => boot());
 
   it('an approval is answered by the person who started the job or a workspace admin; another member gets 403 approval-not-yours', async () => {
     const job = annsJob();
@@ -100,7 +100,7 @@ describe('approvals behind the platform', () => {
 });
 
 describe('acting on a running job behind the platform (ruling T8-E)', () => {
-  beforeEach(() => boot(true));
+  beforeEach(() => boot());
 
   it.each([
     ['stop', (id: string) => `/api/jobs/${id}/stop`, {}],
@@ -145,17 +145,5 @@ describe('acting on a running job behind the platform (ruling T8-E)', () => {
 
   it('an unknown job is still 404', async () => {
     expect((await as('bob', 'POST', '/api/jobs/nope/stop', {})).statusCode).toBe(404);
-  });
-});
-
-describe('single-user (no trusted front): unchanged', () => {
-  beforeEach(() => boot(false));
-
-  it('anyone answers and stops', async () => {
-    const job = annsJob();
-    expect(queue.list().find((j) => j.id === job)!.startedBy).toBeUndefined();
-    const id = ask(job);
-    expect((await app.inject({ method: 'POST', url: `/api/approvals/${id}`, payload: { decision: 'once' } })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'POST', url: `/api/jobs/${job}/stop`, payload: {} })).statusCode).toBe(200);
   });
 });

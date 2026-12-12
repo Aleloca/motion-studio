@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { messages, type JobSummary, type Localization, type VersionEntry } from '@motion-studio/shared';
 import { currentLocale } from '../src/i18n.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 let env: InstanceEnv;
 beforeEach(async () => { env = await startInstanceEnv('ms-test-l10n-routes-'); });
@@ -17,8 +17,8 @@ afterEach(async () => { await env?.close(); });
 const v = () => messages(currentLocale()).variants;
 const url = (slug: string, n: number, rest = '') => `/api/projects/acme/creatives/${slug}/versions/${n}/localizations${rest}`;
 const put = (slug: string, n: number, locale: string, inst: string, payload: unknown) =>
-  env.app.inject({ method: 'PUT', url: url(slug, n, `/${encodeURIComponent(locale)}/${encodeURIComponent(inst)}`), headers: H, payload: payload as object });
-const get = (slug: string, n: number, locale: string, inst: string) => env.app.inject({ url: url(slug, n, `/${encodeURIComponent(locale)}/${encodeURIComponent(inst)}`), headers: H });
+  env.app.inject({ method: 'PUT', url: url(slug, n, `/${encodeURIComponent(locale)}/${encodeURIComponent(inst)}`), payload: payload as object });
+const get = (slug: string, n: number, locale: string, inst: string) => env.app.inject({ url: url(slug, n, `/${encodeURIComponent(locale)}/${encodeURIComponent(inst)}`) });
 const create = () => env.create(['test-wide', 'test-tall'], { links: {}, locales: { primary: 'en', extra: ['de', 'fr', 'ja'] } });
 
 describe('localization routes', { timeout: 120_000 }, () => {
@@ -44,7 +44,7 @@ describe('localization routes', { timeout: 120_000 }, () => {
     // The PUT also returns the advisory warnings of the checks (Ruling K); the GET only the stored view.
     const { warnings: _w, ...stored } = body as typeof body & { warnings?: string[] };
     expect(g.json()).toEqual(stored);
-    const list = await env.app.inject({ url: url(slug, 1), headers: H });
+    const list = await env.app.inject({ url: url(slug, 1) });
     expect(list.json()).toEqual({ entries: after[0]!.localizations, available: ['de', 'fr', 'ja'] });
     // A later edit merges: the voice choice and a removal.
     const r2 = await put(slug, 1, 'de', 'test-wide', { voice: 'muted' });
@@ -105,7 +105,7 @@ describe('localization routes', { timeout: 120_000 }, () => {
     // No fit search for it: the source once, the translation once.
     expect(calls() - start).toBe(2);
     // A render needs no force for it, and keeps it a note.
-    const job = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, headers: H, payload: { formats: ['test-wide'], locales: ['de'] } });
+    const job = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/render`, payload: { formats: ['test-wide'], locales: ['de'] } });
     expect(job.statusCode, job.body).toBe(202);
     const done = await env.waitJob((job.json() as JobSummary).id);
     expect(done.state, done.error).toBe('succeeded');
@@ -168,7 +168,7 @@ describe('localization routes', { timeout: 120_000 }, () => {
     expect(existsSync(join(env.store().dir(slug), 'outputs', 'v1', 'locales'))).toBe(false);
     // Nothing yet for a valid pair: 404.
     expect((await get(slug, 1, 'fr', 'test-wide')).json().code).toBe('localization-not-found');
-    expect((await env.app.inject({ url: url(slug, 9), headers: H })).statusCode).toBe(404);
+    expect((await env.app.inject({ url: url(slug, 9) })).statusCode).toBe(404);
   });
 
   it('edits run under the creative lock: concurrent edits are serialised, none lost; refused while a turn runs', async () => {
@@ -184,13 +184,13 @@ describe('localization routes', { timeout: 120_000 }, () => {
     expect(rows.map((r) => `${r.locale}/${r.instanceId}`).sort()).toEqual(['de/test-tall', 'de/test-wide', 'fr/test-tall', 'fr/test-wide']);
     for (const r of rs) expect(rows.find((x) => x.hash === r.json().hash)).toBeDefined();
     process.env.FAKE_CLAUDE_SCENARIO = 'hang';
-    const t = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/turns`, headers: H, payload: { text: 'go' } });
+    const t = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/turns`, payload: { text: 'go' } });
     const job = t.json() as JobSummary;
     await env.waitRunning(job.id);
     const busy = await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Servus' } });
     expect(busy.statusCode).toBe(409);
     expect(busy.json().code).toBe('localization-busy');
-    await env.app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel`, headers: H });
+    await env.app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel` });
     await env.waitJob(job.id);
     expect((await get(slug, 1, 'de', 'test-wide')).json().overlay.texts.title.text).toBe('Hallo');
   });
@@ -198,8 +198,8 @@ describe('localization routes', { timeout: 120_000 }, () => {
   it('the preview endpoint returns the localized composition (only the text changes), with the stale ids and problems', async () => {
     const slug = await create();
     await put(slug, 1, 'de', 'test-wide', { texts: { title: 'Hallo' } });
-    const plain = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide`, headers: H });
-    const loc = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide?locale=de`, headers: H });
+    const plain = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide` });
+    const loc = await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide?locale=de` });
     expect(loc.statusCode, loc.body).toBe(200);
     const a = plain.json();
     const b = loc.json();
@@ -209,14 +209,14 @@ describe('localization routes', { timeout: 120_000 }, () => {
     expect(title(a.composition)).toBe('Hello');
     const strip = (c: unknown) => JSON.parse(JSON.stringify(c).replace(/"Hallo"|"Hello"/g, '"T"'));
     expect(strip(b.composition)).toEqual(strip(a.composition));
-    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide?locale=ar`, headers: H })).json().code).toBe('locale-rtl');
-    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-tall?locale=de`, headers: H })).statusCode).toBe(404);
+    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide?locale=ar` })).json().code).toBe('locale-rtl');
+    expect((await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-tall?locale=de` })).statusCode).toBe(404);
     // A stale entry shows the source text, flagged.
     const vfile = join(env.store().dir(slug), 'versions.json');
     const vf = JSON.parse(readFileSync(vfile, 'utf8')) as { versions: VersionEntry[] };
     vf.versions[0]!.localizations![0]!.stale = ['title'];
     writeFileSync(vfile, JSON.stringify(vf));
-    const stale = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide?locale=de`, headers: H })).json();
+    const stale = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide?locale=de` })).json();
     expect(title(stale.composition)).toBe('Hello');
     expect(stale.localization.stale).toEqual(['title']);
   });

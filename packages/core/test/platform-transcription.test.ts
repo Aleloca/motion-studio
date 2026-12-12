@@ -43,8 +43,8 @@ const fakeRunner = new ClaudeCodeRunner([process.execPath, '-e', ''], { killGrac
 async function core(name: string, opts: { serverOnly?: boolean; models?: boolean } = {}) {
   const config = join(dir, name, 'config');
   const app = await buildServer({ downloads: testDownloads(),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(config), configDir: config,
-    git: new Git(), doctor: async () => [], runner: fakeRunner, vault: new MemoryVault(), mcpCommand: null, chromeInstaller: null,
+    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(config), configDir: config,
+    git: new Git(), doctor: async () => [], runner: fakeRunner, vault: new MemoryVault(), mcpCommand: null, chromeInstaller: null, uiOrigins: () => [],
     whisperDetect: async () => [], whisperModels: MANIFEST,
     ...(opts.models === false ? {} : { whisperModelsDir: dir }),
     ...(opts.serverOnly ? { serverOnlyTranscription: true } : {}),

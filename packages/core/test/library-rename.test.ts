@@ -17,7 +17,7 @@ import { readSidecar, renderSidecar, writeSidecar } from '../src/analysis/sideca
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import { WorkspaceStore } from '../src/workspace-store.ts';
 import { recoverWorkspace } from '../src/server/creative-routes.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { t } from '../src/i18n.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -508,9 +508,8 @@ describe('renaming an asset (API)', () => {
   const P = '/api/projects/acme';
   beforeEach(async () => {
     base = await mkdtemp(join(tmpdir(), 'ms-ren-api-'));
-    app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+    app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
       runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }) });
-    await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
     await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   });
   afterEach(async () => { await app.close(); });

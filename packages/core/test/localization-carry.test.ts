@@ -12,7 +12,7 @@ import { readCompositionFolder } from '../src/compositions/composition-files.ts'
 import { currentLocale } from '../src/i18n.ts';
 import { carryLocalizations } from '../src/localization/carry.ts';
 import { emptyOverlay, instanceComposition, readOverlay, writeOverlay, type InstanceComposition } from '../src/localization/store.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 const PRESETS: FormatPreset[] = [{ id: 'test-wide', channel: 'Test', name: 'Wide', width: 320, height: 180, kind: 'video', extensions: ['mp4'] }];
 
@@ -115,7 +115,7 @@ describe('carry-over on every new version', { timeout: 120_000 }, () => {
   beforeEach(async () => { env = await startInstanceEnv('ms-test-l10n-carry-int-'); });
   afterEach(async () => { await env?.close(); });
   const put = (slug: string, n: number, payload: object) =>
-    env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/${n}/localizations/de/test-wide`, headers: H, payload });
+    env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/${n}/localizations/de/test-wide`, payload });
 
   it('a turn carries the overlays (kept); a turn that removes the clip drops the entry', async () => {
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
@@ -146,37 +146,37 @@ describe('carry-over on every new version', { timeout: 120_000 }, () => {
   it('a direct edit that changes the source text carries the overlay with the entry stale', async () => {
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
     expect((await put(slug, 1, { texts: { title: 'Hallo' } })).statusCode).toBe(200);
-    const view = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide`, headers: H })).json() as { hash: string; composition: Composition };
+    const view = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/1/compositions/test-wide` })).json() as { hash: string; composition: Composition };
     const c = structuredClone(view.composition);
     (c.tracks.flatMap((t) => t.clips).find((k) => k.id === 'title') as unknown as { props: { text: string } }).props.text = 'Goodbye';
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/edits`, headers: H,
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/edits`,
       payload: { baseVersion: 1, format: 'test-wide', baseHash: view.hash, composition: c, staged: [], ops: [], token: 'A'.repeat(43) } });
     expect(r.statusCode, r.body).toBe(200);
     const v2 = (await env.versionOf(slug, 2))!;
     expect(v2.origin).toBe('editor');
     expect(v2.localizations).toEqual([expect.objectContaining({ locale: 'de', instanceId: 'test-wide', stale: ['title'] })]);
     // The preview shows the source text for it, flagged.
-    const loc = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/2/compositions/test-wide?locale=de`, headers: H })).json();
+    const loc = (await env.app.inject({ url: `/api/projects/acme/creatives/${slug}/versions/2/compositions/test-wide?locale=de` })).json();
     expect(loc.localization.stale).toEqual(['title']);
     expect(JSON.stringify(loc.composition)).toContain('Goodbye');
     expect(JSON.stringify(loc.composition)).not.toContain('Hallo');
   });
 
   const putRow = (slug: string, n: number, instance: string, payload: object) =>
-    env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/${n}/localizations/de/${instance}`, headers: H, payload });
+    env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}/versions/${n}/localizations/de/${instance}`, payload });
   const rowsOf = async (slug: string, n: number) => ((await env.versionOf(slug, n))!.localizations ?? []).map((x) => `${x.locale}/${x.instanceId}`).sort();
 
   it('a freed id taken again by a duplicate does not bring back the old instance\'s translations (final review I1 probe)', async () => {
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
     expect((await putRow(slug, 1, 'test-wide', { texts: { title: 'Hallo' } })).statusCode).toBe(200);
-    const dup = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, headers: H, payload: { instanceId: 'test-wide' } });
+    const dup = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, payload: { instanceId: 'test-wide' } });
     expect(dup.json().instanceId).toBe('test-wide@2');
     const own = await putRow(slug, 2, 'test-wide@2', { texts: { title: 'Alt' } });
     expect(own.statusCode, own.body).toBe(200);
     const v2Before = readFileSync(join(env.store().dir(slug), 'versions.json'), 'utf8');
-    const removed = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, headers: H, payload: { formats: ['test-wide'] } });
+    const removed = await env.app.inject({ method: 'PUT', url: `/api/projects/acme/creatives/${slug}`, payload: { formats: ['test-wide'] } });
     expect(removed.statusCode, removed.body).toBe(200);
-    const again = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/2/duplicate-format`, headers: H, payload: { instanceId: 'test-wide' } });
+    const again = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/2/duplicate-format`, payload: { instanceId: 'test-wide' } });
     expect(again.statusCode, again.body).toBe(200);
     expect(again.json().instanceId).toBe('test-wide@2');
     // v3's @2 is a new instance: no row; the bare instance keeps its translation.
@@ -192,9 +192,9 @@ describe('carry-over on every new version', { timeout: 120_000 }, () => {
     expect((await putRow(slug, 1, 'test-wide', { texts: { title: 'Hallo' } })).statusCode).toBe(200);
     expect((await putRow(slug, 1, 'test-wide@2', { texts: { title: 'Alt' } })).statusCode).toBe(200);
     const url = `/api/projects/acme/creatives/${slug}`;
-    expect((await env.app.inject({ method: 'PUT', url, headers: H, payload: { formats: ['test-wide'] } })).statusCode).toBe(200);
-    const d = (await env.app.inject({ url, headers: H })).json() as CreativeDetail;
-    const back = await env.app.inject({ method: 'PUT', url, headers: H, payload: { brief: { ...d.creative.brief, formats: ['test-wide', 'test-wide@2'] } } });
+    expect((await env.app.inject({ method: 'PUT', url, payload: { formats: ['test-wide'] } })).statusCode).toBe(200);
+    const d = (await env.app.inject({ url })).json() as CreativeDetail;
+    const back = await env.app.inject({ method: 'PUT', url, payload: { brief: { ...d.creative.brief, formats: ['test-wide', 'test-wide@2'] } } });
     expect(back.statusCode, back.body).toBe(200);
     await env.turn(slug, { text: 'again' });
     expect(await rowsOf(slug, 2)).toEqual(['de/test-wide']);
@@ -208,8 +208,8 @@ describe('carry-over on every new version', { timeout: 120_000 }, () => {
     const slug = await env.create(['test-wide', 'test-wide@2'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
     expect((await putRow(slug, 1, 'test-wide@2', { texts: { title: 'Alt' } })).statusCode).toBe(200);
     const url = `/api/projects/acme/creatives/${slug}`;
-    const d = (await env.app.inject({ url, headers: H })).json() as CreativeDetail;
-    expect((await env.app.inject({ method: 'PUT', url, headers: H, payload: { brief: { ...d.creative.brief, goal: 'Another goal' } } })).statusCode).toBe(200);
+    const d = (await env.app.inject({ url })).json() as CreativeDetail;
+    expect((await env.app.inject({ method: 'PUT', url, payload: { brief: { ...d.creative.brief, goal: 'Another goal' } } })).statusCode).toBe(200);
     await env.turn(slug, { text: 'again' });
     expect(await rowsOf(slug, 2)).toEqual(['de/test-wide@2']);
   });
@@ -217,7 +217,7 @@ describe('carry-over on every new version', { timeout: 120_000 }, () => {
   it('a duplicate carries the overlays of the other instances', async () => {
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
     expect((await put(slug, 1, { texts: { title: 'Hallo' } })).statusCode).toBe(200);
-    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, headers: H, payload: { instanceId: 'test-wide' } });
+    const r = await env.app.inject({ method: 'POST', url: `/api/projects/acme/creatives/${slug}/versions/1/duplicate-format`, payload: { instanceId: 'test-wide' } });
     expect(r.statusCode, r.body).toBe(200);
     const v2 = (await env.versionOf(slug, 2))!;
     expect(v2.localizations?.map((x) => `${x.locale}/${x.instanceId}`)).toEqual(['de/test-wide']);

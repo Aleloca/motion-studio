@@ -219,7 +219,6 @@ describe('startPlatformServer', () => {
       expect(a[k], k).toBe(b[k]);
     }
     expect(a.chromeInstaller).not.toBeNull();
-    expect(a.setup).toBeUndefined(); // the desktop's one-click installs: never on a server
   });
 
   it('keeps the server language in server_settings: a change through the forwarded route survives a restart', async () => {

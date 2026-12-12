@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { messages } from '@motion-studio/shared';
 import { currentLocale } from '../src/i18n.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 
 let env: InstanceEnv;
 /** Server phase 6: the download folder of the last group export (reset by each export; '' when it was refused). */
@@ -22,10 +22,10 @@ afterEach(async () => { await env?.close(); });
 const LONG = 'Herzlich willkommen zur brandneuen Version unserer wunderbaren Anwendung für alle Geräte';
 const P = '/api/projects/acme/creatives';
 const put = (slug: string, inst: string, title: string) =>
-  env.app.inject({ method: 'PUT', url: `${P}/${slug}/versions/1/localizations/de/${encodeURIComponent(inst)}`, headers: H, payload: { texts: { title } } });
+  env.app.inject({ method: 'PUT', url: `${P}/${slug}/versions/1/localizations/de/${encodeURIComponent(inst)}`, payload: { texts: { title } } });
 const exportGroup = async (slug: string, payload: object) => {
   dest = '';
-  const r = await env.app.inject({ method: 'POST', url: `${P}/${slug}/export-group`, headers: H, payload });
+  const r = await env.app.inject({ method: 'POST', url: `${P}/${slug}/export-group`, payload });
   if (r.statusCode === 200) dest = join(env.downloads.root, (r.json() as { download: { id: string } }).download.id);
   return r;
 };
@@ -33,10 +33,10 @@ const exportGroup = async (slug: string, payload: object) => {
 /** A group of two whose B starts from A's v1 (its own v1, same compositions), with the ★ of test-wide on B. */
 async function group(): Promise<{ host: string; b: string }> {
   const host = await env.create(['test-wide', 'test-tall'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
-  const made = await env.app.inject({ method: 'POST', url: `${P}/${host}/variants`, headers: H, payload: { count: 2, baseFrom: { slug: host, version: 1 } } });
+  const made = await env.app.inject({ method: 'POST', url: `${P}/${host}/variants`, payload: { count: 2, baseFrom: { slug: host, version: 1 } } });
   expect(made.statusCode, made.body).toBe(201);
   const b = `${host}~b`;
-  const pick = await env.app.inject({ method: 'PUT', url: `${P}/${host}/variants/picks/test-wide`, headers: H, payload: { slug: b, version: 1 } });
+  const pick = await env.app.inject({ method: 'PUT', url: `${P}/${host}/variants/picks/test-wide`, payload: { slug: b, version: 1 } });
   expect(pick.statusCode, pick.body).toBe(200);
   return { host, b };
 }
@@ -87,7 +87,7 @@ describe('group export translations', { timeout: 120_000 }, () => {
   it('languages only: a source with no primary render is not skipped (its translation is rendered, as for a single creative); one without translation is listed', async () => {
     const { host, b } = await group();
     await put(b, 'test-wide', 'Hallo');
-    const plan = (await env.app.inject({ url: `${P}/${host}/export-group`, headers: H })).json() as { items: Array<{ format: string; state: string }> };
+    const plan = (await env.app.inject({ url: `${P}/${host}/export-group` })).json() as { items: Array<{ format: string; state: string }> };
     expect(plan.items.map((i) => [i.format, i.state])).toEqual([['test-wide', 'needs-render'], ['test-tall', 'needs-render']]);
     const r = await exportGroup(host, { locales: ['de'] });
     expect(r.statusCode, r.body).toBe(200);
@@ -115,7 +115,7 @@ describe('residual fix: render-now and translation writes on a discarded variant
   const discardedB = async () => {
     const { host, b } = await group();
     expect((await put(b, 'test-wide', 'Hallo')).statusCode).toBe(200);
-    const d = await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/discard`, headers: H });
+    const d = await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/discard` });
     expect(d.statusCode, d.body).toBe(200);
     return { host, b };
   };
@@ -126,13 +126,13 @@ describe('residual fix: render-now and translation writes on a discarded variant
 
   it('POST …/versions/:n/render is refused (409 variant-discarded)', async () => {
     const { b } = await discardedB();
-    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/versions/1/render`, headers: H, payload: {} }));
+    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/versions/1/render`, payload: {} }));
     expect(env.fake.renders).toEqual([]);
   });
 
   it('a locale render (…/render with locales) is refused', async () => {
     const { b } = await discardedB();
-    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/versions/1/render`, headers: H, payload: { formats: ['test-wide'], locales: ['de'] } }));
+    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/versions/1/render`, payload: { formats: ['test-wide'], locales: ['de'] } }));
     expect(env.fake.renders).toEqual([]);
   });
 
@@ -143,26 +143,26 @@ describe('residual fix: render-now and translation writes on a discarded variant
 
   it('POST …/export/prepare that would render is refused', async () => {
     const { b } = await discardedB();
-    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/export/prepare`, headers: H, payload: { picks: { 'test-wide': 1 } } }));
+    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/export/prepare`, payload: { picks: { 'test-wide': 1 } } }));
   });
 
   it('POST …/export that would render first is refused; with everything already rendered it still exports (a read)', async () => {
     const { host, b } = await group();
     refused(await (async () => {
-      await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/discard`, headers: H });
-      return env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { picks: { 'test-wide': 1 } } });
+      await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/discard` });
+      return env.app.inject({ method: 'POST', url: `${P}/${b}/export`, payload: { picks: { 'test-wide': 1 } } });
     })());
     expect(env.fake.renders).toEqual([]);
-    await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/restore`, headers: H });
+    await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/restore` });
     await env.render(b, 1);
-    await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/discard`, headers: H });
-    const ok = await env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { picks: { 'test-wide': 1 } } });
+    await env.app.inject({ method: 'POST', url: `${P}/${host}/variants/b/discard` });
+    const ok = await env.app.inject({ method: 'POST', url: `${P}/${b}/export`, payload: { picks: { 'test-wide': 1 } } });
     expect(ok.statusCode, ok.body).toBe(200);
   });
 
   it('POST …/export with a translation to render first is refused', async () => {
     const { b } = await discardedB();
-    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/export`, headers: H, payload: { picks: { 'test-wide': 1 }, locales: ['de'] } }));
+    refused(await env.app.inject({ method: 'POST', url: `${P}/${b}/export`, payload: { picks: { 'test-wide': 1 }, locales: ['de'] } }));
   });
 
   it('review #5: a render made for the export that fails leaves that format out (unavailable), the others are exported', async () => {

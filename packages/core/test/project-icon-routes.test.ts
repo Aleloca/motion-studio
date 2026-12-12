@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { WorkspaceStore } from '../src/workspace-store.ts';
 import { multipart } from './helpers/multipart.ts';
 import { testDownloads } from './helpers/downloads.ts';
@@ -25,9 +25,8 @@ const put = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', ur
 
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-pi-'));
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }) });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   await app.inject({ method: 'POST', url: `${P}/assets`, ...multipart([{ name: 'mark.png', content: 'p' }, { name: 'pick.png', content: 'p' }, { name: 'Inter.woff2', content: 'f' }]) });
 });

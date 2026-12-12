@@ -8,7 +8,8 @@ import { t } from './i18n.ts';
 import { folderWithGlobChars, SLUG_RE } from './workspace-store.ts';
 import { execFfVia } from './media/ffmpeg-exec.ts';
 import { capabilitiesFor, parseClaudeVersion, verifiedFor, type CapabilityOptIn } from './agent/agent-capabilities.ts';
-import { claudeManualCommand } from './setup/setup-service.ts';
+/** The official Claude Code install command a user runs by hand (PowerShell on Windows, a terminal elsewhere). */
+export const claudeManualCommand = (platform: NodeJS.Platform) => (platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash');
 
 const versionIn = (s: string) => s.match(/(\d+\.\d+(?:\.\d+)?)/)?.[1];
 const firstLine = (s: string) => s.split('\n').map((l) => l.trim()).find(Boolean);
@@ -43,8 +44,6 @@ export async function runDoctor(opts: {
    * and resume), saying whether the settings or the version is the reason.
    */
   agentOptIn?: CapabilityOptIn;
-  /** Decision 802: the desktop's updater is off (development run, unsigned build): one informational row (ok, so it neither counts as a recommendation nor blocks). */
-  updatesOff?: boolean;
   /**
    * User report 91: the platform the remedies are written for (default `process.platform`). On Windows there is no sandbox
    * row (Claude Code has no sandbox there) and no login-shell PATH row (Windows has none).
@@ -91,9 +90,9 @@ export async function runDoctor(opts: {
       message: arch?.translated ? d.ffmpegRosetta : d.installed,
     }
     : ffmpeg.notFound
-      ? { id: 'ffmpeg', label: 'FFmpeg', required: false, ok: false, message: d.ffmpegRecommended, fix: d.ffmpegFix[os], action: 'install-ffmpeg' }
+      ? { id: 'ffmpeg', label: 'FFmpeg', required: false, ok: false, message: d.ffmpegRecommended, fix: d.ffmpegFix[os] }
       : ffmpeg.badArch
-        ? { id: 'ffmpeg', label: 'FFmpeg', required: false, ok: false, message: d.ffmpegWrongArch, fix: d.ffmpegFix[os], action: 'install-ffmpeg' }
+        ? { id: 'ffmpeg', label: 'FFmpeg', required: false, ok: false, message: d.ffmpegWrongArch, fix: d.ffmpegFix[os] }
       : { id: 'ffmpeg', label: 'FFmpeg', required: false, ok: false, message: brokenMessage(ffmpeg) });
 
   const claude = await exec(claudeBin, [...claudePrefix, '--version']);
@@ -101,7 +100,7 @@ export async function runDoctor(opts: {
   checks.push(claudeOk
     ? { id: 'claude', label: 'Claude Code', required: true, ok: true, version: versionIn(claude.stdout), message: d.installed }
     : claude.notFound
-      ? { id: 'claude', label: 'Claude Code', required: true, ok: false, message: d.claudeMissing, fix: claudeManualCommand(platform), action: 'install-claude' }
+      ? { id: 'claude', label: 'Claude Code', required: true, ok: false, message: d.claudeMissing, fix: claudeManualCommand(platform) }
       : { id: 'claude', label: 'Claude Code', required: true, ok: false, message: brokenMessage(claude) });
 
   if (!claudeOk) {
@@ -114,10 +113,10 @@ export async function runDoctor(opts: {
     const auth = await exec(claudeBin, [...claudePrefix, 'auth', 'status', '--json']);
     const status = authStatusOf(auth.stdout);
     checks.push(status.loggedIn && status.freePlan
-      ? { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: false, message: d.freePlan, fix: 'claude auth login', action: 'sign-in' }
+      ? { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: false, message: d.freePlan, fix: 'claude auth login' }
       : status.loggedIn
       ? { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: true, message: d.authenticated }
-      : { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: false, message: d.notAuthenticated, fix: 'claude auth login', action: 'sign-in' });
+      : { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: false, message: d.notAuthenticated, fix: 'claude auth login' });
   }
   // Without Claude Code these rows say nothing useful (user report 91).
   if (opts.agentOptIn && claudeOk) {
@@ -174,7 +173,6 @@ export async function runDoctor(opts: {
   if (denyPaths.length > 0) {
     checks.push({ id: 'agent-deny-paths', label: d.denyPathsLabel, required: false, ok: false, message: d.denyPathsGlob({ paths: denyPaths.join(', '), count: denyPaths.length }), technical: true });
   }
-  if (opts.updatesOff) checks.push({ id: 'updates', label: d.updatesLabel, required: false, ok: true, info: true, message: d.updatesOff, technical: true });
   return checks;
 }
 

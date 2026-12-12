@@ -22,6 +22,7 @@ export * from './explain/index.ts';
 export * from './export-name.ts';
 export * from './composition/index.ts';
 export * from './render-views.ts';
+export * from './job-root.ts';
 export * from './export-quality.ts';
 export * from './svg-edit/index.ts';
 export * from './brief-duration.ts';

@@ -21,7 +21,6 @@
     "@napi-rs/keyring": "^2.1.0",
     "aws4fetch": "^1.0.20",
     "fastify": "^5.12.5",
-    "open": "^10.2.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { usageRecordSchema, workspaceSettingsSchema, type PlatformActor, type UsageRecord } from '@motion-studio/shared';
+import { creativeJobKey, usageRecordSchema, workspaceSettingsSchema, type PlatformActor, type UsageRecord } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { ApprovalBroker } from '../src/approvals/broker.ts';
@@ -20,7 +20,8 @@ import { Git } from '../src/git.ts';
 import { JobQueue } from '../src/jobs/job-queue.ts';
 import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
-import { buildServer, platformHooks, type ServerDeps } from '../src/server/app.ts';
+import { platformHooks, type ServerDeps } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import type { CreativeTurnService } from '../src/creatives/creative-turns.ts';
 import { cid, liveApp, type LiveApp } from './helpers/live-app.ts';
 import { estimateSttCost } from '../src/transcription/pricing.ts';
@@ -54,14 +55,13 @@ afterEach(async () => { await app?.close(); vi.restoreAllMocks(); });
 async function boot(extra: Partial<ServerDeps>, settings: { confirmPaidProviders: boolean } = { confirmPaidProviders: false }) {
   const vault = new MemoryVault();
   await vault.set('openai', OPENAI);
-  const a = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
+  const a = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, media, generateHttp: { fetch: fakeFetch },
     trustedFront: { publicApiBase: '/api', actor: () => ACTOR, authorize: () => undefined },
     ...extra,
   });
   app = a;
-  await a.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await a.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   await a.inject({ method: 'PUT', url: '/api/settings', payload: settings });
   return a;
@@ -290,7 +290,7 @@ describe('the actor of queued requests (fix round 1)', () => {
     const { s, turns, queue } = await twoUsers();
     live = s;
     const ref = (turns as unknown as { refs: Map<string, unknown> }).refs;
-    const key = `creative:${join(s.base, 'ws')}:acme:${s.slug}`;
+    const key = creativeJobKey(join(s.base, 'ws'), 'acme', s.slug);
     // A translation of the creative (same job key), queued and ended in A's scope.
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });

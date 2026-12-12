@@ -12,7 +12,7 @@ import { execCommand, type CommandExec } from '../../src/exec.ts';
 import { Git } from '../../src/git.ts';
 import { createFfmpegTools, type MediaTools } from '../../src/media/media-tools.ts';
 import { MemoryVault } from '../../src/secrets/vault.ts';
-import { buildServer } from '../../src/server/app.ts';
+import { buildTestCore } from './core-app.ts';
 import type { VideoAnalysisService } from '../../src/analysis/video-analysis.ts';
 import { ControlledRunner, type ControlledRun } from './controlled-runner.ts';
 import { testDownloads } from './downloads.ts';
@@ -50,8 +50,8 @@ export async function analysisApp(o: {
   const tr = o.transcription ?? {};
   await new AppConfigStore(join(base, 'config')).setTranscription({ method: tr.method ?? 'never' });
   const vault = new MemoryVault({});
-  const app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  const app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(), runner,
     doctor: async () => [], claudeVersion: async () => '2.1.0', bridge, approvals: new ApprovalBroker({ broadcast: () => {} }),
     onBroadcast: (m) => sent.push(m), media: o.media ? o.media(real) : real,
@@ -63,7 +63,6 @@ export async function analysisApp(o: {
     onVideoAnalyses: (s) => { analyses = s; },
     ...(o.jobGate ? { jobGate: o.jobGate } : {}),
   });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   const projectDir = join(base, 'ws', 'acme');
   await mkdir(join(projectDir, 'assets'), { recursive: true });

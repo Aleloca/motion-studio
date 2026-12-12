@@ -10,13 +10,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CreativeDetail, CreativeListItem } from '@motion-studio/shared';
+import { jobRootTag, type CreativeDetail, type CreativeListItem } from '@motion-studio/shared';
 import { AppConfigStore } from '../src/app-config.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { CreativeSideStateStore } from '../src/creatives/creative-side-state.ts';
-import { H, startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
+import { startInstanceEnv, type InstanceEnv } from './helpers/instance-server.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
@@ -31,10 +31,9 @@ const projectDir = () => join(base, 'ws', 'acme');
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), 'ms-vr-'));
   process.env.FAKE_CLAUDE_SCENARIO = 'render';
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', uiToken: null, sandbox: async () => ({ available: false, reason: 'test' }),
+  app = await buildTestCore({ workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')), agentContract: 'media', sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), configDir: join(base, 'config'), git: new Git(),
-    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [], openPath: async () => {} });
-  await app.inject({ method: 'PUT', url: '/api/workspace', payload: { path: join(base, 'ws') } });
+    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [] });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
 });
 afterEach(async () => { await app.close(); delete process.env.FAKE_CLAUDE_SCENARIO; });
@@ -53,7 +52,7 @@ describe('variant routes', () => {
       ['a', slug, 'Audace', 'user'], ['b', `${slug}~b`, null, null], ['c', `${slug}~c`, 'Calma', 'user'],
     ]);
     // Phase 3 of the single agent (on by default): the detail names the group turn's key.
-    expect(d.variants).toEqual({ orphan: false, host: slug, letter: 'a', group: d.creative.variantGroup, missing: [], single: { groupJobKey: `group:creative:${join(base, 'ws')}:acme:${slug}` } });
+    expect(d.variants).toEqual({ orphan: false, host: slug, letter: 'a', group: d.creative.variantGroup, missing: [], single: { groupJobKey: `group:creative:${jobRootTag(join(base, 'ws'))}:acme:${slug}` } });
     expect((await app.inject('/api/jobs')).json()).toEqual([]);
     const list = (await app.inject(P)).json() as CreativeListItem[];
     expect(list.map((i) => i.slug)).toEqual([slug]);
@@ -220,20 +219,20 @@ describe('fix round 1, Important 1: a translation does not hold back the group\'
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
     const B = `${slug}~b`;
     const url = (c: string) => `/api/projects/acme/creatives/${c}`;
-    expect((await env.app.inject({ method: 'POST', url: `${url(slug)}/variants`, headers: H, payload: { count: 2, baseFrom: { slug, version: 1 } } })).statusCode).toBe(201);
+    expect((await env.app.inject({ method: 'POST', url: `${url(slug)}/variants`, payload: { count: 2, baseFrom: { slug, version: 1 } } })).statusCode).toBe(201);
     process.env.FAKE_CLAUDE_SCENARIO = 'hang';
-    const started = await env.app.inject({ method: 'POST', url: `${url(B)}/versions/1/localize`, headers: H, payload: { locales: ['de'] } });
+    const started = await env.app.inject({ method: 'POST', url: `${url(B)}/versions/1/localize`, payload: { locales: ['de'] } });
     expect(started.statusCode, started.body).toBe(202);
     const jobId = (started.json() as { jobId: string }).jobId;
-    const hostBrief = (await env.app.inject({ url: url(slug), headers: H })).json().creative.brief;
-    const res = await env.app.inject({ method: 'PUT', url: url(slug), headers: H, payload: { brief: { ...hostBrief, links: undefined, locales: { primary: 'en', extra: ['de', 'fr'] } } } });
+    const hostBrief = (await env.app.inject({ url: url(slug) })).json().creative.brief;
+    const res = await env.app.inject({ method: 'PUT', url: url(slug), payload: { brief: { ...hostBrief, links: undefined, locales: { primary: 'en', extra: ['de', 'fr'] } } } });
     expect(res.statusCode, res.body).toBe(200);
-    expect((await env.app.inject({ url: url(B), headers: H })).json().creative.brief.locales.extra).toEqual(['de']);
-    await env.app.inject({ method: 'POST', url: `/api/jobs/${jobId}/cancel`, headers: H });
+    expect((await env.app.inject({ url: url(B) })).json().creative.brief.locales.extra).toEqual(['de']);
+    await env.app.inject({ method: 'POST', url: `/api/jobs/${jobId}/cancel` });
     await env.waitJob(jobId);
     process.env.FAKE_CLAUDE_SCENARIO = 'composition';
-    await vi.waitFor(async () => expect((await env.app.inject({ url: url(B), headers: H })).json().creative.brief.locales.extra).toEqual(['de', 'fr']), { timeout: 10_000 });
-    const fr = await env.app.inject({ method: 'POST', url: `${url(B)}/versions/1/localize`, headers: H, payload: { locales: ['fr'] } });
+    await vi.waitFor(async () => expect((await env.app.inject({ url: url(B) })).json().creative.brief.locales.extra).toEqual(['de', 'fr']), { timeout: 10_000 });
+    const fr = await env.app.inject({ method: 'POST', url: `${url(B)}/versions/1/localize`, payload: { locales: ['fr'] } });
     expect(fr.statusCode, fr.body).toBe(202);
     await env.waitJob((fr.json() as { jobId: string }).jobId);
   });
@@ -248,13 +247,13 @@ describe('minor (Task 2): the localization overlay edit applies the variant\'s p
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
     const B = `${slug}~b`;
     const url = (c: string) => `/api/projects/acme/creatives/${c}`;
-    expect((await env.app.inject({ method: 'POST', url: `${url(slug)}/variants`, headers: H, payload: { count: 2, baseFrom: { slug, version: 1 } } })).statusCode).toBe(201);
+    expect((await env.app.inject({ method: 'POST', url: `${url(slug)}/variants`, payload: { count: 2, baseFrom: { slug, version: 1 } } })).statusCode).toBe(201);
     // A crash left the group's newer brief (one more language) pending on B, which is idle.
-    const bBrief = (await env.app.inject({ url: url(B), headers: H })).json().creative.brief;
+    const bBrief = (await env.app.inject({ url: url(B) })).json().creative.brief;
     await side.setPendingBrief(env.projectDir(), B, { brief: { ...bBrief, locales: { primary: 'en', extra: ['de', 'fr'] } }, at: new Date().toISOString() });
-    const put = await env.app.inject({ method: 'PUT', url: `${url(B)}/versions/1/localizations/fr/test-wide`, headers: H, payload: { texts: { title: 'Bonjour' } } });
+    const put = await env.app.inject({ method: 'PUT', url: `${url(B)}/versions/1/localizations/fr/test-wide`, payload: { texts: { title: 'Bonjour' } } });
     expect(put.statusCode, put.body).toBe(200);
-    expect((await env.app.inject({ url: url(B), headers: H })).json().creative.brief.locales.extra).toEqual(['de', 'fr']);
+    expect((await env.app.inject({ url: url(B) })).json().creative.brief.locales.extra).toEqual(['de', 'fr']);
     expect(await side.pendingBrief(env.projectDir(), B)).toBeNull();
   });
 
@@ -263,10 +262,10 @@ describe('minor (Task 2): the localization overlay edit applies the variant\'s p
     env = await startInstanceEnv('ms-test-variant-fmts-', { sideState: side });
     const slug = await env.create(['test-wide'], { links: {}, locales: { primary: 'en', extra: ['de'] } });
     const url = `/api/projects/acme/creatives/${slug}`;
-    expect((await env.app.inject({ method: 'POST', url: `${url}/variants`, headers: H, payload: { count: 2 } })).statusCode).toBe(201);
-    const read = async () => (await env.app.inject({ url: `${url}/export-group`, headers: H })).json() as { formats: string[] };
+    expect((await env.app.inject({ method: 'POST', url: `${url}/variants`, payload: { count: 2 } })).statusCode).toBe(201);
+    const read = async () => (await env.app.inject({ url: `${url}/export-group` })).json() as { formats: string[] };
     expect((await read()).formats).toEqual(['test-wide']);
-    const hostBrief = (await env.app.inject({ url, headers: H })).json().creative.brief;
+    const hostBrief = (await env.app.inject({ url })).json().creative.brief;
     await side.setPendingBrief(env.projectDir(), slug, { brief: { ...hostBrief, formats: ['test-wide', 'test-tall'] }, at: new Date().toISOString() });
     expect((await read()).formats).toEqual(['test-wide', 'test-tall']);
   });

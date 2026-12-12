@@ -29,7 +29,7 @@ import { Git } from '../src/git.ts';
 import { currentLocale } from '../src/i18n.ts';
 import { frameTime, type RenderFramesOptions, type RenderFramesResult } from '../src/render/frames.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
-import { buildServer } from '../src/server/app.ts';
+import { buildTestCore } from './helpers/core-app.ts';
 import { usageLedgerFile } from '../src/usage/usage-ledger.ts';
 import { FONT } from './helpers/render-env.ts';
 import { findFfmpeg } from '../src/render/encode.ts';
@@ -113,14 +113,13 @@ beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-direct-edit-'));
   fake = fakeEngine();
   crash.on = false;
-  app = await buildServer({ downloads: testDownloads(join(base, 'downloads')),
-    uiToken: TOKEN, sandbox: async () => ({ available: false, reason: 'test' }),
+  ws = join(base, 'ws');
+  app = await buildTestCore({ workspace: ws, downloads: testDownloads(join(base, 'downloads')),
+    sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
     render: fake.engine, uiOrigins: () => [UI_ORIGIN], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''],
   });
-  ws = join(base, 'ws');
-  await app.inject({ method: 'PUT', url: '/api/workspace', headers: H, payload: { path: ws } });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });
   expect((await app.inject({ method: 'PUT', url: '/api/formats', headers: H, payload: { presets: PRESETS } })).statusCode).toBe(200);
   prompts = join(base, 'prompts.jsonl');
