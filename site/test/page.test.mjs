@@ -210,9 +210,9 @@ test('no forbidden words', () => {
 test('install section is faithful to the README', () => {
   const install = section('install');
   const readme = readFileSync(join(REPO, 'README.md'), 'utf8');
-  assert.ok(install.includes('pnpm install') && install.includes('pnpm motion-studio'));
+  assert.ok(install.includes('pnpm install') && install.includes('pnpm platform:dev'));
   assert.equal((install.match(/once published/g) ?? []).length, 0, 'everything in the install section is published');
-  assert.ok(install.includes('npx @motion-studio/cli'));
+  assert.ok(!install.includes('npx @motion-studio/cli'), 'the npm CLI is a stub now');
   for (const file of ['.dmg', '.exe', '.AppImage']) { assert.ok(install.includes(file), file); assert.ok(readme.includes(file), `README ${file}`); }
   assert.match(readme, /signed and notarized/);
   assert.match(install, /signed and notarized/);

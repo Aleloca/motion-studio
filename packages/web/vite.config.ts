@@ -18,12 +18,12 @@ const reviewLinks: Plugin = {
   },
 };
 
-// The version shown in Settings → Updates: the one of the published CLI (the desktop app ships the same number).
-const { version } = JSON.parse(readFileSync(new URL('../../apps/cli/package.json', import.meta.url), 'utf8')) as { version: string };
+// The version shown in Settings → Updates and served by `/api/server-info`: the single one of the root package.json.
+const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
-// The API the dev server proxies to: the single-user core by default; `MS_API_TARGET=http://127.0.0.1:4400` runs the UI
-// against the platform server (`pnpm platform:dev`), websockets included.
-const apiTarget = process.env['MS_API_TARGET'] ?? 'http://127.0.0.1:4317';
+// The API the dev server proxies to: the platform server (`pnpm platform:dev`) by default, websockets included;
+// `MS_API_TARGET` points it elsewhere.
+const apiTarget = process.env['MS_API_TARGET'] ?? 'http://127.0.0.1:4400';
 
 export default defineConfig({
   plugins: [react(), reviewLinks],

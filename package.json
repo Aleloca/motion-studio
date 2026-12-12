@@ -1,5 +1,6 @@
 {
   "name": "motion-studio-monorepo",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.9.0",
@@ -11,10 +12,9 @@
     "s3:smoke": "pnpm --filter @motion-studio/core exec tsx ../../scripts/s3-smoke.ts",
     "claude:probe": "pnpm --filter @motion-studio/core exec tsx ../../scripts/claude-probe.ts",
     "check:i18n": "node scripts/check-i18n.mjs",
-    "build": "pnpm --filter @motion-studio/composition-runtime build && pnpm --filter @motion-studio/web build && pnpm --filter @motion-studio/cli build",
+    "build": "pnpm --filter @motion-studio/composition-runtime build && pnpm --filter @motion-studio/web build",
     "dev": "pnpm --parallel --filter @motion-studio/core --filter @motion-studio/web dev",
-    "platform:dev": "pnpm --filter @motion-studio/core platform:dev",
-    "motion-studio": "pnpm build && node apps/cli/dist/main.js"
+    "platform:dev": "pnpm --filter @motion-studio/core platform:dev"
   },
   "devDependencies": {
     "typescript": "^5.9.0",
