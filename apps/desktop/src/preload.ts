@@ -1,12 +1,24 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 // The server's page bridge (server phase 6): only what a page of the server needs from this computer (notifications, the
-// Dock badge, the drafts close guard, the title bar, full screen, zoom). Nothing reads or opens local files or folders.
+// Dock badge, the drafts close guard, the title bar, full screen, zoom), plus two folder actions the user starts and picks
+// in a system dialog: saving an export's files, importing a project folder. The page never gets a path it did not see
+// chosen, nor any file's content.
 
 // Full-screen state from the main process (ms:fullscreen). Remembered from the start, so a page that subscribes after
 // the main process spoke (a reload while in full screen) still learns it.
 let fullscreen: boolean | null = null;
 ipcRenderer.on('ms:fullscreen', (_e: unknown, value: unknown) => { if (typeof value === 'boolean') fullscreen = value; });
+
+/** `invoke`, with the main process's own message on failure (Electron prefixes it with "Error invoking remote method …"). */
+async function invoke<T>(channel: string, arg: unknown): Promise<T> {
+  try {
+    return (await ipcRenderer.invoke(channel, arg)) as T;
+  } catch (e) {
+    const text = e instanceof Error ? e.message : String(e);
+    throw new Error(text.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, ''));
+  }
+}
 
 contextBridge.exposeInMainWorld('motionStudio', {
   isDesktop: true,
@@ -50,6 +62,13 @@ contextBridge.exposeInMainWorld('motionStudio', {
     ipcRenderer.on('ms:zoom', listener);
     return () => { ipcRenderer.removeListener('ms:zoom', listener); };
   },
+  // Server phase 6: an export's files saved into a folder the user picks ({ folder, saved } or null when cancelled), and that
+  // folder opened in the file manager (only one saveFiles returned in this run).
+  saveFiles: (p: { files: { url: string; name: string }[]; suggestedFolderName: string }): Promise<unknown> =>
+    invoke('ms:save-files', { files: Array.isArray(p?.files) ? p.files.map((f) => ({ url: f?.url, name: f?.name })) : p?.files, suggestedFolderName: p?.suggestedFolderName }),
+  openSavedFolder: (folder: string): Promise<void> => invoke('ms:open-saved-folder', folder),
+  // A project folder of the local app, zipped and uploaded to the workspace's import route by the shell.
+  importProjectFolder: (p: { workspaceId: string }): Promise<unknown> => invoke('ms:import-project-folder', { workspaceId: p?.workspaceId }),
   zoomWindow: (kind: 'in' | 'out' | 'reset'): Promise<void> => ipcRenderer.invoke('ms:zoom-window', kind),
   onFullscreenChange: (cb: (fullscreen: boolean) => void): (() => void) => {
     if (typeof cb !== 'function') return () => {};

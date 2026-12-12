@@ -3,6 +3,11 @@
  * `/w/<id>/…`. Platform routes (`/api/auth`, `/api/account`, `/api/admin`) do not go through it.
  */
 export function apiBase(): string {
-  const id = /^\/w\/([0-9a-f-]{36})(?:\/|$)/i.exec(location.pathname)?.[1];
-  return id ? `/api/w/${id.toLowerCase()}` : '/api';
+  const id = workspaceId();
+  return id ? `/api/w/${id}` : '/api';
+}
+
+/** The workspace of the page (`/w/<id>/…` on the platform, lowercase), or null in the single-user app. */
+export function workspaceId(): string | null {
+  return /^\/w\/([0-9a-f-]{36})(?:\/|$)/i.exec(location.pathname)?.[1]?.toLowerCase() ?? null;
 }

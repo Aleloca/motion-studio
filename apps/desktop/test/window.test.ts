@@ -294,8 +294,23 @@ describe('preload: title bar', () => {
 
   it('the shell preload keeps the page-facing members and drops the local-machine ones (server phase 6)', async () => {
     const { b } = await bridge();
-    expect(Object.keys(b).sort()).toEqual(['isDesktop', 'isFullscreen', 'notify', 'notifyStatus', 'onAttentionClick', 'onFullscreenChange', 'onZoom',
-      'platform', 'setBadge', 'setDraftsUnsaved', 'setTitleBarTheme', 'zoomWindow'].sort());
+    expect(Object.keys(b).sort()).toEqual(['importProjectFolder', 'isDesktop', 'isFullscreen', 'notify', 'notifyStatus', 'onAttentionClick', 'onFullscreenChange', 'onZoom',
+      'openSavedFolder', 'platform', 'saveFiles', 'setBadge', 'setDraftsUnsaved', 'setTitleBarTheme', 'zoomWindow'].sort());
+  });
+
+  it('the folder actions pass only their fields and fail with the main process\'s own message (server phase 6)', async () => {
+    const { b, ipc } = await bridge();
+    const f = b as unknown as {
+      saveFiles(p: unknown): Promise<unknown>; importProjectFolder(p: unknown): Promise<unknown>; openSavedFolder(p: unknown): Promise<unknown>;
+    };
+    ipc.invoke.mockResolvedValueOnce(null);
+    await f.saveFiles({ files: [{ url: 'https://s/x', name: 'a.mp4', extra: 1 }], suggestedFolderName: 'X', more: true });
+    expect(ipc.invoke).toHaveBeenLastCalledWith('ms:save-files', { files: [{ url: 'https://s/x', name: 'a.mp4' }], suggestedFolderName: 'X' });
+    ipc.invoke.mockResolvedValueOnce(null);
+    await f.importProjectFolder({ workspaceId: 'w', path: '/etc' });
+    expect(ipc.invoke).toHaveBeenLastCalledWith('ms:import-project-folder', { workspaceId: 'w' });
+    ipc.invoke.mockRejectedValueOnce(new Error("Error invoking remote method 'ms:save-files': Error: a.mp4 non è stato salvato: Il download è scaduto (download-expired)"));
+    await expect(f.saveFiles({ files: [], suggestedFolderName: 'X' })).rejects.toThrow(/^a\.mp4 non è stato salvato: Il download è scaduto \(download-expired\)$/);
   });
 
   it('isFullscreen is false when the main process cannot answer', async () => {

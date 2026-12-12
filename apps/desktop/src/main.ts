@@ -21,6 +21,8 @@ import { changeServerPrompt, createDraftGuard, draftsPrompt, registerDraftGuard,
 import { frameChain, hardenUiWindow, installPreviewFilter, subframeNavigationBlocked, type FilterContext } from './preview-filter.ts';
 import { readServerAddress, writeServerAddress } from './server-address.ts';
 import { fetchServerInfo } from './server-info.ts';
+import { createSavedFolders, saveFiles } from './save-files.ts';
+import { importProjectFolder, workspaceIdValid, type ImportRequest } from './import-folder.ts';
 
 const execFileAsync = promisify(execFile);
 const REPO_URL = 'https://github.com/Aleloca/motion-studio';
@@ -241,7 +243,19 @@ const filterContext: FilterContext = {
   compositionOrigin: () => server?.previewOrigin ?? null,
 };
 
+/** The system folder dialog, attached to the server window when it is open; null when cancelled. */
+async function pickFolder(o: { title: string; buttonLabel: string; defaultPath?: string; create?: boolean }): Promise<string | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: o.title, buttonLabel: o.buttonLabel, ...(o.defaultPath ? { defaultPath: o.defaultPath } : {}),
+    properties: o.create ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
+  };
+  const r = live(mainWin) ? await dialog.showOpenDialog(mainWin, options) : await dialog.showOpenDialog(options);
+  return r.canceled ? null : r.filePaths[0] ?? null;
+}
+
 let connecting = false;
+let importing = false;
+const savedFolders = createSavedFolders();
 function registerIpc() {
   // The address page: its state, and «Collega».
   ipcMain.handle('ms-shell:init', (e) => {
@@ -300,6 +314,43 @@ function registerIpc() {
     isFullScreen: () => live(mainWin) && mainWin.isFullScreen(),
   });
   registerDraftGuard(ipcMain, { trusted: (e: IpcMainInvokeEvent) => trusted(e), guard: drafts, invalid });
+
+  // «Salva in una cartella…» of an export download: the files stream from the server with the window's session (its
+  // cookies), never through the page; only folders saved here may be opened afterwards.
+  ipcMain.handle('ms:save-files', async (e, arg: unknown) => {
+    if (!trusted(e) || !server) throw invalid();
+    const d = t().desktop;
+    const r = await saveFiles(arg, server.origin, {
+      pickFolder: (defaultPath) => pickFolder({ title: d.saveFilesTitle, buttonLabel: d.saveFilesButton, defaultPath, create: true }),
+      downloadsDir: app.getPath('downloads'),
+      fetch: (url) => session.defaultSession.fetch(url, { credentials: 'include', redirect: 'error' }),
+      invalid,
+    });
+    if (r) savedFolders.add(r.folder);
+    return r;
+  });
+  ipcMain.handle('ms:open-saved-folder', async (e, folder: unknown) => {
+    if (!trusted(e) || !savedFolders.has(folder)) throw invalid();
+    const failure = await shell.openPath(folder);
+    if (failure) throw new Error(failure);
+  });
+  // «Importa una cartella»: one at a time; the zip streams to the server with the window's cookies and the server's Origin.
+  ipcMain.handle('ms:import-project-folder', async (e, arg: unknown) => {
+    const workspaceId = (arg as { workspaceId?: unknown } | null)?.workspaceId;
+    if (!trusted(e) || !server || !workspaceIdValid(workspaceId) || importing) throw invalid();
+    importing = true;
+    try {
+      const d = t().desktop;
+      return await importProjectFolder({
+        workspaceId,
+        serverOrigin: server.origin,
+        pickFolder: () => pickFolder({ title: d.importFolderTitle, buttonLabel: d.importFolderButton }),
+        request: (url) => net.request({ method: 'POST', url, session: session.defaultSession, useSessionCookies: true, redirect: 'error' }) as unknown as ImportRequest,
+      });
+    } finally {
+      importing = false;
+    }
+  });
 }
 
 function hardenSession() {

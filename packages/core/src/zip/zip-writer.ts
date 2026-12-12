@@ -6,7 +6,8 @@ import { crc32 } from 'node:zlib';
  * already compressed, so nothing is deflated. No ZIP64: an archive past 4 GiB − 1 or with more than 65 535 entries is a
  * ZipTooLargeError (the UI then offers the files one by one). Every size is known before the entry is written, so each local
  * header carries its CRC and sizes (no data descriptor); the CRC is taken from the entry when it knows it, else read first.
- * Names are POSIX paths, stored as UTF-8 (flag bit 11).
+ * Names are POSIX paths, stored as UTF-8 (flag bit 11). A `dir` entry (Task 6: an empty folder of a project the desktop shell
+ * uploads, such as the `.git/refs` git needs) is a folder: its name gets the trailing slash, it has no data and is never opened.
  */
 
 /** The largest archive, in bytes, without ZIP64. */
@@ -21,10 +22,11 @@ export class ZipTooLargeError extends Error {
   }
 }
 
-/** One file of the archive. `crc` (optional): its CRC-32 when already known, so the file is read once. */
+/** One file of the archive. `crc` (optional): its CRC-32 when already known, so the file is read once. `dir`: a folder (size 0). */
 export interface ZipSourceEntry {
   name: string;
   size: number;
+  dir?: boolean;
   mtime: Date;
   open(): Promise<NodeJS.ReadableStream>;
   crc?: number;
@@ -36,6 +38,9 @@ const END = 22;
 const UTF8 = 0x800;
 const VERSION = 20;
 const FILE_MODE = 0o100644;
+const DIR_MODE = 0o040755;
+/** MS-DOS attribute of a folder, beside the Unix mode in the external attributes. */
+const DOS_DIR = 0x10;
 
 /** The entry name as bytes; a name that is not a plain relative POSIX path (`..`, a leading `/`, a backslash…) is refused. */
 function nameBytes(name: string): Buffer {
@@ -54,13 +59,22 @@ function checkedSize(size: number): number {
   return size;
 }
 
+/** The stored name (a folder's with its trailing slash) and size of an entry; a folder with data is refused. */
+function stored(e: { name: string; size: number; dir?: boolean }): { name: Buffer; size: number } {
+  const name = nameBytes(e.name);
+  if (!e.dir) return { name, size: checkedSize(e.size) };
+  if (e.size !== 0) throw new Error(`zip: folder ${JSON.stringify(e.name)} with a size`);
+  if (name.length + 1 > 0xffff) throw new Error('zip: entry name too long');
+  return { name: Buffer.concat([name, Buffer.from('/')]), size: 0 };
+}
+
 /** The exact byte length of the archive `zipStream` writes for these entries (ZipTooLargeError past the limits). */
-export function zipSize(entries: ReadonlyArray<{ name: string; size: number }>): number {
+export function zipSize(entries: ReadonlyArray<{ name: string; size: number; dir?: boolean }>): number {
   if (entries.length > ZIP_MAX_ENTRIES) throw new ZipTooLargeError('entries');
   let total = END;
   for (const e of entries) {
-    const n = nameBytes(e.name).length;
-    total += LOCAL + n + checkedSize(e.size) + CENTRAL + n;
+    const { name, size } = stored(e);
+    total += LOCAL + name.length + size + CENTRAL + name.length;
   }
   if (total > ZIP_MAX_BYTES) throw new ZipTooLargeError('bytes');
   return total;
@@ -89,12 +103,11 @@ async function* archive(entries: AsyncIterable<ZipSourceEntry>): AsyncGenerator<
   let count = 0;
   let centralSize = 0;
   for await (const e of entries) {
-    const name = nameBytes(e.name);
-    const size = checkedSize(e.size);
+    const { name, size } = stored(e);
     if (++count > ZIP_MAX_ENTRIES) throw new ZipTooLargeError('entries');
     // Every offset and size must fit in 32 bits, the end of the archive included: refused before the file is opened.
     if (offset + LOCAL + name.length + size + centralSize + CENTRAL + name.length + END > ZIP_MAX_BYTES) throw new ZipTooLargeError('bytes');
-    const crc = e.crc !== undefined ? e.crc >>> 0 : await crcOf(e);
+    const crc = e.dir ? 0 : e.crc !== undefined ? e.crc >>> 0 : await crcOf(e);
     const { time, date } = dosTime(e.mtime);
 
     const local = Buffer.alloc(LOCAL);
@@ -114,7 +127,7 @@ async function* archive(entries: AsyncIterable<ZipSourceEntry>): AsyncGenerator<
     // The bytes read must be exactly the size and the CRC announced: otherwise the stream fails, never a broken archive.
     let read = 0;
     let actual = 0;
-    for await (const chunk of await e.open()) {
+    if (!e.dir) for await (const chunk of await e.open()) {
       const b = asBuffer(chunk);
       read += b.length;
       if (read > size) throw new Error(`zip: ${e.name} changed while it was read`);
@@ -136,7 +149,7 @@ async function* archive(entries: AsyncIterable<ZipSourceEntry>): AsyncGenerator<
     c.writeUInt32LE(size, 24);
     c.writeUInt16LE(name.length, 28);
     // extra, comment, disk, internal attributes: 0
-    c.writeUInt32LE((FILE_MODE << 16) >>> 0, 38);
+    c.writeUInt32LE(e.dir ? ((DIR_MODE << 16) | DOS_DIR) >>> 0 : (FILE_MODE << 16) >>> 0, 38);
     c.writeUInt32LE(offset, 42);
     central.push(c, name);
     centralSize += CENTRAL + name.length;

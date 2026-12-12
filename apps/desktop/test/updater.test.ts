@@ -159,6 +159,17 @@ describe('setupUpdates offers a downloaded update', () => {
     notify.mock.calls[0]![1]();
     expect(u.quitAndInstall).toHaveBeenCalled();
   });
+  it('channel server and no downgrade', async () => {
+    // Server phase 6: the shell reads server-mac.yml / server.yml, never the 0.1.x latest*.yml, and never goes back.
+    const u = fake();
+    let checkedWith: { channel: unknown; allowDowngrade: unknown } | null = null;
+    u.checkForUpdates.mockImplementation(async () => { checkedWith = { channel: (u as { channel?: unknown }).channel, allowDowngrade: (u as { allowDowngrade?: unknown }).allowDowngrade }; return {}; });
+    // As electron-updater: setting the channel turns allowDowngrade on.
+    let channel: unknown = null;
+    Object.defineProperty(u, 'channel', { get: () => channel, set: (v: unknown) => { channel = v; (u as { allowDowngrade?: unknown }).allowDowngrade = true; } });
+    await setupUpdates(base({ load: async () => ({ autoUpdater: u }) }).opts);
+    expect(checkedWith).toEqual({ channel: 'server', allowDowngrade: false });
+  });
   it('words the notification in the current language', async () => {
     const { setLocale } = await import('../src/i18n.ts');
     const u = fake();

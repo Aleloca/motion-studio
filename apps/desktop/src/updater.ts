@@ -6,7 +6,13 @@ export interface UpdaterLike {
   on(event: 'error', cb: (err: unknown) => void): unknown;
   quitAndInstall(): void;
   autoDownload: boolean;
+  /** Server phase 6: the release channel (electron-builder's `channel: server`: server-mac.yml, server.yml). */
+  channel?: string | null;
+  allowDowngrade?: boolean;
 }
+
+/** The shell's update channel: a 0.1.x app reads latest*.yml and never sees a server release, and the shell never goes back. */
+export const UPDATE_CHANNEL = 'server';
 
 const detail = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -85,6 +91,9 @@ export async function setupUpdates(opts: {
       try { updater.quitAndInstall(); } catch (e) { failed(e); }
     }));
     updater.autoDownload = true;
+    // In this order: electron-updater's `channel` setter turns allowDowngrade back on.
+    updater.channel = UPDATE_CHANNEL;
+    updater.allowDowngrade = false;
     try { opts.state?.('active'); } catch { /* best effort */ }
     const result = (await Promise.resolve(updater.checkForUpdates())) as { downloadPromise?: Promise<unknown> | null } | null | undefined;
     // A failed download is already an `error` event (logged): its rejected promise must not go unhandled.

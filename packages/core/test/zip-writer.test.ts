@@ -1,6 +1,6 @@
 // @vitest-environment node
 /** Server phase 6, Task 3: the stored zip of an export download, written on the fly (`zlib.crc32`, no dependency, no ZIP64). */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,6 +69,24 @@ describe('zip writer', () => {
     expect(() => zipSize(many.slice(1))).not.toThrow();
     // The stream refuses before it opens the file that would cross the limit.
     await expect(collect(zipStream(each([entry('a', Buffer.from('x')), big('b', 0xffffffff - 60)])))).rejects.toBeInstanceOf(ZipTooLargeError);
+  });
+
+  it('a folder entry (an empty folder git needs) opens as an empty folder; zipSize counts its slash', async () => {
+    const files: ZipSourceEntry[] = [
+      entry('project.json', Buffer.from('{}')),
+      { name: '.git/refs/heads', dir: true, size: 0, mtime, open: async () => { throw new Error('never opened'); } },
+    ];
+    const bytes = await collect(zipStream(each(files)));
+    expect(zipSize(files)).toBe(bytes.length);
+    const zip = join(dir, 'd.zip');
+    writeFileSync(zip, bytes);
+    const d = await readZipDirectory(zip, LIMITS);
+    expect(d.items.map((i) => [i.path.join('/'), i.dir])).toEqual([['project.json', false], ['.git/refs/heads', true]]);
+    const stage = join(dir, 'y');
+    await mkdir(stage);
+    await extractZip(zip, d, stage, LIMITS.maxBytes, new AbortController().signal);
+    expect(statSync(join(stage, '.git', 'refs', 'heads')).isDirectory()).toBe(true);
+    expect(() => zipSize([{ name: 'a', dir: true, size: 1 }])).toThrow();
   });
 
   it('.. and leading / are refused', async () => {
