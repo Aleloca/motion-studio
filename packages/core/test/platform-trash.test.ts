@@ -1,7 +1,7 @@
 // @vitest-environment node
 /** Server phase 6, Task 2: the server trash of a deleted creative (`<dataDir>/trash/<ws>/<date>-<hex>/<name>`), purged after 30 days. */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -118,5 +118,41 @@ describe('server trash', () => {
     expect(svc.unitOf(join(dir, 'workspaces', ws.id, 'projects', 'acme', 'x'))).not.toBeNull();
     // A trash folder placed inside a workspace folder would be mirrored: it is under `<dataDir>/trash`, never there.
     expect(trashed.startsWith(join(dir, 'workspaces'))).toBe(false);
+  });
+
+  it('EXDEV: copies then removes the source; a failing copy leaves no dated folder and the source intact', async () => {
+    const { rename: realRename, cp: realCp } = await import('node:fs/promises');
+    const exdev = async () => { throw Object.assign(new Error('cross-device'), { code: 'EXDEV' }); };
+    mkdirSync(join(dir, 'src', 'promo'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'promo', 'f.txt'), 'body');
+    await serverTrash(dir, 'ws1', undefined, { rename: exdev as typeof realRename, cp: realCp })(join(dir, 'src', 'promo'));
+    expect(existsSync(join(dir, 'src', 'promo'))).toBe(false);
+    const [d] = readdirSync(join(dir, 'trash', 'ws1'));
+    expect(await readFile(join(dir, 'trash', 'ws1', d!, 'promo', 'f.txt'), 'utf8')).toBe('body');
+
+    mkdirSync(join(dir, 'src', 'two'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'two', 'f.txt'), 'keep');
+    const failCp = (async (_f: unknown, to: string) => { mkdirSync(to, { recursive: true }); throw new Error('disk full'); }) as unknown as typeof realCp;
+    await expect(serverTrash(dir, 'ws1', undefined, { rename: exdev as typeof realRename, cp: failCp })(join(dir, 'src', 'two'))).rejects.toThrow('disk full');
+    expect(readdirSync(join(dir, 'trash', 'ws1'))).toEqual([d]);
+    expect(await readFile(join(dir, 'src', 'two', 'f.txt'), 'utf8')).toBe('keep');
+  });
+
+  it('a failed rename (not EXDEV) leaves no empty dated folder; an empty basename is refused', async () => {
+    await expect(serverTrash(dir, 'ws1')(join(dir, 'missing'))).rejects.toThrow();
+    expect(readdirSync(join(dir, 'trash', 'ws1'))).toEqual([]);
+    await expect(serverTrash(dir, 'ws1')('/')).rejects.toThrow();
+    await expect(serverTrash(dir, 'ws1')(join(dir, 'x', '..'))).rejects.toThrow();
+  });
+
+  it('purgeTrash keeps going when one folder cannot be removed', async () => {
+    const now = new Date('2026-12-12T10:00:00Z');
+    for (const n of ['2026-01-01-aaaaaaaa', '2026-01-02-bbbbbbbb']) mkdirSync(join(dir, 'trash', 'ws1', n, 'item'), { recursive: true });
+    chmodSync(join(dir, 'trash', 'ws1', '2026-01-01-aaaaaaaa'), 0o500);
+    try {
+      const removed = await purgeTrash(dir, () => now);
+      expect(removed).toBeGreaterThanOrEqual(1);
+      expect(existsSync(join(dir, 'trash', 'ws1', '2026-01-02-bbbbbbbb'))).toBe(false);
+    } finally { chmodSync(join(dir, 'trash', 'ws1', '2026-01-01-aaaaaaaa'), 0o700); }
   });
 });

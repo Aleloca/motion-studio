@@ -14,16 +14,28 @@ const dayOf = (d: Date) => d.toISOString().slice(0, 10);
  * (its own dated folder each time, so a name is never overwritten). Outside `workspaces/`, so it is in no mirrored unit.
  * `rename`; on `EXDEV` a recursive copy, then the removal.
  */
-export function serverTrash(dataDir: string, workspaceId: string, now: () => Date = () => new Date()): TrashFn {
+export interface TrashOps { rename: typeof rename; cp: typeof cp }
+const REAL_OPS: TrashOps = { rename, cp };
+
+export function serverTrash(dataDir: string, workspaceId: string, now: () => Date = () => new Date(), ops: TrashOps = REAL_OPS): TrashFn {
   return async (absPath) => {
+    const name = basename(absPath);
+    if (name === '' || name === '.' || name === '..') throw new Error(`Cannot trash ${JSON.stringify(absPath)}`);
     const folder = join(dataDir, 'trash', workspaceId, `${dayOf(now())}-${randomBytes(4).toString('hex')}`);
     await mkdir(folder, { recursive: true, mode: 0o700 });
-    const to = join(folder, basename(absPath));
-    try { await rename(absPath, to); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
-      await cp(absPath, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
-      await rm(absPath, { recursive: true, force: true });
+    const to = join(folder, name);
+    try {
+      try { await ops.rename(absPath, to); } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
+        await ops.cp(absPath, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
+      }
+    } catch (err) {
+      // No empty or half-copied dated folder is left; the source is untouched.
+      await rm(folder, { recursive: true, force: true }).catch(() => {});
+      throw err;
     }
+    // After a copy the source is still there (a rename moved it): removed only once the copy succeeded.
+    await rm(absPath, { recursive: true, force: true });
   };
 }
 
@@ -39,8 +51,7 @@ export async function purgeTrash(dataDir: string, now: () => Date = () => new Da
       const m = DATED.exec(entry);
       if (!m) continue;
       if (Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) >= cutoff) continue;
-      await rm(join(root, ws, entry), { recursive: true, force: true });
-      removed++;
+      try { await rm(join(root, ws, entry), { recursive: true, force: true }); removed++; } catch (err) { console.error(`Motion Studio: trash folder ${entry} was not purged: ${(err as Error).message}`); }
     }
   }
   return removed;
