@@ -868,7 +868,7 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
       return ctx.exports.start(ref, title, dir, async (r) => {
         const staged = await ctx.downloads.complete(id, () => run(r));
         return { ...staged.result, download: staged.download, bytes: staged.bytes };
-      });
+      }, () => ctx.downloads.discard(id));
     } catch (e) {
       await ctx.downloads.discard(id).catch(() => {});
       throw e;

@@ -210,6 +210,27 @@ describe('export jobs (decision 974)', { timeout: 120_000 }, () => {
     release();
   });
 
+  it('a background export cancelled while still queued removes the download allocated for it', async () => {
+    const { slug } = await v2Creative(['test-wide'], {});
+    let release!: () => void;
+    fake.gate = new Promise((r) => { release = r; });
+    // The export lane runs two at once: these two wait for their render, the third stays queued.
+    const a = await startExport(slug, { picks: { 'test-wide': 1 } });
+    const b = await startExport(slug, { picks: { 'test-wide': 1 } });
+    await waitJob(a.id, (j) => j.state === 'running');
+    await waitJob(b.id, (j) => j.state === 'running');
+    const c = await startExport(slug, { picks: { 'test-wide': 1 } });
+    expect((await jobs()).find((j) => j.id === c.id)!.state).toBe('queued');
+    expect(staged()).toHaveLength(3);
+    expect((await app.inject({ method: 'POST', url: `/api/jobs/${c.id}/cancel`, headers: H })).json()).toEqual({ cancelled: true });
+    expect((await waitJob(c.id)).state).toBe('cancelled');
+    await vi.waitFor(() => expect(staged()).toHaveLength(2));
+    release();
+    expect((await waitJob(a.id)).state).toBe('succeeded');
+    expect((await waitJob(b.id)).state).toBe('succeeded');
+    expect(staged()).toHaveLength(2);
+  });
+
   it('a cancelled export leaves alone a render another request started', async () => {
     const { slug } = await v2Creative();
     let release!: () => void;

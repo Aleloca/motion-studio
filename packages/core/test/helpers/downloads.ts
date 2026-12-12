@@ -1,15 +1,25 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { afterAll } from 'vitest';
 import { DownloadArea } from '../../src/creatives/download-area.ts';
+
+/** The default roots this test file used: removed once its tests are done, so nothing is left in the OS temp folder. */
+const defaults: string[] = [];
+/** Removes the default roots made so far (run after each test file's tests). */
+export function cleanTestDownloads(): void { for (const root of defaults.splice(0)) rmSync(root, { recursive: true, force: true }); }
+afterAll(cleanTestDownloads);
 
 /**
  * Server phase 6: a core's export downloads for a test. `root`: where they go (the test's own temp folder, removed with it);
- * absent: a fresh folder in the OS temp folder, created only if the test exports something.
+ * absent: a fresh folder in the OS temp folder (created only if the test exports something), removed after the file's tests.
  */
 export function testDownloads(root?: string): DownloadArea {
-  return new DownloadArea(root ?? join(tmpdir(), 'ms-test-downloads', randomBytes(6).toString('hex')));
+  if (root) return new DownloadArea(root);
+  const fresh = join(tmpdir(), `ms-test-downloads-${randomBytes(6).toString('hex')}`);
+  defaults.push(fresh);
+  return new DownloadArea(fresh);
 }
 
 /** The download folders an area holds now (an export refused before writing leaves none). */

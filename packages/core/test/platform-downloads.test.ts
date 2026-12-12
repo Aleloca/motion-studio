@@ -4,7 +4,7 @@
  * says), and its files are downloaded from there, one by one or as one stored zip, for 24 h.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportDate, type ExportDownload, type JobSummary } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
-import { sweepDownloads } from '../src/creatives/download-area.ts';
+import { DownloadArea, sweepDownloads } from '../src/creatives/download-area.ts';
+import { exportVersion } from '../src/creatives/export.ts';
 import { Git } from '../src/git.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
@@ -22,15 +23,16 @@ import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { readZipDirectory } from '../src/platform/zip-reader.ts';
+import { cleanTestDownloads, testDownloads } from './helpers/downloads.ts';
 
 // Review Focus 2: an export over the zip limit is faked through a small fixture, the real `zipSize` stubbed when asked.
-const zipLimit = vi.hoisted(() => ({ over: false }));
+const zipLimit = vi.hoisted(() => ({ over: false, streams: 0 }));
 vi.mock('../src/zip/zip-writer.ts', async (importOriginal) => {
   const real = await importOriginal<typeof import('../src/zip/zip-writer.ts')>();
   return { ...real, zipSize: (entries: Parameters<typeof real.zipSize>[0]) => {
     if (zipLimit.over) throw new real.ZipTooLargeError('bytes');
     return real.zipSize(entries);
-  } };
+  }, zipStream: (entries: Parameters<typeof real.zipStream>[0]) => { zipLimit.streams++; return real.zipStream(entries); } };
 });
 const { zipSize } = await import('../src/zip/zip-writer.ts');
 
@@ -45,7 +47,7 @@ let dir: string;
 let app: FastifyInstance;
 let p: PlatformDb;
 let clock: number;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'ms-downloads-')); clock = Date.now(); zipLimit.over = false; });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'ms-downloads-')); clock = Date.now(); zipLimit.over = false; zipLimit.streams = 0; });
 afterEach(async () => { await app?.close(); try { p?.close(); } catch { /* the app closed it */ } rmSync(dir, { recursive: true, force: true }); });
 
 async function boot() {
@@ -65,7 +67,7 @@ async function boot() {
     wss.setMember(ws.id, u.id, role, { isServerAdmin: true });
     const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: '10.3.0.1' });
     const cookie = String(login.headers['set-cookie']).split(';')[0]!;
-    return (method: 'GET' | 'POST', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
+    return (method: 'GET' | 'HEAD' | 'POST', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
       app.inject({ method, url, payload: payload as object, headers: { cookie, ...headers } });
   };
   const member = await user('ann@x.test', 'member');
@@ -146,6 +148,55 @@ describe('export downloads on the platform', () => {
     expect(r.headers['content-range']).toBe(`bytes 5-9/${VIDEO.length}`);
     expect(r.rawPayload.equals(VIDEO.subarray(5, 10))).toBe(true);
     expect(r.headers['content-disposition']).toMatch(/^attachment; /);
+  });
+
+  it('a name is decoded once: an encoded traversal is 404, an encoded nested name of the download is 200', async () => {
+    const { ws, member, exportUrl, dl } = await boot();
+    const { download } = (await member('POST', exportUrl, {})).json() as Answer;
+    // A store pack writes subfolders: a nested file of the download, listed as `a/b/c.png`.
+    const staged = join(dir, 'downloads', ws.id, download.id);
+    mkdirSync(join(staged, 'a', 'b'), { recursive: true });
+    writeFileSync(join(staged, 'a', 'b', 'c.png'), PNG);
+    expect(((await member('GET', dl(download.id))).json() as { files: Array<{ name: string }> }).files.map((f) => f.name)).toContain('a/b/c.png');
+    const nested = await member('GET', dl(download.id, '/files/a%2Fb%2Fc.png'));
+    expect(nested.statusCode).toBe(200);
+    expect(nested.rawPayload.equals(PNG)).toBe(true);
+    expect(nested.headers['content-disposition']).toBe(`attachment; filename*=UTF-8''c.png`);
+    // `%252F` would be `%2F` again if anything decoded twice: never the nested file.
+    expect((await member('GET', dl(download.id, '/files/a%252Fb%252Fc.png'))).statusCode).toBe(404);
+    for (const bad of ['..%2Fx', '%2e%2e%2Fmeta.json', 'meta.json', '..%2F..%2F..%2Fplatform.db', `%2e%2e%2F${download.id}%2F${download.files[0]}`]) {
+      const r = await member('GET', dl(download.id, `/files/${bad}`));
+      expect(r.statusCode, bad).toBe(404);
+    }
+  });
+
+  it('a range outside the file is 416; HEAD on a file answers its headers only', async () => {
+    const { member, exportUrl, dl } = await boot();
+    const { download } = (await member('POST', exportUrl, {})).json() as Answer;
+    const url = dl(download.id, `/files/${download.files[0]}`);
+    const r = await member('GET', url, undefined, { range: `bytes=${VIDEO.length}-` });
+    expect(r.statusCode).toBe(416);
+    expect(r.headers['content-range']).toBe(`bytes */${VIDEO.length}`);
+    const tail = await member('GET', url, undefined, { range: 'bytes=-4' });
+    expect(tail.statusCode).toBe(206);
+    expect(tail.rawPayload.equals(VIDEO.subarray(VIDEO.length - 4))).toBe(true);
+    const head = await member('HEAD', url);
+    expect(head.statusCode).toBe(200);
+    expect(Number(head.headers['content-length'])).toBe(VIDEO.length);
+    expect(head.rawPayload.length).toBe(0);
+  });
+
+  it('HEAD on the zip answers its size and never builds the zip', async () => {
+    const { member, exportUrl, dl } = await boot();
+    const { download } = (await member('POST', exportUrl, {})).json() as Answer;
+    const head = await member('HEAD', dl(download.id, '/zip'));
+    expect(head.statusCode).toBe(200);
+    expect(Number(head.headers['content-length'])).toBe(download.zipBytes);
+    expect(head.headers['content-disposition']).toMatch(/\.zip$/);
+    expect(head.rawPayload.length).toBe(0);
+    expect(zipLimit.streams).toBe(0);
+    expect((await member('GET', dl(download.id, '/zip'))).statusCode).toBe(200);
+    expect(zipLimit.streams).toBe(1);
   });
 
   it('destination in the body is ignored', async () => {
@@ -271,5 +322,31 @@ describe('export downloads on the platform', () => {
     expect(svc.unitOf(staged)).toBeNull();
     expect(svc.unitOf(join(staged, download.files[0]!))).toBeNull();
     expect(svc.unitOf(join(dir, 'workspaces', ws.id, 'projects', 'acme', 'x'))).not.toBeNull();
+  });
+});
+
+describe('the download area', () => {
+  it('an exported file named meta.json becomes meta-2.json: the download\'s own meta.json is never overwritten', async () => {
+    const creativeDir = join(dir, 'creative');
+    mkdirSync(join(creativeDir, 'outputs', 'v1'), { recursive: true });
+    writeFileSync(join(creativeDir, 'outputs', 'v1', 'f.json'), '{"lottie":true}');
+    const area = new DownloadArea(join(dir, 'downloads', 'ws'), () => clock);
+    const { id, dir: folder } = area.allocate({ project: 'acme', creative: 'c', title: 'T', date: '2026-12-12' });
+    const version = { n: 1, commit: null, sessionId: null, status: 'complete' as const, createdAt: '', request: '', problems: [], tools: [], renderCommand: null, basedOn: null,
+      outputs: [{ format: 'f', file: 'f.json', width: 1, height: 1, durationSec: null, verified: true, preview: null }] };
+    await exportVersion({ creativeDir, version, destination: folder, slug: 'c', pattern: 'meta' });
+    const { download } = await area.finish(id);
+    expect(download.files).toEqual(['meta-2.json']);
+    expect(readFileSync(join(folder, 'meta-2.json'), 'utf8')).toBe('{"lottie":true}');
+    expect(area.info(id)).toMatchObject({ project: 'acme', title: 'T' });
+  });
+
+  it('testDownloads() without a root leaves nothing in the OS temp folder once the file is done', async () => {
+    const area = testDownloads();
+    expect(area.root.startsWith(tmpdir())).toBe(true);
+    area.allocate();
+    expect(existsSync(area.root)).toBe(true);
+    cleanTestDownloads(); // what the helper's afterAll runs
+    expect(existsSync(area.root)).toBe(false);
   });
 });

@@ -55,6 +55,9 @@ describe('zip writer', () => {
     // Bit 11 (UTF-8 names) is set in the local and the central header.
     const raw = readFileSync(zip);
     expect(raw.readUInt16LE(6) & 0x800).toBe(0x800);
+    const cd = raw.readUInt32LE(raw.length - 22 + 16);
+    expect(raw.readUInt32LE(cd)).toBe(0x02014b50);
+    expect(raw.readUInt16LE(cd + 8) & 0x800).toBe(0x800);
   });
 
   it('past 4 GiB − 1 (sizes faked) or 65 536 entries is ZipTooLargeError', async () => {

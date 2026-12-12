@@ -40,10 +40,15 @@ export class ExportJobService {
    */
   constructor(private readonly deps: { queue: JobQueue; tickMs?: number; onDone?: (ref: CreativeRef, outcome: ExportOutcome, jobId: string) => void }) {}
 
-  /** Enqueues an export of `ref` into `destination` (already checked by the caller); `run` does it. */
-  start(ref: CreativeRef, title: string, destination: string, run: (r: ExportRun) => Promise<ExportOutcome>): JobSummary {
+  /**
+   * Enqueues an export of `ref` into `destination` (already checked by the caller); `run` does it. `onCancelledBeforeStart`:
+   * told when the job is cancelled before `run` starts.
+   */
+  start(ref: CreativeRef, title: string, destination: string, run: (r: ExportRun) => Promise<ExportOutcome>, onCancelledBeforeStart?: () => void | Promise<void>): JobSummary {
     const queue = this.deps.queue;
     return queue.enqueue({
+      // Server phase 6: a job cancelled while still queued never runs: its caller cleans up (the download allocated for it).
+      ...(onCancelledBeforeStart ? { onCancelledBeforeStart } : {}),
       key: exportJobKey(ref.root, ref.projectSlug, ref.creativeSlug, randomBytes(4).toString('hex')),
       kind: 'export',
       lane: 'export',
