@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSavedFolders, downloadUrlAllowed, plainRelativeName, saveFiles } from '../src/save-files.ts';
+import { createSavedFolders, downloadUrlAllowed, placeExclusive, plainRelativeName, saveFiles } from '../src/save-files.ts';
 
 const SERVER = 'https://studio.example.com';
 const WS = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -44,6 +44,37 @@ describe('saveFiles', () => {
     expect(readdirSync(folder).some((n) => n.endsWith('.part'))).toBe(false);
     // The dialog proposes ~/Downloads/<suggestedFolderName>.
     expect(d.pickFolder).toHaveBeenCalledWith(join(root, 'Summer launch'));
+  });
+
+  it('a file that appears under the name just before placement is untouched: the new one becomes name (2)', async () => {
+    const d = deps({ beforePlace: (dir: string, base: string) => { writeFileSync(join(dir, base), 'arrived meanwhile'); } });
+    const r = await saveFiles({ files: [{ url: fileUrl('clip.mp4'), name: 'clip.mp4' }], suggestedFolderName: 'x' }, SERVER, d);
+    expect(r?.saved).toEqual(['clip (2).mp4']);
+    expect(readFileSync(join(folder, 'clip.mp4'), 'utf8')).toBe('arrived meanwhile');
+    expect(readFileSync(join(folder, 'clip (2).mp4'), 'utf8')).toBe('bytes of clip.mp4');
+    expect(readdirSync(folder).some((n) => n.endsWith('.part'))).toBe(false);
+  });
+
+  it('without hard links the placement is an exclusive copy, still never overwriting', async () => {
+    writeFileSync(join(folder, 'a.png'), 'old');
+    writeFileSync(join(folder, 'a.png.part'), 'new');
+    const fs = await import('node:fs/promises');
+    const noLink = { link: vi.fn(async () => { throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' }); }), copyFile: fs.copyFile };
+    expect(await placeExclusive(join(folder, 'a.png.part'), folder, 'a.png', noLink)).toBe('a (2).png');
+    expect(readFileSync(join(folder, 'a.png'), 'utf8')).toBe('old');
+    expect(readFileSync(join(folder, 'a (2).png'), 'utf8')).toBe('new');
+    expect(existsSync(join(folder, 'a.png.part'))).toBe(false);
+  });
+
+  it('an aborted save (window closed, app quitting) leaves no .part', async () => {
+    const abort = new AbortController();
+    const d = deps({
+      signal: abort.signal,
+      fetch: vi.fn(async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('half')); setTimeout(() => abort.abort(), 20); } }))),
+    });
+    await expect(saveFiles({ files: [{ url: fileUrl('a.mp4'), name: 'a.mp4' }, { url: fileUrl('b.mp4'), name: 'b.mp4' }], suggestedFolderName: 'x' }, SERVER, d)).rejects.toThrow(/a\.mp4/);
+    expect(readdirSync(folder)).toEqual([]);
+    expect(d.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("a store pack's subfolders are created inside the chosen folder", async () => {

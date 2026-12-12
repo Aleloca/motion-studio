@@ -4,7 +4,8 @@ import type { ImportResult } from '@motion-studio/shared';
 export type DesktopNotifyOutcome = { shown: true } | { shown: false; reason: 'failed' | 'timeout' | 'unsupported'; detail?: string };
 
 /** What the desktop shell's `importProjectFolder` answers (apps/desktop/src/import-folder.ts). */
-export type DesktopImportFolderResult = ImportResult | { error: 'not-a-project' } | { error: 'too-large' } | { error: 'failed'; message: string };
+export type DesktopImportFolderResult = ImportResult | { error: 'not-a-project' } | { error: 'too-large' } | { error: 'too-many-files' }
+  | { error: 'failed'; message: string };
 
 export interface DesktopBridge {
   isDesktop: true;
@@ -28,8 +29,8 @@ export interface DesktopBridge {
   /**
    * Server phase 6 (Task 6): «Importa una cartella». The shell asks for a project folder, zips it and uploads it to the
    * workspace's import route itself. Answers the server's ImportResult, `not-a-project` (no project.json or .git), `too-large`
-   * (past the import limits), `failed` with the server's message, or null when the dialog was cancelled. Missing before the
-   * server shell.
+   * (past 2 GB), `too-many-files` (past the entries a zip holds), `failed` with the server's message, or null when the dialog
+   * was cancelled. Missing before the server shell.
    */
   importProjectFolder?(p: { workspaceId: string }): Promise<DesktopImportFolderResult | null>;
   /**

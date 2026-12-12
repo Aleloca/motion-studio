@@ -67,9 +67,9 @@ describe('Importa una cartella', () => {
     expect(await screen.findByText('Copy (2)', { selector: '.ms-pcard-name' })).toBeTruthy();
   });
 
-  it('says when the folder is not a project, too large, refused by the server; a cancel says nothing', async () => {
+  it('says when the folder is not a project, too large, has too many files, is refused by the server; a cancel says nothing', async () => {
     const answers: unknown[] = [
-      { error: 'not-a-project' }, { error: 'too-large' }, { error: 'failed', message: 'Il server dice no' }, null,
+      { error: 'not-a-project' }, { error: 'too-large' }, { error: 'too-many-files' }, { error: 'failed', message: 'Il server dice no' }, null,
     ];
     const importProjectFolder = vi.fn(async () => answers.shift());
     bridge(importProjectFolder);
@@ -80,9 +80,11 @@ describe('Importa una cartella', () => {
     fireEvent.click(button);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('La cartella è troppo grande da importare (massimo 2 GB)'));
     fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('La cartella ha troppi file da importare'));
+    fireEvent.click(button);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Il server dice no'));
     fireEvent.click(button);
-    await waitFor(() => expect(importProjectFolder).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(importProjectFolder).toHaveBeenCalledTimes(5));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 });

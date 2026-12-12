@@ -114,6 +114,15 @@ describe('importProjectFolder', () => {
     expect(await isProjectFolder(project)).toBe(false);
   });
 
+  it('a chosen folder that is itself a link is not-a-project, and nothing is read through it', async () => {
+    const link = join(root, 'linked');
+    symlinkSync(project, link);
+    expect(await isProjectFolder(link)).toBe(false);
+    const d = deps(undefined, { pickFolder: vi.fn(async () => link) });
+    expect(await importProjectFolder(d)).toEqual({ error: 'not-a-project' });
+    expect(d.request).not.toHaveBeenCalled();
+  });
+
   it('node_modules and symlinks are not in the zip', async () => {
     const names = (await projectEntries(project))!.map((e) => e.name);
     expect(names).toEqual(expect.arrayContaining(['project.json', '.git/HEAD', '.git/objects/pack/p.pack', 'creatives/c1/index.html', 'assets/logo.svg']));
@@ -161,8 +170,9 @@ describe('importProjectFolder', () => {
   it('past the import limits it is too-large, before anything is sent', async () => {
     const d = deps(undefined, { limits: { maxBytes: 100, maxEntries: 200_000 } });
     expect(await importProjectFolder(d)).toEqual({ error: 'too-large' });
+    // Too many files is its own answer (the page does not say «2 GB» for it).
     const e = deps(undefined, { limits: { maxBytes: 2 ** 31, maxEntries: 3 } });
-    expect(await importProjectFolder(e)).toEqual({ error: 'too-large' });
+    expect(await importProjectFolder(e)).toEqual({ error: 'too-many-files' });
     expect(d.request).not.toHaveBeenCalled();
     expect(e.request).not.toHaveBeenCalled();
   });

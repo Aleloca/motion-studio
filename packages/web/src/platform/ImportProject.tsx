@@ -56,6 +56,7 @@ export function ImportProject({ onImported }: { onImported(result: ImportResult)
       if (!('error' in r)) finished(r);
       else if (r.error === 'not-a-project') setError(p.importFolderNotProject);
       else if (r.error === 'too-large') setError(p.importFolderTooLarge);
+      else if (r.error === 'too-many-files') setError(p.importFolderTooManyFiles);
       else setError(p.importFailed({ detail: r.message }));
     } catch (e) {
       setError(p.importFailed({ detail: e instanceof Error ? e.message : String(e) }));

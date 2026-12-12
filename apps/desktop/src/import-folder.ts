@@ -23,7 +23,8 @@ const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 /** Opens a file without following a link put there after the folder was read (no such flag on Windows). */
 const NO_FOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 
-export type ImportFolderResult = ImportResult | { error: 'not-a-project' } | { error: 'too-large' } | { error: 'failed'; message: string };
+export type ImportFolderResult = ImportResult | { error: 'not-a-project' } | { error: 'too-large' } | { error: 'too-many-files' }
+  | { error: 'failed'; message: string };
 
 /** The part of Electron's ClientRequest this module uses: a writable body, headers, and the `response` event. */
 export interface ImportRequest extends Writable {
@@ -37,8 +38,12 @@ export interface FolderEntry extends ZipSourceEntry { path: string }
 
 export const workspaceIdValid = (id: unknown): id is string => typeof id === 'string' && WORKSPACE_ID.test(id);
 
-/** A project folder of the local app: a regular `project.json` and a `.git` folder (never links). */
+/** A real folder, not a link to one (checked with lstat, right before it is read). */
+const realFolder = async (dir: string) => (await lstat(dir).catch(() => null))?.isDirectory() === true;
+
+/** A project folder of the local app: itself a folder (not a link), a regular `project.json` and a `.git` folder (never links). */
 export async function isProjectFolder(dir: string): Promise<boolean> {
+  if (!(await realFolder(dir))) return false;
   const [file, git] = await Promise.all([lstat(join(dir, 'project.json')).catch(() => null), lstat(join(dir, '.git')).catch(() => null)]);
   return !!file?.isFile() && !!git?.isDirectory();
 }
@@ -51,6 +56,8 @@ export async function isProjectFolder(dir: string): Promise<boolean> {
 export async function projectEntries(dir: string, maxEntries = Infinity): Promise<FolderEntry[] | null> {
   const out: FolderEntry[] = [];
   const walk = async (abs: string, rel: string): Promise<boolean> => {
+    // A folder that became a link since its parent was listed is not read (never followed).
+    if (!(await realFolder(abs))) return true;
     const items = (await readdir(abs, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const d of items) {
       if (SKIPPED.has(d.name) || d.isSymbolicLink()) continue;
@@ -72,13 +79,12 @@ export async function projectEntries(dir: string, maxEntries = Infinity): Promis
   return (await walk(dir, '')) ? out : null;
 }
 
-/** The archive's size, or null past the limits (no ZIP64 either: 65 535 entries, 4 GiB − 1). */
-function archiveSize(entries: FolderEntry[], maxBytes: number): number | null {
+/** Why the archive is refused: past the byte limit, or past the entries a zip without ZIP64 holds (65 535); null when it fits. */
+function archiveRefusal(entries: FolderEntry[], maxBytes: number): 'too-large' | 'too-many-files' | null {
   try {
-    const size = zipSize(entries);
-    return size > maxBytes ? null : size;
+    return zipSize(entries) > maxBytes ? 'too-large' : null;
   } catch (e) {
-    if (e instanceof ZipTooLargeError) return null;
+    if (e instanceof ZipTooLargeError) return e.reason === 'entries' ? 'too-many-files' : 'too-large';
     throw e;
   }
 }
@@ -123,7 +129,7 @@ function result(status: number, text: string): ImportFolderResult {
 /**
  * `ms:import-project-folder`: asks for the folder, checks it is a project and within the import limits, then streams its
  * zip to `POST <server>/api/w/<workspaceId>/projects/import`. Answers the server's ImportResult, `not-a-project`,
- * `too-large`, `failed` with the server's (or the network's) message, or null when the dialog is cancelled.
+ * `too-large` (bytes), `too-many-files` (entries), `failed` with the server's (or the network's) message, or null when the dialog is cancelled.
  */
 export async function importProjectFolder(o: {
   workspaceId: string;
@@ -141,7 +147,9 @@ export async function importProjectFolder(o: {
   let entries: FolderEntry[] | null;
   try {
     entries = await projectEntries(dir, limits.maxEntries);
-    if (!entries || archiveSize(entries, limits.maxBytes) === null) return { error: 'too-large' };
+    if (!entries) return { error: 'too-many-files' };
+    const refused = archiveRefusal(entries, limits.maxBytes);
+    if (refused) return { error: refused };
   } catch (e) {
     // An unreadable folder, or a name a zip cannot hold (a backslash, a control character).
     return readFailed(e);

@@ -179,6 +179,8 @@ function openServer(origin: string, previewOrigin: string, replaces?: BrowserWin
     void drafts.mayClose().then((yes) => { if (yes && !win.isDestroyed()) win.close(); });
   });
   win.on('closed', () => {
+    // A save started from this window stops with it (its file in progress leaves no `.part`).
+    abortSave();
     if (mainWin !== win) return;
     mainWin = null;
     server = null;
@@ -255,6 +257,9 @@ async function pickFolder(o: { title: string; buttonLabel: string; defaultPath?:
 
 let connecting = false;
 let importing = false;
+/** The save in progress (one at a time): aborted when its server window goes or the app quits, leaving no `.part`. */
+let saving: { abort: AbortController; done: Promise<unknown> } | null = null;
+const abortSave = () => { saving?.abort.abort(); };
 const savedFolders = createSavedFolders();
 function registerIpc() {
   // The address page: its state, and «Collega».
@@ -317,17 +322,28 @@ function registerIpc() {
 
   // «Salva in una cartella…» of an export download: the files stream from the server with the window's session (its
   // cookies), never through the page; only folders saved here may be opened afterwards.
+  // One save at a time: a second call while one runs is refused with a message (the page disables its button meanwhile).
   ipcMain.handle('ms:save-files', async (e, arg: unknown) => {
     if (!trusted(e) || !server) throw invalid();
     const d = t().desktop;
-    const r = await saveFiles(arg, server.origin, {
+    if (saving) throw new Error(d.saveBusy);
+    const abort = new AbortController();
+    const run = saveFiles(arg, server.origin, {
       pickFolder: (defaultPath) => pickFolder({ title: d.saveFilesTitle, buttonLabel: d.saveFilesButton, defaultPath, create: true }),
       downloadsDir: app.getPath('downloads'),
-      fetch: (url) => session.defaultSession.fetch(url, { credentials: 'include', redirect: 'error' }),
+      fetch: (url, signal) => session.defaultSession.fetch(url, { credentials: 'include', redirect: 'error', ...(signal ? { signal } : {}) }),
       invalid,
+      signal: abort.signal,
     });
-    if (r) savedFolders.add(r.folder);
-    return r;
+    const current = { abort, done: run.catch(() => undefined) };
+    saving = current;
+    try {
+      const r = await run;
+      if (r) savedFolders.add(r.folder);
+      return r;
+    } finally {
+      if (saving === current) saving = null;
+    }
   });
   ipcMain.handle('ms:open-saved-folder', async (e, folder: unknown) => {
     if (!trusted(e) || !savedFolders.has(folder)) throw invalid();
@@ -375,6 +391,16 @@ function setupShell() {
       return;
     }
     quitting = true;
+  });
+  // A save in progress stops before the app ends, and its `.part` is removed first (a few seconds at most).
+  let saveCleaned = false;
+  app.on('will-quit', (e) => {
+    const current = saving;
+    if (!current || saveCleaned) return;
+    e.preventDefault();
+    saveCleaned = true;
+    current.abort.abort();
+    void Promise.race([current.done, new Promise((r) => setTimeout(r, 5000))]).then(() => app.quit());
   });
   // Deliberate on macOS too: closing the last window ends the app.
   app.on('window-all-closed', () => app.quit());
