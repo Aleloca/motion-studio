@@ -244,8 +244,18 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
 
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
   const onError = platformErrorReply(logError);
-  // `frameworkErrors`: a URL that does not decode is answered by the router itself; it gets the same `{ code, error }` shape.
-  const app = Fastify({ logger: false, ...(deps.trustProxy ? { trustProxy: deps.trustProxy } : {}), frameworkErrors: (err, req, reply) => { onError(err, req, reply); } });
+  // `frameworkErrors`: a URL that does not decode is answered by the router itself (before any hook); it gets the same
+  // `{ code, error }` shape, except on the preview host, which the platform never answers with its own: a bare 400 there.
+  const isPreviewHost = (host: string | undefined) => deps.preview !== undefined && host?.toLowerCase() === new URL(deps.preview.origin()).host.toLowerCase();
+  const app = Fastify({
+    logger: false, ...(deps.trustProxy ? { trustProxy: deps.trustProxy } : {}),
+    frameworkErrors: (err, req, reply) => {
+      if (!isPreviewHost(req.headers.host)) { onError(err, req, reply); return; }
+      reply.hijack();
+      reply.raw.writeHead(400, { 'content-length': '0' });
+      reply.raw.end();
+    },
+  });
   app.addHook('onClose', async () => store.close());
   // After the cores have closed (preClose): what they last wrote goes to the bucket before the process exits.
   const storage = deps.storage;

@@ -435,7 +435,8 @@ function parseRange(h: string | undefined, size: number): Range {
 /** Starts the composition server on 127.0.0.1 with a random port. See the module comment. */
 export async function startCompositionServer(opts: CompositionServerOptions): Promise<CompositionServer> {
   if (opts.publicOrigin !== undefined && !isExactOrigin(opts.publicOrigin)) {
-    throw new Error(`composition server: publicOrigin is not an exact http(s) origin: ${JSON.stringify(opts.publicOrigin)}`);
+    // Never quoted: a URL with credentials would carry them into the error.
+    throw new Error('composition server: publicOrigin is not an exact http(s) origin');
   }
   const publicHost = opts.publicOrigin !== undefined ? new URL(opts.publicOrigin).host : null;
   const uiOrigins = typeof opts.uiOrigins === 'function' ? opts.uiOrigins : (() => { const l = checkedOrigins(opts.uiOrigins as readonly string[]); return () => l; })();

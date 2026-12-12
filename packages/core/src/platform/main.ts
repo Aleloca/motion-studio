@@ -113,6 +113,20 @@ function writeSetting(store: PlatformDb, key: string, value: unknown): void {
   ).run(key, JSON.stringify(value));
 }
 
+/**
+ * A setting's value as a start error may quote it: without any `user:password@` (a URL's credentials are a secret; the
+ * message is logged). Parsed when it parses, else cut by hand up to the last `@` of the authority.
+ */
+export function withoutUserinfo(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) { u.username = ''; u.password = ''; return u.href; }
+    return raw;
+  } catch {
+    return raw.replace(/^([^:/?#]*:\/\/)[^/?#]*@/, '$1');
+  }
+}
+
 const adminEmailError = (email: string) => new Error(`ADMIN_EMAIL is not a valid email address: "${email}"`);
 
 function checkOrigin(opts: PlatformServerOptions): string | undefined {
@@ -120,11 +134,11 @@ function checkOrigin(opts: PlatformServerOptions): string | undefined {
     let u: URL | null = null;
     try { u = new URL(opts.origin); } catch { /* refused below */ }
     if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:') || u.origin === 'null') {
-      throw new Error(`PLATFORM_ORIGIN must be the server's public origin, e.g. https://studio.example.com; got "${opts.origin}"`);
+      throw new Error(`PLATFORM_ORIGIN must be the server's public origin, e.g. https://studio.example.com; got "${withoutUserinfo(opts.origin)}"`);
     }
     if (u.protocol === 'http:' && !opts.insecureCookies) {
       throw new Error(
-        `PLATFORM_ORIGIN must be https: when cookies are Secure (browsers do not send a Secure cookie over http:); got "${opts.origin}". `
+        `PLATFORM_ORIGIN must be https: when cookies are Secure (browsers do not send a Secure cookie over http:); got "${withoutUserinfo(opts.origin)}". `
         + '(For local HTTP development only: PLATFORM_INSECURE_COOKIES=1.)',
       );
     }
@@ -158,13 +172,13 @@ export function parsePreviewOrigin(raw: string | undefined, o: { origin?: string
   try { u = new URL(raw); } catch { /* refused below */ }
   // The origin alone (one trailing `/` tolerated): a path, query, fragment or credentials make it another string.
   const exact = u !== null && (u.protocol === 'https:' || u.protocol === 'http:') && u.origin === raw.replace(/\/$/, '').toLowerCase();
-  if (!u || !exact) throw new Error(`PREVIEW_ORIGIN must be ${PREVIEW_FORM}; got "${raw}"`);
+  if (!u || !exact) throw new Error(`PREVIEW_ORIGIN must be ${PREVIEW_FORM}; got "${withoutUserinfo(raw)}"`);
   if (u.protocol === 'http:' && !o.insecureCookies) {
-    throw new Error(`PREVIEW_ORIGIN must be https: when cookies are Secure, ${PREVIEW_FORM}; got "${raw}"`);
+    throw new Error(`PREVIEW_ORIGIN must be https: when cookies are Secure, ${PREVIEW_FORM}; got "${withoutUserinfo(raw)}"`);
   }
   const appHost = o.origin ? new URL(o.origin).hostname : null;
   if (appHost !== null ? u.hostname === appHost : LOOPBACK_HOSTS.has(u.hostname)) {
-    throw new Error(`PREVIEW_ORIGIN must be on another host than the app (not only another port or scheme), ${PREVIEW_FORM}; got "${raw}"`);
+    throw new Error(`PREVIEW_ORIGIN must be on another host than the app (not only another port or scheme), ${PREVIEW_FORM}; got "${withoutUserinfo(raw)}"`);
   }
   return u.origin;
 }
@@ -175,7 +189,7 @@ function checkDevUiOrigin(raw: string | undefined): string | undefined {
   let u: URL | null = null;
   try { u = new URL(raw); } catch { /* refused below */ }
   if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:') || u.origin !== raw) {
-    throw new Error(`MS_DEV_UI_ORIGIN must be the development UI's origin, e.g. http://localhost:5173; got "${raw}"`);
+    throw new Error(`MS_DEV_UI_ORIGIN must be the development UI's origin, e.g. http://localhost:5173; got "${withoutUserinfo(raw)}"`);
   }
   return raw;
 }

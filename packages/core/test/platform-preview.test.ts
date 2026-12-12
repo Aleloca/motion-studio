@@ -72,8 +72,15 @@ describe('PREVIEW_ORIGIN (the env parser)', () => {
     expect(() => parsePreviewOrigin(undefined, secure)).toThrow(/PREVIEW_ORIGIN.*required/);
     expect(() => parsePreviewOrigin('', { origin: 'http://localhost:4400', insecureCookies: true })).toThrow(/PREVIEW_ORIGIN.*required/);
     // Not an origin: a path, a query, credentials, another scheme, garbage.
-    for (const bad of ['https://preview.example.test/x', 'https://preview.example.test?a=1', 'https://u:p@preview.example.test', 'ftp://preview.example.test', 'not a url']) {
+    for (const bad of ['https://preview.example.test/x', 'https://preview.example.test?a=1', 'https://u:hunter2@preview.example.test', 'ftp://preview.example.test', 'not a url']) {
       expect(() => parsePreviewOrigin(bad, secure), bad).toThrow(/PREVIEW_ORIGIN.*e\.g\. https:\/\/preview\.studio\.example\.com/);
+    }
+    // A start error never quotes credentials: neither a valid URL's nor one that does not parse.
+    for (const bad of ['https://u:hunter2@preview.example.test', 'https://u:hunter2@bad host', 'http://u:hunter2@preview.example.test']) {
+      let message = '';
+      try { parsePreviewOrigin(bad, secure); } catch (e) { message = (e as Error).message; }
+      expect(message, bad).toMatch(/PREVIEW_ORIGIN/);
+      expect(message, bad).not.toContain('hunter2');
     }
     // http: with Secure cookies.
     expect(() => parsePreviewOrigin('http://preview.example.test', secure)).toThrow(/PREVIEW_ORIGIN.*https/);
@@ -112,6 +119,7 @@ describe('the composition server\'s public origin', () => {
     expect((await send(server.port, path, { host: 'preview.localhost:4401' })).status).toBe(421);
     expect((await send(server.port, path, { host: 'studio.example.test' })).status).toBe(421);
     await expect(startCompositionServer({ uiOrigins: [], publicOrigin: 'http://preview.localhost:4400/x' })).rejects.toThrow();
+    await expect(startCompositionServer({ uiOrigins: [], publicOrigin: 'http://u:hunter2@preview.localhost:4400' })).rejects.toThrow(/^(?!.*hunter2).*publicOrigin/);
   });
 });
 
@@ -169,6 +177,8 @@ describe('registerPreviewForward', () => {
     expect(h.cookie).toBeUndefined();
     expect(h.authorization).toBeUndefined();
     expect(Object.keys(h).filter((k) => k.startsWith('x-forwarded-'))).toEqual([]);
+    // Nothing the composition server answers sets a cookie on the preview host.
+    expect(res.headers['set-cookie']).toBeUndefined();
   });
 
   it('every other host passes on to the app; the preview host is matched without case', async () => {
@@ -316,6 +326,14 @@ describe('live preview on the platform', { timeout: 60_000 }, () => {
       expect(res.body, path).toBe('');
       expect(res.headers['content-security-policy'], path).toBeDefined();
     }
+    // A URL that does not decode (the router answers it before any hook): a bare 400, not the platform's JSON error.
+    const bad = await send(port, '/%zz', { host: `preview.localhost:${port}`, cookie });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toBe('');
+    // On the app host it stays the platform's own error.
+    const onApp = await send(port, '/%zz', { host: `127.0.0.1:${port}` });
+    expect(onApp.status).toBe(400);
+    expect(JSON.parse(onApp.body)).toMatchObject({ code: 'invalid-request' });
     // A state-changing method is the composition server's 405, never the platform's.
     const post = await send(port, '/api/auth/logout', { host: `preview.localhost:${port}`, cookie }, 'POST');
     expect(post.status).toBe(405);
@@ -338,6 +356,9 @@ describe('live preview on the platform', { timeout: 60_000 }, () => {
   it('PREVIEW_ORIGIN that is not valid stops the start; it leaves the environment', async () => {
     await expect(start({ origin: 'https://studio.example.test', insecureCookies: false })).rejects.toThrow(/PREVIEW_ORIGIN/);
     await expect(start({ previewOrigin: 'https://preview.example.test/path' })).rejects.toThrow(/PREVIEW_ORIGIN/);
+    // PLATFORM_ORIGIN's errors never quote credentials either.
+    await expect(start({ origin: 'ftp://u:hunter2@studio.example.test' })).rejects.toThrow(/^(?!.*hunter2).*PLATFORM_ORIGIN/);
+    await expect(start({ origin: 'http://u:hunter2@studio.example.test', insecureCookies: false })).rejects.toThrow(/^(?!.*hunter2).*PLATFORM_ORIGIN.*https/);
     const before = { p: process.env.PREVIEW_ORIGIN, d: process.env.MS_DEV_UI_ORIGIN };
     process.env.PREVIEW_ORIGIN = 'http://preview.localhost:1';
     process.env.MS_DEV_UI_ORIGIN = 'http://localhost:5173';

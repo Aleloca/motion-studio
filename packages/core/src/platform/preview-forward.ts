@@ -13,8 +13,8 @@ const FORWARDED_HEADERS = [
   'accept', 'accept-language', 'user-agent', 'cache-control', 'pragma',
 ] as const;
 
-/** Response headers that belong to one connection, not to the answer. */
-const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
+/** Response headers never passed back: those of one connection, and `set-cookie` (the preview host sets no cookie). */
+const DROPPED_BACK = new Set(['set-cookie', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
 
 export interface PreviewForwardOptions {
   /** The host of `PREVIEW_ORIGIN` (`preview.studio.example.com`, `preview.localhost:4400`), as a `Host` header names it. */
@@ -51,7 +51,7 @@ export function registerPreviewForward(app: FastifyInstance, o: PreviewForwardOp
     // No request body: the composition server answers GET and HEAD only (405 to anything else).
     const out = request({ host: '127.0.0.1', port: server.port, method: req.method, path: req.raw.url ?? '/', headers }, (answer) => {
       const back: Record<string, string | string[]> = {};
-      for (const [k, v] of Object.entries(answer.headers)) if (v !== undefined && !HOP_BY_HOP.has(k)) back[k] = v;
+      for (const [k, v] of Object.entries(answer.headers)) if (v !== undefined && !DROPPED_BACK.has(k)) back[k] = v;
       res.writeHead(answer.statusCode ?? 502, back);
       answer.pipe(res);
       answer.on('error', () => res.destroy());
