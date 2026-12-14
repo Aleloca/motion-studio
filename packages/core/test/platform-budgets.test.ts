@@ -218,6 +218,13 @@ describe('Budgets', () => {
     expect(audit.query({ workspaceId: ws, action: 'service.call' }).entries[0]).toMatchObject({ actorType: 'system', actorId: null });
   });
 
+  it('a call confirmed in Claude Code: the service.call row names the plugin and says confirmedBy plugin', () => {
+    budgets.record(ws, { ...paid('openai', 0.21, 'job-9'), confirmedBy: 'plugin' }, { ...ACTOR, via: 'plugin', tokenName: 'Laptop' }, 'promo');
+    const e = audit.query({ workspaceId: ws, action: 'service.call' }).entries[0]!;
+    expect(e).toMatchObject({ actorType: 'plugin', actorId: ACTOR.userId, actorLabel: `${ACTOR.label} · Laptop` });
+    expect(e.details).toMatchObject({ confirmedBy: 'plugin', job: 'job-9' });
+  });
+
   it('budget.threshold emitted once per month per scope', () => {
     caps({ openaiUsd: 10, totalUsd: 100 });
     budgets.record(ws, paid('openai', 7), ACTOR, 'promo');

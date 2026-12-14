@@ -25,7 +25,7 @@ export const DOWNLOAD_ROUTES = {
 } as const;
 
 /** `attachment; filename*=UTF-8''<name>` (RFC 5987/6266), and the headers that keep a browser from running or caching it. */
-function attachment(reply: FastifyReply, name: string): FastifyReply {
+export function attachment(reply: FastifyReply, name: string): FastifyReply {
   const encoded = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return reply
     .header('Content-Disposition', `attachment; filename*=UTF-8''${encoded}`)
@@ -34,13 +34,13 @@ function attachment(reply: FastifyReply, name: string): FastifyReply {
     .header('Cache-Control', 'private, no-store');
 }
 
-async function* each<T>(list: T[]): AsyncIterable<T> { for (const x of list) yield x; }
+export async function* each<T>(list: T[]): AsyncIterable<T> { for (const x of list) yield x; }
 
 /**
  * The body of a HEAD answer: an empty stream, so Fastify's HEAD route keeps the `Content-Length` set (an empty payload would
  * reset it to 0).
  */
-const headBody = () => Readable.from([]);
+export const headBody = () => Readable.from([]);
 
 /**
  * The byte range a `Range` header asks of a file of `size` bytes: null for the whole file (no header, another unit, several

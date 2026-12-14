@@ -443,6 +443,8 @@ export interface LockView {
   lastActiveAt: number;
   agentRunning: boolean;
   takeover: { userId: string; name: string; askedAt: number } | null;
+  /** Phase 7: the holder holds it from Claude Code (their last take or heartbeat came from the plugin). */
+  via?: 'plugin';
 }
 
 /** `POST /api/w/:id/locks`, `DELETE /api/w/:id/locks`, `POST /api/w/:id/locks/takeover`. */

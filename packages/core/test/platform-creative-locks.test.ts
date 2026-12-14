@@ -101,6 +101,25 @@ describe('CreativeLocks', () => {
     expect(JSON.stringify(locks.list(WS))).not.toContain('@x.test');
   });
 
+  it('a lock taken from Claude Code says so (via plugin); a later heartbeat from the app clears it, and each change is reported', () => {
+    const plugin: PlatformActor = { ...ann, via: 'plugin', tokenName: 'Laptop' };
+    expect(locks.acquire(WS, 'acme', 'promo', plugin).via).toBe('plugin');
+    expect(locks.list(WS)[0]!.via).toBe('plugin');
+    clock += 1000;
+    expect(locks.heartbeat(WS, 'acme', 'promo', plugin, false).via).toBe('plugin');
+    const before = changes.length;
+    clock += 1000;
+    const browser = locks.heartbeat(WS, 'acme', 'promo', ann, true);
+    expect(browser).not.toHaveProperty('via');
+    expect(locks.list(WS)[0]).not.toHaveProperty('via');
+    expect(changes.slice(before).map((c) => c.lock?.via)).toEqual([undefined]);
+    // Back in Claude Code: the label returns.
+    expect(locks.heartbeat(WS, 'acme', 'promo', plugin, true).via).toBe('plugin');
+    // A lock passed to someone else is the app's until their own take or heartbeat says otherwise.
+    locks.requestTakeover(WS, 'acme', 'promo', bob);
+    expect(locks.answerTakeover(WS, 'acme', 'promo', plugin, true)).not.toHaveProperty('via');
+  });
+
   it('check takes a free lock implicitly and returns null; the holder passes; another user gets the holder\'s view', () => {
     expect(locks.check(WS, 'acme', 'promo', ann)).toBeNull();
     expect(locks.list(WS)[0]!.holder.userId).toBe('u-ann');

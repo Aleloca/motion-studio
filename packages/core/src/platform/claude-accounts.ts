@@ -7,7 +7,7 @@ import type { ClaudeAccountKind, ClaudeAccountView, WorkspaceClaudeAccount } fro
 import { t } from '../i18n.ts';
 import { redact } from '../secrets/vault.ts';
 import { CodedError } from '../workspace-store.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog, type PluginVia } from './audit.ts';
 import { seal, unseal } from './crypto.ts';
 import type { PlatformDb } from './db.ts';
 
@@ -17,7 +17,8 @@ import type { PlatformDb } from './db.ts';
  */
 export type VerifyClaudeToken = (kind: ClaudeAccountKind, secret: string) => Promise<{ ok: true } | { ok: false; reason: string }>;
 
-export interface ClaudeAccountActor { userId: string; label: string; ip?: string | null }
+/** Who changes an account; `via`: a plugin request (the audit names the plugin and its token). */
+export interface ClaudeAccountActor extends PluginVia { userId: string; label: string; ip?: string | null }
 
 export interface ClaudeAccountsOptions {
   verify?: VerifyClaudeToken;
@@ -385,7 +386,7 @@ export class ClaudeAccounts {
 
   private audit(actor: ClaudeAccountActor, action: string, target: string | null, details?: Record<string, unknown>, workspaceId?: string): void {
     this.opts.audit.append({
-      actorType: 'user', actorId: actor.userId, actorLabel: actor.label, ip: actor.ip ?? null, action, target,
+      ...auditActorOf(actor), action, target,
       workspaceId: workspaceId ?? null, ...(details ? { details } : {}),
     });
     this.opts.onChanged?.();

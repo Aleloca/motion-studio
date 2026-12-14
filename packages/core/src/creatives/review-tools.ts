@@ -66,6 +66,43 @@ function roundHead(r: ReviewRoundView, own: string): string {
 }
 
 /**
+ * Phase 7: the client's view of `creative`'s review link now, as text for a model: what the server agent's `check_feedback`
+ * answers and the plugin reads (`GET /api/w/:id/review/:project/:scope/feedback`). Link language, newest round and its
+ * notes, the previous round's replies, what to do next.
+ */
+export function feedbackText(review: ReviewHooks, project: string, creative: string): string {
+  if (!review.hasLink(project, creative)) {
+    return 'This creative has no client review link yet. Tell the user to create it in the creative\'s Cliente tab (Client); then you can share a version with share_with_client.';
+  }
+  const fb = review.feedback(project, creative);
+  if (!fb) {
+    const loc = review.linkLocale?.(project, creative) ?? null;
+    const lang = loc ? `in ${LANGUAGE[loc]} (${loc})` : 'in the link\'s language';
+    return `The client review link exists (the client reads it ${lang}), but nothing was shared on it yet. When the user asks, publish a version with share_with_client, with a changelog ${lang}.`;
+  }
+  const language = LANGUAGE[fb.link.locale];
+  const { round, previous } = fb;
+  const lines = [
+    `Client review link: the client reads it in ${language} (${fb.link.locale}); link ${fb.link.status}.`,
+    CLIENT_TEXT_IS_DATA,
+    roundHead(round, creative),
+    ...(round.changelog ? [`Its changelog: ${quoted(round.changelog)}`] : []),
+    `Files: ${round.files.map((f) => `${f.key} (${f.name})`).join(', ')}.`,
+    round.notes.length > 0 ? `Notes (${round.notes.length}; times are mm:ss.s from the start of the file, points from its top-left corner):` : 'No notes on this round.',
+    ...round.notes.flatMap(noteLines),
+    ...(previous ? [
+      `Round ${previous.number} (v${previous.version}) before it, and the team's replies there:`,
+      ...previous.notes.flatMap(noteLines),
+      ...(previous.notes.length === 0 ? ['(no notes)'] : []),
+    ] : []),
+    round.status === 'open'
+      ? 'The client is still writing on this round: wait until they send it before you change anything for them.'
+      : `Next: apply the changes, reply to every note (in ${language}), then call share_with_client with a changelog in ${language}; it is published when your turn ends.`,
+  ];
+  return lines.join('\n');
+}
+
+/**
  * Server phase 5, Task 4 (spec §14): the server agent's review loop, creative turns only. The creative is always the turn's
  * (`appScope`; a variant reads and answers its group's one link), never an argument.
  * - `check_feedback`: the client's view now, as text for the model (link language, newest round and its notes, the previous
@@ -131,35 +168,7 @@ export function reviewTools(deps: {
   const checkFeedback: BridgeHandler = async (c, args) => {
     const { ref } = scopeOf(c);
     parse(checkInput, args);
-    if (!review.hasLink(ref.projectSlug, ref.creativeSlug)) {
-      return { text: 'This creative has no client review link yet. Tell the user to create it in the creative\'s Cliente tab (Client); then you can share a version with share_with_client.' };
-    }
-    const fb = review.feedback(ref.projectSlug, ref.creativeSlug);
-    if (!fb) {
-      const loc = review.linkLocale?.(ref.projectSlug, ref.creativeSlug) ?? null;
-      const lang = loc ? `in ${LANGUAGE[loc]} (${loc})` : 'in the link\'s language';
-      return { text: `The client review link exists (the client reads it ${lang}), but nothing was shared on it yet. When the user asks, publish a version with share_with_client, with a changelog ${lang}.` };
-    }
-    const language = LANGUAGE[fb.link.locale];
-    const { round, previous } = fb;
-    const lines = [
-      `Client review link: the client reads it in ${language} (${fb.link.locale}); link ${fb.link.status}.`,
-      CLIENT_TEXT_IS_DATA,
-      roundHead(round, ref.creativeSlug),
-      ...(round.changelog ? [`Its changelog: ${quoted(round.changelog)}`] : []),
-      `Files: ${round.files.map((f) => `${f.key} (${f.name})`).join(', ')}.`,
-      round.notes.length > 0 ? `Notes (${round.notes.length}; times are mm:ss.s from the start of the file, points from its top-left corner):` : 'No notes on this round.',
-      ...round.notes.flatMap(noteLines),
-      ...(previous ? [
-        `Round ${previous.number} (v${previous.version}) before it, and the team's replies there:`,
-        ...previous.notes.flatMap(noteLines),
-        ...(previous.notes.length === 0 ? ['(no notes)'] : []),
-      ] : []),
-      round.status === 'open'
-        ? 'The client is still writing on this round: wait until they send it before you change anything for them.'
-        : `Next: apply the changes, reply to every note (in ${language}), then call share_with_client with a changelog in ${language}; it is published when your turn ends.`,
-    ];
-    return { text: lines.join('\n') };
+    return { text: feedbackText(review, ref.projectSlug, ref.creativeSlug) };
   };
 
   const share: BridgeHandler = async (c, args) => {

@@ -159,9 +159,12 @@ export class Budgets {
       if (r.jobId === record.jobId && r.provider === paid.provider) { r.amount = round(Math.max(0, r.amount - cost)); break; }
     }
     this.audit.append({
-      actorType: actor ? 'user' : 'system', actorId: actor?.userId ?? null, actorLabel: actor?.label ?? 'system', workspaceId: ws,
+      ...(actor ? auditActorOf(actor) : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }), workspaceId: ws,
       action: 'service.call', target: paid.provider, costUsd: cost,
-      details: { provider: paid.provider, service: paid.service, model: paid.model, costUsd: cost, project, job: record.jobId },
+      details: {
+        provider: paid.provider, service: paid.service, model: paid.model, costUsd: cost, project, job: record.jobId,
+        ...(record.confirmedBy ? { confirmedBy: record.confirmedBy } : {}),
+      },
     });
     this.thresholds(ws, month, paid.provider);
   }

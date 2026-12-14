@@ -34,9 +34,13 @@ export interface CreativeLocksOptions {
 interface Row {
   workspace_id: string; project: string; scope: string; holder_id: string; since: number;
   last_seen_at: number; last_active_at: number; takeover_by: string | null; takeover_at: number | null;
+  /** Phase 7: 'plugin' when the holder's last take or heartbeat came from Claude Code. */
+  via: 'plugin' | null;
 }
 
 type Actor = Pick<PlatformActor, 'userId' | 'label' | 'via' | 'tokenName'> | null;
+
+const viaOf = (a: Pick<PlatformActor, 'via'>): 'plugin' | null => (a.via === 'plugin' ? 'plugin' : null);
 
 const agentBusy = () => new PlatformError(409, 'agent-running', t().platform.lockAgentRunning);
 
@@ -67,7 +71,7 @@ export class CreativeLocks {
     const row = this.current(ws, project, scope);
     if (!row) return this.take(ws, project, scope, user, false);
     if (row.holder_id !== user.userId) throw new LockError(this.view(row));
-    return this.view(this.touch(row, true));
+    return this.view(this.touch(row, true, viaOf(user)));
   }
 
   /** The holder's page is still there (`active`: the person did something since the last beat). Free: taken again. */
@@ -76,7 +80,7 @@ export class CreativeLocks {
     const row = this.current(ws, project, scope);
     if (!row) return this.take(ws, project, scope, user, false);
     if (row.holder_id !== user.userId) throw new LockError(this.view(row));
-    return this.view(this.touch(row, active));
+    return this.view(this.touch(row, active, viaOf(user)));
   }
 
   /**
@@ -240,28 +244,31 @@ export class CreativeLocks {
     const now = this.now();
     const row: Row = {
       workspace_id: ws, project, scope, holder_id: user.userId, since: now, last_seen_at: now, last_active_at: now, takeover_by: null, takeover_at: null,
+      via: viaOf(user),
     };
     this.store.db.prepare(
-      `INSERT INTO creative_locks (workspace_id, project, scope, holder_id, since, last_seen_at, last_active_at, takeover_by, takeover_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
-    ).run(ws, project, scope, user.userId, now, now, now);
+      `INSERT INTO creative_locks (workspace_id, project, scope, holder_id, since, last_seen_at, last_active_at, takeover_by, takeover_at, via)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+    ).run(ws, project, scope, user.userId, now, now, now, row.via);
     this.log(row, 'lock.taken', user, implicit ? { implicit: true } : {});
     return this.changed(row);
   }
 
-  private touch(row: Row, active: boolean): Row {
+  /** Refreshes the lock; `via` (a take or a heartbeat of the holder): where it is held from now, else unchanged. */
+  private touch(row: Row, active: boolean, via?: 'plugin' | null): Row {
     const now = this.now();
-    const next = { ...row, last_seen_at: now, last_active_at: active ? now : row.last_active_at };
-    this.store.db.prepare('UPDATE creative_locks SET last_seen_at = ?, last_active_at = ? WHERE workspace_id = ? AND project = ? AND scope = ?')
-      .run(next.last_seen_at, next.last_active_at, row.workspace_id, row.project, row.scope);
+    const next = { ...row, last_seen_at: now, last_active_at: active ? now : row.last_active_at, ...(via !== undefined ? { via } : {}) };
+    this.store.db.prepare('UPDATE creative_locks SET last_seen_at = ?, last_active_at = ?, via = ? WHERE workspace_id = ? AND project = ? AND scope = ?')
+      .run(next.last_seen_at, next.last_active_at, next.via, row.workspace_id, row.project, row.scope);
+    if (via !== undefined && via !== row.via) this.changed(next);
     return next;
   }
 
   private transfer(row: Row, to: string, reason: 'given' | 'no-answer' | 'inactive', actor: Actor): Row {
     const now = this.now();
-    const next: Row = { ...row, holder_id: to, since: now, last_seen_at: now, last_active_at: now, takeover_by: null, takeover_at: null };
+    const next: Row = { ...row, holder_id: to, since: now, last_seen_at: now, last_active_at: now, takeover_by: null, takeover_at: null, via: null };
     this.store.db.prepare(
-      `UPDATE creative_locks SET holder_id = ?, since = ?, last_seen_at = ?, last_active_at = ?, takeover_by = NULL, takeover_at = NULL
+      `UPDATE creative_locks SET holder_id = ?, since = ?, last_seen_at = ?, last_active_at = ?, takeover_by = NULL, takeover_at = NULL, via = NULL
        WHERE workspace_id = ? AND project = ? AND scope = ?`,
     ).run(to, now, now, now, row.workspace_id, row.project, row.scope);
     this.log(next, 'lock.transferred', actor, { from: row.holder_id, to, reason });
@@ -305,6 +312,7 @@ export class CreativeLocks {
       since: row.since, lastActiveAt: row.last_active_at,
       agentRunning: this.opts.agentRunning(row.workspace_id, row.project, row.scope),
       takeover: row.takeover_by === null ? null : { userId: row.takeover_by, name: this.nameOf(row.takeover_by), askedAt: row.takeover_at ?? row.since },
+      ...(row.via === 'plugin' ? { via: 'plugin' as const } : {}),
     };
   }
 }

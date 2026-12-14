@@ -1119,6 +1119,8 @@ export const en = {
     brandKitCommit: 'Brand kit updated',
     guidelinesCommit: 'Guidelines updated',
     addGoogleFontCommit: (p: { family: string }) => `Add Google Fonts font ${p.family}`,
+    generatedAssetCommit: (p: { file: string }) => `Generated asset ${p.file}`,
+    stockAssetCommit: (p: { file: string }) => `Stock asset ${p.file}`,
     addSourceCommit: 'Add brand source',
     removeSourceCommit: 'Remove brand source',
     syncSourcesCommit: 'Align brand sources with references',
@@ -1987,6 +1989,8 @@ export const en = {
       lock: {
         heldBy: (p: { name: string; min: number }) => `${p.name} is editing this · for ${p.min} min`,
         heldByBrand: (p: { name: string; min: number }) => `Editing the brand: ${p.name} · for ${p.min} min`,
+        /** Phase 7: the holder's name when they hold the lock from Claude Code (the plugin). */
+        holderViaPlugin: (p: { name: string }) => `${p.name} (Claude Code)`,
         askTakeover: 'Ask to take over',
         asked: 'Request sent: waiting for an answer.',
         askFailed: (p: { detail: string }) => `Could not send the request. ${p.detail}`,

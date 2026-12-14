@@ -6,9 +6,9 @@ import {
 import { t } from '../i18n.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
 import type { ClaudeAccountActor, ClaudeAccounts } from './claude-accounts.ts';
-import { PlatformError, requireServerAdmin, requireTotpIfNeeded } from './guards.ts';
+import { PlatformError, pluginVia, requireServerAdmin, requireTotpIfNeeded } from './guards.ts';
 
-const actorOf = (s: SessionView, req: FastifyRequest): ClaudeAccountActor => ({ userId: s.user.id, label: s.user.email, ip: req.ip });
+const actorOf = (s: SessionView, req: FastifyRequest): ClaudeAccountActor => ({ userId: s.user.id, label: s.user.email, ip: req.ip, ...pluginVia(req) });
 
 /**
  * `/api/admin/claude-accounts` and `/api/admin/workspaces/:id/claude-accounts` (server admins only): the only way an

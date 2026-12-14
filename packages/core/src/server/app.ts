@@ -70,6 +70,8 @@ import type { InstallIo } from '../providers/google-fonts.ts';
 import { registerBrandRoutes } from './brand-routes.ts';
 import { EventHub } from './event-hub.ts';
 import { registerLibraryRoutes } from './library-routes.ts';
+import { registerStockRoutes } from './stock-routes.ts';
+import { registerCompositionsZipRoute } from './compositions-zip-route.ts';
 import { registerProjectRoutes } from './project-routes.ts';
 import { registerUsageRoutes } from './usage-routes.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
@@ -165,6 +167,8 @@ export interface ServerDeps {
   localizeHttp?: { fetch?: typeof fetch; transport?: Transport; lookup?: LookupFn };
   /** Network of the agent's paid provider tools (tests inject a fake fetch; default: the real one). */
   providerHttp?: { fetch?: typeof fetch; transport?: Transport; lookup?: LookupFn };
+  /** Network of the plugin's stock routes (phase 7; tests inject a fake fetch; default: the real one, downloads through the pinned-DNS transport). */
+  stockHttp?: { fetch?: typeof fetch; transport?: Transport; lookup?: LookupFn };
   /** What the app has learned about the provider keys (core memory only; tests inject one to read it). */
   keyChecks?: KeyCheckCache;
   /** Network of the key checks (tests inject a fake fetch; default: the real one). */
@@ -1094,7 +1098,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   registerLocalizationRoutes(app, { requireWorkspace, turns, media, presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets, fontsHttp,
     ...(deps.fontsInstallIo ? { fontsIo: deps.fontsInstallIo } : {}), localize, previews });
   registerVoicesRoutes(app, { vault, http: deps.voicesHttp ?? { fetch: globalThis.fetch }, signer: new UrlSigner(deps.signedUrlTtlMs), keyChecks, apiBase });
-  registerGenerateRoutes(app, { requireWorkspace, vault, approvals, media, queue, keyChecks, http: deps.generateHttp ?? { fetch: globalThis.fetch }, broadcast: (m) => hub.broadcast(m), ledger: usageLedger, ...(paidGate ? { paidGate } : {}) });
+  registerCompositionsZipRoute(app, { requireWorkspace });
+  registerStockRoutes(app, { requireWorkspace, vault, keyChecks, media, git: deps.git, broadcast: (m) => hub.broadcast(m), http: deps.stockHttp ?? {} });
+  registerGenerateRoutes(app, { requireWorkspace, vault, approvals, media, queue, keyChecks, http: deps.generateHttp ?? { fetch: globalThis.fetch }, broadcast: (m) => hub.broadcast(m), ledger: usageLedger, git: deps.git, ...(paidGate ? { paidGate } : {}) });
   registerProjectRoutes(app, {
     requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m),
     // Behind the platform a viewer is shown the linked folders by name, never the server's absolute paths.

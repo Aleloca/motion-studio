@@ -85,7 +85,7 @@ async function readBrandVoice(projectDir: string) {
 }
 
 /** The helpers every paid path shares (the agent tools and the localize turn's voices): keys, services, key checks, files. */
-function paidHelpers(deps: Pick<ProviderToolsDeps, 'vault' | 'keyChecks' | 'ledger'>) {
+export function paidHelpers(deps: Pick<ProviderToolsDeps, 'vault' | 'keyChecks' | 'ledger'>) {
   const keyOf = async (p: keyof typeof LABEL) => {
     const k = await deps.vault.get(p);
     if (!k) throw new ProviderError(400, t().providers.configureKey({ provider: LABEL[p] }));

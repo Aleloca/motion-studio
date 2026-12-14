@@ -83,6 +83,13 @@ describe('reviewHooksFor', () => {
     expect(sent).toEqual([{ ws: WS, m: { type: 'review', project: 'acme', scope: 'promo', event: 'published' } }]);
   });
 
+  it('a round published by a plugin actor is audited as the plugin (its token named)', async () => {
+    reviews.create(WS, 'acme', 'promo', 'it', ann);
+    await hooks().publish({ ...publishInput(), actor: { ...ann, via: 'plugin', tokenName: 'Laptop' } });
+    const row = p.db.prepare("SELECT actor_type, actor_id, actor_label, client FROM audit_log WHERE action = 'review.published'").get() as Record<string, unknown>;
+    expect(row).toEqual({ actor_type: 'plugin', actor_id: ann.userId, actor_label: `${ann.label} · Laptop`, client: 'plugin' });
+  });
+
   it('a round refuses duplicate or malformed file keys', async () => {
     reviews.create(WS, 'acme', 'promo', 'it', ann);
     const h = hooks();

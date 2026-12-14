@@ -88,6 +88,8 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`GET ${P}/permissions`]: 'viewer',
   [`DELETE ${P}/permissions`]: 'member', // forgets a remembered agent permission (only ever stricter)
   [`POST ${P}/generate`]: 'member',
+  [`POST ${P}/stock/search`]: 'member', // phase 7: the plugin's stock search (free, the workspace's keys)
+  [`POST ${P}/stock/download`]: 'member', // phase 7: into the project's library, then committed
   'GET /api/recent-creatives': 'viewer',
 
   // ---- brand ----
@@ -204,6 +206,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`POST ${V}/preview-session`]: 'member', // starts a live preview process
   [`DELETE ${V}/preview-session/:token`]: 'member',
   [`GET ${V}/compositions/:format`]: 'viewer',
+  [`GET ${V}/compositions.zip`]: 'viewer', // phase 7: the version's compositions for a plugin clone or pull (outputs/ is gitignored)
   [`POST ${V}/duplicate-format`]: 'member',
   [`GET ${V}/storyboards/:format`]: 'viewer', // made on first view (a cache of what the version already is)
   [`POST ${V}/formats/:f/use-as-brand-logo`]: 'member',

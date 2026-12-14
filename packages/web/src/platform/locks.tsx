@@ -299,9 +299,10 @@ const LockContext = createContext<LockState | null>(null);
 export function useLockedByOther(): boolean {
   return useContext(LockContext)?.readOnly ?? false;
 }
-/** "La sta modificando Marco · da 12 min", or for the project lock "Sta modificando il brand: Marco · da 12 min". */
+/** "La sta modificando Marco · da 12 min", or for the project lock "Sta modificando il brand: Marco · da 12 min"; «Marco (Claude Code)» from the plugin. */
 function heldText(l: ReturnType<typeof useT>['web']['platform']['lock'], lock: LockView): string {
-  const p = { name: lock.holder.name, min: minutesSince(lock.since) };
+  const name = lock.via === 'plugin' ? l.holderViaPlugin({ name: lock.holder.name }) : lock.holder.name;
+  const p = { name, min: minutesSince(lock.since) };
   return lock.scope === PROJECT_LOCK_SCOPE ? l.heldByBrand(p) : l.heldBy(p);
 }
 

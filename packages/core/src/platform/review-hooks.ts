@@ -1,7 +1,7 @@
 import { lockScopeOf, reviewRoundTakesReplies, type ServerMessage } from '@motion-studio/shared';
 import type { ReviewHooks } from '../creatives/review-publish.ts';
 import { t } from '../i18n.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog } from './audit.ts';
 import { PlatformError } from './guards.ts';
 import type { ReviewStore } from './review-store.ts';
 import type { StorageService } from './storage/storage-service.ts';
@@ -48,7 +48,7 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       // Recorded: from here on nothing may fail the publication (its copies would be removed under a live round).
       try {
         audit.append({
-          actorType: 'user', actorId: actor.userId, actorLabel: actor.label, workspaceId: ws, action: 'review.published',
+          ...auditActorOf(actor), workspaceId: ws, action: 'review.published',
           target: `${project}/${link.scope}`, details: { link: link.id, round: round.number, creative, version, files: files.length },
         });
         tell(project, link.scope, 'published');

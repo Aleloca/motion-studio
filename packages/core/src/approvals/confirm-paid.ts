@@ -47,13 +47,17 @@ const providerOfRule = (rule: string): PaidProvider => (rule.includes('elevenlab
  * agent tools and the core-run Generate jobs, so both go through the same approval card and the same rules. `batch` (Phase 12):
  * several calls of one provider confirmed together on one `paid-batch` card; the same rule ("Always" for the provider's kind)
  * covers it, and "Always" on that card saves the same rule. Phase 15: a call of a job the broker `cover`s (a variant fan-out)
- * waits for that batch's decision instead of asking.
+ * waits for that batch's decision instead of asking. Server phase 7: `preConfirmed` (a cost the person confirmed in their
+ * Claude Code) skips the card; the gate still runs.
  */
-export async function confirmPaid(deps: { approvals: ApprovalBroker; settings: () => Promise<WorkspaceSettings>; paidGate?: CorePaidGate }, c: PaidContext, rule: string, title: string, detail: string, batch?: PaidBatch, cost?: PaidCost): Promise<() => void> {
+export async function confirmPaid(deps: { approvals: ApprovalBroker; settings: () => Promise<WorkspaceSettings>; paidGate?: CorePaidGate }, c: PaidContext, rule: string, title: string, detail: string, batch?: PaidBatch, cost?: PaidCost, opts: { preConfirmed?: boolean } = {}): Promise<() => void> {
   // Server phase 2: the platform's gate (budgets) comes first, whatever the confirmation setting or a stored rule says: a
   // refusal ends the call before any card. Its pass is released here when the confirmation fails, else by the caller once
   // the paid call is over (the returned function).
   const pass = passPaidGate(deps.paidGate, { jobId: c.jobId, provider: cost?.provider ?? providerOfRule(rule), operation: rule, estimatedUsd: cost?.estimatedUsd ?? null });
+  // Server phase 7: the person already confirmed this cost in their Claude Code (the plugin's `confirm: true`): the gate
+  // only, no card.
+  if (opts.preConfirmed) return pass.release;
   try {
     await ask(deps, c, rule, title, pass.warn ? `${pass.warn}\n\n${detail}` : detail, batch);
   } catch (err) {

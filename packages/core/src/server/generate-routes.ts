@@ -9,6 +9,7 @@ import { confirmPaid, passPaidGate, type CorePaidGate, type PaidCost } from '../
 import { jobHttp } from '../bridge/provider-tools.ts';
 import { JobConflictError, type JobQueue } from '../jobs/job-queue.ts';
 import { LibraryStore } from '../library/library-store.ts';
+import type { Git } from '../git.ts';
 import type { MediaTools } from '../media/media-tools.ts';
 import { elevenlabsMusic, elevenlabsSoundEffect, MUSIC_MODEL, validateMusic, validateSoundEffect } from '../providers/elevenlabs-audio.ts';
 import { saveGeneratedFile } from '../providers/files.ts';
@@ -20,7 +21,7 @@ import { canonicalVoice, voiceProviderOf } from '../providers/voices.ts';
 import type { SecretsVault } from '../secrets/vault.ts';
 import { imageBill, musicBill, recordPaidUsage, sfxBill, voiceBill, type PaidBill } from '../usage/paid-usage.ts';
 import type { UsageLedger } from '../usage/usage-ledger.ts';
-import { WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
+import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
 
 export interface GenerateRoutesContext {
@@ -30,6 +31,8 @@ export interface GenerateRoutesContext {
   ledger: UsageLedger;
   /** Server phase 2: the platform's paid gate (budgets), asked at the POST and again before the confirmation. Absent: none. */
   paidGate?: CorePaidGate;
+  /** Server phase 7: the generated file is committed once registered (a plugin pull sees it). */
+  git: Pick<Git, 'commitAll'>;
 }
 
 const LABEL = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' } as const;
@@ -50,6 +53,11 @@ const body = z.discriminatedUnion('kind', [
     durationSec: num, instrumental: z.boolean().optional(), name }) }).strict(),
 ]);
 type Body = z.infer<typeof body>;
+/**
+ * Server phase 7, beside the request (the plugin's two steps): `estimate` answers what the card would say and cost, with no
+ * job; `confirmedUsd` (the plugin only) is the cost the person confirmed in their Claude Code.
+ */
+const pluginFields = z.object({ estimate: z.literal(true).optional(), confirmedUsd: z.number().finite().min(0).optional() }).strict();
 
 const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'file';
 /** The confirmation rule of a request and what it is estimated to cost (the price lists of report 66), before any call. */
@@ -60,6 +68,17 @@ function paidOf(b: Body, size: { width: number; height: number } | null, prompt:
   return { rule: 'provider:music-elevenlabs', provider: 'elevenlabs', estimatedUsd: musicBill(b.options.durationSec).costUsd };
 }
 
+/** The approval card of a request: its rule, title and detail (the same text the plugin shows before `confirm: true`). */
+function cardOf(b: Body, checked: { prompt: string; size: { width: number; height: number } | null }): { rule: string; title: string; detail: string } {
+  if (b.kind === 'image') {
+    const size = checked.size!;
+    return { rule: 'provider:openai-images', title: t().approvals.generateImage, detail: t().approvals.imageDetail({ width: size.width, height: size.height, refs: 0, prompt: checked.prompt.slice(0, 300) }) };
+  }
+  if (b.kind === 'voice') return { rule: `provider:tts-${b.provider}`, title: t().approvals.generateVoice({ provider: LABEL[b.provider] }), detail: checked.prompt.slice(0, 300) };
+  if (b.kind === 'sfx') return { rule: 'provider:sfx-elevenlabs', title: t().approvals.generateSfx({ provider: LABEL.elevenlabs }), detail: t().approvals.audioDetail({ provider: LABEL.elevenlabs, seconds: b.options.durationSec ?? null, prompt: checked.prompt.slice(0, 300) }) };
+  return { rule: 'provider:music-elevenlabs', title: t().approvals.generateMusic({ provider: LABEL.elevenlabs }), detail: t().approvals.audioDetail({ provider: LABEL.elevenlabs, seconds: b.options.durationSec, prompt: checked.prompt.slice(0, 300) }) };
+}
+
 const asWorkspaceError = (e: unknown): never => {
   if (e instanceof ProviderError) throw new WorkspaceError(e.status === 400 || e.status === 429 ? e.status : 503, e.message);
   throw e;
@@ -68,7 +87,11 @@ const asWorkspaceError = (e: unknown): never => {
 /**
  * POST /api/projects/:slug/generate: a direct user action (no agent, and brief.services does not apply). The request is
  * validated and the key checked at once; the paid call then runs as a core job (`asset-generation`) that asks the same
- * confirmation as the agent tools, can be cancelled, and registers its result in the library.
+ * confirmation as the agent tools, can be cancelled, and registers its result in the library (then commits it).
+ * Server phase 7 (the plugin): `estimate: true` runs the checks, the key and the budget gate and answers
+ * `{ estimatedUsd, provider, title, detail }` with no job; `confirmedUsd` (only from a plugin request, else 400
+ * `invalid-request`) skips the approval card when the estimate is within it (the budget gate still runs), and the usage
+ * line and its audit say `confirmedBy: 'plugin'`.
  */
 export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutesContext) {
   const keyChecks = ctx.keyChecks;
@@ -98,9 +121,15 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
   };
 
   app.post<{ Params: { slug: string } }>('/api/projects/:slug/generate', async (req, reply) => {
-    const parsed = body.safeParse(req.body ?? {});
-    if (!parsed.success) throw new WorkspaceError(400, t().errors.invalidRequest);
+    const raw = (req.body ?? {}) as Record<string, unknown>;
+    const { estimate, confirmedUsd, ...rest } = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {};
+    const parsed = body.safeParse(rest);
+    const extra = pluginFields.safeParse({ estimate, confirmedUsd });
+    if (!parsed.success || !extra.success) throw new WorkspaceError(400, t().errors.invalidRequest);
     const b = parsed.data;
+    const actor = ctx.queue.currentActor();
+    const confirmed = extra.data.confirmedUsd;
+    if (confirmed !== undefined && actor?.via !== 'plugin') throw new CodedError(400, t().errors.invalidRequest, 'invalid-request');
     const ws = ctx.requireWorkspace();
     await ws.getProject(req.params.slug);
     const projectDir = ws.projectDir(req.params.slug);
@@ -113,12 +142,17 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     // again before its confirmation, so this check holds nothing: released at once).
     const { rule, ...cost } = paidOf(b, checked.size, checked.prompt);
     // The job does not exist yet: the request's own actor is named (the job will capture the same one when queued).
-    passPaidGate(ctx.paidGate, { jobId, operation: rule, ...cost, actor: ctx.queue.currentActor() }).release();
+    passPaidGate(ctx.paidGate, { jobId, operation: rule, ...cost, actor }).release();
+    if (extra.data.estimate) {
+      const card = cardOf(b, checked);
+      return reply.send({ estimatedUsd: cost.estimatedUsd, provider: cost.provider, title: card.title, detail: card.detail });
+    }
+    const preConfirmed = confirmed !== undefined && cost.estimatedUsd !== null && cost.estimatedUsd <= confirmed;
 
     try {
       const job = ctx.queue.enqueue({
         id: jobId, key: `generate:${randomUUID()}:${projectSlug}`, kind: 'asset-generation', label: jobLabel(b), lane: 'generate',
-        run: (signal, jobId) => run({ b, checked, apiKey, projectSlug, projectDir, signal, jobId }),
+        run: (signal, jobId) => run({ b, checked, apiKey, projectSlug, projectDir, signal, jobId, preConfirmed }),
       });
       return reply.status(202).send({ jobId: job.id });
     } catch (e) {
@@ -127,7 +161,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     }
   });
 
-  interface Run { b: Body; checked: { prompt: string; size: { width: number; height: number } | null }; apiKey: string; projectSlug: string; projectDir: string; signal: AbortSignal; jobId: string }
+  interface Run { b: Body; checked: { prompt: string; size: { width: number; height: number } | null }; apiKey: string; projectSlug: string; projectDir: string; signal: AbortSignal; jobId: string; preConfirmed: boolean }
 
   async function run(r: Run): Promise<void | 'cancelled'> {
     const { b, checked, apiKey, projectSlug, projectDir, signal } = r;
@@ -135,8 +169,9 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const cost = paidOf(b, checked.size, checked.prompt);
     /** The gate and the confirmation; the pass is released once the paid call is over (`paidCall`'s finally). */
     let release = () => {};
-    const paid = async (rule: string, title: string, detail: string) => {
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, rule, title, detail, undefined, cost);
+    const card = cardOf(b, checked);
+    const paid = async () => {
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed });
     };
     const http = { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}), apiKey };
     /** A 401/403 from the provider means the key lacks this capability: remembered in memory, then the error goes on. */
@@ -157,7 +192,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const paidCall = async <T extends { bill: PaidBill }>(provider: Provider, capability: KeyCapability, call: () => Promise<T>): Promise<T> => {
       try {
         const out = await checkedCall(provider, capability, call);
-        await recordPaidUsage(ctx.ledger, projectDir, { jobId: r.jobId, creativeSlug: null, bill: out.bill });
+        await recordPaidUsage(ctx.ledger, projectDir, { jobId: r.jobId, creativeSlug: null, bill: out.bill, ...(r.preConfirmed ? { confirmedBy: 'plugin' as const } : {}) });
         return out;
       } finally { release(); }
     };
@@ -173,13 +208,17 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
         throw e;
       }
       ctx.broadcast({ type: 'library', project: projectSlug });
+      // Server phase 7: committed, so a plugin pull sees it. A failed commit fails nothing (the next commit takes it along).
+      await ctx.git.commitAll(projectDir, t().jobs.generatedAssetCommit({ file })).catch((err: Error) => {
+        console.warn(`Motion Studio: the generated file ${file} was not committed: ${err.message}`);
+      });
     };
     const attribution = (p: Provider) => t().providers.audioAttribution({ provider: LABEL[p] });
 
     try {
       if (b.kind === 'image') {
         const size = checked.size!;
-        await paid('provider:openai-images', t().approvals.generateImage, t().approvals.imageDetail({ width: size.width, height: size.height, refs: 0, prompt: checked.prompt.slice(0, 300) }));
+        await paid();
         alive();
         const img = await paidCall('openai', 'images', () => generateImage(http, { prompt: checked.prompt, width: size.width, height: size.height, quality: b.options.quality, background: b.options.background }));
         await store('generated', 'png', img.bytes, (f) => ({ file: f, origin: 'generated', description: checked.prompt.slice(0, 2000), tags: ['gpt-image-2'], provider: 'openai', model: OPENAI_IMAGE_MODEL }));
@@ -189,7 +228,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
         // that cannot list voices fails the job without an approval card (and a refused list is not a missing text_to_speech).
         const voice = b.provider === 'elevenlabs' && !b.options.voice ? await checkedCall('elevenlabs', 'voices', () => elevenlabsDefaultVoice(http)) : b.options.voice && canonicalVoice(b.options.voice);
         alive();
-        await paid(`provider:tts-${b.provider}`, t().approvals.generateVoice({ provider: LABEL[b.provider] }), text.slice(0, 300));
+        await paid();
         alive();
         const speech = { text, voice, instructions: b.options.instructions || undefined, format: b.options.format } as const;
         const out = b.provider === 'openai'
@@ -198,13 +237,13 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
         const model = b.provider === 'openai' ? OPENAI_TTS_MODEL : ELEVENLABS_TTS_MODEL;
         await store('audio', b.options.format, out.bytes, (f) => ({ file: f, origin: 'generated', description: text.slice(0, 2000), tags: [t().providers.voiceTag, b.provider], attribution: t().providers.voiceAttribution({ provider: LABEL[b.provider] }), provider: b.provider, model }));
       } else if (b.kind === 'sfx') {
-        await paid('provider:sfx-elevenlabs', t().approvals.generateSfx({ provider: LABEL.elevenlabs }), t().approvals.audioDetail({ provider: LABEL.elevenlabs, seconds: b.options.durationSec ?? null, prompt: checked.prompt.slice(0, 300) }));
+        await paid();
         alive();
         const { name: _n, ...o } = b.options;
         const out = await paidCall('elevenlabs', 'sfx', () => elevenlabsSoundEffect(http, { ...o, prompt: checked.prompt }));
         await store('audio', 'mp3', out.bytes, (f) => ({ file: f, origin: 'generated', description: checked.prompt, tags: [t().providers.soundTag, 'elevenlabs'], attribution: attribution('elevenlabs'), provider: 'elevenlabs', model: out.model, ...(b.options.loop !== undefined ? { loop: b.options.loop } : {}) }));
       } else {
-        await paid('provider:music-elevenlabs', t().approvals.generateMusic({ provider: LABEL.elevenlabs }), t().approvals.audioDetail({ provider: LABEL.elevenlabs, seconds: b.options.durationSec, prompt: checked.prompt.slice(0, 300) }));
+        await paid();
         alive();
         const out = await paidCall('elevenlabs', 'music', () => elevenlabsMusic(http, { prompt: checked.prompt, durationSec: b.options.durationSec, instrumental: b.options.instrumental }));
         await store('audio', 'mp3', out.bytes, (f) => ({ file: f, origin: 'generated', description: checked.prompt, tags: [t().providers.musicTag, 'elevenlabs'], attribution: attribution('elevenlabs'), provider: 'elevenlabs', model: MUSIC_MODEL }));

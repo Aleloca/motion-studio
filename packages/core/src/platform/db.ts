@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -294,6 +294,8 @@ const MIGRATIONS: Record<number, string> = {
       redirect_uri TEXT NOT NULL, client_name TEXT NOT NULL, expires_at INTEGER NOT NULL
     );
   `,
+  // Phase 7: a lock held from Claude Code says so (`via = 'plugin'`, from the holder's last take or heartbeat; NULL: the app).
+  10: `ALTER TABLE creative_locks ADD COLUMN via TEXT CHECK (via IS NULL OR via = 'plugin');`,
 };
 
 function migrate(db: DatabaseSync): void {

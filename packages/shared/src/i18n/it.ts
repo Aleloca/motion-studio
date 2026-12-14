@@ -1103,6 +1103,8 @@ export const it: Messages = {
     brandKitCommit: 'Brand kit aggiornato',
     guidelinesCommit: 'Linee guida aggiornate',
     addGoogleFontCommit: (p) => `Aggiungi font Google Fonts ${p.family}`,
+    generatedAssetCommit: (p) => `Asset generato ${p.file}`,
+    stockAssetCommit: (p) => `Asset di stock ${p.file}`,
     addSourceCommit: 'Aggiungi sorgente brand',
     removeSourceCommit: 'Rimuovi sorgente brand',
     syncSourcesCommit: 'Allinea sorgenti brand ai riferimenti',
@@ -1963,6 +1965,7 @@ export const it: Messages = {
       lock: {
         heldBy: (p) => `La sta modificando ${p.name} · da ${p.min} min`,
         heldByBrand: (p) => `Sta modificando il brand: ${p.name} · da ${p.min} min`,
+        holderViaPlugin: (p) => `${p.name} (Claude Code)`,
         askTakeover: 'Chiedi di subentrare',
         asked: 'Richiesta inviata: aspetta la risposta.',
         askFailed: (p) => `Non è stato possibile inviare la richiesta. ${p.detail}`,
