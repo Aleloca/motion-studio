@@ -228,7 +228,7 @@ export interface ServerDeps {
    */
   requireSandbox?: boolean;
   /** Task 6: the server's data a run must never read (LauncherDeps.isolation). Set by the platform's WorkspaceHost. */
-  isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[] }>;
+  isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[]; runTmpParent?: string }>;
   /**
    * Server phase 5 (spec §2.13): the platform's client review links, for this workspace (`reviewHooksFor`). Set by the
    * platform's WorkspaceHost. Absent: no review route, job or tool.

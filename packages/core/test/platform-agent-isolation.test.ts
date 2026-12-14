@@ -5,7 +5,7 @@
  * codebases; without the sandbox the run is refused; the agent's environment holds no server secret.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -19,7 +19,7 @@ import { AgentBridge, type BridgeContext } from '../src/bridge/bridge.ts';
 import type { CommandExec } from '../src/exec.ts';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
-import { serverDenyPaths } from '../src/platform/agent-isolation.ts';
+import { runTmpParentFor, serverDenyPaths } from '../src/platform/agent-isolation.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
@@ -41,7 +41,11 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'ms-isolation-'));
   dataDir = join(dir, 'data');
 });
-afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+  // Phase 8a: the workspaces' fixed short temp parents in /tmp (each run's own folder in them is removed by the run).
+  for (const ws of [WS, OTHER_WS]) rmSync(runTmpParentFor(ws), { recursive: true, force: true });
+});
 
 /** The layout of `DATA_DIR`, with a project `acme` (the run's) and `other` in workspace WS. */
 function layout() {
@@ -120,6 +124,18 @@ describe('serverDenyPaths', () => {
     expect(all).not.toContain(join(ws, 'projects'));
   });
 
+  it('phase 8a: names the workspace\'s short temp parent and denies the other workspaces\' (created 0700 so the deny covers them)', async () => {
+    layout();
+    const { dirs, runTmpParent } = await serverDenyPaths(dataDir, WS, 'acme');
+    expect(runTmpParent).toBe(runTmpParentFor(WS));
+    expect(runTmpParent).toMatch(/^\/tmp\/ms-[0-9a-f]{16}$/);
+    expect(dirs).toContain(runTmpParentFor(OTHER_WS));
+    expect(dirs).not.toContain(runTmpParentFor(WS));
+    expect(statSync(runTmpParentFor(OTHER_WS)).mode & 0o777).toBe(0o700);
+    // A run's full socket path stays well under 108 bytes: <parent>/r-<12 hex>/claude-http-<16 hex>.sock.
+    expect(`${runTmpParent}/r-${'0'.repeat(12)}/claude-http-${'0'.repeat(16)}.sock`.length).toBeLessThan(80);
+  });
+
   it('fails closed when the run\'s project is not a folder on the chain', async () => {
     layout();
     await expect(serverDenyPaths(dataDir, WS, 'missing')).rejects.toThrow();
@@ -164,7 +180,7 @@ describe('launcher with requireSandbox', () => {
     expect(req.disallowedTools).toContain(`Read(/${join(dataDir, 'workspaces', WS, 'projects', 'other')}/**)`);
   });
 
-  it('the agent\'s env never holds SECRET_KEY, S3_* or another account\'s token; TMPDIR is a short /tmp/ms-run-<hex> and CLAUDE_CODE_TMPDIR is inside the project\'s .cache', async () => {
+  it('the agent\'s env never holds SECRET_KEY, S3_* or another account\'s token; TMPDIR is short, under the workspace\'s /tmp/ms-<hex> and CLAUDE_CODE_TMPDIR is inside the project\'s .cache', async () => {
     const { project } = layout();
     const planted: Record<string, string> = {
       SECRET_KEY: 'k'.repeat(64), S3_SECRET_KEY: 's3-secret', S3_ACCESS_KEY: 's3-access', S3_WHATEVER: 'x', PLATFORM_ORIGIN: 'https://x',
@@ -192,7 +208,8 @@ describe('launcher with requireSandbox', () => {
       expect(env.CLAUDE_CODE_TMPDIR).toMatch(new RegExp(`^${join(project, '.cache', 'tmp').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/run-[0-9a-f]{16}$`));
       expect(existsSync(env.CLAUDE_CODE_TMPDIR!)).toBe(false);
       // Phase 8a (finding 1): Claude Code puts its Unix sockets in TMPDIR, so it is short (a socket path holds 108 bytes).
-      expect(env.TMPDIR).toMatch(/^\/tmp\/ms-run-[0-9a-f]{16}$/);
+      expect(env.TMPDIR!.startsWith(`${runTmpParentFor(WS)}/r-`)).toBe(true);
+      expect(env.TMPDIR).toMatch(/^\/tmp\/ms-[0-9a-f]{16}\/r-[0-9a-f]{12}$/);
       expect(existsSync(env.TMPDIR!)).toBe(false);
     } finally {
       vi.unstubAllEnvs();
@@ -201,7 +218,7 @@ describe('launcher with requireSandbox', () => {
 });
 
 describe('final review: per-run temp root, /proc, the server user\'s Claude files, checks after a wait', () => {
-  it('A-C1: a server run gets CLAUDE_CODE_TMPDIR in its own folder inside the project and (phase 8a) TMPDIR in its own /tmp/ms-run-<hex>, both removed after the run', async () => {
+  it('A-C1: a server run gets CLAUDE_CODE_TMPDIR in its own folder inside the project and (phase 8a) TMPDIR in its own folder under the workspace\'s /tmp/ms-<hex>, both removed after the run', async () => {
     const { project } = layout();
     const seen: Array<{ tmp: string; existed: boolean; mode: number }> = [];
     const shortSeen: Array<{ tmp: string; existed: boolean; mode: number }> = [];
@@ -229,12 +246,25 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     // Phase 8a: the short TMPDIR of `claude` (its Unix sockets), private, per run, removed after it.
     expect(shortSeen).toHaveLength(2);
     for (const r of shortSeen) {
-      expect(r.tmp).toMatch(/^\/tmp\/ms-run-[0-9a-f]{16}$/);
+      expect(r.tmp).toMatch(/^\/tmp\/ms-[0-9a-f]{16}\/r-[0-9a-f]{12}$/);
       expect(r.existed).toBe(true);
       expect(r.mode).toBe(0o700);
       expect(existsSync(r.tmp), 'removed after the run').toBe(false);
     }
     expect(shortSeen[0]!.tmp).not.toBe(shortSeen[1]!.tmp);
+  });
+
+  it('phase 8a: workspace A\'s run has its TMPDIR under A\'s parent (0700) and B\'s parent in its deny list', async () => {
+    const { project } = layout();
+    const runner = new FakeRunner();
+    let seen: { tmp: string; parentMode: number } | null = null;
+    const spy: AgentRunner = { start(req, onEvent) { seen = { tmp: req.env!.TMPDIR!, parentMode: statSync(runTmpParentFor(WS)).mode & 0o777 }; return runner.start(req, onEvent); } };
+    await (await isolatedLauncher(spy, AVAILABLE).start(startInput(project))).done;
+    expect(seen!.tmp.startsWith(`${runTmpParentFor(WS)}/r-`)).toBe(true);
+    expect(seen!.parentMode).toBe(0o700);
+    const denyRead = (runner.calls[0]!.settings as { sandbox: { filesystem: { denyRead: string[] } } }).sandbox.filesystem.denyRead;
+    expect(denyRead).toContain(runTmpParentFor(OTHER_WS));
+    expect(denyRead.some((d) => d === runTmpParentFor(WS) || seen!.tmp.startsWith(`${d}/`) || d === seen!.tmp)).toBe(false);
   });
 
   it('A-C1: a `.cache/tmp` the agent made a link refuses the run (nothing outside the project is used or removed)', async () => {
@@ -387,6 +417,17 @@ describe('phase 8a: what the Linux sandbox leaves in .git', () => {
     const other = isolatedLauncher(writingRunner(() => { writeFileSync(join(git, 'commondir'), '..'); }), AVAILABLE);
     await expect((await other.start({ ...startInput(project), jobId: 'j2' })).done).rejects.toThrow('.git/commondir');
     expect(readFileSync(join(git, 'commondir'), 'utf8')).toBe('..');
+  });
+
+  it('a link in place of .git/commondir is never read nor removed: it reaches the tripwire', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    const git = join(project, '.git');
+    const target = join(dir, 'dot');
+    writeFileSync(target, '.');
+    const launcher = isolatedLauncher(writingRunner(() => { symlinkSync(target, join(git, 'commondir')); }), AVAILABLE);
+    await expect((await launcher.start(startInput(project))).done).rejects.toThrow('.git/commondir');
+    expect(lstatSync(join(git, 'commondir')).isSymbolicLink()).toBe(true);
   });
 
   it('an empty file or folder that was in .git before the run is left alone', async () => {

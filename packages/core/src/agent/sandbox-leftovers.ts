@@ -1,5 +1,5 @@
-import type { Dirent } from 'node:fs';
-import { lstat, readdir, readFile, rmdir, unlink } from 'node:fs/promises';
+import { constants, type Dirent } from 'node:fs';
+import { lstat, open, readdir, rmdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
@@ -18,6 +18,27 @@ import { join } from 'node:path';
 
 /** A `commondir` naming the `.git` folder itself. */
 const SELF_COMMONDIR = new Set(['.', '.\n']);
+
+/**
+ * Whether `p` is a regular file holding exactly `.` (or `.` and a newline). Opened without following a link and without
+ * blocking (a FIFO swapped in never hangs the check), checked with fstat (a regular file of at most 16 bytes), read bounded.
+ * Anything else, or any error, answers false: the entry stays for the tripwire.
+ */
+async function isSelfCommondir(p: string): Promise<boolean> {
+  let fh;
+  try {
+    fh = await open(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > 16) return false;
+    const buf = Buffer.alloc(16);
+    const { bytesRead } = await fh.read(buf, 0, 16, 0);
+    return SELF_COMMONDIR.has(buf.subarray(0, bytesRead).toString('utf8'));
+  } catch {
+    return false;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
 
 /** Every entry below `<projectDir>/.git` as a path relative to it; null when `.git` is not a real folder. Links not followed. */
 export async function listGitEntries(projectDir: string): Promise<Set<string> | null> {
@@ -53,7 +74,7 @@ export async function removeNewEmptyGitEntries(projectDir: string, before: Set<s
     if (!st || st.isSymbolicLink()) continue;
     try {
       if (st.isFile() && st.size === 0 && !rel.endsWith('.lock')) { await unlink(p); removed.push(rel); }
-      else if (rel === 'commondir' && st.isFile() && st.size <= 2 && SELF_COMMONDIR.has(await readFile(p, 'utf8'))) { await unlink(p); removed.push(rel); }
+      else if (rel === 'commondir' && st.isFile() && await isSelfCommondir(p)) { await unlink(p); removed.push(rel); }
       // rmdir removes only an empty folder: one with anything left in it stays.
       else if (st.isDirectory()) { await rmdir(p); removed.push(rel); }
     } catch { /* not empty, or gone meanwhile: left to the tripwire */ }

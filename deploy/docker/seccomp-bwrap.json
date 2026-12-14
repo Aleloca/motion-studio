@@ -1251,13 +1251,12 @@
       "names": [
         "clone",
         "unshare",
-        "setns",
         "mount",
         "umount2",
         "pivot_root"
       ],
       "action": "SCMP_ACT_ALLOW",
-      "comment": "Motion Studio (server phase 8a): Docker's default profile (moby/profiles seccomp/default.json at 9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae) plus this rule, so that bubblewrap (the agent's sandbox) and Chrome's own sandbox can create their user, mount, PID and network namespaces as the container's unprivileged user, and mount inside them. Without CAP_SYS_ADMIN in the container these act only on namespaces the process itself owns."
+      "comment": "Motion Studio (server phase 8a): Docker's default profile (moby/profiles seccomp/default.json at 9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae) plus this rule, so that bubblewrap (the agent's sandbox) and Chrome's own sandbox can create (never join) their user, mount, PID and network namespaces as the container's unprivileged user, and mount inside them. Without CAP_SYS_ADMIN in the container these act only on namespaces the process itself owns."
     }
   ]
 }

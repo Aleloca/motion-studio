@@ -102,7 +102,7 @@ const SERVER_ENV_PREFIXES = ['S3_', 'PLATFORM_', 'AWS_'];
 /**
  * Task 6: an isolated run's temporary folders, inside the project's cache (writable, git-ignored, never mirrored). Final
  * review A-C1: each run has its own `<project>/.cache/tmp/run-<random>` (CLAUDE_CODE_TMPDIR), removed after it; phase 8a: its
- * TMPDIR is a short `/tmp/ms-run-<random>` (Claude Code's Unix sockets), removed after it too.
+ * TMPDIR is a short `/tmp/ms-<workspace hex>/r-<random>` (Claude Code's Unix sockets), removed after it too.
  */
 export const RUN_TMP_DIR = 'tmp';
 /** Final review A-I2: denied to the agent's file tools on the server, never put in the sandbox's denyRead (it has its own). */
@@ -170,7 +170,7 @@ export interface LauncherDeps {
   /**
    * Server phase 4, Task 6 (spec §10): no run without the sandbox. A run the sandbox would not cover (not available, or a
    * caller's `sandboxed: false`) is refused with IsolationUnavailableError, before anything is held or spawned. Each run
-   * also gets its own temp folders (CLAUDE_CODE_TMPDIR in `<project>/.cache/tmp`, TMPDIR in `/tmp/ms-run-*`) and no `S3_*`, `PLATFORM_*`, `AWS_*` variable. The core always passes it
+   * also gets its own temp folders (CLAUDE_CODE_TMPDIR in `<project>/.cache/tmp`, TMPDIR in `/tmp/ms-<workspace hex>/r-*`) and no `S3_*`, `PLATFORM_*`, `AWS_*` variable. The core always passes it
    * (ServerDeps.requireSandbox, default true; `false` is a test-only seam). Absent here (launcher unit tests): a run without
    * the sandbox is allowed.
    */
@@ -181,7 +181,7 @@ export interface LauncherDeps {
    */
   rulesProtectedDir?: string;
   /** Task 6: the server's data a run of `projectDir` must never read (PolicyInput.serverDeny), computed per run. */
-  isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[] }>;
+  isolation?: (projectDir: string) => Promise<{ dirs: string[]; files: string[]; runTmpParent?: string }>;
   /**
    * Server phase 5: the core has the platform's review seam (`ServerDeps.review`), so creative turns get REVIEW_TOOLS. Absent
    * or false: they are left out of every run's tools (the single-user core has no review links).
@@ -382,8 +382,11 @@ export class AgentLauncher {
     const secretsScan = (i.kind === 'brand-analysis' || i.kind === 'brief') && codebases.length > 0 ? await codebaseSecrets(codebases) : null;
     // Task 6: the server's data, listed now (an entry created later is on the next run's list). Final review A-M5: listed
     // again before each `claude` process (a run may wait for a Claude account's reset meanwhile).
+    // Phase 8a: the workspace's fixed parent of the run's short TMPDIR (the other workspaces' parents are in its deny list).
+    let tmpParent: string | undefined;
     const computeServerDeny = async (): Promise<NonNullable<Parameters<typeof buildAgentPolicy>[0]['serverDeny']> | null> => {
       const base = this.deps.isolation ? await this.deps.isolation(i.projectDir) : null;
+      if (base?.runTmpParent) tmpParent = base.runTmpParent;
       if (!this.deps.requireSandbox) return base;
       // Final review A-I4: the server user's own Claude Code files, and (A-I2) `/proc` for the file tools. Claude Code's
       // per-user temp root `/tmp/claude-<uid>` is NOT denied: the sandboxed Bash always uses it (decision 2127).
@@ -397,10 +400,10 @@ export class AgentLauncher {
     // every run of the server (accepted by the user, spec §5).
     const runTmp = this.deps.requireSandbox ? await makeRunTmp(i.projectDir, realDir) : null;
     // Phase 8a (finding 1): `claude` puts its Unix sockets (the sandbox's network bridges) in TMPDIR, and a socket path holds
-    // 108 bytes: the project's folder is too long for it, so TMPDIR is a short private `/tmp/ms-run-<hex>` (not denied: the
-    // sockets must be reachable from inside the sandbox). Other runs of the same user can read it while it lives, as
-    // `/tmp/claude-<uid>` (decision 2127).
-    const shortTmp = runTmp ? await makeShortRunTmp().catch(async (err) => { await removeRunTmp(runTmp, i.projectDir, realDir).catch(() => {}); throw err; }) : null;
+    // 108 bytes: the project's folder is too long for it, so TMPDIR is a short private `/tmp/ms-<ws hex>/r-<hex>` (not denied
+    // to this run: the sockets must be reachable from inside its sandbox). The other workspaces' parents are in its deny
+    // list, and this one is in theirs; runs of the same workspace can reach each other's, as `/tmp/claude-<uid>`.
+    const shortTmp = runTmp ? await makeShortRunTmp(tmpParent).catch(async (err) => { await removeRunTmp(runTmp, i.projectDir, realDir).catch(() => {}); throw err; }) : null;
     const studioTools = agentToolsFor(i.kind, { reviewTools: this.deps.reviewTools === true, helper: i.appScope?.helper === true });
     const policyFor = (deny: typeof serverDeny) => buildAgentPolicy({
       kind: i.kind, sandbox, projectDir: i.projectDir, home, configDir,
@@ -843,9 +846,22 @@ export async function makeRunTmp(projectDir: string, realDir: string): Promise<s
   return dir;
 }
 
-/** Phase 8a: a new private folder `/tmp/ms-run-<16 hex>` (0700), the short TMPDIR of one run's `claude`. */
-export async function makeShortRunTmp(base = '/tmp'): Promise<string> {
-  const dir = join(base, `ms-run-${randomBytes(8).toString('hex')}`);
+/**
+ * Phase 8a: a new private folder for one run's short TMPDIR: `<parent>/r-<12 hex>` (0700) under the workspace's fixed
+ * parent (made 0700 when missing; a link, a non-folder or a folder of another user there refuses the run), or
+ * `/tmp/ms-run-<16 hex>` without a workspace (launcher tests).
+ */
+export async function makeShortRunTmp(parent?: string): Promise<string> {
+  let dir: string;
+  if (parent) {
+    await mkdir(parent, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => { if (err.code !== 'EEXIST') throw err; });
+    const st = await lstat(parent);
+    if (!isOwnFolder(st)) throw new Error(t().jobs.runTmpUnsafe({ path: parent }));
+    if ((st.mode & 0o777) !== 0o700) await chmod(parent, 0o700);
+    dir = join(parent, `r-${randomBytes(6).toString('hex')}`);
+  } else {
+    dir = join('/tmp', `ms-run-${randomBytes(8).toString('hex')}`);
+  }
   // Fails if anything is already there (no folder or link of someone else is reused).
   await mkdir(dir, { mode: 0o700 });
   await chmod(dir, 0o700);

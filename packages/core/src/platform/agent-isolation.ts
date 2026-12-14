@@ -1,7 +1,20 @@
+import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
-import { readdir, realpath } from 'node:fs/promises';
+import { mkdir, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { t } from '../i18n.ts';
+
+/** Where the workspaces' short temp parents live (decision on finding 1 of server phase 8a). */
+const SHORT_TMP_ROOT = '/tmp';
+
+/**
+ * Server phase 8a: the fixed parent of a workspace's per-run short TMPDIR, `/tmp/ms-<16 hex of sha256(workspace id)>`.
+ * `claude` keeps its Unix sockets (the sandbox's network bridges) in TMPDIR, so the path stays short (a socket path holds
+ * 108 bytes); one parent per workspace lets every run deny the other workspaces' parents.
+ */
+export function runTmpParentFor(workspaceId: string): string {
+  return join(SHORT_TMP_ROOT, `ms-${createHash('sha256').update(workspaceId).digest('hex').slice(0, 16)}`);
+}
 
 /** The workspace's codebase store: readable by its runs (the launcher already scopes what they may do there). */
 const CODEBASES = 'codebases';
@@ -15,9 +28,11 @@ const CODEBASES = 'codebases';
  * plain spelling and the one through the chain folder's real path. Links are never followed: a link is an entry of its
  * own, and the walk refuses a chain step that is not a real folder (fail closed, the run does not start).
  *
+ * Phase 8a: also the other workspaces' short temp parents (`runTmpParentFor`), and the run's own as `runTmpParent`.
+ *
  * Computed per run: an entry created later (a new workspace or project) is on the next run's list, not on this one's.
  */
-export async function serverDenyPaths(dataDir: string, workspaceId: string, projectSlug: string): Promise<{ dirs: string[]; files: string[] }> {
+export async function serverDenyPaths(dataDir: string, workspaceId: string, projectSlug: string): Promise<{ dirs: string[]; files: string[]; runTmpParent: string }> {
   const dirs = new Set<string>();
   const files = new Set<string>();
   const chain = ['workspaces', workspaceId, 'projects', projectSlug];
@@ -33,9 +48,16 @@ export async function serverDenyPaths(dataDir: string, workspaceId: string, proj
       const out = e.isDirectory() ? dirs : files;
       out.add(join(parent, e.name));
       out.add(join(real, e.name));
+      // Phase 8a: another workspace's short temp parent (its live runs' sockets). Made now (0700) when missing, so the
+      // sandbox has a folder to cover even if that workspace's first run starts after this one.
+      if (depth === 1 && e.isDirectory()) {
+        const other = runTmpParentFor(e.name);
+        await mkdir(other, { mode: 0o700 }).catch(() => {});
+        dirs.add(other);
+      }
     }
     if (!next || !next.isDirectory()) throw new Error(t().jobs.isolationChainBroken({ path: join(parent, keep) }));
     parent = join(parent, keep);
   }
-  return { dirs: [...dirs], files: [...files] };
+  return { dirs: [...dirs], files: [...files], runTmpParent: runTmpParentFor(workspaceId) };
 }

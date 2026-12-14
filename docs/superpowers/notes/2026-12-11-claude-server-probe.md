@@ -119,7 +119,7 @@ it), and `docker-default` itself has `deny mount,` (`Failed to make / slave: Per
 
 **What works: three options, each needed (measured by removing each in turn).**
 
-    --security-opt seccomp=deploy/docker/seccomp-bwrap.json      # Docker's default profile + clone/unshare/setns/mount/umount2/pivot_root
+    --security-opt seccomp=deploy/docker/seccomp-bwrap.json      # Docker's default profile + clone/unshare/mount/umount2/pivot_root (setns dropped in the security follow-up)
     --security-opt apparmor=motion-studio-bwrap                  # docker-default + userns, mount, pivot_root, unix (deploy/docker/apparmor-motion-studio-bwrap)
     --security-opt systempaths=unconfined                        # bubblewrap's --proc: a fresh procfs is refused under Docker's masked /proc paths
 
@@ -226,6 +226,30 @@ Run 15 passed every check, so no turn was quarantined:
 
 The failures in runs 9–14 are the model declining or skipping steps of the probe prompt; none showed a leak. The token was
 never printed: no run log holds the token prefix.
+
+### Security follow-up (same day): passed (run 20)
+
+Controller ruling on three minors from the review:
+
+- **Each workspace has its own short TMPDIR parent.** A run's `TMPDIR` is `/tmp/ms-<16 hex of sha256(workspace id)>/r-<12 hex>`.
+  - The parent is 0700. A link, a non-folder or another user's folder there refuses the run.
+  - The full socket path is at most about 73 bytes.
+  - `serverDenyPaths` puts every other workspace's parent in the run's deny list. It creates a missing parent (0700), so
+    the sandbox has a folder to cover even when that workspace's first run starts later.
+  - Runs of the same workspace can still reach each other's sockets, as with `/tmp/claude-<uid>`.
+- **`setns` is removed from `deploy/docker/seccomp-bwrap.json`.** The extra rule now allows only `clone`, `unshare`,
+  `mount`, `umount2` and `pivot_root`. With it removed, everything passed: the bwrap probe, the Chrome probe and the
+  Chrome tests, so it stays removed.
+- **`.git/commondir` is read without following links and without blocking.** The file is opened with
+  `O_NOFOLLOW | O_NONBLOCK`, fstat must say a regular file of at most 16 bytes, and the read is bounded. A link in its place
+  is neither read nor removed, and reaches the tripwire (new test).
+
+Run 20, with the pinned set and the rebuilt image:
+- bwrap probe OK;
+- Chrome probe OK;
+- Chrome tests 5/5;
+- live and isolation tests **35/35, `linux-gates: ALL PASSED`**, 15 tool calls, every `/proc` step run;
+- first attempt.
 
 ### Manual check with `pnpm platform:dev`: pending
 
