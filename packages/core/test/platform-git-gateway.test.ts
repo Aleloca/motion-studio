@@ -213,6 +213,31 @@ describe('who may use git', () => {
   });
 });
 
+/** The `git http-backend` children of this process still running. */
+async function backendChildren(): Promise<string[]> {
+  const out = (await exec('ps', ['-A', '-o', 'ppid=,command='])).stdout;
+  return out.split('\n').filter((l) => l.trim().split(/\s+/)[0] === String(process.pid) && l.includes('http-backend'));
+}
+
+describe('a POST that is not a git request', () => {
+  it('answers 415 for any other content type, and leaves no git http-backend behind', async () => {
+    const { member, url } = await setup();
+    const auth = { authorization: `Bearer ${member.token}` };
+    for (const service of ['git-upload-pack', 'git-receive-pack']) {
+      for (const [type, body] of [['application/json', '{"a":1}'], ['text/plain', 'hello'], [undefined, undefined]] as const) {
+        const res = await fetch(`${url}/${service}`, { method: 'POST', headers: { ...auth, ...(type ? { 'content-type': type } : {}) }, ...(body ? { body } : {}) });
+        expect(res.status, `${service} ${type}`).toBe(415);
+      }
+      // The other service's content type is no better.
+      const other = service === 'git-upload-pack' ? 'git-receive-pack' : 'git-upload-pack';
+      const res = await fetch(`${url}/${service}`, { method: 'POST', headers: { ...auth, 'content-type': `application/x-${other}-request` }, body: '0000' });
+      expect(res.status, `${service} as ${other}`).toBe(415);
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await backendChildren()).toEqual([]);
+  });
+});
+
 describe('git push', () => {
   it('a push to refs/incoming/<id> lands in the quarantine repository only, and is audited', async () => {
     const { ws, member, projectDir, url } = await setup();
@@ -239,6 +264,16 @@ describe('git push', () => {
     const push = await client(['push', url, 'HEAD:refs/heads/main'], clientEnv(member.token), cwd);
     expect(push.code).not.toBe(0);
     expect(push.stderr).toContain('refs/incoming/<id> only');
+  });
+
+  it('only refs/incoming/<uuid v4> can be pushed', async () => {
+    const { member, url } = await setup();
+    const cwd = await cloneAndChange(url, member.token);
+    for (const ref of ['refs/incoming/a/b', 'refs/incoming/not-a-uuid', `refs/incoming/${randomUUID().toUpperCase()}`, `refs/incoming/${randomUUID()}/x`]) {
+      const push = await client(['push', url, `HEAD:${ref}`], clientEnv(member.token), cwd);
+      expect(push.code, ref).not.toBe(0);
+      expect(push.stderr, ref).toContain('refs/incoming/<id> only');
+    }
   });
 
   it('the same incoming ref cannot be pushed twice', async () => {

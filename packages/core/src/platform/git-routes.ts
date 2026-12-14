@@ -14,6 +14,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const notFound = () => new PlatformError(404, 'not-found', t().errors.notFound);
 
+/** The media type of a Content-Type header, lowercased and without parameters. */
+const mediaType = (header: string | undefined) => (header ?? '').split(';', 1)[0]!.trim().toLowerCase();
+
 /** The `Authorization: Basic` password (the token; the user name is ignored), or undefined. */
 function basicPassword(header: string | undefined): string | undefined {
   const m = /^Basic[ \t]+([A-Za-z0-9+/=]+)\s*$/i.exec(header?.trim() ?? '');
@@ -72,6 +75,10 @@ export async function registerGitRoutes(
         const service = GitGateway.service(rest, req.query as Record<string, string | undefined>, req.method);
         if (!UUID.test(ws) || !repo.endsWith('.git') || !service) throw notFound();
         const slug = repo.slice(0, -4);
+        // A POST carries the service's own request type, streamed to git: any other body (JSON, text, none) never reaches it.
+        if (req.method === 'POST' && mediaType(req.headers['content-type']) !== `application/x-${service}-request`) {
+          return reply.code(415).send({ code: 'invalid-request', error: t().platform.invalidRequest });
+        }
 
         const { user, plugin } = gitSignIn(ctx, req);
         ctx.rateLimit(`plugin-git:${plugin.tokenId}`, PLUGIN_GIT_RATE.max, PLUGIN_GIT_RATE.windowMs);
@@ -94,10 +101,10 @@ export async function registerGitRoutes(
           });
         }
         if (service === 'git-upload-pack') {
-          // GIT_PROJECT_ROOT is the workspace's projects folder; hooks and the fsmonitor never run.
+          // GIT_PROJECT_ROOT is the workspace's projects folder; hooks and the fsmonitor never run, and it never takes a push.
           await gateway.serve(req, reply, {
             gitDir: join(projectDir, '.git'), root: dirname(projectDir), rest, remoteUser: user.email,
-            config: [['core.hooksPath', '/dev/null'], ['core.fsmonitor', 'false']],
+            config: [['core.hooksPath', '/dev/null'], ['core.fsmonitor', 'false'], ['http.receivepack', 'false']],
           });
         } else {
           const gitDir = await gateway.ensureIncoming(ws, slug, projectDir);

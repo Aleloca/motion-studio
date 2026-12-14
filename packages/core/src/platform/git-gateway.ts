@@ -13,23 +13,25 @@ const exec = promisify(execFile);
 export const PLUGIN_GIT_RATE = { max: 120, windowMs: 60_000 } as const;
 
 /**
- * Only `refs/incoming/<id>` can be pushed, and only once: a push is a proposal the server checks (Task 4) before anything
+ * Only `refs/incoming/<uuid v4>` (lowercase) can be pushed, and only once: a push is a proposal the server checks (Task 4) before anything
  * reaches the project. Nothing else of the quarantine repository can be changed.
  */
 const PRE_RECEIVE = `#!/bin/sh
 z=0000000000000000000000000000000000000000
 while read old new ref; do
-  case "$ref" in
-    refs/incoming/*) ;;
-    *) echo "Motion Studio: push to refs/incoming/<id> only (got $ref)" >&2; exit 1 ;;
-  esac
+  if ! printf '%s\\n' "$ref" | grep -Eqx 'refs/incoming/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'; then
+    echo "Motion Studio: push to refs/incoming/<id> only (got $ref)" >&2; exit 1
+  fi
   if [ "$old" != "$z" ]; then echo "Motion Studio: $ref already exists" >&2; exit 1; fi
 done
 `;
 
 export type GitService = 'git-upload-pack' | 'git-receive-pack';
 
-const INCOMING_REF = /^refs\/incoming\/[A-Za-z0-9-]+$/;
+const INCOMING_REF = /^refs\/incoming\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+const isReadable = (v: unknown): v is Readable =>
+  typeof v === 'object' && v !== null && typeof (v as Readable).pipe === 'function' && typeof (v as Readable).on === 'function';
 
 /** Writes a file aside and renames it into place. */
 async function replaceFile(path: string, data: string, mode: number): Promise<void> {
@@ -123,6 +125,10 @@ export class GitGateway {
     req: FastifyRequest, reply: FastifyReply,
     o: { gitDir: string; rest: string; remoteUser: string; root?: string; config?: Array<[string, string]> },
   ): Promise<void> {
+    // A POST's body must be the raw request stream (the git content types' parser): anything else is refused before a
+    // child exists, so no git ever waits on a stdin nobody feeds.
+    const body: Readable | undefined = req.method === 'POST' && isReadable(req.body) ? req.body : undefined;
+    if (req.method === 'POST' && !body) throw new Error('git http-backend: the request body is not a stream');
     const root = o.root ?? dirname(o.gitDir);
     const under = o.root === undefined ? basename(o.gitDir) : relative(root, o.gitDir);
     const config = o.config ?? [];
@@ -147,18 +153,25 @@ export class GitGateway {
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    child.stderr.on('data', (d: Buffer) => this.log(`git http-backend: ${d.toString().trim()}`));
-    // A client that goes away mid-push: git's stdin closes with an error, which is git's to report.
-    child.stdin.on('error', () => {});
-    if (req.method === 'POST') {
-      const body = req.body as Readable;
-      body.on('error', () => child.kill());
-      body.pipe(child.stdin);
-    } else child.stdin.end();
-
-    reply.hijack();
     const res = reply.raw;
-    res.on('close', () => { if (child.exitCode === null) child.kill(); });
+    try {
+      child.stderr.on('data', (d: Buffer) => this.log(`git http-backend: ${d.toString().trim()}`));
+      // A client that goes away mid-push: git's stdin closes with an error, which is git's to report.
+      child.stdin.on('error', () => {});
+      reply.hijack();
+      res.on('close', () => { if (child.exitCode === null) child.kill(); });
+      if (body) {
+        body.on('error', () => child.kill());
+        body.pipe(child.stdin);
+      } else child.stdin.end();
+    } catch (err) {
+      // Whatever failed while wiring the child up: it is stopped, and the request answered here (the reply is ours now).
+      child.kill();
+      this.log(`git http-backend: ${err instanceof Error ? err.message : String(err)}`);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+      return;
+    }
     let head = Buffer.alloc(0);
     let headersSent = false;
     child.stdout.on('data', (chunk: Buffer) => {
