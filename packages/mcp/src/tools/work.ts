@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, stat } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
+import { copyFile, link, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,14 +113,35 @@ const hasVideo = (c: unknown): boolean =>
 
 const exists = (p: string) => stat(p).then(() => true, () => false);
 
-/** `name`, or `name (2)`, `name (3)`… before the extension: the first that is not taken in `dir`. */
-export async function freeName(dir: string, name: string): Promise<string> {
-  if (!(await exists(join(dir, name)))) return name;
+/**
+ * Moves a downloaded file (`temp`, in `dir`) to `name`, or `name (2)`, `name (3)`… before the extension: the first name not
+ * taken in `dir`, claimed atomically (a hard link, or an exclusive copy where links are not supported), so a file that
+ * appears meanwhile is never overwritten. Returns the path.
+ */
+export async function claimName(dir: string, name: string, temp: string): Promise<string> {
   const ext = extname(name);
   const stem = name.slice(0, name.length - ext.length);
-  for (let k = 2; ; k++) {
-    const candidate = `${stem} (${k})${ext}`;
-    if (!(await exists(join(dir, candidate)))) return candidate;
+  try {
+    for (let k = 1; ; k++) {
+      const target = join(dir, k === 1 ? name : `${stem} (${k})${ext}`);
+      try {
+        await link(temp, target);
+        return target;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') continue;
+        if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS') throw e;
+      }
+      // No hard links on this file system (FAT, some network shares): an exclusive copy.
+      try {
+        await copyFile(temp, target, fsConstants.COPYFILE_EXCL);
+        return target;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      }
+    }
+  } finally {
+    await rm(temp, { force: true });
   }
 }
 
@@ -252,19 +275,33 @@ export function registerWorkTools(registerTool: RegisterTool): void {
       // Linked formats follow their primary (the export rule of the app): picked through it, never on their own.
       const links = effectiveLinks(brief.links, brief.formats);
       const picks = Object.fromEntries(wanted.filter((f) => !Object.hasOwn(links, f)).map((f) => [f, n]));
-      const follow = wanted.filter((f) => Object.hasOwn(links, f));
-      const body = { ...(Object.keys(picks).length ? { picks } : {}), ...(follow.length ? { follow } : {}) };
+      const followers = wanted.filter((f) => Object.hasOwn(links, f));
+      // A follower whose primary is exported too follows that pick (the list form). Alone, it names its version (the record
+      // form): the core then checks that the follower really is in it, rather than taking the primary's ★.
+      const follow = followers.every((f) => Object.hasOwn(picks, links[f]!)) ? followers : Object.fromEntries(followers.map((f) => [f, n]));
+      const body = { ...(Object.keys(picks).length ? { picks } : {}), ...(followers.length ? { follow } : {}) };
 
       const res = await api.request<{ files: string[]; download: ExportDownload; skipped?: string[] }>('POST', `${base}/export`, body, { timeoutMs: EXPORT_TIMEOUT_MS });
-      const folder = resolve(dest ?? join(homedir(), 'Downloads', 'Motion Studio', link.project, creative));
+      const folder = dest ? resolve(root, dest) : join(homedir(), 'Downloads', 'Motion Studio', link.project, creative);
       const saved: string[] = [];
       for (const name of res.download.files) {
-        const parts = safeParts(name);
-        const dir = join(folder, ...parts.slice(0, -1));
-        await mkdir(dir, { recursive: true });
-        const target = join(dir, await freeName(dir, parts.at(-1)!));
-        await api.download(`${projectPath(link)}/downloads/${encodeURIComponent(res.download.id)}/files/${encodeURIComponent(name)}`, target, { timeoutMs: EXPORT_TIMEOUT_MS });
-        saved.push(target);
+        try {
+          const parts = safeParts(name);
+          const dir = join(folder, ...parts.slice(0, -1));
+          await mkdir(dir, { recursive: true });
+          // A name of our own while it downloads (never a file of the person's), then the first free name, claimed atomically.
+          const temp = join(dir, `.${parts.at(-1)!}.${randomBytes(6).toString('hex')}.download`);
+          try {
+            await api.download(`${projectPath(link)}/downloads/${encodeURIComponent(res.download.id)}/files/${encodeURIComponent(name)}`, temp, { timeoutMs: EXPORT_TIMEOUT_MS });
+          } catch (e) {
+            await rm(temp, { force: true });
+            throw e;
+          }
+          saved.push(await claimName(dir, parts.at(-1)!, temp));
+        } catch (e) {
+          const done = saved.length ? ` Already saved (${saved.length}):\n${list(saved).join('\n')}` : ' No file was saved.';
+          throw new Error(`The export of ${creative} v${n} was made, but ${name} could not be downloaded: ${(e as Error).message}${done}`);
+        }
       }
       const lines = [`Exported ${creative} v${n} (${wanted.join(', ')}): ${saved.length} file(s) in ${folder}`, ...list(saved)];
       if (res.skipped?.length) lines.push('', 'Left out:', ...list(res.skipped));
