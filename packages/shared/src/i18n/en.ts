@@ -4868,6 +4868,8 @@ export const en = {
     pluginSignedOut: 'The Claude Code sign-in is no longer valid (revoked, expired, or 2FA turned off). Sign in again with the `login` tool.',
     pluginNotAllowed: 'Claude Code cannot use this part of Motion Studio: open it in the app.',
     pluginViewer: 'Read-only members cannot work from Claude Code.',
+    pluginGitSignIn: 'Sign in with the Motion Studio plugin (the login tool).',
+    gitUnavailable: 'git is not installed on the server: Claude Code cannot clone or push (install git, or use the Docker image).',
     approvalNotYours: 'Only the person who started this agent, or a workspace admin, can answer this request.',
     jobNotYours: 'Only the person who started this, or a workspace admin, can stop it or write to it.',
     notOnServer: 'This is not available on the server.',

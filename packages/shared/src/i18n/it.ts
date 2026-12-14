@@ -4807,6 +4807,8 @@ export const it: Messages = {
     pluginSignedOut: "L'accesso di Claude Code non è più valido (revocato, scaduto o verifica in due passaggi disattivata). Accedi di nuovo con lo strumento `login`.",
     pluginNotAllowed: "Claude Code non può usare questa parte di Motion Studio: aprila nell'app.",
     pluginViewer: 'Chi ha accesso in sola lettura non può lavorare da Claude Code.',
+    pluginGitSignIn: 'Accedi con il plugin di Motion Studio (lo strumento login).',
+    gitUnavailable: "git non è installato sul server: Claude Code non può clonare né inviare modifiche (installa git o usa l'immagine Docker).",
     approvalNotYours: "Può rispondere solo chi ha avviato l'agente, oppure un amministratore dello spazio di lavoro.",
     jobNotYours: "Solo chi l'ha avviato, oppure un amministratore dello spazio di lavoro, può fermarlo o scrivergli.",
     notOnServer: 'Questa funzione non è disponibile sul server.',

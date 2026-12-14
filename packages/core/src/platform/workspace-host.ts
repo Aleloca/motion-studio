@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
@@ -25,6 +25,7 @@ import { Budgets } from './budgets.ts';
 import { CreativeLocks, LOCK_SWEEP_MS } from './creative-locks.ts';
 import type { PlatformDb } from './db.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
+import { PlatformError } from './guards.ts';
 import { allows, needFor } from './route-policy.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import { WorkspaceVault } from './workspace-vault.ts';
@@ -240,6 +241,19 @@ export class WorkspaceHost {
     this.instances.set(workspaceId, inst);
     inst.ready.catch(() => { if (this.instances.get(workspaceId) === inst) this.instances.delete(workspaceId); });
     return inst.ready;
+  }
+
+  /**
+   * The folder of a project of the workspace (`<dataDir>/workspaces/<ws>/projects/<slug>`), its core built first (a folder
+   * the disk lacks comes back from the bucket then). 404 when the project does not exist.
+   */
+  async projectDirOf(ws: string, slug: string): Promise<string> {
+    const notFound = () => new PlatformError(404, 'not-found', t().errors.notFound);
+    if (!SLUG_RE.test(slug)) throw notFound();
+    await this.get(ws);
+    const dir = join(this.opts.dataDir, 'workspaces', ws, 'projects', slug);
+    if (!(await stat(dir).catch(() => null))?.isDirectory()) throw notFound();
+    return dir;
   }
 
   /** Hears the workspace's platform events (lock changes); returns the unsubscribe. */

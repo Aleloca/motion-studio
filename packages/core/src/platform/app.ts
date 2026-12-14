@@ -30,6 +30,8 @@ import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
+import { GitGateway } from './git-gateway.ts';
+import { registerGitRoutes } from './git-routes.ts';
 import { registerImportRoutes } from './import-routes.ts';
 import {
   createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, pluginMayReach, pluginRole, pluginSignIn,
@@ -474,6 +476,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
         }
       });
     });
+
+    // Phase 7: the plugin's git (`/git/<ws>/<slug>.git`), outside the guarded scopes: it signs in by itself (plugin token only).
+    await registerGitRoutes(app, ctx, { host, gateway: new GitGateway(deps.dataDir, deps.log ?? ((line: string) => console.log(line))) });
 
     // The events WebSocket of a workspace (`/api/w/<id>/events`): the core skips its own checks behind the platform, so the
     // upgrade is authenticated here like an HTTP request — Origin, session cookie, second factor, membership.
