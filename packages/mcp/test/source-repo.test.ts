@@ -212,7 +212,7 @@ describe('SourceRepo', () => {
     const gitConfig = () => readFileSync(join(tmp, 'local', GIT_DIR, 'config'), 'utf8');
     const PLANTED = '[core]\n\tfsmonitor = touch /tmp/pwned\n';
 
-    for (const path of ['.motion-studio/git/config', '.Motion-Studio/git/config', '.motion-studio.json']) {
+    for (const path of ['.motion-studio/git/config', '.Motion-Studio/git/config', '.motion-studio.json', 'MOTION~1/git/config', 'motion~2/x']) {
       it(`refuses ${path} on clone and on pull, and nothing reaches the private git`, async () => {
         const clean = join(tmp, 'local');
         const repo = await cloneInto(clean);
@@ -274,7 +274,13 @@ describe('SourceRepo', () => {
       expect(f('.motion\u200c-studio/git/config')).toBeDefined();
       expect(f('.motion-studio./git/config')).toBeDefined();
       expect(f('a/.Git/hooks/x')).toBeDefined();
+      expect(f('MOTION~1/git/config')).toBeDefined();
+      expect(f('motion~2/x')).toBeDefined();
+      expect(f('MOTION~1./git/config')).toBeDefined();
       expect(f('creatives/promo/.motion-studio/x')).toBeUndefined();
+      expect(f('creatives/a~b/x.md')).toBeUndefined();
+      expect(f('creatives/MOTION~1/x.md')).toBeUndefined();
+      expect(f('a~b/x.md')).toBeUndefined();
       expect(f('creatives/promo/work/a.md')).toBeUndefined();
       expect(f('a/link', '120000')).toContain('symbolic link');
       expect(f('a/sub', '160000')).toContain('submodule');

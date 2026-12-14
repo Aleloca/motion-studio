@@ -91,16 +91,19 @@ const fold = (seg: string) => {
 };
 /** The first segments of a server tree that would land in the plugin's own files (the private git, the link file). */
 const PRIVATE_TOP = new Set(['.motion-studio', '.motion-studio.json']);
+/** An NTFS 8.3 short name (`MOTION~1`): on Windows the private folder also answers to one, so no top segment may look like it. */
+const SHORT_NAME = /~\d+/;
 
 /**
  * Why a tree must never be written into the folder (undefined: it may). A server project is not trusted: a tree whose
  * paths reach `.motion-studio/` (the private git: its config would run commands on the next git call) or a `.git`, or
+ * a top-level 8.3 short name (`MOTION~1`, an alias of that folder on NTFS), or
  * that holds a symlink or a submodule (a write or a removal through it would leave the folder), is refused whole.
  */
 export function unsafeTreeEntry(entries: Array<{ mode: string; path: string }>, o: { modes: boolean }): string | undefined {
   for (const { mode, path } of entries) {
     const segs = path.split('/').map(fold);
-    if (PRIVATE_TOP.has(segs[0]!) || segs.some((s) => s === '.git')) return `${JSON.stringify(path)} would overwrite the folder's own Motion Studio or git files`;
+    if (PRIVATE_TOP.has(segs[0]!) || SHORT_NAME.test(segs[0]!) || segs.some((s) => s === '.git')) return `${JSON.stringify(path)} would overwrite the folder's own Motion Studio or git files`;
     if (o.modes && mode === '160000') return `${JSON.stringify(path)} is a submodule`;
     if (o.modes && mode === '120000') return `${JSON.stringify(path)} is a symbolic link`;
   }
