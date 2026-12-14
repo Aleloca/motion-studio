@@ -153,21 +153,43 @@ export class Git {
 
   /**
    * Server phase 7 (a push that failed half-way): brings `relPaths` (files, relative to `dir`) back to `commit`, index and
-   * work tree, as `git checkout <commit> -- <paths>`. Paths `commit` does not have are removed. Literal pathspecs, in chunks.
+   * work tree, as `git checkout <commit> -- <paths>`; paths `commit` does not have are unstaged and removed. Literal
+   * pathspecs, in chunks.
    */
-  restoreFiles(dir: string, commit: string, relPaths: string[], absent: ReadonlySet<string> = new Set()): Promise<void> {
+  restoreFiles(dir: string, commit: string, relPaths: string[]): Promise<void> {
     return this.changed(dir, this.lock.run(resolve(dir), async () => {
       if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(t().errors.commitNotFound({ commit }));
       await this.assertSafe(dir);
-      const there = relPaths.filter((p) => !absent.has(p));
-      for (let i = 0; i < there.length; i += 200) {
-        await this.must(dir, ['restore', `--source=${commit}`, '--staged', '--worktree', '--', ...there.slice(i, i + 200).map((p) => `:(literal)${p}`)]);
+      const paths = [...new Set(relPaths)];
+      const spec = (ps: string[]) => ps.map((p) => `:(literal)${p}`);
+      const present = new Set<string>();
+      for (let i = 0; i < paths.length; i += 200) {
+        const out = await this.must(dir, ['ls-tree', '-r', '-z', '--name-only', commit, '--', ...spec(paths.slice(i, i + 200))]);
+        for (const p of out.split('\0')) if (p) present.add(p);
       }
-      const gone = relPaths.filter((p) => absent.has(p));
+      const there = paths.filter((p) => present.has(p));
+      for (let i = 0; i < there.length; i += 200) {
+        await this.must(dir, ['restore', `--source=${commit}`, '--staged', '--worktree', '--', ...spec(there.slice(i, i + 200))]);
+      }
+      const gone = paths.filter((p) => !present.has(p));
       for (let i = 0; i < gone.length; i += 200) {
-        await this.must(dir, ['rm', '-q', '--cached', '--ignore-unmatch', '--', ...gone.slice(i, i + 200).map((p) => `:(literal)${p}`)]);
+        await this.must(dir, ['rm', '-q', '--cached', '--ignore-unmatch', '--', ...spec(gone.slice(i, i + 200))]);
       }
       for (const p of gone) await rm(join(dir, ...p.split('/')), { force: true });
+    }));
+  }
+
+  /**
+   * Server phase 7 (a push that failed half-way): moves the branch back to `to` (index too, work tree untouched: `git reset
+   * <to>`) only while HEAD is still `expected`, under the lock every git call takes. Returns whether it did.
+   */
+  resetIfHead(dir: string, expected: string, to: string): Promise<boolean> {
+    return this.changed(dir, this.lock.run(resolve(dir), async () => {
+      if (!/^[0-9a-f]{40}$/.test(to)) throw new Error(t().errors.commitNotFound({ commit: to }));
+      await this.assertSafe(dir);
+      if ((await this.head(dir)) !== expected) return false;
+      await this.must(dir, ['reset', '-q', to]);
+      return true;
     }));
   }
 

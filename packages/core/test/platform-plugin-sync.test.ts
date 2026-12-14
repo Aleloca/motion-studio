@@ -169,4 +169,19 @@ describe('sync through the platform', { timeout: 60_000 }, () => {
     const gone = await exec('git', ['--git-dir', join(dir, 'plugin-git', ws.id, 'acme.git'), 'rev-parse', '--verify', '--quiet', pushed.ref], { env: hardenedGitEnv() }).then(() => false, () => true);
     expect(gone).toBe(true);
   });
+
+  it('a dry run takes no lock: a free creative stays free; someone else\'s lock is still 423', async () => {
+    const { ws, mia, bob, slug, call, actor, url } = await setup();
+    const pushed = await pushVersion(url, mia.token, slug);
+    const r = await call('POST', '/projects/acme/sync', { ...pushed, message: 'check', dryRun: true });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json().versions).toEqual([{ creative: slug, version: 1 }]);
+    expect(host.locks.list(ws.id).find((l) => l.scope === slug)).toBeUndefined();
+    host.locks.acquire(ws.id, 'acme', slug, actor(bob));
+    const again = await pushVersion(url, mia.token, slug);
+    const locked = await call('POST', '/projects/acme/sync', { ...again, message: 'check', dryRun: true });
+    expect(locked.statusCode, locked.body).toBe(423);
+    expect(locked.json().code).toBe('locked');
+    expect(host.locks.list(ws.id).find((l) => l.scope === slug)?.holder.userId).toBe(bob.user.id);
+  });
 });

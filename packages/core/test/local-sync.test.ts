@@ -12,12 +12,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { messages, type FormatPreset, type JobSummary, type VersionEntry } from '@motion-studio/shared';
 import { AppConfigStore } from '../src/app-config.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AgentBridge } from '../src/bridge/bridge.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
+import { CreativeTurnService } from '../src/creatives/creative-turns.ts';
+import { CodedError } from '../src/workspace-store.ts';
 import type { PluginSync } from '../src/creatives/local-sync.ts';
 import { Git } from '../src/git.ts';
 import { hardenedGitEnv } from '../src/git-safety.ts';
@@ -41,7 +43,7 @@ let base: string;
 let ws: string;
 let app: FastifyInstance;
 let gateway: GitGateway;
-let calls: { released: Array<[string, string[]]>; synced: Array<[string, unknown]>; writable: Array<[string, string[]]> };
+let calls: { released: Array<[string, string[]]>; synced: Array<[string, unknown]>; writable: Array<[string, string[]]>; notLocked: Array<[string, string[]]> };
 
 const projectDir = () => join(ws, 'acme');
 const store = () => new CreativeStore(projectDir());
@@ -52,11 +54,12 @@ beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-local-sync-'));
   ws = join(base, 'ws');
   gateway = new GitGateway(join(base, 'data'), () => {});
-  calls = { released: [], synced: [], writable: [] };
+  calls = { released: [], synced: [], writable: [], notLocked: [] };
   const plugin: PluginSync = {
     incomingDir: (slug) => gateway.incomingDir(WS, slug),
     person: () => ({ name: 'Ada', email: 'ada@example.com' }),
     assertWritable: (project, scopes) => { calls.writable.push([project, scopes]); },
+    assertNotLocked: (project, scopes) => { calls.notLocked.push([project, scopes]); },
     released: (project, scopes) => { calls.released.push([project, scopes]); },
     done: (project, ref) => gateway.deleteIncoming(WS, project, ref),
     synced: (project, details) => { calls.synced.push([project, details]); },
@@ -74,6 +77,7 @@ beforeEach(async () => {
   await gateway.ensureIncoming(WS, 'acme', projectDir());
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const k of ENV) delete process.env[k];
   await app?.close();
   rmSync(base, { recursive: true, force: true });
@@ -199,6 +203,9 @@ describe('a push becomes a version', { timeout: 120_000 }, () => {
     expect(await refThere(pushed.ref)).toBe(false);
     expect(stagingLeft()).toEqual([]);
     expect(calls.synced).toEqual([]);
+    // The locks are only looked at: nothing taken.
+    expect(calls.writable).toEqual([]);
+    expect(calls.notLocked).toEqual([['acme', [slug]]]);
   });
 });
 
@@ -304,5 +311,63 @@ describe('refusals change nothing', { timeout: 120_000 }, () => {
     const bad = await sync({ ...pushed, ref: 'refs/heads/main', message: 'x' });
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('invalid-request');
+  });
+
+  it('work/editor and work/tmp, in any case, are Motion Studio\'s', async () => {
+    const slug = await create();
+    const pushed = await pushChanges({ [`creatives/${slug}/work/Editor/x.json`]: '{}\n', [`creatives/${slug}/work/TMP/y.txt`]: 'y\n' });
+    const r = await sync({ ...pushed, message: 'case' });
+    expect(r.statusCode, r.body).toBe(422);
+    expect((r.json() as { problems: string[] }).problems.sort()).toEqual([
+      s().managed({ path: `creatives/${slug}/work/Editor/x.json` }), s().managed({ path: `creatives/${slug}/work/TMP/y.txt` }),
+    ].sort());
+  });
+
+  it('a work/ file of a discarded variant: 409 variant-discarded, nothing written', async () => {
+    const slug = await create();
+    const pushed = await pushChanges({ [`creatives/${slug}/work/notes.md`]: 'n\n' });
+    vi.spyOn(CreativeTurnService.prototype, 'assertNotDiscarded').mockImplementation(async (ref) => {
+      if (ref.creativeSlug === slug) throw new CodedError(409, 'discarded', 'variant-discarded');
+    });
+    const r = await sync({ ...pushed, message: 'notes' });
+    expect(r.statusCode, r.body).toBe(409);
+    expect(r.json().code).toBe('variant-discarded');
+    expect(existsSync(join(store().dir(slug), 'work', 'notes.md'))).toBe(false);
+  });
+});
+
+describe('a failure half-way leaves nothing behind (Review Focus 3)', { timeout: 120_000 }, () => {
+  it('recording the second of two creatives fails: no commit, no outputs/v2, both versions.json unchanged, work/ restored', async () => {
+    const a = await create();
+    const b = await create();
+    const [first, second] = [a, b].sort() as [string, string];
+    const before = await head();
+    const read = (slug: string, ...rel: string[]) => readFileSync(join(store().dir(slug), ...rel), 'utf8');
+    const records = (slug: string) => ['versions.json', 'creative.json', 'conversation.jsonl'].map((f) => (existsSync(join(store().dir(slug), f)) ? read(slug, f) : null));
+    const recordsBefore = { [first]: records(first), [second]: records(second) };
+    const scene = read(first, 'work', 'scene.txt');
+    const pushed = await pushChanges({
+      [compPath(first, 2)]: changed(first), [compPath(second, 2)]: changed(second),
+      [`creatives/${first}/work/scene.txt`]: 'pushed\n', [`creatives/${first}/work/new.md`]: 'new\n', 'brand/guidelines.md': '# pushed\n',
+    });
+    const append = CreativeStore.prototype.appendVersion;
+    vi.spyOn(CreativeStore.prototype, 'appendVersion').mockImplementation(function (this: CreativeStore, slug, entry) {
+      if (slug === second) return Promise.reject(new Error('injected: recording failed'));
+      return append.call(this, slug, entry);
+    });
+    const r = await sync({ ...pushed, message: 'two at once' });
+    expect(r.statusCode).toBe(500);
+    expect(await head()).toBe(before);
+    for (const slug of [first, second]) {
+      expect(existsSync(join(store().dir(slug), 'outputs', 'v2'))).toBe(false);
+      expect(records(slug)).toEqual(recordsBefore[slug]);
+    }
+    expect(read(first, 'work', 'scene.txt')).toBe(scene);
+    expect(existsSync(join(store().dir(first), 'work', 'new.md'))).toBe(false);
+    expect(existsSync(join(projectDir(), 'brand', 'guidelines.md')) ? readFileSync(join(projectDir(), 'brand', 'guidelines.md'), 'utf8') : null).not.toBe('# pushed\n');
+    expect(await gitP(['status', '--porcelain'])).toBe('');
+    expect(stagingLeft()).toEqual([]);
+    expect(calls.released).toEqual([]);
+    expect(calls.synced).toEqual([]);
   });
 });

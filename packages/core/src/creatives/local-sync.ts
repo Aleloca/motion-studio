@@ -43,7 +43,9 @@ import { creativeBusy } from './direct-edit.ts';
  *    direct save (`finishCompositions`, `direct: true`); one commit by the person, then the versions (`origin: 'local'`,
  *    `author`, `request` = the message) and their state, committed by the person too. The incoming ref is deleted, the
  *    versioned creatives' locks released, and `source.sync` audited.
- * 7. A failure before the commit removes the new `outputs/v<n>/` folders and restores the written `work/` and `brand/` files.
+ * 7. A failure anywhere after the first write, until every version is recorded and committed, undoes it all (`rollback`): the
+ *    new `outputs/v<n>/` folders removed, the branch back to `base` (while HEAD is still this sync's commit), the written
+ *    `work/` and `brand/` files and the creatives' records restored. Then the error goes on.
  */
 
 export const SYNC_LIMITS = { paths: 20_000, totalBytes: 2 * 1024 ** 3 } as const;
@@ -81,6 +83,8 @@ export interface PluginSync {
   person(): { name: string; email: string };
   /** Each scope (a creative's slug, or '@project') checked for the person: free is taken, someone else's throws 423 `locked`. */
   assertWritable(project: string, scopes: string[]): void;
+  /** A dry run's check: someone else's lock throws 423 `locked`; nothing is taken or refreshed. */
+  assertNotLocked(project: string, scopes: string[]): void;
   /** The person's locks on these scopes are freed. */
   released(project: string, scopes: string[]): void;
   /** The pushed ref is deleted from the quarantine repository. */
@@ -173,7 +177,8 @@ function classify(path: string): Kind {
   if (path === 'brand/brand-kit.json' || path === 'brand/guidelines.md') return { kind: 'brand' };
   if (s[0] !== 'creatives' || s.length < 4 || !isCreativeFolderShape(s[1]!)) return { kind: 'managed' };
   const creative = s[1]!;
-  if (s[2] === 'work') return s[3] === 'editor' || s[3] === 'tmp' ? { kind: 'managed' } : { kind: 'work', creative };
+  const sub = s[3]!.toLowerCase();
+  if (s[2] === 'work') return sub === 'editor' || sub === 'tmp' ? { kind: 'managed' } : { kind: 'work', creative };
   const v = s[2] === 'outputs' ? /^v([1-9]\d{0,5})$/.exec(s[3]!) : null;
   if (!v) return { kind: 'managed' };
   const k = Number(v[1]);
@@ -223,6 +228,21 @@ export class LocalSyncService {
     if (diff.code !== 0) throw new CodedError(404, s.commitMissing, 'sync-commit-missing');
     const changes = parseRaw(diff.stdout);
 
+    // The limits, before any creative is locked.
+    if (changes.length > SYNC_LIMITS.paths) throw this.refused(locale, [s.tooManyFiles({ max: SYNC_LIMITS.paths })]);
+    const blobs = [...new Set(changes.filter((c) => !c.deleted && /^100(644|755)$/.test(c.dstMode)).map((c) => c.dstSha))];
+    const sizes = new Map<string, number>();
+    if (blobs.length > 0) {
+      const check = await gitIn(gitDir, ['cat-file', '--batch-check'], { input: `${blobs.join('\n')}\n` });
+      for (const line of check.stdout.toString().split('\n')) {
+        const x = /^([0-9a-f]{40}) blob (\d+)$/.exec(line.trim());
+        if (x) sizes.set(x[1]!, Number(x[2]));
+      }
+    }
+    let total = 0;
+    for (const sha of blobs) total += sizes.get(sha) ?? 0;
+    if (total > SYNC_LIMITS.totalBytes) throw this.refused(locale, [s.tooLarge({ maxGb: SYNC_LIMITS.totalBytes / 1024 ** 3 })]);
+
     // Every creative a path names (well-formed): each is locked for the whole sync, in one order.
     const touched = [...new Set(changes.map((c) => classify(c.path)).flatMap((k) => ('creative' in k ? [k.creative] : [])))].sort();
     const store = new CreativeStore(project.projectDir);
@@ -235,23 +255,6 @@ export class LocalSyncService {
       const problems: string[] = [];
       const problem = (text: string) => { if (!problems.includes(text)) problems.push(text); };
       const managed = (path: string) => problem(s.managed({ path }));
-      if (changes.length > SYNC_LIMITS.paths) {
-        throw this.refused(locale, [s.tooManyFiles({ max: SYNC_LIMITS.paths })]);
-      }
-
-      // Sizes of every blob the push writes (one batch).
-      const blobs = [...new Set(changes.filter((c) => !c.deleted && /^100(644|755)$/.test(c.dstMode)).map((c) => c.dstSha))];
-      const sizes = new Map<string, number>();
-      if (blobs.length > 0) {
-        const check = await gitIn(gitDir, ['cat-file', '--batch-check'], { input: `${blobs.join('\n')}\n` });
-        for (const line of check.stdout.toString().split('\n')) {
-          const x = /^([0-9a-f]{40}) blob (\d+)$/.exec(line.trim());
-          if (x) sizes.set(x[1]!, Number(x[2]));
-        }
-      }
-      let total = 0;
-      for (const sha of blobs) total += sizes.get(sha) ?? 0;
-      if (total > SYNC_LIMITS.totalBytes) problem(s.tooLarge({ maxGb: SYNC_LIMITS.totalBytes / 1024 ** 3 }));
 
       // The creatives the paths name, read once.
       const creatives = new Map<string, { creative: CreativeFile; versions: VersionEntry[] } | null>();
@@ -306,6 +309,9 @@ export class LocalSyncService {
         changed.push(c.path);
       }
 
+      // A discarded variant is read-only until restored: its work/ as much as its versions.
+      for (const slug of touched) if (creatives.get(slug)) await this.deps.turns.assertNotDiscarded(refOf(slug));
+
       // Each versioned creative: primaries only, the rest of the version carriable, then the agent's checks on a staged copy.
       const presets = await this.deps.presets();
       const staging = join(project.projectDir, '.studio', 'cache', 'sync', randomUUID());
@@ -314,7 +320,6 @@ export class LocalSyncService {
         for (const [slug, files] of [...plans].sort(([a], [b]) => a.localeCompare(b))) {
           if (wrongVersion.has(slug)) continue;
           const ref = refOf(slug);
-          await this.deps.turns.assertNotDiscarded(ref);
           // Phase 15: a brief the variant group changed meanwhile applies first (the version is checked against it).
           await this.deps.turns.applyPendingBrief(ref);
           const creative = await store.get(slug);
@@ -379,7 +384,8 @@ export class LocalSyncService {
 
         // Locks, then busy creatives.
         const scopes = [...new Set([...touched.filter((c) => creatives.get(c)), ...(brand ? [PROJECT_LOCK_SCOPE] : [])])];
-        this.deps.plugin.assertWritable(project.projectSlug, scopes);
+        if (body.dryRun) this.deps.plugin.assertNotLocked(project.projectSlug, scopes);
+        else this.deps.plugin.assertWritable(project.projectSlug, scopes);
         if (touched.some((c) => creatives.get(c) && creativeBusy(this.deps.turns, this.deps.queue, refOf(c)))) throw new CodedError(409, s.busy, 'sync-busy');
 
         const versions = planned.map((p) => ({ creative: p.slug, version: p.n }));
@@ -389,6 +395,25 @@ export class LocalSyncService {
         await rm(staging, { recursive: true, force: true }).catch(() => {});
       }
     });
+  }
+
+  /**
+   * Undoes a sync that failed after its first write (Review Focus 3): every new `outputs/v<n>/` removed, the branch moved
+   * back to `base` while HEAD is still this sync's last commit, and the written files plus each versioned creative's records
+   * (`versions.json`, `creative.json`, `conversation.jsonl`) brought back to `base`. Best effort: a step that fails does not
+   * stop the others; the sync's own error is what the caller answers.
+   */
+  private async rollback(project: ProjectRef, body: SyncBody, planned: Planned[], written: string[], ours: string | null): Promise<void> {
+    const { projectDir } = project;
+    for (const p of planned) {
+      const vdir = p.store.outputsDir(p.slug, p.n);
+      const st = await lstat(vdir).catch(() => null);
+      if (st) await rm(vdir, st.isDirectory() ? { recursive: true, force: true } : { force: true }).catch(() => {});
+    }
+    if (ours !== null) await this.deps.git.resetIfHead(projectDir, ours, body.base).catch(() => false);
+    const records = planned.flatMap((p) => ['versions.json', 'creative.json', 'conversation.jsonl'].map((f) => `creatives/${p.slug}/${f}`));
+    const paths = [...written, ...records];
+    if (paths.length > 0) await this.deps.git.restoreFiles(projectDir, body.base, paths).catch(() => {});
   }
 
   private refused(locale: Locale, problems: string[]): CodedError {
@@ -405,7 +430,9 @@ export class LocalSyncService {
     const { projectDir } = project;
     const written: Change[] = [];
     const saved = new Map<string, Awaited<ReturnType<CreativeTurnService['finishCompositions']>>>();
-    let commit: string | null;
+    /** The last commit this sync made (HEAD while nothing else committed meanwhile). */
+    let ours: string | null = null;
+    let commit: string | null = null;
     try {
       // work/ and brand/ files, in place (through real folders and a temp file renamed into place).
       for (const c of o.writes) {
@@ -442,35 +469,31 @@ export class LocalSyncService {
           o.presets, p.latest, p.n, label, locale, { direct: true }));
       }
       commit = await this.deps.git.commitAll(projectDir, `Claude Code (${person.name}): ${body.message}`, { headWhenClean: true, author: person });
-    } catch (err) {
-      for (const p of o.planned) {
-        const vdir = p.store.outputsDir(p.slug, p.n);
-        const st = await lstat(vdir).catch(() => null);
-        if (st) await rm(vdir, st.isDirectory() ? { recursive: true, force: true } : { force: true }).catch(() => {});
-      }
-      if (written.length > 0) {
-        await this.deps.git.restoreFiles(projectDir, body.base, written.map((c) => c.path), new Set(written.filter((c) => c.added).map((c) => c.path))).catch(() => {});
-      }
-      throw err;
-    }
+      if (commit !== null && commit !== body.base) ours = commit;
 
-    // The versions, recorded as a direct save records its own.
-    for (const p of o.planned) {
-      const r = saved.get(p.slug)!;
-      const status = r.problems.length === 0 ? 'complete' : 'incomplete';
-      await p.store.appendVersion(p.slug, {
-        n: p.n, commit, sessionId: p.creative.resumeFrom?.sessionId ?? p.latest?.sessionId ?? null, status, createdAt: now(),
-        request: body.message, outputs: r.outputs, problems: r.problems, tools: [], renderCommand: null, basedOn: p.latest?.n ?? null,
-        compositions: r.compositions, origin: 'local', author: person.name, ...(r.localizations ? { localizations: r.localizations } : {}),
-      });
-      await p.store.appendConversation(p.slug, { type: 'version', at: now(), n: p.n, status });
-      await this.deps.turns.versionSaved(p.ref, p.n, null);
-      const resumeFrom = p.creative.resumeFrom ? { version: p.n, sessionId: p.creative.resumeFrom.sessionId } : null;
-      await p.store.update(p.slug, { status: status === 'complete' ? 'ready' : 'incomplete', error: null, resumeFrom });
-    }
-    if (o.planned.length > 0) {
-      // The versions' records, committed by the person too (best effort, as `commitState`).
-      await this.deps.git.commitAll(projectDir, `Claude Code (${person.name}): ${body.message} · ${m.sync.stateCommit}`, { author: person }).catch(() => null);
+      // The versions, recorded as a direct save records its own.
+      for (const p of o.planned) {
+        const r = saved.get(p.slug)!;
+        const status = r.problems.length === 0 ? 'complete' : 'incomplete';
+        await p.store.appendVersion(p.slug, {
+          n: p.n, commit, sessionId: p.creative.resumeFrom?.sessionId ?? p.latest?.sessionId ?? null, status, createdAt: now(),
+          request: body.message, outputs: r.outputs, problems: r.problems, tools: [], renderCommand: null, basedOn: p.latest?.n ?? null,
+          compositions: r.compositions, origin: 'local', author: person.name, ...(r.localizations ? { localizations: r.localizations } : {}),
+        });
+        await p.store.appendConversation(p.slug, { type: 'version', at: now(), n: p.n, status });
+        await this.deps.turns.versionSaved(p.ref, p.n, null);
+        const resumeFrom = p.creative.resumeFrom ? { version: p.n, sessionId: p.creative.resumeFrom.sessionId } : null;
+        await p.store.update(p.slug, { status: status === 'complete' ? 'ready' : 'incomplete', error: null, resumeFrom });
+      }
+
+      if (o.planned.length > 0) {
+        // The versions' records, committed by the person too.
+        const state = await this.deps.git.commitAll(projectDir, `Claude Code (${person.name}): ${body.message} · ${m.sync.stateCommit}`, { author: person });
+        if (state !== null) ours = state;
+      }
+    } catch (err) {
+      await this.rollback(project, body, o.planned, written.map((c) => c.path), ours);
+      throw err;
     }
     for (const p of o.planned) {
       this.deps.turns.changed(p.ref);

@@ -227,6 +227,13 @@ export class WorkspaceHost {
           if (held) throw new CodedError(423, t().platform.lockedBy({ name: held.holder.name }), 'locked');
         }
       },
+      assertNotLocked: (project, scopes) => {
+        const a = actor();
+        for (const scope of scopes) {
+          const held = this.locks.peek(workspaceId, project, scope, a);
+          if (held) throw new CodedError(423, t().platform.lockedBy({ name: held.holder.name }), 'locked');
+        }
+      },
       released: (project, scopes) => {
         const a = actor();
         for (const scope of new Set(scopes.map(lockScopeOf))) this.locks.release(workspaceId, project, scope, a);

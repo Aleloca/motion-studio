@@ -147,6 +147,15 @@ export class CreativeLocks {
   }
 
   /**
+   * Phase 7 (a dry-run sync): read-only. Someone else's lock: its view; free or the user's own: null. A free lock is not
+   * taken and the user's own is not refreshed.
+   */
+  peek(ws: string, project: string, rawScope: string, user: PlatformActor): LockView | null {
+    const row = this.current(ws, project, lockScopeOf(rawScope));
+    return row && row.holder_id !== user.userId ? this.view(row) : null;
+  }
+
+  /**
    * Ruling T8-B: an agent run is about to start on the scope. Free: taken for the run's actor (the run holds it from now
    * on). The actor's own: refreshed. Someone else's: RunLockedError (the run is cancelled before any process starts).
    * A run with no actor (none in this phase) is not checked. `whileWaiting` (ruling F-B): the claim of a run that resumes
