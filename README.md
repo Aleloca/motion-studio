@@ -268,6 +268,17 @@ Motion Studio is a server that a team shares: workspaces with members and roles,
 - **Live preview on its own address.** The live preview is served from a host of its own (`PREVIEW_ORIGIN`, for example `preview.studio.example.com`) that points at the same server; a reverse proxy in front must pass the `Host` header unchanged.
 - **Isolated agents.** On the server the agent always runs in the sandbox, away from the server's database, the other workspaces and projects, and the Claude accounts' folders. The live check of this isolation with a real Claude account passed on macOS on 2026-12-11; the checks that exist only on Linux will run on the Linux server in phase 8.
 
+## Claude Code on your computer
+
+With the `motion-studio` plugin, a member of a workspace (not a viewer) works on the server's projects with the Claude Code on their own computer: local Claude edits the compositions and the brand kit, and a push becomes a normal version, checked by the server like the agent's. The plugin is not released yet (phase 8); to try it, install it from this repository.
+
+- **Install.** In Claude Code: `/plugin marketplace add Aleloca/motion-studio` (or the path of a local clone of this repository), then `/plugin install motion-studio@motion-studio`. It needs Node 22.13 and git 2.38 or newer on the computer.
+- **Sign in.** Ask Claude to sign in to your server (the `login` tool): the browser opens on the server, where you approve with a fresh two-factor code (2FA must be on). The sign-in lasts 90 days and is saved in `~/.config/motion-studio/credentials.json`. **Account → Computers connected with Claude Code** lists every computer, each with its revoke button; revoking, disabling the user or turning 2FA off signs the plugin out.
+- **Clone.** `/motion-studio:clone` (or ask Claude) downloads a project into a folder linked to it (`.motion-studio.json`; the plugin's own git is in `.motion-studio/` and never touches a `.git` of yours), with each creative's latest compositions.
+- **Work and push.** Claude locks the creative (the app shows «Ann (Claude Code)» as its editor), writes the new version in `creatives/<c>/outputs/v<N+1>/compositions/<format>/`, validates it, previews it in the browser and pushes. The push becomes a version labelled «Claude Code · Ann», with the commit attributed to you. A push may change only those compositions, the creative's `work/` and the brand kit (`brand/brand-kit.json`, `brand/guidelines.md`): everything else is managed by the server. A push is refused, with nothing applied, when the server moved on (pull first), when a creative is locked by someone else, or when a composition fails the checks (with the list of problems).
+- **Services, export, clients.** Image, voice, sound and music generation run on the workspace's keys and budget: Claude tells you the estimated cost and runs the call only after your yes. `/motion-studio:export` exports a creative to your Downloads folder; `/motion-studio:feedback` reads the client's notes, applies them, asks you before publishing the new round and answers every note.
+- **Limits.** New creatives, briefs, formats, translations and variants are made in the app; see CONTRIBUTING.md («Known limits of the Claude Code plugin»). The server's audit records the plugin's calls to the server, not the steps local Claude takes on your computer.
+
 ## Development
 ```bash
 pnpm install
