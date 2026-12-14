@@ -47,7 +47,8 @@ export interface SubtitlesDeps {
   ffmpeg?: () => Promise<FfmpegInfo | null>;
   media: MediaTools;
   turns: Pick<CreativeTurnService, 'noteFromTurn'>;
-  commits: Pick<SubtitleCommits, 'touch'>;
+  /** `flush`: the finished set is committed before the job reports `succeeded` (a plugin pull right after sees it). */
+  commits: Pick<SubtitleCommits, 'touch'> & Partial<Pick<SubtitleCommits, 'flush'>>;
   broadcast(m: ServerMessage): void;
   presets(): Promise<FormatPreset[]>;
   /** The runner of the WAV extraction and the silence check (default: the system's). Test seam. */
@@ -795,6 +796,7 @@ export class SubtitlesService {
         if (!audio) followed = await followSource(creativeDir, existing?.set ?? null, set);
       });
       this.deps.commits.touch(ref, t().subtitles.commit({ title: creative.title, lang }));
+      await this.deps.commits.flush?.(ref);
       for (const l of [lang, ...(replaced ? [replaced] : []), ...followed]) {
         try { this.deps.broadcast({ type: 'subtitles', project: ref.projectSlug, creative: ref.creativeSlug, lang: l }); } catch { /* a faulty listener */ }
       }

@@ -57,11 +57,12 @@ async function generate(req: GenerateRequest, confirm: boolean | undefined, proj
   const url = `${projectPath(link)}/generate`;
   const est = await api.request<Estimate>('POST', url, { ...req, estimate: true });
   const label = est.provider === 'openai' ? 'OpenAI' : est.provider === 'elevenlabs' ? 'ElevenLabs' : est.provider;
-  if (!confirm) {
-    const cost = est.estimatedUsd === null ? 'an unknown amount' : `about ${usd(est.estimatedUsd)}`;
-    return [`This costs ${cost} on the workspace's ${label} key. Ask the user; if they agree, call again with confirm: true.`, `${est.title}: ${est.detail}`].join('\n');
+  if (est.estimatedUsd === null) {
+    throw new Error(`The cost of this generation (${est.title}) is not known in advance, so it cannot be confirmed from Claude Code. Ask the user to run it in the Motion Studio app.`);
   }
-  if (est.estimatedUsd === null) throw new Error(`The cost of this generation is not known in advance, so it cannot be confirmed here. Ask the user to run it in the Motion Studio app.`);
+  if (!confirm) {
+    return [`This costs about ${usd(est.estimatedUsd)} on the workspace's ${label} key. Ask the user; if they agree, call again with confirm: true.`, `${est.title}: ${est.detail}`].join('\n');
+  }
   const { jobId } = await api.request<{ jobId: string }>('POST', url, { ...req, confirmedUsd: est.estimatedUsd });
   await waitForJob(api, link, jobId);
   const { text, changed } = await pullFolder(projectDir);
@@ -111,7 +112,7 @@ export function registerServiceTools(registerTool: RegisterTool): void {
       title: 'Generate a voice-over (paid)',
       description: `Speak a text (text to speech) and add the audio to the project's assets/. Use list_voices for voice ids. ${paid}`,
       inputSchema: {
-        text: z.string(), provider: z.enum(['openai', 'elevenlabs']).optional().describe('default openai'), voice: z.string().optional(), instructions: z.string().optional(),
+        text: z.string(), provider: z.enum(['openai', 'elevenlabs']).optional().describe('default openai'), voice: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(), instructions: z.string().optional(),
         format: z.enum(['mp3', 'wav']).optional(), name: nameArg, confirm: confirmArg, project_dir: dirArg,
       },
     },
@@ -252,11 +253,19 @@ export function registerServiceTools(registerTool: RegisterTool): void {
             await api.request('POST', `${workspacePath(link)}/jobs/${enc(job.id)}/cancel`).catch(() => {});
             throw new StopWaiting(pendingText(creative, pending));
           }
-          if (chosen) return;
+          if (chosen) {
+            // A choice that could not be carried out (e.g. a model download failed) keeps the dialog, with its error.
+            if (pending.error) {
+              await api.request('POST', `${workspacePath(link)}/jobs/${enc(job.id)}/cancel`).catch(() => {});
+              throw new StopWaiting(`The transcription could not start: ${pending.error}`);
+            }
+            return;
+          }
           chosen = true;
           await api.request('POST', `${url}/transcription-choice`, {
             choice: method, remember: false, ...(method === 'whisper' && !pending.whisper.installed ? { sizeBytes: pending.whisper.sizeBytes } : {}),
           });
+          if (method === 'none') throw new StopWaiting('Stopped: no subtitles were made.');
         });
       } catch (e) {
         if (e instanceof StopWaiting) return e.message;

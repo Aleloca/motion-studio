@@ -99,6 +99,15 @@ describe('generate_image', () => {
   });
 });
 
+describe('an estimate with no price', () => {
+  it('says at once that it cannot be confirmed from Claude Code, and never asks for confirm: true', async () => {
+    await start({ [`POST ${P}/generate`]: json(200, { ...estimate, estimatedUsd: null }) });
+    const err = await run('generate_image', { prompt: 'x', width: 1024, height: 1024 }).catch((e: Error) => e);
+    expect((err as Error).message).toContain('cannot be confirmed from Claude Code');
+    expect((err as Error).message).not.toContain('confirm: true');
+  });
+});
+
 describe('the other paid tools', () => {
   it('tts, sound_effect and music send the UI body of their kind', async () => {
     await start({ [`POST ${P}/generate`]: json(200, { ...estimate, provider: 'elevenlabs' }) });
@@ -187,6 +196,31 @@ describe('start_subtitles', () => {
     const choice = api.seen.find((r) => r.path.endsWith('/transcription-choice'));
     expect(choice?.body).toEqual({ choice: 'openai', remember: false });
     expect(pullFolder).toHaveBeenCalledOnce();
+  });
+});
+
+describe('start_subtitles, the choice', () => {
+  const sub = `${P}/creatives/promo/subtitles`;
+  const pending = (error?: string) => ({ kind: 'transcription', audioSec: 30, whisper: { available: true, installed: false, model: 'small', sizeBytes: 5e8, canInstall: true, engine: null, downloadsOwnModel: false }, openai: null, elevenlabs: null, ...(error ? { error } : {}) });
+  const base = (p: unknown): Record<string, Route> => ({
+    [`POST ${sub}`]: json(200, { job: { id: 'j1', state: 'queued' } }),
+    [`GET ${sub}`]: json(200, { sets: [], job: null, pending: p }),
+    [`POST ${sub}/transcription-choice`]: json(200, { job: null, pending: null }),
+    [`GET /api/w/${WS}/jobs`]: jobs({ state: 'queued' }),
+    [`POST /api/w/${WS}/jobs/j1/cancel`]: json(200, {}),
+  });
+
+  it('method none answers a plain stop, not the cancelled-job error', async () => {
+    await start(base(pending()));
+    expect(await run('start_subtitles', { creative: 'promo', method: 'none' })).toBe('Stopped: no subtitles were made.');
+    expect(pullFolder).not.toHaveBeenCalled();
+  });
+
+  it('a choice that failed (the dialog comes back with an error) answers that error at once', async () => {
+    await start(base(pending('model download failed')));
+    jobWait.maxMs = 60_000;
+    expect(await run('start_subtitles', { creative: 'promo', method: 'whisper' })).toContain('model download failed');
+    expect(pullFolder).not.toHaveBeenCalled();
   });
 });
 

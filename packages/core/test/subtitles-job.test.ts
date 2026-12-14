@@ -24,7 +24,8 @@ import { NoMediaTools } from '../src/media/media-tools.ts';
 import { findFfmpeg } from '../src/render/encode.ts';
 import { silenceRatio } from '../src/analysis/audio.ts';
 import { subtitleSummaries } from '../src/server/subtitles-routes.ts';
-import { audioFingerprint, followSource, readSubtitleSet, subtitleSetLocks, writeSubtitleSet } from '../src/subtitles/store.ts';
+import { Git } from '../src/git.ts';
+import { audioFingerprint, followSource, readSubtitleSet, subtitleSetLocks, SubtitleCommits, writeSubtitleSet } from '../src/subtitles/store.ts';
 import { languageName, splitCjkWords, SUBTITLES_LANE, SubtitlesService } from '../src/subtitles/subtitles-job.ts';
 
 const PRESETS: FormatPreset[] = [
@@ -165,6 +166,21 @@ describe('SubtitlesService', { timeout: 60_000 }, () => {
     expect(sent.filter((m) => m.type === 'subtitles')).toEqual([{ type: 'subtitles', project: 'acme', creative: ref.creativeSlug, lang: 'it' }]);
     expect(touch).toHaveBeenCalledTimes(1);
     expect(ready).toEqual([{ lang: 'it', drawn: false }]);
+  });
+
+  it('when the job is succeeded the subtitle files are already committed in HEAD (a plugin pull sees them), not after the quiet timer', async () => {
+    await creative([audioClip()]);
+    const git = new Git();
+    await git.init(ref.projectDir);
+    await git.commitAll(ref.projectDir, 'base');
+    const commits = new SubtitleCommits({ git, quietMs: 600_000 });
+    service = new SubtitlesService({
+      queue, transcriber, ffmpeg: () => findFfmpeg(), media: NoMediaTools, turns: { noteFromTurn: async () => {} },
+      commits, broadcast: () => {}, presets: async () => PRESETS, planMaxMs: 300,
+    });
+    await run();
+    const files = await execCommand('git', ['ls-tree', '-r', '--name-only', 'HEAD'], { cwd: ref.projectDir });
+    expect(files.stdout).toContain(`creatives/${ref.creativeSlug}/subtitles/it.json`);
   });
 
   it('a language the user picks is told to the transcriber and kept', async () => {
