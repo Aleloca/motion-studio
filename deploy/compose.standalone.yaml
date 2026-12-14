@@ -1,0 +1,42 @@
+# Motion Studio server with its own Caddy, for a host without a reverse proxy: Caddy takes ports 80 and 443 and gets the
+# certificates of MS_PANEL_HOST and MS_PREVIEW_HOST (set them in .env; both must point to this host in DNS).
+# Next to this file: `.env`, `seccomp-bwrap.json` (from deploy/docker/) and `caddy/Caddyfile.standalone`. The AppArmor
+# profile `motion-studio-bwrap` must be loaded on the host first. Steps in deploy/README.md and docs/self-hosting.md.
+#   docker compose -f compose.standalone.yaml pull && docker compose -f compose.standalone.yaml up -d
+name: motion-studio
+
+services:
+  # The same service as compose.yaml (keep the two in step), on this project's own network.
+  motion-studio:
+    image: ghcr.io/aleloca/motion-studio:${MS_TAG:-latest}
+    env_file: .env
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 70s
+    security_opt:
+      - seccomp=./seccomp-bwrap.json
+      - apparmor=motion-studio-bwrap
+      - systempaths=unconfined
+    volumes:
+      - ms-data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [motion-studio]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      MS_PANEL_HOST: ${MS_PANEL_HOST:?set MS_PANEL_HOST in .env (the app host, e.g. studio.example.com)}
+      MS_PREVIEW_HOST: ${MS_PREVIEW_HOST:?set MS_PREVIEW_HOST in .env (the preview host, e.g. preview.studio.example.com)}
+    volumes:
+      - ./caddy/Caddyfile.standalone:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  ms-data:
+  caddy-data:
+  caddy-config:

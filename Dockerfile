@@ -9,8 +9,13 @@ ARG NODE_IMAGE=node:24-bookworm-slim
 # The phase 4 gates passed with it (decision 2128).
 ARG CLAUDE_CODE_VERSION=2.1.341
 ARG WHISPER_CPP_VERSION=v1.9.6
+# The commit that tag names (the clone is checked against it, so a moved tag fails the build).
+ARG WHISPER_CPP_COMMIT=96ec4d9823e9d0211944172da35f9f29134af990
 # chrome-headless-shell, the Chrome for Testing build the core renders with (linux64 and linux-arm64).
 ARG CHROME_VERSION=159.0.8154.59
+# SHA-256 of that version's chrome-headless-shell zip, per platform (a different download fails the build).
+ARG CHROME_SHA256_LINUX64=175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693
+ARG CHROME_SHA256_LINUX_ARM64=d5ab64c278bdc6902aa45101a5b35901436e6f1334c4792a5272a1f1976f1359
 
 # ---- build: the composition runtime and the web UI ----
 FROM ${NODE_IMAGE} AS build
@@ -62,10 +67,14 @@ RUN if [ -n "$MS_VERSION" ]; then \
 # ---- whisper: whisper-cli from whisper.cpp, built for any CPU of the architecture (no model: Admin installs them in /data) ----
 FROM ${NODE_IMAGE} AS whisper
 ARG WHISPER_CPP_VERSION
+ARG WHISPER_CPP_COMMIT
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" https://github.com/ggml-org/whisper.cpp /whisper.cpp
+RUN set -eu; \
+    git clone --depth 1 --branch "${WHISPER_CPP_VERSION}" https://github.com/ggml-org/whisper.cpp /whisper.cpp; \
+    commit="$(git -C /whisper.cpp rev-parse HEAD)"; \
+    [ "$commit" = "${WHISPER_CPP_COMMIT}" ] || { echo "whisper.cpp ${WHISPER_CPP_VERSION} is $commit, not ${WHISPER_CPP_COMMIT}" >&2; exit 1; }
 WORKDIR /whisper.cpp
 RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF \
  && cmake --build build -j"$(nproc)" --target whisper-cli \
@@ -74,13 +83,20 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NAT
 # ---- chrome: Chrome for Testing (chrome-headless-shell) at the pinned version, in /opt/chrome ----
 FROM ${NODE_IMAGE} AS chrome
 ARG CHROME_VERSION
+ARG CHROME_SHA256_LINUX64
+ARG CHROME_SHA256_LINUX_ARM64
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl unzip \
  && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     arch="$(dpkg --print-architecture)"; \
-    case "$arch" in amd64) platform=linux64 ;; arm64) platform=linux-arm64 ;; *) echo "no Chrome for Testing for $arch" >&2; exit 1 ;; esac; \
+    case "$arch" in \
+      amd64) platform=linux64 sha="${CHROME_SHA256_LINUX64}" ;; \
+      arm64) platform=linux-arm64 sha="${CHROME_SHA256_LINUX_ARM64}" ;; \
+      *) echo "no Chrome for Testing for $arch" >&2; exit 1 ;; \
+    esac; \
     curl -fsSL -o /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/${platform}/chrome-headless-shell-${platform}.zip"; \
+    echo "${sha}  /tmp/chrome.zip" | sha256sum -c -; \
     unzip -q /tmp/chrome.zip -d /tmp/chrome; \
     mv "/tmp/chrome/chrome-headless-shell-${platform}" /opt/chrome; \
     rm -rf /tmp/chrome /tmp/chrome.zip

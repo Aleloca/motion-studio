@@ -1,0 +1,152 @@
+# Installare il server di Motion Studio
+
+[English](self-hosting.md)
+
+Il server di Motion Studio è un'unica immagine Docker, `ghcr.io/aleloca/motion-studio`. Contiene la piattaforma multiutente, l'app web e tutti i programmi che usa: git, FFmpeg, Chrome for Testing, `whisper-cli`, Claude Code, bubblewrap e socat. I dati stanno in un volume, copiato in un bucket S3. Questa guida lo mette in piedi dietro HTTPS. I file sono in [`deploy/`](../deploy/), e [`deploy/README.md`](../deploy/README.md) ha i comandi in ordine.
+
+## Requisiti
+
+- **Un host Linux con Docker Engine e Compose v2**, `amd64` o `arm64`.
+- **AppArmor 4, quindi Ubuntu 24.04 o successiva.** La sandbox degli agenti ha bisogno di un profilo AppArmor sull'host (vedi [Opzioni di sicurezza del container](#opzioni-di-sicurezza-del-container)) scritto per AppArmor 4. Su un'altra distribuzione le tre opzioni di sicurezza vanno misurate di nuovo: il server parte anche senza, ma agenti e render non funzionano.
+- **Due nomi host** che puntano all'host: uno per l'app, uno per l'anteprima dal vivo (vedi [DNS](#dns)).
+- **HTTPS.** O un reverse proxy già presente sull'host in Docker (Caddy, nginx, Traefik), o il file compose standalone, che ha un suo Caddy sulle porte 80 e 443.
+- **Un bucket compatibile S3** (Hetzner Object Storage, AWS S3, MinIO…) con una chiave che possa leggere, scrivere, elencare e cancellare. Tiene i backup; il server funziona anche senza, con i dati solo sul disco dell'host, ma non è adatto alla produzione.
+- **Un account Claude** per gli agenti (il token di un abbonamento Claude da `claude setup-token`, o una API key). Si aggiunge dopo, nell'app, mai in un file.
+
+## Dimensionamento
+
+Un render e due esecuzioni dell'agente insieme richiedono circa **4 vCPU e 8 GB** di memoria. Disco: ogni spazio di lavoro aperto resta sull'host per intero, più i modelli Whisper (circa 2 GB entrambi) e l'immagine (circa 2 GB).
+
+Partite con limiti di coda bassi e alzateli quando l'host ha margine. In **Amministrazione → Coda**, sull'intero server: **esecuzioni dell'agente 2, render 1** (i valori predefiniti sono 4 e 2). I lavori oltre i limiti aspettano in coda e partono da soli.
+
+## DNS
+
+Due record `A` (e, con IPv6, `AAAA`) verso l'host:
+
+| Host | Serve per | Variabile |
+|---|---|---|
+| `studio.example.com` | l'app, la sua API, il plugin di Claude Code | `PLATFORM_ORIGIN=https://studio.example.com` |
+| `preview.studio.example.com` | l'anteprima dal vivo delle composizioni | `PREVIEW_ORIGIN=https://preview.studio.example.com` |
+
+L'anteprima deve stare su un host suo (un'altra porta non basta): così il browser tiene le composizioni in anteprima lontane dalla sessione dell'app. Entrambi gli host vanno allo stesso container, e il proxy deve passare `Host` invariato, perché il server riconosce da lì le richieste dell'anteprima. Caddy fa entrambe le cose da sé; il file nginx imposta `proxy_set_header Host $host`.
+
+## Opzioni di sicurezza del container
+
+Il server esegue ogni agente dentro bubblewrap, e Chrome fa i render dentro una sua sandbox. Entrambi hanno bisogno dei namespace utente, che il profilo predefinito dei container Docker vieta, e Ubuntu 24.04 li limita per i processi non privilegiati (`kernel.apparmor_restrict_unprivileged_userns = 1`). I file compose avviano il container con tre opzioni, l'insieme minimo che funziona, misurato su Ubuntu 24.04 (ognuna è necessaria):
+
+| Opzione | Perché |
+|---|---|
+| `seccomp=./seccomp-bwrap.json` | Il profilo seccomp predefinito di Docker più `clone`, `unshare`, `mount`, `umount2` e `pivot_root` con namespace nuovi, per l'utente del container (nessuna capability in più). |
+| `apparmor=motion-studio-bwrap` | Il profilo `docker-default` di Docker più `userns`, `mount` e `pivot_root`, così le sandbox possono creare i loro namespace e costruire la loro vista del file system. |
+| `systempaths=unconfined` | Permette a bubblewrap di montare un `/proc` nuovo per la sandbox. Il profilo AppArmor nega comunque `/proc/kcore`, `/proc/sysrq-trigger` e le scritture in `/proc/sys`; l'utente del container ha uid 1000 e nessuna capability. |
+
+Il profilo AppArmor si carica sull'host una volta, da root, e si tiene in `/etc/apparmor.d/` così viene ricaricato all'avvio:
+
+```bash
+install -m 644 deploy/docker/apparmor-motion-studio-bwrap /etc/apparmor.d/motion-studio-bwrap
+apparmor_parser -r -W /etc/apparmor.d/motion-studio-bwrap
+```
+
+Non cambia nulla per gli altri container dell'host, e l'impostazione generale dell'host resta com'è: non spegnete mai `kernel.apparmor_restrict_unprivileged_userns` per questo.
+
+- **Profilo non caricato:** Docker si rifiuta di avviare il container («unable to apply apparmor profile»).
+- **Container avviato senza le opzioni** (un altro orchestratore, un file compose modificato): il server parte, ma ogni esecuzione dell'agente è rifiutata con `isolation-unavailable` e i render falliscono perché Chrome non ha una sandbox utilizzabile. **Amministrazione → Agenti** dice «Isolamento non disponibile» con il motivo. Il server non esegue mai un agente senza la sua sandbox.
+
+## `.env`
+
+Copiate `deploy/.env.example` in `.env` accanto al file compose, `chmod 600`, e compilatelo. Il server legge:
+
+| Variabile | Valore |
+|---|---|
+| `DATA_DIR` | `/data`, il volume. |
+| `PORT` | `4400`. |
+| `PLATFORM_ORIGIN` | L'indirizzo dell'app, solo `https://`. |
+| `PREVIEW_ORIGIN` | L'indirizzo dell'anteprima, su un altro host. |
+| `SECRET_KEY` | **Segreto.** 32 byte casuali come 64 caratteri esadecimali, generati sull'host (`openssl rand -hex 32`, scritto direttamente in `.env`). Cifra i segreti salvati e i backup nel bucket: tenetene una copia al sicuro. |
+| `ADMIN_EMAIL` | L'indirizzo del primo amministratore del server. |
+| `PLATFORM_TRUST_PROXY` | La sottorete della rete del reverse proxy, per esempio `172.18.0.0/16` ([`deploy/README.md`](../deploy/README.md) mostra come leggerla). Il server prende allora l'indirizzo del client da `X-Forwarded-For`, solo da un peer dentro quella sottorete, così i limiti di frequenza e il registro di audit vedono il client vero. |
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` | Il bucket: tutte e cinque o nessuna. Le due chiavi sono **segrete**. `S3_PATH_STYLE=0` passa all'indirizzamento virtual-hosted. |
+| `TZ` | Il fuso orario del server, per esempio `Europe/Rome`. |
+
+Il file compose legge anche `MS_TAG` (il tag dell'immagine), `PROXY_NETWORK` (la rete Docker del proxy) e, per il file standalone, `MS_PANEL_HOST` e `MS_PREVIEW_HOST`.
+
+Ogni valore è controllato prima che il server parta. Uno mancante o sbagliato (niente `SECRET_KEY`, una chiave corta, l'anteprima sull'host dell'app, un insieme `S3_*` parziale, un bucket che rifiuta le credenziali su un volume vuoto) ferma il container con una riga che nomina la variabile, senza segreti. Il cookie di sessione è sempre `Secure`: in produzione non esiste una modalità HTTP in chiaro.
+
+**Gli account Claude non si configurano mai in `.env` né nell'ambiente.** Li aggiunge un amministratore del server nell'app (vedi [Amministrazione](#amministrazione)).
+
+**Fuso orario.** Gli orari che il server scrive («al limite fino alle HH:MM» di un account Claude, la stima della coda, «riprende alle HH:MM» della chat) usano `TZ`. Chi guarda da un altro fuso vede comunque gli orari del server.
+
+Altre due variabili riguardano i programmi, e l'immagine le imposta già: `CHROME_PATH` (il browser dei render, `/opt/chrome/chrome-headless-shell`) e `MOTION_STUDIO_CLAUDE_COMMAND` (non impostata: `claude`, il Claude Code fissato).
+
+## Primo avvio e invito dell'amministratore
+
+```bash
+docker compose up -d
+docker compose ps                                     # aspettate "healthy"
+docker compose logs motion-studio | grep 'First admin invite'
+```
+
+Finché il server non ha un amministratore, crea un invito per `ADMIN_EMAIL` e ne stampa il link una volta. Apritelo, scegliete una password e attivate la verifica in due passaggi in **Account**. Arrivate in **Amministrazione** (`/admin`), dove create il primo spazio di lavoro e invitate gli altri.
+
+Link perso: aggiungete `ADMIN_INVITE_REISSUE=1` a `.env`, eseguite `docker compose up -d`, leggete il nuovo link nei log, poi togliete la riga.
+
+Con un reverse proxy già sull'host, aggiungete adesso il suo blocco del sito (`deploy/caddy/motion-studio.caddy` per Caddy, `deploy/nginx/motion-studio.conf` per nginx), validate la configurazione e ricaricatelo.
+
+## Amministrazione
+
+In **Amministrazione**, come amministratore del server:
+
+- **Account Claude.** Aggiungete uno o più account: il token di `claude setup-token` (eseguito sul vostro computer), o una API key. Il server lo verifica con una breve chiamata prima di salvarlo, e lo conserva cifrato con `SECRET_KEY`. Poi assegnate gli account a ogni spazio di lavoro, in ordine: quando uno arriva al limite, l'agente passa al successivo. Solo un amministratore del server li vede e li cambia; non arrivano mai da `.env` né da una variabile d'ambiente.
+- **Trascrizione (Whisper).** L'immagine ha `whisper-cli`, ma nessun modello: installate qui **Small** o **Large v3 Turbo**. I modelli si scaricano nel volume e servono tutti gli spazi di lavoro.
+- **Verifica in due passaggi.** In **Impostazioni**, attivate **Richiedi la verifica in due passaggi a tutti**. A chi non ce l'ha viene chiesto di attivarla; il plugin di Claude Code la richiede comunque.
+- **Agenti.** Deve dire «Isolamento attivo». «Isolamento non disponibile» vuol dire che mancano le [opzioni di sicurezza del container](#opzioni-di-sicurezza-del-container).
+- **Coda.** I limiti del [Dimensionamento](#dimensionamento).
+- **Archivio S3 e backup.** Il bucket, le unità sincronizzate e l'ultimo backup del database.
+
+## Backup e ripristino
+
+Con `S3_*` impostate, il server si copia nel bucket:
+
+- **I progetti** arrivano nel bucket pochi secondi dopo una modifica.
+- **Il database della piattaforma** (utenti, spazi di lavoro, impostazioni, chiavi cifrate, audit) ha un backup ogni ora, all'avvio e allo spegnimento, e circa 30 s dopo che si crea uno spazio di lavoro, cambia un membro o si accetta un invito. **Fai un backup ora** in **Amministrazione → Archivio S3 e backup** ne fa uno subito. I backup sono cifrati con `SECRET_KEY`.
+
+All'avvio il server controlla che il bucket sia il suo (il suo marcatore si apre con `SECRET_KEY`). Un bucket di un'altra chiave è rifiutato.
+
+**Ripristino**, dopo un disco perso o su un host nuovo: avviate la stessa immagine con un **volume vuoto**, la **stessa `SECRET_KEY`** e le stesse `S3_*`. Il server ripristina l'ultimo backup del database prima di aprirlo, e i progetti di ogni spazio di lavoro tornano dal bucket la prima volta che lo spazio si apre. I log dicono `the platform database was restored from the bucket's latest backup`.
+
+Cosa può perdere un ripristino: le modifiche al database dopo il suo ultimo backup (al massimo un'ora: sessioni, impostazioni, righe di audit). I file dei progetti non ne risentono. Senza `SECRET_KEY` i backup non si aprono: tenetela fuori dall'host.
+
+Si può anche copiare il volume (`docker volume inspect motion-studio_ms-data`) a container fermo, ma il bucket è il backup che il server sa ripristinare.
+
+## Aggiornare
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+Il container viene sostituito e il volume `ms-data` resta: database, spazi di lavoro e lo stato di sincronizzazione col bucket sopravvivono. Al SIGTERM il server prima finisce di caricare nel bucket; i file compose gli danno 70 s. `MS_TAG` in `.env` fissa una versione (`0.2.0`, o `0.2` per le sue correzioni); senza, è `latest`, costruita da `main`. Tornare a un'immagine più vecchia non è garantito su un database che una più nuova ha già aggiornato.
+
+## Il plugin di Claude Code
+
+I membri possono lavorare sui progetti del server da Claude Code sul proprio computer con il plugin `motion-studio`. L'indirizzo del server è l'host dell'app, quello di `PLATFORM_ORIGIN` (per esempio `studio.example.com`), mai l'host dell'anteprima. In Claude Code, dopo aver installato il plugin, chiedete a Claude di accedere a quell'indirizzo (lo strumento `login`): il browser si apre sul server, dove il membro approva con un codice della verifica in due passaggi. L'accesso dura 90 giorni; **Account → Computer collegati con Claude Code** li elenca e li revoca. Il git del plugin passa dallo stesso indirizzo, quindi il proxy deve accettare richieste grandi (il file nginx permette 2 GB).
+
+## Versioni fissate
+
+L'immagine si costruisce con queste versioni, come argomenti di build del [`Dockerfile`](../Dockerfile):
+
+| Componente | Versione | Argomento di build |
+|---|---|---|
+| Node.js | 24 (`node:24-bookworm-slim`) | `NODE_IMAGE` |
+| Claude Code | 2.1.341, la versione con cui sono passati i controlli dell'isolamento degli agenti | `CLAUDE_CODE_VERSION` |
+| whisper.cpp | `v1.9.6`, commit `96ec4d9823e9d0211944172da35f9f29134af990` (controllato dopo il clone) | `WHISPER_CPP_VERSION`, `WHISPER_CPP_COMMIT` |
+| Chrome for Testing (`chrome-headless-shell`) | 159.0.8154.59, il suo zip controllato con SHA-256 per piattaforma | `CHROME_VERSION`, `CHROME_SHA256_LINUX64`, `CHROME_SHA256_LINUX_ARM64` |
+
+Una nuova versione di Claude Code si adotta solo dopo che i controlli dell'isolamento degli agenti passano con lei (`scripts/linux-gates.sh`).
+
+Per costruire l'immagine da sé: `docker build --target runtime -t motion-studio .` (aggiungete `--build-arg MS_VERSION=x.y.z` per la versione che riporta `/api/server-info`).
+
+## Limiti noti
+
+- **Il fuso orario del server vale per tutti** (vedi `TZ` sopra).
+- **Le cartelle negate alla sandbox dell'agente si calcolano all'inizio di un'esecuzione.** Uno spazio di lavoro creato mentre è in corso una lunga esecuzione di un altro spazio è negato a quell'esecuzione solo dalla successiva.
+- **Host diversi da Ubuntu 24.04** non sono misurati: lì le opzioni di sicurezza possono richiedere modifiche.

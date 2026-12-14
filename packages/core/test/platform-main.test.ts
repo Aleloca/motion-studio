@@ -66,6 +66,18 @@ async function adminWithWorkspace(url: string) {
   }
 }
 
+/** A failed login through `url` that claims (X-Forwarded-For) to come from 203.0.113.9: the address its audit row records. */
+async function loginFrom(url: string): Promise<string> {
+  await fetch(`${url}/api/auth/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
+    body: JSON.stringify({ email: 'nobody@example.test', password: 'wrong password' }),
+  });
+  const store = openPlatformDb(dir);
+  const row = store.db.prepare(`SELECT ip FROM audit_log WHERE action = 'auth.login_failed' ORDER BY id DESC LIMIT 1`).get() as { ip: string };
+  store.close();
+  return row.ip;
+}
+
 describe('startPlatformServer', () => {
   it('removes the platform\'s secret key and settings from process.env once read, so no program it starts inherits them', async () => {
     const keys = ['SECRET_KEY', 'DATA_DIR', 'ADMIN_EMAIL', 'ADMIN_INVITE_REISSUE', 'PLATFORM_ORIGIN', 'PLATFORM_INSECURE_COOKIES', 'PLATFORM_TRUST_PROXY'];
@@ -242,21 +254,22 @@ describe('startPlatformServer', () => {
   });
 
   it('trusts X-Forwarded-For only with PLATFORM_TRUST_PROXY', async () => {
-    const loginFrom = async (url: string) => {
-      await fetch(`${url}/api/auth/login`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
-        body: JSON.stringify({ email: 'nobody@example.test', password: 'wrong password' }),
-      });
-      const store = openPlatformDb(dir);
-      const row = store.db.prepare(`SELECT ip FROM audit_log WHERE action = 'auth.login_failed' ORDER BY id DESC LIMIT 1`).get() as { ip: string };
-      store.close();
-      return row.ip;
-    };
     const plain = await start();
     expect(await loginFrom(plain.url)).toBe('127.0.0.1');
     await plain.close();
     const proxied = await start({ trustProxy: '127.0.0.1' });
     expect(await loginFrom(proxied.url)).toBe('203.0.113.9');
+  });
+
+  it('takes PLATFORM_TRUST_PROXY as a CIDR, as behind a proxy on a Docker network (phase 8a)', async () => {
+    // The deploy sets the proxy network's subnet: the peer must be inside it for X-Forwarded-For to count.
+    const otherNet = parseTrustProxy('172.18.0.0/16');
+    expect(otherNet).toBe('172.18.0.0/16');
+    const outside = await start({ trustProxy: otherNet as string });
+    expect(await loginFrom(outside.url)).toBe('127.0.0.1'); // the peer (127.0.0.1) is not in the subnet: header ignored
+    await outside.close();
+    const inside = await start({ trustProxy: parseTrustProxy('127.0.0.0/8') as string });
+    expect(await loginFrom(inside.url)).toBe('203.0.113.9');
   });
 
   it('serves the web build with an SPA fallback for the UI paths only', async () => {
@@ -290,6 +303,7 @@ describe('parseTrustProxy', () => {
     expect(parseTrustProxy('0')).toBe(false);
     expect(parseTrustProxy('false')).toBe(false);
     expect(parseTrustProxy('127.0.0.1, 10.0.0.0/8')).toBe('127.0.0.1,10.0.0.0/8');
+    expect(parseTrustProxy('172.18.0.0/16')).toBe('172.18.0.0/16'); // a Docker network's subnet (deploy/README.md)
     expect(parseTrustProxy('loopback,::1,fd00::/8')).toBe('loopback,::1,fd00::/8');
     // Refused: trusting anyone, and hop counts (Fastify cannot check the peer for one, so it ignores it).
     for (const bad of ['true', '1', '2', 'not an address', '10.0.0.0/33', '10.0.0.1/8/2']) {

@@ -10,8 +10,13 @@
 .superpowers
 .impeccable
 **/.impeccable
-.env
-.env.*
+**/.env
+**/.env.*
+# Test fixtures (fake values) the gates image's tests read.
+!packages/core/test/fixtures/brand-codebase/.env
+!packages/core/test/fixtures/brand-codebase/config/.env.production
+.claude
+**/.claude
 apps/desktop/release
 apps/cli/*.tgz
 site

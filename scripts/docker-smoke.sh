@@ -67,11 +67,17 @@ wait_healthy() { # container
   done
   return 1
 }
+# The password, the invite token and the session cookie reach curl through 0600 files in $TMP, never its command line (ps).
+secret_file() { : > "$1"; chmod 600 "$1"; printf '%s' "$2" > "$1"; }
+secret_file "$TMP/login.json" "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}"
+set_cookie() { COOKIE="$1"; secret_file "$TMP/cookie.h" "Cookie: $COOKIE"; }
+session_from() { printf '%s' "$1" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: \(ms_session=[^;]*\).*/\1/p' | head -1; }
+
 jq_() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const v=(process.argv[1]).split(".").reduce((a,k)=>a?.[k],j);process.stdout.write(typeof v==="object"?JSON.stringify(v):String(v??""))})' "$1"; }
 api() { # method path [json body]: prints the body, fails on HTTP >= 400
   local out
   out="$(curl -sS -w '\n%{http_code}' -X "$1" "$URL$2" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
-    ${COOKIE:+-H "Cookie: $COOKIE"} ${3:+--data "$3"})" || return 1
+    ${COOKIE:+-H @"$TMP/cookie.h"} ${3:+--data "$3"})" || return 1
   local code="${out##*$'\n'}"; out="${out%$'\n'*}"
   [ "$code" -lt 400 ] || { echo "HTTP $code on $1 $2: ${out:0:200}" >&2; return 1; }
   printf '%s' "$out"
@@ -79,9 +85,9 @@ api() { # method path [json body]: prints the body, fails on HTTP >= 400
 login() { # the session cookie from Set-Cookie (a Secure cookie is not resent by tools over http: pass it by hand)
   local headers
   headers="$(curl -sS -D - -o /dev/null -X POST "$URL/api/auth/login" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
-    --data "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}")" || return 1
-  COOKIE="$(printf '%s' "$headers" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: \(ms_session=[^;]*\).*/\1/p' | head -1)"
-  [ -n "$COOKIE" ]
+    --data-binary @"$TMP/login.json")" || return 1
+  local c; c="$(session_from "$headers")"
+  [ -n "$c" ] && set_cookie "$c"
 }
 wait_synced() { # until the storage status shows units uploaded with nothing pending or failing
   local s
@@ -114,10 +120,13 @@ TOKEN="${LINK##*/invite/}"
 pass "admin invite: link logged"
 
 # 3. Accept, create a workspace and a project, wait for the bucket
-headers="$(curl -sS -D - -o /dev/null -X POST "$URL/api/auth/invite/$TOKEN" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
-  --data "{\"name\":\"Smoke Admin\",\"password\":\"$PASSWORD\"}")" || fail "accept"
-COOKIE="$(printf '%s' "$headers" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: \(ms_session=[^;]*\).*/\1/p' | head -1)"
-[ -n "$COOKIE" ] || fail "accept" "the invite gave no session"
+secret_file "$TMP/accept.json" "{\"name\":\"Smoke Admin\",\"password\":\"$PASSWORD\"}"
+secret_file "$TMP/accept.curl" "url = \"$URL/api/auth/invite/$TOKEN\""
+headers="$(curl -sS -D - -o /dev/null -K "$TMP/accept.curl" -X POST -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
+  --data-binary @"$TMP/accept.json")" || fail "accept"
+c="$(session_from "$headers")"
+[ -n "$c" ] || fail "accept" "the invite gave no session"
+set_cookie "$c"
 WS="$(api POST /api/admin/workspaces '{"name":"Smoke"}' | jq_ id)" || fail "create" "workspace"
 [ -n "$WS" ] || fail "create" "no workspace id"
 SLUG="$(api POST "/api/w/$WS/projects" '{"name":"Smoke Project"}' | jq_ slug)" || fail "create" "project"
@@ -132,6 +141,7 @@ has_project() { api GET "/api/w/$WS/projects" | grep -q "\"$SLUG\""; }
 docker stop -t 70 "$C1" >/dev/null && docker rm "$C1" >/dev/null || fail "restart" "stop"
 run_server "$C1" "$V1" "$TMP/env" publish
 wait_healthy "$C1" || { docker logs "$C1" 2>&1 | tail -15; fail "restart" "not healthy after restart"; }
+docker logs "$C1" 2>&1 | grep -q "restored from the bucket" && fail "restart" "the database was restored from the bucket on a volume that has it"
 login || fail "restart" "the admin cannot sign in after the restart"
 has_project || fail "restart" "the project is gone"
 pass "restart: user and project survive on the same volume"
@@ -142,14 +152,14 @@ docker volume create "$V2" >/dev/null
 run_server "$C2" "$V2" "$TMP/env" publish
 wait_healthy "$C2" || { docker logs "$C2" 2>&1 | tail -15; fail "restore" "not healthy on the empty volume"; }
 docker logs "$C2" 2>&1 | grep -q "restored from the bucket" || fail "restore" "no restore line in the logs"
-COOKIE=""; login || fail "restore" "the admin cannot sign in on the restored server"
+COOKIE=""; rm -f "$TMP/cookie.h"; login || fail "restore" "the admin cannot sign in on the restored server"
 has_project || fail "restore" "the project is missing after the restore"
 pass "restore: empty volume + same SECRET_KEY and bucket brings back user and project"
 
 # 6. Volume owner (Review Focus 5): no manual chown
-owner="$(docker run --rm -v "$V2:/data" --entrypoint sh "$IMAGE" -c 'stat -c %U /data; ls -ln /data | tail -n +2 | awk "{print \$3}" | sort -u | tr "\n" " "; echo; id -un')"
+owner="$(docker run --rm -v "$V2:/data" --entrypoint sh "$IMAGE" -c 'stat -c %U /data; id -un')"
 [ "$(echo "$owner" | sed -n 1p)" = node ] || fail "volume owner" "/data is owned by $(echo "$owner" | sed -n 1p)"
-[ "$(echo "$owner" | sed -n 3p)" = node ] || fail "volume owner" "the container runs as $(echo "$owner" | sed -n 3p)"
+[ "$(echo "$owner" | sed -n 2p)" = node ] || fail "volume owner" "the container runs as $(echo "$owner" | sed -n 2p)"
 pass "volume owner: /data is owned by node, the container runs as node"
 docker rm -f "$C2" >/dev/null
 
@@ -174,6 +184,6 @@ expect_refused() { # step name, container, volume, envfile, text the log line ho
 grep -v '^SECRET_KEY=' "$TMP/env" > "$TMP/env-nokey"; chmod 600 "$TMP/env-nokey"
 expect_refused "wrong env: SECRET_KEY missing" "$C3" "$V3" "$TMP/env-nokey" "SECRET_KEY is required"
 write_env "$TMP/env-badS3" "$SECRET_KEY" "bad-secret-value"
-expect_refused "wrong env: bad S3 secret" "$C4" "$V4" "$TMP/env-badS3" "."
+expect_refused "wrong env: bad S3 secret" "$C4" "$V4" "$TMP/env-badS3" "the bucket refused the credentials"
 
 echo "ALL PASS"

@@ -239,10 +239,10 @@ Every item is in decisions 2145 and 2157.
 
 **Known limits of phase 4.**
 
-- **Linux gates still to run.** G1, G2, G4 and the records check passed on macOS on 2026-12-11; G1's process-environment check and G3 are Linux-only and must be re-run on the Linux server in phase 8, before it is deployed.
+- **Linux gates on the production host still to run.** G1, G2, G4 and the records check passed on macOS on 2026-12-11; on 2026-12-14 all of them, G1's process-environment check and G3 included, passed on Linux in the server image (`scripts/linux-gates.sh`, Ubuntu 24.04 under Colima, with the container security options of docs/self-hosting.md). They are run again on the production host when it is brought up.
 - **Token check behind an egress proxy.** The check of a new token starts `claude` with an allow-listed environment (`PATH`, `HOME`, language, `TMPDIR`, …) without proxy or CA variables: on a server that reaches the internet only through a proxy, adding an account fails. `pnpm claude:probe` has the same limit.
 - **A replaced token can flag the account again.** A run still going on the old token, which then fails authentication, puts the account back in "Errore" right after the new token was saved: replace the token again, or wait for that run to end before replacing it.
-- **Times of a limit are in the server's time zone.** "Al limite fino alle HH:MM", the queue's "until HH:MM" and the chat's "continues at HH:MM" use the server's clock and zone, not the viewer's. To fix before phase 8 (the container's zone is UTC).
+- **Times of a limit are in the server's time zone.** "Al limite fino alle HH:MM", the queue's "until HH:MM" and the chat's "continues at HH:MM" use the server's clock and zone, not the viewer's. In the Docker image `TZ` sets that zone (`Europe/Rome` in `deploy/.env.example`; the image has the zone data); a viewer in another zone still sees the server's times.
 - **Shared temp files of the agent's commands.** The temporary files of the agents' commands (`/tmp/claude-<user>`) are shared by the concurrent runs of every workspace: Claude Code allows no folder per run (measured with 2.1.341; denying it breaks `mktemp` and reading temp files back). User's decision (spec §5: the workspaces belong to one trusting team; what is protected is the server). Decision 2127.
 - **A run waiting for an account mid-way.** While every account of the workspace is at its limit, a run that had started waits for the reset without holding its lock (ruling F-B); while it waits it frees the server-wide queue gate, but its workspace's own lane slot stays taken: other jobs may start meanwhile (a limit can be exceeded briefly when it resumes), and if someone else took the creative in the meantime the run is cancelled when it resumes. The job stays "running"; the chat says when it continues.
 - **Usage of a run that changed account.** When a turn moves to another account mid-way, the chat shows the usage of the last process only; the audit and `agent_runs` have each process.
@@ -265,6 +265,10 @@ Every item is in decisions 2145 and 2157.
 - **"Last sync: never" right after a restore.** A restored workspace shows no sync time until its first snapshot (the next change, or the scan).
 - **Files over 5 GiB** are not uploaded (one PUT per object, no multipart): their unit goes in error, naming the file.
 - **Hetzner smoke pending: no credentials yet.** The storage is tested against `MemoryObjectStore` and a local S3-compatible server (RustFS); `pnpm s3:smoke` has not yet been run against the Hetzner bucket.
+
+## Deploy
+
+The server ships as a Docker image (`Dockerfile`, published to `ghcr.io/aleloca/motion-studio` by `.github/workflows/docker.yml`: `latest` from `main`, `x.y.z` and `x.y` from `v*` tags). The guide is [docs/self-hosting.md](docs/self-hosting.md) ([italiano](docs/self-hosting.it.md)); the compose files, the proxy examples and the operator's steps are in [deploy/](deploy/README.md). `pnpm docker:smoke` builds the image and checks start, restart, restore from the bucket and a wrong environment; `scripts/linux-gates.sh` runs the agent isolation gates in the image on Linux.
 
 ## Monorepo map
 - `packages/shared` — shared types and zod schemas (manifest, events, settings, format catalog) and the language catalogs (`src/i18n`).
