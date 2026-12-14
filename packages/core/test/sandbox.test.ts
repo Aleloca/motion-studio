@@ -23,6 +23,22 @@ describe('detectSandbox', () => {
     expect(r.reason).toContain('socat');
     expect(r.reason).not.toContain('Mancano bubblewrap');
   });
+  it('linux: bwrap that cannot create its namespaces is not a sandbox, and the reason carries bwrap\'s own line', async () => {
+    const calls: string[][] = [];
+    const noUserns: CommandExec = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return cmd === 'bwrap' && !args.includes('--version')
+        ? { code: 1, stdout: '', stderr: 'bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces.\n', notFound: false }
+        : { code: 0, stdout: '', stderr: '', notFound: false };
+    };
+    const r = await detectSandbox({ platform: 'linux', exec: noUserns });
+    expect(r.available).toBe(false);
+    expect(r.reason).toContain('bwrap: No permissions to create new namespace');
+    expect(r.reason).toContain('namespace');
+    // The probe asks for what Claude Code's sandbox needs: its own network and process namespaces.
+    const probe = calls.find(([c, ...a]) => c === 'bwrap' && !a.includes('--version'))!;
+    expect(probe).toEqual(expect.arrayContaining(['--unshare-net', '--unshare-pid']));
+  });
   it('other platforms are unsupported', async () => {
     expect(await detectSandbox({ platform: 'freebsd' })).toMatchObject({ available: false, reason: 'La sandbox non è supportata su freebsd' });
   });

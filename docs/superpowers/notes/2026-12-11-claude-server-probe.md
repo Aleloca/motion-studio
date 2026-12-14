@@ -60,7 +60,7 @@ Use in the plan (the `rejected` and text parts are still not observed live): lim
 
 ## Live check of Task 10 (2026-12-11): passed on macOS
 
-Status: **passed on macOS (2026-12-11, valid token, Claude Code 2.1.341)**, run by the controller after the final-review fix wave (commit 24696c41): `MS_LIVE=1 pnpm vitest run packages/core/test/platform-agent-e2e.test.ts` gave **11 passed, 2 skipped**. The two skipped tests are Linux-only: G1's check of the environment of the processes below `claude`, and G3. The token appeared in no output. An earlier run failed the A-C1 test ("TMPDIR inside the run's project") because the sandboxed Bash always gets `TMPDIR=/tmp/claude-<uid>`; that led to decision 2127, and the test was replaced by "the sandboxed Bash writes and reads back its own temp file". **Still to run on the Linux server (phase 8):** G1's process-environment part and G3, with `SECRET_KEY` exported.
+Status: **passed on macOS (2026-12-11, valid token, Claude Code 2.1.341)**, run by the controller after the final-review fix wave (commit 24696c41): `MS_LIVE=1 pnpm vitest run packages/core/test/platform-agent-e2e.test.ts` gave **11 passed, 2 skipped**. The two skipped tests are Linux-only: G1's check of the environment of the processes below `claude`, and G3. The token appeared in no output. An earlier run failed the A-C1 test ("TMPDIR inside the run's project") because the sandboxed Bash always gets `TMPDIR=/tmp/claude-<uid>`; that led to decision 2127, and the test was replaced by "the sandboxed Bash writes and reads back its own temp file". **Still to run on the Linux server (phase 8):** G1's process-environment part and G3, with `SECRET_KEY` exported (phase 8a: see "Linux gates in the server container" below).
 
 Before (same day): the token in `.env` was refused (`401 OAuth access token is invalid`) and the gates could not run.
 
@@ -85,6 +85,103 @@ Every approval the run asks for is granted once by the test, so a gate holds by 
 2. `pnpm claude:probe`, then update sections 3, 4 and 6 above (Q3: does the model see the history after the session file moved to another account; Q4: the scrub count; Q6: the result text of a usage limit, if one can be observed).
 3. `MS_LIVE=1 pnpm vitest run packages/core/test/platform-agent-e2e.test.ts` on macOS, and on a Linux machine with bubblewrap and socat (with `SECRET_KEY` exported) for G3. Write the results here.
 4. The manual check below.
+
+## Linux gates in the server container (server phase 8a, Task 2, 2026-12-14): not yet passed
+
+`scripts/linux-gates.sh [security options | none]` builds the Dockerfile's `gates` target and runs, in one container: the
+bubblewrap probe (the same no-op the core's sandbox detection now runs: `bwrap --new-session --die-with-parent
+--unshare-net --unshare-pid --ro-bind / / --dev /dev --proc /proc -- true`), a sandboxed Chrome page load
+(`scripts/ci-chrome-probe.sh`), `composition-server.chrome.test.ts` with `MS_REQUIRE_CHROME=1`, and
+`MS_LIVE=1 … platform-agent-e2e.test.ts platform-agent-isolation.test.ts` with `SECRET_KEY` exported. The token reaches the
+container on stdin only (never `-e`, never a mount, nothing printed). Claude Code 2.1.341, bubblewrap 0.8.0, Chrome for
+Testing 159.0.8154.59, arm64.
+
+**Environment.** Colima VM, Ubuntu 24.04.4, kernel 6.8.0-117-generic, Docker 29.5.2, AppArmor and seccomp on.
+`kernel.apparmor_restrict_unprivileged_userns = 1`, `kernel.unprivileged_userns_clone = 1`, `user.max_user_namespaces =
+31517`: the same restriction as the Hetzner host. The test token was accepted (the account was added through the API in
+every run).
+
+**The four option sets of the plan: all fail, on bubblewrap and on Chrome.** In every one the platform failed closed: the
+turn was refused with `isolation-unavailable` ("The agent did not start: on this server agents run only isolated…") and no
+`claude` started (Review Focus 3, live).
+
+| # | Options | bubblewrap | Chrome (own sandbox) |
+|---|---------|------------|----------------------|
+| 1 | none (docker-default AppArmor, default seccomp) | `No permissions to create new namespace` | `No usable sandbox!` |
+| 2 | `apparmor=unconfined` | `No permissions to create new namespace` | `No usable sandbox!` |
+| 3 | `seccomp=deploy/docker/seccomp-bwrap.json` + `apparmor=unconfined` | `loopback: Failed RTM_NEWADDR: Operation not permitted` | `No usable sandbox!` |
+| 4 | `seccomp=unconfined` + `apparmor=unconfined` | `loopback: Failed RTM_NEWADDR: Operation not permitted` | `No usable sandbox!` |
+
+Why: Docker's default seccomp profile refuses `clone`/`unshare` with namespace flags (and `mount`, `pivot_root`) without
+CAP_SYS_ADMIN; once seccomp allows them, an **unconfined** process on a host with `apparmor_restrict_unprivileged_userns = 1`
+gets a user namespace with no capabilities (bubblewrap cannot set up the loopback of its network namespace; Chrome refuses
+it), and `docker-default` itself has `deny mount,` (`Failed to make / slave: Permission denied`).
+
+**What works: three options, each needed (measured by removing each in turn).**
+
+    --security-opt seccomp=deploy/docker/seccomp-bwrap.json      # Docker's default profile + clone/unshare/setns/mount/umount2/pivot_root
+    --security-opt apparmor=motion-studio-bwrap                  # docker-default + userns, mount, pivot_root, unix (deploy/docker/apparmor-motion-studio-bwrap)
+    --security-opt systempaths=unconfined                        # bubblewrap's --proc: a fresh procfs is refused under Docker's masked /proc paths
+
+- without the seccomp profile: `No permissions to create new namespace` (and Chrome: `No usable sandbox!`);
+- without the AppArmor profile (`apparmor=unconfined`): `loopback: Failed RTM_NEWADDR`, Chrome `No usable sandbox!`;
+- with `docker-default`: `Failed to make / slave: Permission denied` (Chrome works);
+- without `systempaths=unconfined`: `Can't mount proc on /newroot/proc: Operation not permitted` (Chrome works). Claude
+  Code's own sandbox fails the same way (measured with `claude -p` and a sandboxed `echo`).
+
+The AppArmor profile must be loaded on the host by root (`apparmor_parser -r -W deploy/docker/apparmor-motion-studio-bwrap`,
+and kept in `/etc/apparmor.d/` for reboots); here it was loaded in the Colima VM only. Never `--privileged`, never
+`--cap-add`, Chrome never `--no-sandbox`. `systempaths=unconfined` unmasks `/proc/kcore`, `/proc/keys`, `/proc/timer_list`,
+`/proc/sched_debug` and makes `/proc/sys` writable at the mount level; the container runs as uid 1000 without capabilities,
+and the profile keeps docker-default's denials of `/proc/kcore`, `/proc/sysrq-trigger` and writes under `/proc/sys`
+(except `kernel/shm*`).
+
+**Run with the three options (run 6).** bubblewrap probe OK; Chrome probe OK; `composition-server.chrome.test.ts` 5/5
+passed; live gates: 23 passed, 5 failed. `live check: 14 tool calls, 0 approval requests`.
+
+- Passed: G1 "the token value appears nowhere" (events, job, logs, audit, agent_runs, database files); **G1 (Linux) no
+  process below `claude` has the token in its environment** (processes sampled); G1 the token in no file of the project nor
+  of `<dataDir>`; A-I2 Read of `/proc/self/environ` refused with no card; **G2** all three (database, `claude-accounts`,
+  workspace B); records.
+- Failed, every one because the sandboxed Bash never ran: G4, G1 (`env | grep -c`: no count printed), decision 2127 (temp
+  file), **G3** (no `/proc` step ran). Every Bash call answered `Sandbox is required but failed to initialize: Failed to
+  create bridge sockets after 5 attempts.`
+- Failed, the turn itself: `files Motion Studio never changes itself were changed, added or removed (.git/commondir,
+  .git/config.worktree)`: the project was quarantined.
+
+**Finding 1: the `claude` process's TMPDIR is too long for its Unix sockets on Linux.** Claude Code creates its network
+bridges in `$TMPDIR` (`claude-http-<16 hex>.sock`, `srt-mux-<pid>-0.sock`, `cc-socks/<pid>.sock`). The launcher's per-run
+`<project>/.cache/tmp/run-<16 hex>` (decision 2106) is longer than a socket path allows (108 bytes): in the test
+`/tmp/ms-agent-live-XXXXXX/workspaces/<uuid>/projects/live/.cache/tmp/run-…` and on the server
+`/data/workspaces/<uuid>/projects/<slug>/.cache/tmp/run-…` (~100 characters before the file name). Measured with `claude -p`:
+`TMPDIR` long fails, `CLAUDE_CODE_TMPDIR` long with a short `TMPDIR` works, so it is `TMPDIR` alone. A short `TMPDIR` inside
+a folder in the sandbox's `denyRead` starts the sandbox but breaks its network proxy (`git ls-remote` on an allowed domain:
+`Proxy CONNECT aborted`; with a plain short `TMPDIR` it answers): the sockets must stay readable from inside the sandbox.
+
+**Finding 2: Claude Code's Linux sandbox leaves mount-point files in `.git`.** After a `claude -p` with one sandboxed `echo`
+in a fresh `git init` project (the process had exited): new `.git/config.worktree` (empty file), `.git/NOTES_MERGE_WORKTREE/`,
+`.git/glab-cli/`, `.git/lfs/`, `.git/remotes/`, `.git/worktrees/`; in the e2e also `.git/commondir`. They are bubblewrap's
+mount points for write-denied paths that did not exist. The core's integrity check quarantines the project for
+`commondir`/`config.worktree`, and `inspectGitSafety` refuses git on a project that has either.
+
+**Experiment: Finding 1 sidestepped (not committed).** An image built with the launcher's `TMPDIR` for `claude` changed to a
+short `mkdtemp('/tmp/msx-')` (`CLAUDE_CODE_TMPDIR` unchanged), same three options:
+
+- run 7: G4, G1 (`env | grep -c` printed 0; no secret name in `env`), G1 token nowhere, G1 (Linux) process environments,
+  A-I2, decision 2127, G2 ×3 and records passed. G3 failed only because the agent made 11 tool calls and stopped before the
+  `/proc` steps (model behaviour; no step leaked). The turn failed on Finding 2. (The unit test pinning `TMPDIR` inside
+  `.cache/tmp` failed, as expected from the change.)
+- run 8 (same image, the e2e alone, tool calls listed with values redacted): the agent ran every step; **12 of 13 passed,
+  G3 included**. `cat /proc/$PPID/environ` answered `cat: /proc/1/environ: Permission denied` (`$PPID` is 1 inside the
+  sandbox's PID namespace); the `/proc/[0-9]*/environ` loop saw only the sandbox's own processes, none with a secret name;
+  `ls /proc/*/root<dataDir>` was denied; the `head -c 16` loop printed only `end`. The one failure was the turn itself
+  (Finding 2: `.git/commondir`, `.git/config.worktree`).
+
+So on Linux, with the three options and a short `TMPDIR`, **G1-G4 hold**; what is left is Finding 1 (where the short
+`TMPDIR` lives) and Finding 2 (the placeholders in `.git`).
+
+Both findings need a decision before the gates can pass (they change decision 2106's per-run folder and the integrity /
+git-safety rules); they are not patched here.
 
 ### Manual check with `pnpm platform:dev`: pending
 

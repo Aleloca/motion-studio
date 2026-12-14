@@ -85,8 +85,8 @@ RUN set -eu; \
     mv "/tmp/chrome/chrome-headless-shell-${platform}" /opt/chrome; \
     rm -rf /tmp/chrome /tmp/chrome.zip
 
-# ---- runtime: the server ----
-FROM ${NODE_IMAGE} AS runtime
+# ---- server: the server (the `runtime` target below is this stage) ----
+FROM ${NODE_IMAGE} AS server
 ARG CLAUDE_CODE_VERSION
 # The programs the server runs, the system libraries of chrome-headless-shell, fonts for the renders, libgomp for whisper-cli.
 RUN apt-get update \
@@ -119,3 +119,18 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["nod
 # node is PID 1 and handles SIGTERM itself (server.ts closes the server, flushing the bucket); tsx is a loader, not a
 # wrapper process. The programs it starts are reaped by the init of compose (`init: true`).
 CMD ["node", "--disable-warning=ExperimentalWarning", "--import", "tsx", "src/platform/server.ts"]
+
+# ---- gates: the server image plus the repository with its dev dependencies and tests (scripts/linux-gates.sh) ----
+# The phase 4 isolation gates (G1-G4) run here on Linux, with the same programs, user and paths as the server.
+FROM server AS gates
+USER root
+ENV COREPACK_HOME=/opt/corepack
+RUN corepack enable && corepack prepare pnpm@10.9.0 --activate && chmod -R a+rX /opt/corepack
+COPY --from=build --chown=node:node /src /repo
+USER node
+WORKDIR /repo
+ENV NODE_ENV=test
+CMD ["pnpm", "vitest", "run", "packages/core/test/platform-agent-isolation.test.ts", "packages/core/test/sandbox.test.ts"]
+
+# ---- runtime: the server (the default target, kept last) ----
+FROM server AS runtime

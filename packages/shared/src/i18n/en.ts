@@ -683,6 +683,7 @@ export const en = {
     sandboxAvailableReason: 'Available',
     sandboxExecMissing: 'sandbox-exec not found: the macOS sandbox is not available',
     sandboxLinuxMissing: (p: { tools: string }) => `${p.tools} missing: install bubblewrap and socat to isolate the agent`,
+    sandboxLinuxNoNamespaces: (p: { detail: string }) => `bubblewrap cannot create its namespaces here (${p.detail}): in a container, start it with the security options of docs/self-hosting.md`,
     sandboxAnd: 'and',
     sandboxWindows: 'Claude Code\'s sandbox is not available on Windows',
     sandboxUnsupported: (p: { platform: string }) => `The sandbox is not supported on ${p.platform}`,

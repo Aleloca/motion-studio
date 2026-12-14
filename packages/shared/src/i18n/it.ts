@@ -681,6 +681,7 @@ export const it: Messages = {
     sandboxAvailableReason: 'Disponibile',
     sandboxExecMissing: 'sandbox-exec non trovato: la sandbox di macOS non è disponibile',
     sandboxLinuxMissing: (p) => `Mancano ${p.tools}: installa bubblewrap e socat per isolare l'agente`,
+    sandboxLinuxNoNamespaces: (p) => `bubblewrap non riesce a creare i suoi namespace qui (${p.detail}): in un container, avvialo con le opzioni di sicurezza di docs/self-hosting.md`,
     sandboxAnd: 'e',
     sandboxWindows: 'La sandbox di Claude Code non è disponibile su Windows',
     sandboxUnsupported: (p) => `La sandbox non è supportata su ${p.platform}`,

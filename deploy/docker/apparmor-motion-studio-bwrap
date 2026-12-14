@@ -1,0 +1,67 @@
+# Motion Studio server (phase 8a): the AppArmor profile of the server container, `--security-opt apparmor=motion-studio-bwrap`.
+#
+# Docker's own `docker-default` profile (moby/profiles apparmor/template.go at main, 2026-12), with three changes so that bubblewrap (the
+# agent's sandbox) and Chrome's own sandbox can work as the container's unprivileged user:
+#   - `userns,`: they may create user namespaces. On a host with kernel.apparmor_restrict_unprivileged_userns = 1 (Ubuntu
+#     23.10 and later) an unconfined process gets a user namespace with no capabilities, so bubblewrap cannot set up its
+#     network namespace and Chrome refuses to start: a confined process needs this rule instead.
+#   - `mount,` and `pivot_root,` in place of docker-default's `deny mount,`: bubblewrap builds the sandbox's file system view.
+#     Without CAP_SYS_ADMIN in the container they act only inside a mount namespace the process itself owns.
+#   - `unix,`: under abi 4.0 Unix sockets are mediated on their own (docker-default has no abi line, so they are not).
+# The signal and ptrace peers name this profile (dockerd runs unconfined).
+# Load it on the host once, as root (the deployment guide has the steps):
+#   apparmor_parser -r -W deploy/docker/apparmor-motion-studio-bwrap   # then copy it to /etc/apparmor.d/ to keep it at boot
+abi <abi/4.0>,
+#include <tunables/global>
+
+profile motion-studio-bwrap flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  deny network ax25,
+  deny network ipx,
+  deny network appletalk,
+  deny network netrom,
+  deny network rose,
+  deny network econet,
+  deny network atmsvc,
+  deny network irda,
+  deny network wanpipe,
+  deny network isdn,
+  deny network caif,
+  deny network alg,
+  deny network vsock,
+  unix,
+  capability,
+  file,
+  umount,
+
+  # Changed from docker-default: bubblewrap and Chrome's sandbox.
+  userns,
+  mount,
+  pivot_root,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (receive) peer=crun,
+  signal (send,receive) peer=motion-studio-bwrap,
+  signal (send,receive) peer=motion-studio-bwrap//&unconfined,
+  ptrace (trace,tracedby,read,readby) peer=motion-studio-bwrap,
+  ptrace (trace,tracedby,read,readby) peer=motion-studio-bwrap//&unconfined,
+}

@@ -13,9 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@motion-studio/shared';
 import type { AgentRunHooks, RunLease } from '../src/agent/run-hooks.ts';
 import type { AgentRunner, AgentRunResult, AgentTurnRequest } from '../src/agent/runner.ts';
-import type { SandboxSupport } from '../src/agent/sandbox.ts';
+import { detectSandbox, type SandboxSupport } from '../src/agent/sandbox.ts';
 import { AppConfigStore } from '../src/app-config.ts';
 import { AgentBridge, type BridgeContext } from '../src/bridge/bridge.ts';
+import type { CommandExec } from '../src/exec.ts';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
 import { serverDenyPaths } from '../src/platform/agent-isolation.ts';
@@ -133,6 +134,20 @@ describe('launcher with requireSandbox', () => {
       .rejects.toMatchObject({ status: 409, apiCode: 'isolation-unavailable', message: t().jobs.isolationUnavailable });
     await expect(isolatedLauncher(runner, AVAILABLE).start(startInput(project, { sandboxed: false })))
       .rejects.toMatchObject({ status: 409, apiCode: 'isolation-unavailable' });
+    expect(runner.calls).toHaveLength(0);
+  });
+
+  it('phase 8a (Review Focus 3): on Linux, bubblewrap installed but unable to create its namespaces (a container without the security options) refuses the run with isolation-unavailable, and no claude starts', async () => {
+    const { project } = layout();
+    const runner = new FakeRunner();
+    // bwrap and socat answer their version; the namespace probe fails the way bwrap does in a default Docker container.
+    const exec: CommandExec = async (cmd, args) => (cmd === 'bwrap' && !args.includes('--version')
+      ? { code: 1, stdout: '', stderr: 'bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces.\n', notFound: false }
+      : { code: 0, stdout: '', stderr: '', notFound: false });
+    const sandbox = await detectSandbox({ platform: 'linux', exec });
+    expect(sandbox.available).toBe(false);
+    await expect(isolatedLauncher(runner, sandbox).start(startInput(project)))
+      .rejects.toMatchObject({ status: 409, apiCode: 'isolation-unavailable', message: t().jobs.isolationUnavailable });
     expect(runner.calls).toHaveLength(0);
   });
 
