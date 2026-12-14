@@ -1,5 +1,5 @@
-import type { LockView } from '@motion-studio/shared';
-import { ApiError, type Api } from './client.ts';
+import { lockScopeOf, type LockView } from '@motion-studio/shared';
+import { Api, ApiError } from './client.ts';
 import type { ProjectLink } from './config.ts';
 
 /** How often a held lock is beaten (the server's LOCK_HEARTBEAT_MS; a lock with no beat for 2 min expires). */
@@ -28,14 +28,22 @@ export class LockKeeper {
   private lastTouched: number;
   private timer: ReturnType<typeof setInterval> | undefined;
 
+  /**
+   * `api`: an Api, or how to get the current one. The folder's keeper (`keeperFor`) asks the credentials each time, so a new
+   * `login` (after a revoked token) is used at once, never the token the keeper started with.
+   */
   constructor(
-    private readonly api: Api,
+    private readonly api: Api | (() => Promise<Api>),
     private readonly link: ProjectLink,
     o: { intervalMs?: number; now?: () => number } = {},
   ) {
     this.intervalMs = o.intervalMs ?? HEARTBEAT_MS;
     this.now = o.now ?? Date.now;
     this.lastTouched = this.now();
+  }
+
+  private client(): Promise<Api> {
+    return typeof this.api === 'function' ? this.api() : Promise.resolve(this.api);
   }
 
   private get path(): string {
@@ -45,8 +53,9 @@ export class LockKeeper {
   /** Takes the lock on `scope` (a creative's slug, or `@project`); someone else's: the 423 ApiError (see `lockHolder`). */
   async hold(scope: string): Promise<LockView> {
     this.touched();
-    const view = await this.api.request<LockView>('POST', this.path, { project: this.link.project, scope });
-    this.scopes.add(view.scope ?? scope);
+    const view = await (await this.client()).request<LockView>('POST', this.path, { project: this.link.project, scope });
+    // A variant (`foo~b`) shares its host's lock (`foo`): the keeper keeps the server's scope.
+    this.scopes.add(lockScopeOf(view.scope ?? scope));
     this.start();
     return view;
   }
@@ -54,21 +63,22 @@ export class LockKeeper {
   /** Lets go of `scope` (the server ignores a lock that is not ours). */
   async release(scope: string): Promise<void> {
     this.touched();
-    this.scopes.delete(scope);
+    const s = lockScopeOf(scope);
+    this.scopes.delete(s);
     if (!this.scopes.size) this.stop();
-    await this.api.request('DELETE', this.path, { project: this.link.project, scope });
+    await (await this.client()).request('DELETE', this.path, { project: this.link.project, scope: s });
   }
 
   async releaseAll(): Promise<void> {
     const all = [...this.scopes];
     this.scopes.clear();
     this.stop();
-    for (const scope of all) await this.api.request('DELETE', this.path, { project: this.link.project, scope }).catch(() => {});
+    for (const scope of all) await this.client().then((api) => api.request('DELETE', this.path, { project: this.link.project, scope })).catch(() => {});
   }
 
   /** Scopes the server freed by itself (a push releases the creatives it versioned): no more heartbeats for them. */
   forget(scopes: Iterable<string>): void {
-    for (const s of scopes) this.scopes.delete(s);
+    for (const s of scopes) this.scopes.delete(lockScopeOf(s));
     if (!this.scopes.size) this.stop();
   }
 
@@ -102,7 +112,7 @@ export class LockKeeper {
     const active = this.now() - this.lastTouched < ACTIVE_WINDOW_MS;
     for (const scope of [...this.scopes]) {
       try {
-        await this.api.request('POST', `${this.path}/heartbeat`, { project: this.link.project, scope, active });
+        await (await this.client()).request('POST', `${this.path}/heartbeat`, { project: this.link.project, scope, active });
       } catch (e) {
         if (e instanceof ApiError && e.status === 423) {
           this.scopes.delete(scope);
@@ -122,11 +132,11 @@ export class LockKeeper {
 /** One keeper per project folder of this session (the heartbeats stop with the process). */
 const keepers = new Map<string, LockKeeper>();
 
-/** The folder's keeper, made on first use. */
-export function keeperFor(root: string, api: Api, link: ProjectLink): LockKeeper {
+/** The folder's keeper, made on first use; it signs every call with the current sign-in of the link's server. */
+export function keeperFor(root: string, link: ProjectLink): LockKeeper {
   let k = keepers.get(root);
   if (!k) {
-    k = new LockKeeper(api, link);
+    k = new LockKeeper(() => Api.connect(link.server), link);
     keepers.set(root, k);
   }
   return k;

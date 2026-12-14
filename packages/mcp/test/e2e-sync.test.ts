@@ -293,6 +293,24 @@ describe('the plugin against a real server', { timeout: 120_000 }, () => {
     expect(taken.json().holder.name).toBe('Bob');
   });
 
+  it('a new sign-in after a revoked token: the folder\'s locks use it at once (no restart)', async () => {
+    const { mia, slug, bobCall } = await setup();
+    const local = join(work, 'mine');
+    await tool('clone_project', { workspace: 'Studio', project: 'acme', dir: local });
+    expect(await tool('lock', { creative: slug, project_dir: local })).toContain(`You hold the lock on ${slug}`);
+    tokens.revokeAllOf(mia.user.id);
+    await expect(tool('unlock', { creative: slug, project_dir: local })).rejects.toThrow(SIGNED_OUT_MESSAGE);
+    // login again: a new token for Mia.
+    const verifier = randomBytes(32).toString('base64url');
+    const code = tokens.createCode({
+      userId: mia.user.id, codeChallenge: createHash('sha256').update(verifier).digest('base64url'), redirectUri: REDIRECT, clientName: 'Claude Code (laptop)',
+    });
+    process.env.MOTION_STUDIO_TOKEN = tokens.exchange({ code, codeVerifier: verifier, redirectUri: REDIRECT })!.token;
+    expect(await tool('lock', { creative: `${slug}`, project_dir: local })).toContain(`You hold the lock on ${slug}`);
+    expect(await tool('unlock', { creative: slug, project_dir: local })).toContain('Released');
+    expect((await bobCall('POST', '/locks', { project: 'acme', scope: slug })).statusCode).toBe(200);
+  });
+
   it('import_project uploads a local-app folder (secrets and .motion-studio/ left out) as a new project, a copy when the name is taken', async () => {
     const { projectDir } = await setup();
     const local = join(work, 'desktop-project');

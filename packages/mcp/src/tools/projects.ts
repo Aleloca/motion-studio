@@ -158,7 +158,15 @@ export function registerProjectTools(registerTool: RegisterTool): void {
       }
       const out = await refreshOutputs(api, link, root, before);
       lines.push('', ...creativeLines(out));
-      if (conflicts.length) lines.push('', `Conflicts: resolve the conflict markers in: ${conflicts.join(', ')}, then push.`);
+      if (conflicts.length) {
+        const marked: string[] = [];
+        const unmarked: string[] = [];
+        for (const f of conflicts) (await repo.hasMarkers(f) ? marked : unmarked).push(f);
+        if (marked.length) lines.push('', `Conflicts: resolve the conflict markers in: ${marked.join(', ')}, then push.`);
+        if (unmarked.length) {
+          lines.push('', `Conflicts git could not mark (a binary file, or changed on one side and deleted on the other): ${unmarked.join(', ')}. Put the version you want in place (or delete the file), then push; push is refused while they are as the pull left them.`);
+        }
+      }
       return answer(root, lines);
     },
   );
@@ -177,7 +185,9 @@ export function registerProjectTools(registerTool: RegisterTool): void {
       keeper?.touched();
       const repo = await SourceRepo.open(root);
       const unresolved = await repo.unresolved();
-      if (unresolved.length) throw new Error(`Push refused: resolve the conflict markers (<<<<<<< / >>>>>>> lines) in: ${unresolved.join(', ')}, then push.`);
+      if (unresolved.length) {
+        throw new Error(`Push refused: resolve the conflict markers (<<<<<<< / >>>>>>> lines) in: ${unresolved.join(', ')}, then push. A conflicting file with no markers counts as resolved once you change, replace or delete it.`);
+      }
       const base = await repo.base();
       if (!base) throw new Error('This folder was never synced with the server: run pull first.');
       const commit = await repo.snapshot(message, authorOf(api), base);
@@ -195,18 +205,25 @@ export function registerProjectTools(registerTool: RegisterTool): void {
         if (e.status === 422) throw new Error([`The server refused the push (${e.problems?.length ?? 0} problem(s)). ${nothing}`, ...(e.problems ?? [e.message]).map((p) => `- ${p}`)].join('\n'));
         if (e.status === 423) {
           const lock = (e.body as { lock?: LockView } | undefined)?.lock;
-          throw new Error(`${lock?.holder.name ?? 'Someone else'} holds the lock on ${lock?.scope ?? 'a creative this push changes'}: ask them in the app, or wait. ${nothing}`);
+          throw new Error(`${lock?.holder?.name ?? 'Someone else'} holds the lock on ${lock?.scope ?? 'a creative this push changes'}: ask them in the app, or wait. ${nothing}`);
         }
         throw e;
       }
 
+      // The server released the locks of the creatives it versioned: no heartbeat may take them again.
+      keeper?.forget(res.versions.map((v) => v.creative));
+      const madeText = res.versions.length ? res.versions.map((v) => `${v.creative} v${v.version}`).join(', ') : 'no new version';
       // The server's head (its two commits: the files, then the versions' records) becomes the folder.
-      await repo.fetch(remote);
-      if (!(await repo.has(res.head))) throw new Error(`The push made ${res.versions.map((v) => `${v.creative} v${v.version}`).join(', ')}, but its commit could not be fetched: run pull.`);
-      await repo.checkout(res.head, commit);
-      await repo.setBase(res.head);
+      try {
+        await repo.fetch(remote);
+        if (!(await repo.has(res.head))) throw new Error('the new commit was not fetched');
+        await repo.checkout(res.head, commit);
+        await repo.setBase(res.head);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) throw new Error(`The push made ${madeText} on the server, but this folder could not be updated: ${e.message} Then run pull.`);
+        throw new Error(`The push made ${madeText} on the server; run pull to bring the folder up to date.`);
+      }
       await rm(join(root, CONFLICTS_FILE), { force: true });
-      keeper?.forget(res.versions.map((v) => v.creative.split('~')[0]!));
       const out = await refreshOutputs(api, link, root);
       const made = res.versions.length ? res.versions.map((v) => `- ${v.creative}: v${v.version}`) : ['- no new version (only work/ or brand/ files changed)'];
       const synced = res.versions.length ? PUSHED_TEXT : 'The folder now matches the server.';

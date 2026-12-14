@@ -98,4 +98,38 @@ describe('LockKeeper', () => {
     expect(calls.filter((c) => c.path.endsWith('/heartbeat'))).toHaveLength(2);
     k.stop();
   });
+
+  it('a variant locks its host: unlock of foo~b releases foo and no heartbeat takes it again', async () => {
+    const { api, calls } = fakeApi((c) => (c.method === 'POST' && c.path.endsWith('/locks') ? { project: 'acme', scope: 'foo' } : undefined));
+    const k = new LockKeeper(api, LINK);
+    await k.hold('foo~b');
+    expect(k.held()).toEqual(['foo']);
+    await k.release('foo~b');
+    expect(calls.at(-1)).toEqual({ method: 'DELETE', path: '/api/w/w1/locks', body: { project: 'acme', scope: 'foo' } });
+    expect(k.held()).toEqual([]);
+    const n = calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls).toHaveLength(n);
+    await k.hold('foo~c');
+    k.forget(['foo~c']);
+    expect(k.held()).toEqual([]);
+  });
+
+  it('with an Api provider, every call uses the current sign-in (a new login after a revoked token)', async () => {
+    const used: string[] = [];
+    const make = (token: string) => ({
+      request: vi.fn(async (_m: string, _p: string, body?: unknown) => {
+        used.push(token);
+        return { project: 'acme', scope: (body as { scope: string }).scope };
+      }),
+    }) as unknown as Api;
+    let current = make('old');
+    const k = new LockKeeper(async () => current, LINK);
+    await k.hold('promo');
+    await vi.advanceTimersByTimeAsync(30_000);
+    current = make('new');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await k.release('promo');
+    expect(used).toEqual(['old', 'old', 'new', 'new']);
+  });
 });

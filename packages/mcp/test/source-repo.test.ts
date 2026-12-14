@@ -64,6 +64,8 @@ describe('SourceRepo', () => {
     write(dir, '.env', 'SECRET=1');
     write(dir, 'creatives/promo/outputs/v1/compositions/f/composition.json', '{"old":true}');
     write(dir, 'creatives/promo/outputs/v2/compositions/f/composition.json', '{"new":true}');
+    write(dir, 'creatives/promo/outputs/v2/compositions/f/.DS_Store', 'finder');
+    write(dir, 'creatives/promo/outputs/v2/compositions/f/signing.key', 'secret');
     write(dir, 'creatives/promo/outputs/v2/render.mp4', 'video');
     write(dir, 'creatives/promo/work/tmp/scratch.txt', 'tmp');
     write(dir, 'creatives/promo/work/notes.md', 'line one\nline two\nline three\n');
@@ -109,7 +111,7 @@ describe('SourceRepo', () => {
     expect(await repo.fetch(remote())).toBe(head);
     const conflicts = await repo.merge(head, ME);
     expect(conflicts).toEqual(['creatives/promo/work/notes.md']);
-    expect(JSON.parse(readFileSync(join(dir, CONFLICTS_FILE), 'utf8'))).toEqual(['creatives/promo/work/notes.md']);
+    expect(JSON.parse(readFileSync(join(dir, CONFLICTS_FILE), 'utf8'))).toEqual([{ path: 'creatives/promo/work/notes.md', written: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     const text = readFileSync(join(dir, 'creatives/promo/work/notes.md'), 'utf8');
     expect(text).toMatch(/^<<<<<<< /m);
     expect(text).toMatch(/^>>>>>>> /m);
@@ -142,5 +144,19 @@ describe('SourceRepo', () => {
     const ref = await repo.pushIncoming(remote(), commit);
     expect(ref).toMatch(/^refs\/incoming\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(await exec('git', ['--git-dir', bare, 'rev-parse', ref]).then((r) => r.stdout.trim())).toBe(commit);
+  });
+
+  it('a conflict git cannot mark (a binary file) blocks until the file is changed', async () => {
+    const dir = join(tmp, 'local');
+    await serverCommit({ 'assets/logo.bin': Buffer.from([0, 1, 2, 3, 0, 9]).toString('latin1') }, 'binary');
+    const repo = await cloneInto(dir);
+    writeFileSync(join(dir, 'assets/logo.bin'), Buffer.from([0, 1, 2, 3, 0, 7, 7]));
+    const head = await serverCommit({ 'assets/logo.bin': Buffer.from([0, 5, 5, 0, 8]).toString('latin1') }, 'theirs');
+    await repo.fetch(remote());
+    expect(await repo.merge(head, ME)).toEqual(['assets/logo.bin']);
+    expect(await repo.hasMarkers('assets/logo.bin')).toBe(false);
+    expect(await repo.unresolved()).toEqual(['assets/logo.bin']);
+    writeFileSync(join(dir, 'assets/logo.bin'), Buffer.from([1, 1, 1]));
+    expect(await repo.unresolved()).toEqual([]);
   });
 });

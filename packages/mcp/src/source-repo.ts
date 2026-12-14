@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ApiError, SIGNED_OUT_MESSAGE } from './client.ts';
@@ -43,6 +43,12 @@ export const EXCLUDES = [
 ];
 
 export class GitMissingError extends Error {}
+
+/** A conflicting file of the last pull, with the sha256 of what the pull wrote there (null: it left no file). */
+interface ConflictRecord {
+  path: string;
+  written: string | null;
+}
 
 export interface Remote {
   url: string;
@@ -187,7 +193,12 @@ export class SourceRepo {
     const dirs = await readdir(join(this.root, 'creatives'), { withFileTypes: true }).catch(() => []);
     for (const c of new Set([...latest.keys(), ...dirs.filter((d) => d.isDirectory()).map((d) => d.name)])) {
       const draft = `creatives/${c}/outputs/v${(latest.get(c) ?? 0) + 1}/compositions`;
-      if (await exists(join(this.root, draft))) await this.git(['add', '--force', '--all', '--', draft]);
+      if (!(await exists(join(this.root, draft)))) continue;
+      await this.git(['add', '--force', '--all', '--', draft]);
+      // The force-add ignores every rule: what EXCLUDES leaves out (.DS_Store, keys, …) goes again.
+      const excluded = (await this.git(['ls-files', '--cached', '--ignored', '-z', `--exclude-from=${join(this.root, GIT_DIR, 'info', 'exclude')}`, '--', draft]))
+        .split('\0').filter(Boolean);
+      if (excluded.length) await this.git(['rm', '--cached', '--quiet', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: excluded.join('\0') });
     }
     return (await this.git(['write-tree'])).trim();
   }
@@ -249,12 +260,31 @@ export class SourceRepo {
       conflicts = [...new Set(paths)];
     }
     await this.setBase(head);
-    if (conflicts.length) await writeFile(join(this.root, CONFLICTS_FILE), JSON.stringify(conflicts, null, 2) + '\n');
-    else await rm(join(this.root, CONFLICTS_FILE), { force: true });
+    if (conflicts.length) {
+      const recorded: ConflictRecord[] = [];
+      for (const path of conflicts) recorded.push({ path, written: await this.contentHash(path) });
+      await writeFile(join(this.root, CONFLICTS_FILE), JSON.stringify(recorded, null, 2) + '\n');
+    } else await rm(join(this.root, CONFLICTS_FILE), { force: true });
     return conflicts;
   }
 
-  /** The files of the last merge's conflicts that still hold a `<<<<<<< ` or `>>>>>>> ` line. */
+  /** The sha256 of a file of the folder, or null when it is missing. */
+  private async contentHash(path: string): Promise<string | null> {
+    const data = await readFile(join(this.root, path)).catch(() => null);
+    return data === null ? null : createHash('sha256').update(data).digest('hex');
+  }
+
+  /** Whether a file holds a `<<<<<<< ` or `>>>>>>> ` line (git's conflict markers). */
+  async hasMarkers(path: string): Promise<boolean> {
+    const text = await readFile(join(this.root, path), 'utf8').catch(() => '');
+    return /^(?:<<<<<<<|>>>>>>>) /m.test(text);
+  }
+
+  /**
+   * The files of the last merge's conflicts not resolved yet: a file still holding a `<<<<<<< ` or `>>>>>>> ` line, or one
+   * exactly as the pull left it (a conflict git could not mark: a binary file, a file changed on one side and deleted on
+   * the other). Changing, replacing or deleting such a file resolves it.
+   */
   async unresolved(): Promise<string[]> {
     let listed: unknown;
     try {
@@ -264,10 +294,10 @@ export class SourceRepo {
     }
     if (!Array.isArray(listed)) return [];
     const out: string[] = [];
-    for (const path of listed) {
-      if (typeof path !== 'string') continue;
-      const text = await readFile(join(this.root, path), 'utf8').catch(() => '');
-      if (/^(?:<<<<<<<|>>>>>>>) /m.test(text)) out.push(path);
+    for (const item of listed as unknown[]) {
+      const rec = typeof item === 'string' ? { path: item } : (item as Partial<ConflictRecord> | null);
+      if (!rec || typeof rec.path !== 'string') continue;
+      if ((await this.hasMarkers(rec.path)) || ('written' in rec && (await this.contentHash(rec.path)) === rec.written)) out.push(rec.path);
     }
     return out;
   }

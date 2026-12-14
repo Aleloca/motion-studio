@@ -13,14 +13,14 @@ export function registerLockTools(registerTool: RegisterTool): void {
       inputSchema: { creative: z.string().describe('the creative\'s slug, or @project'), project_dir: z.string().optional() },
     },
     async ({ creative, project_dir }) => {
-      const { root, link, api } = await linkedProject(project_dir);
-      const keeper = keeperFor(root, api, link);
+      const { root, link } = await linkedProject(project_dir);
+      const keeper = keeperFor(root, link);
       try {
         const view = await keeper.hold(creative.trim());
         return [`You hold the lock on ${view.scope}. It is kept while this session is open; unlock it when you are done (a push of a new version releases it).`, ...keeper.drainNotes()].join('\n');
       } catch (e) {
         const who = lockHolder(e);
-        if (who) return `${who} is editing ${creative} and holds its lock: ask them in the app, or wait.`;
+        if (who) return `${who} is editing ${creative.trim()} and holds its lock: ask them in the app, or wait.`;
         throw e;
       }
     },
@@ -34,8 +34,8 @@ export function registerLockTools(registerTool: RegisterTool): void {
       inputSchema: { creative: z.string().describe('the creative\'s slug, or @project'), project_dir: z.string().optional() },
     },
     async ({ creative, project_dir }) => {
-      const { root, link, api } = await linkedProject(project_dir);
-      const keeper = keeperFor(root, api, link);
+      const { root, link } = await linkedProject(project_dir);
+      const keeper = keeperFor(root, link);
       await keeper.release(creative.trim());
       return [`Released the lock on ${creative.trim()}.`, ...keeper.drainNotes()].join('\n');
     },
