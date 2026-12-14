@@ -145,6 +145,17 @@ export function compositionFileText(draft: unknown): string {
   return Buffer.byteLength(pretty) <= COMPOSITION_LIMITS.jsonBytes ? pretty : JSON.stringify(draft);
 }
 
+/** Whether a render of the creative (any version) is queued or running. */
+export function renderActive(queue: Pick<JobQueue, 'list'>, ref: CreativeRef): boolean {
+  const prefix = `${renderJobKey(ref.root, ref.projectSlug, ref.creativeSlug, 0).slice(0, -1)}`; // `render:…:<creative>:v`
+  return queue.list().some((j) => j.key.startsWith(prefix) && (j.state === 'queued' || j.state === 'running'));
+}
+
+/** A turn or a render of the creative is queued or running: no version can be written now (`editor-busy`, a push's `sync-busy`). */
+export function creativeBusy(turns: Pick<CreativeTurnService, 'turnActive'>, queue: Pick<JobQueue, 'list'>, ref: CreativeRef): boolean {
+  return turns.turnActive(ref) || renderActive(queue, ref);
+}
+
 export class DirectEditService {
   constructor(private readonly deps: DirectEditDeps) {}
 
@@ -159,8 +170,7 @@ export class DirectEditService {
   }
 
   private renderActive(ref: CreativeRef): boolean {
-    const prefix = `${renderJobKey(ref.root, ref.projectSlug, ref.creativeSlug, 0).slice(0, -1)}`; // `render:…:<creative>:v`
-    return this.deps.queue.list().some((j) => j.key.startsWith(prefix) && (j.state === 'queued' || j.state === 'running'));
+    return renderActive(this.deps.queue, ref);
   }
 
   /**

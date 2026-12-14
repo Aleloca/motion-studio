@@ -111,13 +111,15 @@ export class Git {
    * maxConcurrentJobs 2) may already have committed this turn's files; the tree then equals HEAD, so HEAD holds the
    * version exactly and a restore of it is right (decisions log 868).
    */
-  commitAll(dir: string, message: string, opts: { headWhenClean?: boolean } = {}): Promise<string | null> {
+  commitAll(dir: string, message: string, opts: { headWhenClean?: boolean; author?: { name: string; email: string } } = {}): Promise<string | null> {
     return this.changed(dir, this.lock.run(resolve(dir), async () => {
       await this.assertSafe(dir);
       await ensureLocalExcludes(dir);
       await this.must(dir, ['add', '-A']);
       if (await this.nothingStaged(dir, [])) return opts.headWhenClean ? this.head(dir) : null;
-      await this.must(dir, [...IDENTITY, 'commit', '-q', '-m', message]);
+      // Server phase 7: a push from a person's Claude Code is committed as theirs (author and committer).
+      const identity = opts.author ? ['-c', `user.name=${opts.author.name}`, '-c', `user.email=${opts.author.email}`] : IDENTITY;
+      await this.must(dir, [...identity, 'commit', '-q', '-m', message]);
       return (await this.must(dir, ['rev-parse', 'HEAD'])).trim();
     }));
   }
@@ -138,6 +140,34 @@ export class Git {
       if (await this.nothingStaged(dir, specs)) return opts.headWhenClean ? this.head(dir) : null;
       await this.must(dir, [...IDENTITY, 'commit', '-q', '--only', '-m', message, '--', ...specs]);
       return (await this.must(dir, ['rev-parse', 'HEAD'])).trim();
+    }));
+  }
+
+  /** The project's HEAD commit (null in a repository without commits), after the same safety checks as every call. */
+  headOf(dir: string): Promise<string | null> {
+    return this.lock.run(resolve(dir), async () => {
+      await this.assertSafe(dir);
+      return this.head(dir);
+    });
+  }
+
+  /**
+   * Server phase 7 (a push that failed half-way): brings `relPaths` (files, relative to `dir`) back to `commit`, index and
+   * work tree, as `git checkout <commit> -- <paths>`. Paths `commit` does not have are removed. Literal pathspecs, in chunks.
+   */
+  restoreFiles(dir: string, commit: string, relPaths: string[], absent: ReadonlySet<string> = new Set()): Promise<void> {
+    return this.changed(dir, this.lock.run(resolve(dir), async () => {
+      if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(t().errors.commitNotFound({ commit }));
+      await this.assertSafe(dir);
+      const there = relPaths.filter((p) => !absent.has(p));
+      for (let i = 0; i < there.length; i += 200) {
+        await this.must(dir, ['restore', `--source=${commit}`, '--staged', '--worktree', '--', ...there.slice(i, i + 200).map((p) => `:(literal)${p}`)]);
+      }
+      const gone = relPaths.filter((p) => absent.has(p));
+      for (let i = 0; i < gone.length; i += 200) {
+        await this.must(dir, ['rm', '-q', '--cached', '--ignore-unmatch', '--', ...gone.slice(i, i + 200).map((p) => `:(literal)${p}`)]);
+      }
+      for (const p of gone) await rm(join(dir, ...p.split('/')), { force: true });
     }));
   }
 

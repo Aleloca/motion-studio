@@ -303,8 +303,13 @@ export const versionEntrySchema = z.object({
    * (`formatHistory`). Absent on legacy versions, whose identity is the file's `sha256`.
    */
   compositions: z.array(versionCompositionSchema).optional(),
-  /** Who wrote the version: the agent (default when absent) or a direct edit in the editor (Phase 10b). */
-  origin: z.enum(['agent', 'editor']).optional(),
+  /**
+   * Who wrote the version: the agent (default when absent), a direct edit in the editor (Phase 10b), or a push from a
+   * person's own Claude Code through the plugin (server phase 7, `local`, with `author`).
+   */
+  origin: z.enum(['agent', 'editor', 'local']).optional(),
+  /** Server phase 7: the name of the person whose push made the version (`origin: 'local'`). */
+  author: z.string().max(200).optional(),
   /**
    * Localization overlays of this version (Phase 12): one per language and format instance. `hash` is the overlay file's hash;
    * `stale` lists the ids (clips, `<clipId>.<key>` params) whose source text changed since the translation; `voice` says what

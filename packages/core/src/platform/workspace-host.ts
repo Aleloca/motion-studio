@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { PROJECT_LOCK_SCOPE, type AgentServerStatus, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, lockScopeOf, type AgentServerStatus, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
 import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
@@ -13,7 +13,8 @@ import { LanguageController, t } from '../i18n.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
-import { SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
+import type { PluginSync } from '../creatives/local-sync.ts';
+import { CodedError, SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
 import { serverDenyPaths } from './agent-isolation.ts';
 import { PlatformAgentRuns } from './agent-runs.ts';
 import { AuditLog, auditActorOf } from './audit.ts';
@@ -25,6 +26,7 @@ import { Budgets } from './budgets.ts';
 import { CreativeLocks, LOCK_SWEEP_MS } from './creative-locks.ts';
 import type { PlatformDb } from './db.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
+import { GitGateway } from './git-gateway.ts';
 import { PlatformError } from './guards.ts';
 import { allows, needFor } from './route-policy.ts';
 import type { StorageService } from './storage/storage-service.ts';
@@ -61,7 +63,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'pluginSync'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -162,6 +164,8 @@ export class WorkspaceHost {
   /** Who hears each workspace's platform events (its core's hub, through `externalEvents`). */
   private readonly listeners = new Map<string, Set<(m: ServerMessage) => void>>();
   private readonly sweepTimer: NodeJS.Timeout;
+  /** Phase 7: the plugin's quarantine repositories (a sync reads the pushed commit there, then deletes its ref). */
+  private readonly gitGateway: GitGateway;
   private platformPort: number | null = null;
   private closed = false;
   /** One sandbox detection for every core and the admin's agents card (Task 6). */
@@ -196,6 +200,46 @@ export class WorkspaceHost {
     this.sandbox = opts.baseDeps.sandbox ?? cachedSandboxDetection();
     this.jobGate = opts.jobGate ?? null;
     this.reviews = new ReviewStore(opts.store, opts.secretKey, opts.now);
+    this.gitGateway = new GitGateway(opts.dataDir, (line) => console.log(line));
+  }
+
+  /**
+   * Phase 7: a workspace core's side of a sync (`ServerDeps.pluginSync`), for the actor of the request being served (its
+   * `actorScope`): the person's name and email from the users table, their locks, the pushed ref and the audit.
+   */
+  private pluginSyncFor(workspaceId: string): PluginSync {
+    const actor = (): PlatformActor => {
+      const a = this.actorScope.getStore();
+      if (!a) throw new CodedError(403, t().platform.roleTooLow, 'role');
+      return a;
+    };
+    return {
+      incomingDir: (slug) => this.gitGateway.incomingDir(workspaceId, slug),
+      person: () => {
+        const a = actor();
+        const row = this.opts.store.db.prepare('SELECT name, email FROM users WHERE id = ?').get(a.userId) as { name: string; email: string } | undefined;
+        return { name: row?.name.trim() || a.label, email: row?.email ?? a.label };
+      },
+      assertWritable: (project, scopes) => {
+        const a = actor();
+        for (const scope of scopes) {
+          const held = this.locks.check(workspaceId, project, scope, a);
+          if (held) throw new CodedError(423, t().platform.lockedBy({ name: held.holder.name }), 'locked');
+        }
+      },
+      released: (project, scopes) => {
+        const a = actor();
+        for (const scope of new Set(scopes.map(lockScopeOf))) this.locks.release(workspaceId, project, scope, a);
+      },
+      done: (project, ref) => this.gitGateway.deleteIncoming(workspaceId, project, ref),
+      synced: (project, details) => {
+        const a = this.actorScope.getStore() ?? null;
+        this.audit.append({
+          ...(a ? auditActorOf(a) : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }),
+          workspaceId, action: 'source.sync', target: project, details,
+        });
+      },
+    };
   }
 
   /**
@@ -361,6 +405,8 @@ export class WorkspaceHost {
         actor: (req) => this.actorOf(req.raw),
         authorize: (req, reply) => this.authorize(id, req, reply),
       },
+      // Phase 7: a push from a person's own Claude Code becomes a version (`POST /api/projects/:slug/sync`).
+      pluginSync: this.pluginSyncFor(id),
       onRoute: (r) => { routes.push({ method: r.method, url: r.url }); },
     });
     try {

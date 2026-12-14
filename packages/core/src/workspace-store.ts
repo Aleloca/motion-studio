@@ -40,7 +40,7 @@ export class CodedError extends WorkspaceError {
   problems?: string[];
   /** Task 25: subtitle lines removed before the refusal (`retranslateSubtitles`), sent as `dropped`. */
   dropped?: number;
-  constructor(status: 400 | 403 | 404 | 409 | 413 | 422 | 429 | 503, message: string, public readonly apiCode: string, public readonly retryAfterSec?: number) {
+  constructor(status: 400 | 403 | 404 | 409 | 413 | 422 | 423 | 429 | 503, message: string, public readonly apiCode: string, public readonly retryAfterSec?: number) {
     super(status, message);
     this.name = 'CodedError';
   }
