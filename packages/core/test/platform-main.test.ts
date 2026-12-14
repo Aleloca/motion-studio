@@ -244,10 +244,13 @@ describe('startPlatformServer', () => {
     }
     expect(seen).toHaveLength(2);
     const [a, b] = seen as [ServerDeps, ServerDeps];
-    for (const k of ['git', 'runner', 'doctor', 'render', 'media', 'sandbox', 'chromeInstaller', 'language', 'mcpCommand'] as const) {
+    for (const k of ['git', 'runner', 'render', 'media', 'sandbox', 'chromeInstaller', 'language', 'mcpCommand'] as const) {
       expect(a[k], k).toBeDefined();
       expect(a[k], k).toBe(b[k]);
     }
+    // The doctor is each workspace's own (it names the workspace's assigned Claude accounts), over the one shared doctor.
+    expect(a.doctor).toBeDefined();
+    expect(a.doctor).not.toBe(b.doctor);
     expect(a.chromeInstaller).not.toBeNull();
   });
 
