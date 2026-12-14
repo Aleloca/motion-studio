@@ -164,7 +164,7 @@ export function registerProjectTools(registerTool: RegisterTool): void {
         for (const f of conflicts) (await repo.hasMarkers(f) ? marked : unmarked).push(f);
         if (marked.length) lines.push('', `Conflicts: resolve the conflict markers in: ${marked.join(', ')}, then push.`);
         if (unmarked.length) {
-          lines.push('', `Conflicts git could not mark (a binary file, or changed on one side and deleted on the other): ${unmarked.join(', ')}. Put the version you want in place (or delete the file), then push; push is refused while they are as the pull left them.`);
+          lines.push('', `Conflicts git could not mark (a binary file, or changed on one side and deleted on the other): ${unmarked.join(', ')}. Put the version you want in place (or delete the file), or keep the file as it is now with the resolve tool; then push. Push is refused until then.`);
         }
       }
       return answer(root, lines);
@@ -186,7 +186,7 @@ export function registerProjectTools(registerTool: RegisterTool): void {
       const repo = await SourceRepo.open(root);
       const unresolved = await repo.unresolved();
       if (unresolved.length) {
-        throw new Error(`Push refused: resolve the conflict markers (<<<<<<< / >>>>>>> lines) in: ${unresolved.join(', ')}, then push. A conflicting file with no markers counts as resolved once you change, replace or delete it.`);
+        throw new Error(`Push refused: resolve the conflict markers (<<<<<<< / >>>>>>> lines) in: ${unresolved.join(', ')}, then push. A conflicting file with no markers counts as resolved once you change, replace or delete it, or keep it as it is with the resolve tool.`);
       }
       const base = await repo.base();
       if (!base) throw new Error('This folder was never synced with the server: run pull first.');
@@ -224,10 +224,30 @@ export function registerProjectTools(registerTool: RegisterTool): void {
         throw new Error(`The push made ${madeText} on the server; run pull to bring the folder up to date.`);
       }
       await rm(join(root, CONFLICTS_FILE), { force: true });
-      const out = await refreshOutputs(api, link, root);
+      const out = await refreshOutputs(api, link, root).catch((): RefreshResult => ({ creatives: [], notes: ['The compositions could not be downloaded: run pull to refresh them.'] }));
       const made = res.versions.length ? res.versions.map((v) => `- ${v.creative}: v${v.version}`) : ['- no new version (only work/ or brand/ files changed)'];
       const synced = res.versions.length ? PUSHED_TEXT : 'The folder now matches the server.';
       return answer(root, [`Pushed (server commit ${short(res.head)}). Versions created:`, ...made, '', synced, ...(out.notes.length ? ['', ...out.notes] : [])]);
+    },
+  );
+
+  registerTool(
+    'resolve',
+    {
+      title: 'Keep conflicting files as they are',
+      description:
+        'After a pull with conflicts git could not mark (a binary file, or a file changed on one side and deleted on the other), keep the listed files exactly as they are now in the folder, so push accepts them. Files that still hold <<<<<<< / >>>>>>> markers are refused: edit those instead.',
+      inputSchema: { files: z.array(z.string()).min(1).describe('the conflicting files, as pull listed them'), project_dir: z.string().optional() },
+    },
+    async ({ files, project_dir }) => {
+      // Local only: no sign-in needed.
+      const root = projectRoot(project_dir);
+      if (!(await readProjectLink(root))) throw new Error(`This folder (${root}) is not linked to a Motion Studio project: pass project_dir with a cloned folder.`);
+      existingKeeper(root)?.touched();
+      const repo = await SourceRepo.open(root);
+      await repo.accept(files);
+      const left = await repo.unresolved();
+      return answer(root, [`Kept as they are: ${files.join(', ')}.`, left.length ? `Still unresolved: ${left.join(', ')}.` : 'No conflicts left: you can push.']);
     },
   );
 

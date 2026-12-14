@@ -198,7 +198,7 @@ export class SourceRepo {
       // The force-add ignores every rule: what EXCLUDES leaves out (.DS_Store, keys, …) goes again.
       const excluded = (await this.git(['ls-files', '--cached', '--ignored', '-z', `--exclude-from=${join(this.root, GIT_DIR, 'info', 'exclude')}`, '--', draft]))
         .split('\0').filter(Boolean);
-      if (excluded.length) await this.git(['rm', '--cached', '--quiet', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: excluded.join('\0') });
+      if (excluded.length) await this.git(['rm', '--cached', '--quiet', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: excluded.map((f) => `:(literal)${f}`).join('\0') });
     }
     return (await this.git(['write-tree'])).trim();
   }
@@ -278,6 +278,29 @@ export class SourceRepo {
   async hasMarkers(path: string): Promise<boolean> {
     const text = await readFile(join(this.root, path), 'utf8').catch(() => '');
     return /^(?:<<<<<<<|>>>>>>>) /m.test(text);
+  }
+
+  /**
+   * The person keeps these conflicting files as they are now (a binary file or a modify/delete conflict, where git leaves
+   * one side in place): they leave CONFLICTS_FILE. A file not listed, or still holding conflict markers, is refused.
+   */
+  async accept(paths: string[]): Promise<void> {
+    let listed: unknown;
+    try {
+      listed = JSON.parse(await readFile(join(this.root, CONFLICTS_FILE), 'utf8'));
+    } catch {
+      listed = [];
+    }
+    const records = (Array.isArray(listed) ? listed : []).map((x: unknown) => (typeof x === 'string' ? { path: x, written: null } : x)) as ConflictRecord[];
+    const known = new Set(records.map((r) => r.path));
+    const unknown = paths.filter((p) => !known.has(p));
+    if (unknown.length) throw new Error(`Not a conflict of the last pull: ${unknown.join(', ')}.`);
+    const marked: string[] = [];
+    for (const p of paths) if (await this.hasMarkers(p)) marked.push(p);
+    if (marked.length) throw new Error(`Still holding conflict markers (<<<<<<< / >>>>>>> lines): ${marked.join(', ')}. Edit them first.`);
+    const left = records.filter((r) => !paths.includes(r.path));
+    if (left.length) await writeFile(join(this.root, CONFLICTS_FILE), JSON.stringify(left, null, 2) + '\n');
+    else await rm(join(this.root, CONFLICTS_FILE), { force: true });
   }
 
   /**

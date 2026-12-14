@@ -110,9 +110,19 @@ export class LockKeeper {
 
   private async beat(): Promise<void> {
     const active = this.now() - this.lastTouched < ACTIVE_WINDOW_MS;
+    let api: Api;
+    try {
+      api = await this.client();
+    } catch (e) {
+      // Signed out or the sign-in expired: no beat can be sent, the locks expire on the server.
+      for (const scope of this.scopes) this.notes.push(`The lock on ${scope} is no longer kept: ${(e as Error).message}`);
+      this.scopes.clear();
+      this.stop();
+      return;
+    }
     for (const scope of [...this.scopes]) {
       try {
-        await (await this.client()).request('POST', `${this.path}/heartbeat`, { project: this.link.project, scope, active });
+        await api.request('POST', `${this.path}/heartbeat`, { project: this.link.project, scope, active });
       } catch (e) {
         if (e instanceof ApiError && e.status === 423) {
           this.scopes.delete(scope);

@@ -66,16 +66,22 @@ describe('SourceRepo', () => {
     write(dir, 'creatives/promo/outputs/v2/compositions/f/composition.json', '{"new":true}');
     write(dir, 'creatives/promo/outputs/v2/compositions/f/.DS_Store', 'finder');
     write(dir, 'creatives/promo/outputs/v2/compositions/f/signing.key', 'secret');
+    // Excluded names read as globs would also take `.env.example` (kept by EXCLUDES) out: they are literal.
+    write(dir, 'creatives/promo/outputs/v2/compositions/f/.env.*', 'secret');
+    write(dir, 'creatives/promo/outputs/v2/compositions/f/.env.example', 'A=');
+    write(dir, 'creatives/promo/outputs/v2/compositions/f/[ab].key', 'secret');
     write(dir, 'creatives/promo/outputs/v2/render.mp4', 'video');
     write(dir, 'creatives/promo/work/tmp/scratch.txt', 'tmp');
     write(dir, 'creatives/promo/work/notes.md', 'line one\nline two\nline three\n');
     const commit = await repo.snapshot('mine', ME, base);
     const files = (await repo.git(['ls-tree', '-r', '--name-only', commit])).split('\n').filter(Boolean);
     expect(files.sort()).toEqual([
-      '.gitignore', 'creatives/promo/outputs/v2/compositions/f/composition.json', 'creatives/promo/versions.json', 'creatives/promo/work/notes.md', 'project.json',
+      '.gitignore', 'creatives/promo/outputs/v2/compositions/f/.env.example', 'creatives/promo/outputs/v2/compositions/f/composition.json', 'creatives/promo/versions.json', 'creatives/promo/work/notes.md', 'project.json',
     ]);
     expect(await repo.git(['log', '-1', '--format=%an <%ae>', commit])).toBe('Mia <mia@x.test>\n');
-    expect(await repo.changes()).toEqual(['A creatives/promo/outputs/v2/compositions/f/composition.json', 'M creatives/promo/work/notes.md']);
+    expect(await repo.changes()).toEqual([
+      'A creatives/promo/outputs/v2/compositions/f/.env.example', 'A creatives/promo/outputs/v2/compositions/f/composition.json', 'M creatives/promo/work/notes.md',
+    ]);
     // Nothing changed: the parent itself.
     const again = await repo.snapshot('same', ME, commit);
     expect(again).toBe(commit);
@@ -157,6 +163,23 @@ describe('SourceRepo', () => {
     expect(await repo.hasMarkers('assets/logo.bin')).toBe(false);
     expect(await repo.unresolved()).toEqual(['assets/logo.bin']);
     writeFileSync(join(dir, 'assets/logo.bin'), Buffer.from([1, 1, 1]));
+    expect(await repo.unresolved()).toEqual([]);
+  });
+
+  it('accept keeps an unmarked conflict as it is; a marked or unknown file is refused', async () => {
+    const dir = join(tmp, 'local');
+    await serverCommit({ 'assets/logo.bin': '\u0000one' }, 'binary');
+    const repo = await cloneInto(dir);
+    writeFileSync(join(dir, 'assets/logo.bin'), '\u0000mine');
+    write(dir, 'creatives/promo/work/notes.md', 'line one\nline two (mine)\n');
+    const head = await serverCommit({ 'assets/logo.bin': '\u0000theirs', 'creatives/promo/work/notes.md': 'line one\nline two (theirs)\n' }, 'theirs');
+    await repo.fetch(remote());
+    expect((await repo.merge(head, ME)).sort()).toEqual(['assets/logo.bin', 'creatives/promo/work/notes.md']);
+    await expect(repo.accept(['creatives/promo/work/notes.md'])).rejects.toThrow('Still holding conflict markers');
+    await expect(repo.accept(['project.json'])).rejects.toThrow('Not a conflict of the last pull: project.json');
+    await repo.accept(['assets/logo.bin']);
+    expect(await repo.unresolved()).toEqual(['creatives/promo/work/notes.md']);
+    write(dir, 'creatives/promo/work/notes.md', 'merged\n');
     expect(await repo.unresolved()).toEqual([]);
   });
 });

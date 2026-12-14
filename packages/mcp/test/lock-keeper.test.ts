@@ -132,4 +132,22 @@ describe('LockKeeper', () => {
     await k.release('promo');
     expect(used).toEqual(['old', 'old', 'new', 'new']);
   });
+
+  it('signed out (the Api provider throws): the locks are dropped with a note, no more beats', async () => {
+    let signedIn = true;
+    const { api, calls } = fakeApi();
+    const k = new LockKeeper(async () => {
+      if (!signedIn) throw new Error('The sign-in to https://ms.test expired. Use the login tool again.');
+      return api;
+    }, LINK);
+    await k.hold('promo');
+    signedIn = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(k.held()).toEqual([]);
+    expect(k.drainNotes()).toEqual(['The lock on promo is no longer kept: The sign-in to https://ms.test expired. Use the login tool again.']);
+    const n = calls.length;
+    signedIn = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(n);
+  });
 });

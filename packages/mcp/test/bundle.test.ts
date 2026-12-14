@@ -9,7 +9,7 @@ describe('the MCP server', () => {
   it('registers the account, project and lock tools, and does not start on stdio when imported', async () => {
     const { serverInfo, toolNames } = await import('../src/index.ts');
     expect(serverInfo).toEqual({ name: 'motion-studio', version: '0.1.0' });
-    expect(toolNames()).toEqual(['login', 'whoami', 'list_projects', 'clone_project', 'pull', 'push', 'status', 'import_project', 'lock', 'unlock']);
+    expect(toolNames()).toEqual(['login', 'whoami', 'list_projects', 'clone_project', 'pull', 'push', 'resolve', 'status', 'import_project', 'lock', 'unlock']);
   });
 
   it.skipIf(!existsSync(BUNDLE))('answers initialize as motion-studio', async () => {

@@ -254,6 +254,27 @@ describe('the plugin against a real server', { timeout: 120_000 }, () => {
     expect(readFileSync(join(projectDir, notes), 'utf8')).toBe('from both\n');
   });
 
+  it('a binary conflict: push is refused until resolve keeps the file as it is, then push sends it', async () => {
+    const { slug, projectDir } = await setup();
+    const bin = `creatives/${slug}/work/frame.bin`;
+    writeFileSync(join(projectDir, bin), Buffer.from([0, 1, 2]));
+    await new Git().commitAll(projectDir, 'a frame');
+    const local = join(work, 'mine');
+    await tool('clone_project', { workspace: 'Studio', project: 'acme', dir: local });
+    writeFileSync(join(projectDir, bin), Buffer.from([0, 9, 9]));
+    await new Git().commitAll(projectDir, 'their frame');
+    writeFileSync(join(local, bin), Buffer.from([0, 7, 7, 7]));
+
+    const pulled = await tool('pull', { project_dir: local });
+    expect(pulled).toContain(`Conflicts git could not mark (a binary file, or changed on one side and deleted on the other): ${bin}.`);
+    expect(pulled).toContain('resolve tool');
+    const kept = readFileSync(join(local, bin));
+    await expect(tool('push', { message: 'my frame', project_dir: local })).rejects.toThrow(`Push refused: resolve the conflict markers (<<<<<<< / >>>>>>> lines) in: ${bin}`);
+    expect(await tool('resolve', { files: [bin], project_dir: local })).toContain('No conflicts left: you can push.');
+    expect(await tool('push', { message: 'my frame', project_dir: local })).toContain('Pushed');
+    expect(readFileSync(join(projectDir, bin))).toEqual(kept);
+  });
+
   it('a revoked token: pull says to sign in again, never a git prompt', async () => {
     const { mia } = await setup();
     const local = join(work, 'mine');
