@@ -1,4 +1,4 @@
-import type { LoginResponse, MeResponse } from '@motion-studio/shared';
+import type { LoginResponse, MeResponse, OAuthAuthorizeRequest, OAuthAuthorizeResponse, PluginTokenView } from '@motion-studio/shared';
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 /**
@@ -81,6 +81,11 @@ export const acceptInvite = (token: string, name: string, password: string) =>
 /** Starts a 2FA enrolment: the server asks for the current password again (401 `bad-credentials` when wrong). */
 export const beginTotp = (password: string) => call<{ secret: string; uri: string }>('POST', '/api/account/totp/begin', { password });
 export const confirmTotp = (code: string) => call<unknown>('POST', '/api/account/totp/confirm', { code });
+
+/** The consent screen's approval (a fresh 2FA code): where to send the browser, the plugin's loopback redirect. */
+export const authorizePlugin = (body: OAuthAuthorizeRequest) => call<OAuthAuthorizeResponse>('POST', '/api/auth/oauth/authorize', body);
+export const listPluginTokens = () => call<PluginTokenView[]>('GET', '/api/auth/plugin-tokens');
+export const revokePluginToken = (id: string) => call<unknown>('DELETE', `/api/auth/plugin-tokens/${encodeURIComponent(id)}`);
 
 // ---- location (the workspace is the path: /w/<id>/, the screens inside keep their #/ routes) ----
 const LAST_KEY = 'motion-studio-last-workspace';

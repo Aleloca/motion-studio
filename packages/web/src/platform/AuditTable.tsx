@@ -66,6 +66,7 @@ export function AuditTable({ path, people, workspaces }: { path: string; people:
 
   return (
     <div className="ms-pf-audit">
+      <p className="ms-platform-note">{p.pluginNote}</p>
       <form className="ms-pf-filters" onSubmit={apply}>
         <div className="ms-pf-field"><span>{p.person}</span><Select label={p.person} value={draft.actorId} options={personOptions} onChange={(v) => set({ actorId: v })} /></div>
         {wsOptions ? <div className="ms-pf-field"><span>{p.workspace}</span><Select label={p.workspace} value={draft.workspaceId} options={wsOptions} onChange={(v) => set({ workspaceId: v })} /></div> : null}

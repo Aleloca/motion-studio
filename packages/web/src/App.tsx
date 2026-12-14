@@ -293,6 +293,8 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'codebases': return <CodebasesScreen />;
       case 'admin': return <ServerAdminScreen />;
       case 'admin-audit': return <ServerAuditScreen />;
+      // The consent screen is shown by the platform's front door (it needs no workspace).
+      case 'connect': return null;
       // While the server is not ready: a full page without the bar, at depth 0 (the server's admins set it up).
       case 'welcome': return <ServerNotReady checks={checks} loadError={system.loadError} checking={system.checking} checksRun={system.checksRun} onRecheck={system.onRecheck} />;
     }

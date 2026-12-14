@@ -2,7 +2,9 @@ import type { DoctorCheck } from '@motion-studio/shared';
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { detectedLocale, I18nProvider, useT } from '../i18n.tsx';
 import { Button, Spinner } from '../ui/index.ts';
+import { parseRoute } from '../routes.ts';
 import { SystemChecks } from '../screens/SystemChecks.tsx';
+import { ConnectClaude } from './ConnectClaude.tsx';
 import { AcceptInvite } from './AcceptInvite.tsx';
 import { EnrollTotp } from './EnrollTotp.tsx';
 import { RoleProvider } from './role.tsx';
@@ -28,10 +30,12 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
   const id = workspaceIdOfPath(path);
   const admin = isAdminPath(path);
   const complete = Boolean(me && !me.totpPending && !me.mustEnrollTotp);
-  const target = complete && !id && !admin
+  // The consent screen (`#/connect?…`) comes before any workspace: signing in lands back on it, not on a workspace.
+  const connect = parseRoute(hash);
+  const target = complete && !id && !admin && connect.name !== 'connect'
     ? (me!.workspaces.find((w) => w.id === lastWorkspace())?.id ?? me!.workspaces[0]?.id ?? null)
     : null;
-  const toAdmin = complete && !id && !admin && target === null && me!.user.isAdmin;
+  const toAdmin = complete && !id && !admin && connect.name !== 'connect' && target === null && me!.user.isAdmin;
   useEffect(() => {
     if (target) replacePath(`/w/${target}/`);
     else if (toAdmin) replacePath('/admin');
@@ -46,6 +50,7 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
   }
   if (me.totpPending) return frame(<SignIn startAtCode />);
   if (me.mustEnrollTotp) return frame(<EnrollTotp />);
+  if (connect.name === 'connect') return frame(<ConnectClaude query={connect.query} />);
   // The screens refuse a user who is not a server admin themselves (nothing is fetched then).
   if (admin) return frame(<AdminPage name={me.user.name || me.user.email} hasWorkspaces={me.workspaces.length > 0}>{hash === '#/audit' ? <ServerAuditScreen /> : <ServerAdminScreen />}</AdminPage>);
   if (!id) return frame(target || toAdmin ? <Boot /> : <Message kind="noWorkspaces" />);

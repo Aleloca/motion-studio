@@ -18,6 +18,8 @@ export type Route =
   | { name: 'codebases' }
   | { name: 'admin' }
   | { name: 'admin-audit' }
+  /** Phase 7: the consent screen a local Claude Code opens (`#/connect?redirect_uri=…`); `query` is what follows the `?`. */
+  | { name: 'connect'; query: string }
   | { name: 'settings'; section: SettingsSection }
   | { name: 'project'; slug: string; tab: ProjectTab }
   | { name: 'new-creative'; slug: string }
@@ -49,6 +51,8 @@ export function redirectOf(hash: string): string | null {
 }
 
 export function parseRoute(hash: string): Route {
+  const connect = /^#\/connect(?:\?(.*))?$/.exec(hash);
+  if (connect) return { name: 'connect', query: connect[1] ?? '' };
   if (hash === '#/account') return { name: 'account' };
   if (hash === '#/settings/members') return { name: 'members' };
   if (hash === '#/settings/audit') return { name: 'audit' };
@@ -112,7 +116,7 @@ export const href = {
 /** Route depth: drives the direction of the page transition (T1): deeper slides in from the right. */
 export function depthOf(r: Route): number {
   switch (r.name) {
-    case 'welcome': return 0;
+    case 'welcome': case 'connect': return 0;
     case 'projects': return 1;
     case 'settings': case 'project': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'admin': case 'admin-audit': return 2;
     case 'new-creative': case 'creative': return 3;
@@ -123,7 +127,7 @@ export function depthOf(r: Route): number {
 /** Page identity for the page host: tabs of a project and sections of the settings stay on the same page. */
 export function routeKey(r: Route): string {
   switch (r.name) {
-    case 'welcome': case 'projects': case 'settings': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'admin': case 'admin-audit': return r.name;
+    case 'welcome': case 'connect': case 'projects': case 'settings': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'admin': case 'admin-audit': return r.name;
     case 'project': return `project:${r.slug}`;
     case 'new-creative': return `new:${r.slug}`;
     case 'creative': return `creative:${r.slug}/${r.creative}`;

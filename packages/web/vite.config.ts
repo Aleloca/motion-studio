@@ -28,7 +28,7 @@ const apiTarget = process.env['MS_API_TARGET'] ?? 'http://127.0.0.1:4400';
 export default defineConfig({
   plugins: [react(), reviewLinks],
   define: { __APP_VERSION__: JSON.stringify(version) },
-  server: { port: 5173, proxy: { '/api': { target: apiTarget, ws: true }, '/r-media': { target: apiTarget } } },
+  server: { port: 5173, proxy: { '/api': { target: apiTarget, ws: true }, '/r-media': { target: apiTarget }, '/oauth': { target: apiTarget } } },
   build: {
     outDir: 'dist', emptyOutDir: true,
     // Local app served from disk: split the libraries and the shared catalogs/schemas from the app code so no chunk
