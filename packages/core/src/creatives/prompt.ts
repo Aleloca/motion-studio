@@ -15,6 +15,9 @@ export interface CreativeContext {
 /** `redirect` (Phase 13): the user stopped the step in progress and redirected it; the turn goes on in the same session. */
 export type PromptKind = 'first' | 'iteration' | 'fix' | 'redirect';
 export type AgentContract = 'compositions' | 'media';
+/** One version made outside the agent in the base's line: a direct edit (no `author`) or a push from a person's Claude Code. */
+export interface DirectEditStep { n: number; request: string; author?: string }
+
 export interface PromptInput {
   slug: string; creative: CreativeFile; presets: FormatPreset[]; version: number; kind: PromptKind;
   userText?: string; pins?: Pin[]; attachments?: string[]; problems?: string[];
@@ -85,7 +88,7 @@ export interface PromptInput {
    * summary (its `request`, and those of the editor versions right before it in its line), and the formats copied to
    * `work/editor/<format>/`.
    */
-  directEdit?: { version: number; summary: string; copies: string[] };
+  directEdit?: { version: number; summary: string; copies: string[]; steps?: DirectEditStep[] };
   /** Durations far from the brief that the base keeps by the user's choice (decisions log 262), per format. */
   keptDurations?: Array<{ format: string; durationSec: number }>;
   /**
@@ -249,6 +252,32 @@ export function attachedFilesSection(paths: readonly string[] | undefined): stri
 /** One line of user-derived text: every control character and line separator becomes a space, at most `max` characters. */
 const oneLine = (s: string, max: number) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max);
 
+/**
+ * The prompt lines for the versions made outside the agent, oldest first: consecutive editor versions are one line (their
+ * summaries joined), each local version (a push from a person's Claude Code) has its own.
+ */
+function directEditLines(d: NonNullable<PromptInput['directEdit']>): string[] {
+  const steps = d.steps;
+  if (!steps || !steps.some((s) => s.author !== undefined)) {
+    return [`v${d.version} contains direct edits by the user: ${oneLine(d.summary, 2000)}. Build on v${d.version}; keep those edits unless the user asks to change them.`];
+  }
+  const out: string[] = [];
+  let run: DirectEditStep[] = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    const n = run[run.length - 1]!.n;
+    out.push(`v${n} contains direct edits by the user: ${oneLine(run.map((s) => s.request).join('; '), 2000)}. Build on v${n}; keep those edits unless the user asks to change them.`);
+    run = [];
+  };
+  for (const s of steps) {
+    if (s.author === undefined) { run.push(s); continue; }
+    flush();
+    out.push(`v${s.n} was made by ${oneLine(s.author, 200) || 'a colleague'} with Claude Code on their computer: ${oneLine(s.request, 2000)}. Build on v${s.n}; keep those changes unless the user asks to change them.`);
+  }
+  flush();
+  return out;
+}
+
 /** The section on the user's direct edits and kept durations (decisions log 262 and 263); empty when there is none. */
 export function directEditSection(i: Pick<PromptInput, 'slug' | 'directEdit' | 'keptDurations' | 'creative'>): string[] {
   const base = `creatives/${i.slug}`;
@@ -256,8 +285,8 @@ export function directEditSection(i: Pick<PromptInput, 'slug' | 'directEdit' | '
   const d = i.directEdit;
   if (d) {
     const n = d.version;
-    out.push('## Direct edits by the user',
-      `v${n} contains direct edits by the user: ${oneLine(d.summary, 2000)}. Build on v${n}; keep those edits unless the user asks to change them.`,
+    out.push('## Direct edits by the user', ...directEditLines(d));
+    out.push(
       ...(d.copies.length > 0
         ? [`- \`${base}/work/editor/<format-id>/\` is the current source of ${d.copies.length === 1 ? 'that format' : 'those formats'} (${d.copies.join(', ')}): an exact copy of \`${base}/outputs/v${n}/compositions/<format-id>/\` with the user's edits. Build on it; any other copy of ${d.copies.length === 1 ? 'its composition' : 'their compositions'} elsewhere in \`${base}/work/\` is superseded.`]
         : [`- Start from its compositions: \`${base}/outputs/v${n}/compositions/<format-id>/\` (read-only).`]),

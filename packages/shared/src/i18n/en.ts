@@ -3914,6 +3914,7 @@ export const en = {
     conversation: {
       /** Decision 917: a chat line about something the agent did in the app. */
       agentAction: 'Agent action',
+      localVersion: (p: { author: string }) => `Claude Code · ${p.author}`,
       atSeconds: (p: { time: string }) => `@ ${p.time}s`,
       goal: 'Goal',
       length: 'Length',

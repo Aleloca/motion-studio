@@ -1,4 +1,4 @@
-import { activeMembers, briefSchema, isCreativeReference, keptAgentLabels, withAgentNames, compositionProblemText, creativeJobKey, issuesText, isSessionId, letterOfSlug, LIVE_LIMITS, MAX_RUNNING_VARIANTS, type JobWaitReason, type ConversationEntry, type LiveMessageOutcome, type PlatformActor, type QueuedRequest, type RedirectOutcome, type VariantGroup, type VariantId, type VariantMember } from '@motion-studio/shared';
+import { activeMembers, madeOutsideAgent, briefSchema, isCreativeReference, keptAgentLabels, withAgentNames, compositionProblemText, creativeJobKey, issuesText, isSessionId, letterOfSlug, LIVE_LIMITS, MAX_RUNNING_VARIANTS, type JobWaitReason, type ConversationEntry, type LiveMessageOutcome, type PlatformActor, type QueuedRequest, type RedirectOutcome, type VariantGroup, type VariantId, type VariantMember } from '@motion-studio/shared';
 import type { VideoAnalysisService } from '../analysis/video-analysis.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -35,7 +35,7 @@ import { hashVersionOutputs, LAZY_HASH_BUDGET_MS, withLazyHashes } from './outpu
 import { legacyProblemsOf } from './legacy-problems.ts';
 import { clearReferenceFrames, conversionPlan, extractReferenceFrames } from './legacy-conversion.ts';
 import { AnswerCache, checkLiveMessage, liveMessageText, LiveSession, newLiveMessage, NO_LIVE, redirectLive, type LiveMessage, type UserMessageInput } from '../agent/live-session.ts';
-import { buildCreativePrompt, interruptedRedirectText, pinLine, REDIRECT_PARTIAL_NOTE, type AgentContract, type CreativeContext, type PromptKind, type PromptVariant } from './prompt.ts';
+import { buildCreativePrompt, interruptedRedirectText, pinLine, REDIRECT_PARTIAL_NOTE, type AgentContract, type CreativeContext, type PromptKind, type PromptVariant, type DirectEditStep, type PromptInput } from './prompt.ts';
 import { checkComposition, checkTargets, type TargetsCheck } from './composition-contract.ts';
 import { isRealDirChain, realDirChain, writeThroughTemp } from './core-files.ts';
 import { acceptedDurationsOf, alignEditorCopies, assembleCompositions, carriableComposition, type CarriedComposition } from './composition-turn.ts';
@@ -282,14 +282,19 @@ export function resumeErrorOf(outcome: { status: string; error?: string; startFa
  * user changed directly since the agent's last version (decisions log 263).
  */
 export function editorLineSummary(versions: readonly VersionEntry[], base: VersionEntry): string {
-  const out: string[] = [];
+  return directEditSteps(versions, base).map((s) => s.request).join('; ');
+}
+
+/** `base` and the versions made outside the agent right before it in its line (`basedOn`), oldest first (editor and local alike). */
+export function directEditSteps(versions: readonly VersionEntry[], base: VersionEntry): DirectEditStep[] {
+  const out: DirectEditStep[] = [];
   let v: VersionEntry | undefined = base;
-  for (let i = 0; v?.origin === 'editor' && i < versions.length; i++) {
-    out.unshift(v.request);
-    const from: number | null = v.basedOn;
+  for (let i = 0; madeOutsideAgent(v) && i < versions.length; i++) {
+    out.unshift({ n: v!.n, request: v!.request, ...(v!.origin === 'local' ? { author: v!.author ?? '' } : {}) });
+    const from: number | null = v!.basedOn;
     v = from === null ? undefined : versions.find((x) => x.n === from);
   }
-  return out.join('; ');
+  return out;
 }
 
 /**
@@ -1292,10 +1297,10 @@ export class CreativeTurnService {
         if (madeDirs) await noteCoreChange(creativeDir);
         // A base made in the editor (decisions log 263): `work/editor/` holds an exact copy of its compositions, and the prompt
         // says so; any other base leaves no stale copy there.
-        let directEdit: { version: number; summary: string; copies: string[] } | undefined;
+        let directEdit: PromptInput['directEdit'];
         if (turnContract === 'compositions') {
           const copies = await alignEditorCopies(creativeDir, base);
-          if (base?.origin === 'editor') directEdit = { version: base.n, summary: editorLineSummary(versions, base), copies };
+          if (base && madeOutsideAgent(base)) directEdit = { version: base.n, summary: editorLineSummary(versions, base), copies, steps: directEditSteps(versions, base) };
         }
         const keptDurations = [...accepted].map(([format, durationSec]) => ({ format, durationSec }));
         const earlier = await earlierOutputDirs(creativeDir, n);

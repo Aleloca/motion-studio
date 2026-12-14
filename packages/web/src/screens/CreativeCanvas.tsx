@@ -42,7 +42,7 @@ import { creativeLocales, packLanguageGaps } from './creative/languagesModel.ts'
 import { activatesControl, bare, inOverlay, isTyping } from './keys.ts';
 import { useChatPins } from './pendingPins.ts';
 import { FollowerChip, FormatBadge, useNewVersionNotice, useVersionActions, VersionTimeline } from './FormatVersions.tsx';
-import { boardSource, entryAt, followersOf, formatStates, isRendering, renderingOf, shownOf, type FormatState } from './versionModel.ts';
+import { boardSource, entryAt, followersOf, formatStates, isRendering, renderingOf, shownOf, versionSummaryOf, type FormatState } from './versionModel.ts';
 import { boardRender, compositionOf } from './renderModel.ts';
 import './canvas.css';
 import { message } from './common.tsx';
@@ -1166,7 +1166,7 @@ function CanvasBody({ slug, creative, routeCreative, live, exportNamePattern, on
               {...(group ? { variants: { group: group.group, current: group.letter, all: variantUi.all, missing: group.missing, onSelect: onChatSelect,
                 runAll: (body: { text?: string; pins?: Pin[]; formats?: string[] } | null) => api.runVariants(slug, hostSlug, { targets: 'all-active', request: body }) } } : {})}
               versionExtra={(n) => <UsageBadge usage={versions.find((v) => v.n === n)?.usage} billing={live.today?.billing ?? null} />}
-              versionSummary={(n) => { const v = versions.find((x) => x.n === n); return v?.origin === 'editor' && v.request ? v.request : null; }}
+              versionSummary={(n) => versionSummaryOf(versions.find((x) => x.n === n), (author) => t.web.conversation.localVersion({ author }))}
               versionNote={(n) => <OutputWarnings outputs={versions.find((v) => v.n === n)?.outputs ?? []} formatLabel={formatLabel} />} />
           ) : null}
           {tab === 'client' ? (

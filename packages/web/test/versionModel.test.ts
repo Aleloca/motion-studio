@@ -1,7 +1,7 @@
 import { DEFAULT_FORMATS, type CreativeDetail, type JobSummary, type OutputFileInfo, type VersionEntry } from '@motion-studio/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { messages } from '@motion-studio/shared';
-import { boardSource, defaultTargets, entryAt, formatStates, renderingOf, shownOf } from '../src/screens/versionModel.ts';
+import { boardSource, defaultTargets, entryAt, formatStates, renderingOf, shownOf, versionSummaryOf } from '../src/screens/versionModel.ts';
 import { HASH_RETRIES, versionErrorText, withHashRetry } from '../src/screens/versionErrors.ts';
 
 const REEL = 'instagram-reel-9x16';
@@ -145,5 +145,19 @@ describe('version action errors', () => {
     const other = vi.fn(async () => { throw coded('pick-follower'); });
     await expect(withHashRetry(other, wait)).rejects.toMatchObject({ code: 'pick-follower' });
     expect(other).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('versionSummaryOf', () => {
+  const label = (author: string) => `Claude Code · ${author}`;
+  const base = { request: 'tighter intro' };
+  it('a local version reads Claude Code · <author>, then its request', () => {
+    expect(versionSummaryOf({ ...base, origin: 'local', author: 'Ada' }, label)).toBe('Claude Code · Ada: tighter intro');
+    expect(versionSummaryOf({ request: '', origin: 'local', author: 'Ada' }, label)).toBe('Claude Code · Ada');
+  });
+  it('an editor version shows its request; an agent version nothing', () => {
+    expect(versionSummaryOf({ ...base, origin: 'editor' }, label)).toBe('tighter intro');
+    expect(versionSummaryOf({ ...base }, label)).toBeNull();
+    expect(versionSummaryOf(undefined, label)).toBeNull();
   });
 });

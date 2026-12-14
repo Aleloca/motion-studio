@@ -3863,6 +3863,7 @@ export const it: Messages = {
     },
     conversation: {
       agentAction: 'Azione dell\'agente',
+      localVersion: (p) => `Claude Code · ${p.author}`,
       atSeconds: (p) => `@ ${p.time}s`,
       goal: 'Obiettivo',
       length: 'Durata',

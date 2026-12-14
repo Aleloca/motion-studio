@@ -354,6 +354,9 @@ export type VersionEntry = z.infer<typeof versionEntrySchema>;
 /** One localization row of a version (Phase 12). */
 export type LocalizationRow = NonNullable<VersionEntry['localizations']>[number];
 
+/** A version made without the server agent: a direct edit in the editor, or a push from a person's own Claude Code. */
+export const madeOutsideAgent = (v: Pick<VersionEntry, 'origin'> | null | undefined): boolean => v?.origin === 'editor' || v?.origin === 'local';
+
 export const versionsFileSchema = z.object({ schemaVersion: z.literal(1), versions: z.array(versionEntrySchema).default([]) });
 export type VersionsFile = z.infer<typeof versionsFileSchema>;
 

@@ -14,7 +14,7 @@
 // (Transport.tsx, shared with Compare), the comment layer and the hint read, so the page (bar, chat) does not
 // re-render while the video plays.
 import { IntegrityNotice, useIntegrity } from '../components/IntegrityNotice.tsx';
-import { channelName, isDurationOffBrief, subtitleHashesOf, pinClipName, DEFAULT_EXPORT_NAME_PATTERN, DEFAULT_FORMATS, type Composition, type FormatPreset, type Pin, type StoryboardView, type VersionEntry, type WorkspaceSettings } from '@motion-studio/shared';
+import { channelName, isDurationOffBrief, madeOutsideAgent, subtitleHashesOf, pinClipName, DEFAULT_EXPORT_NAME_PATTERN, DEFAULT_FORMATS, type Composition, type FormatPreset, type Pin, type StoryboardView, type VersionEntry, type WorkspaceSettings } from '@motion-studio/shared';
 import {
   useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type Dispatch, type MouseEvent, type SetStateAction,
@@ -55,7 +55,7 @@ import { BarMenu, BarMenuItem } from '../shell/BarMenu.tsx';
 import { IdentitySizes } from './identity/IdentitySizes.tsx';
 import { UseAsBrandLogo } from './identity/UseAsBrandLogo.tsx';
 import { FollowerChip, FormatBadge, useNewVersionNotice, useVersionActions, VersionTimeline } from './FormatVersions.tsx';
-import { boardSource, entryAt, followersOf, formatStates, isRendering, renderingOf, shownOf, type FormatState } from './versionModel.ts';
+import { boardSource, entryAt, followersOf, formatStates, isRendering, renderingOf, shownOf, versionSummaryOf, type FormatState } from './versionModel.ts';
 import { compositionOf } from './renderModel.ts';
 import './canvas.css';
 import './format.css';
@@ -578,7 +578,7 @@ export function FormatView({ slug, creative, format, live, exportNamePattern, on
           </span>
           <span className="ms-fv-meta" title={meta}>{meta}</span>
           {offBrief && cr ? (
-            <BriefOffChip slug={slug} creative={creative} brief={cr.brief} actual={duration} edited={version?.origin === 'editor'}
+            <BriefOffChip slug={slug} creative={creative} brief={cr.brief} actual={duration} edited={madeOutsideAgent(version)}
               disabled={readOnly ?? (working ? t.web.editor.busyAgent : null)} onChanged={reload} />
           ) : null}
           {out && !out.verified ? <Pill tone="warn" className="ms-cv-state-pill">{t.web.formatUi.unverified}</Pill> : null}
@@ -784,7 +784,7 @@ export function FormatView({ slug, creative, format, live, exportNamePattern, on
               pins={pins} onRemovePin={removePin} onEditPin={onEditChip} formatName={formatLabel}
               canGenerate={canGenerateChat({ versions: versions.length, job: chatJob, memberJobs: groupChat.memberJobs, statuses: [detail.creative.status], queued: detail.creative.queued?.length ?? 0 })} onSent={onSent} onSelectVersion={onSelectVersion} snapshots={live.snapshots} appliesTo={appliesTo}
               brief={detail.creative.brief} onBriefSaved={reload} queued={detail.creative.queued} onQueueChanged={reload}
-              versionSummary={(vn) => { const v = versions.find((x) => x.n === vn); return v?.origin === 'editor' && v.request ? v.request : null; }} />
+              versionSummary={(vn) => versionSummaryOf(versions.find((x) => x.n === vn), (author) => t.web.conversation.localVersion({ author }))} />
           ) : <div className="ms-cv-state"><Spinner size={16} label={c.loading} /></div>}
         </div>
       </aside>

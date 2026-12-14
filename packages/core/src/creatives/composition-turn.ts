@@ -1,7 +1,7 @@
 import { lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
-  anyManifestSchema, canFollow, isDurationOffBrief, messages, normalizeComposition, renderState,
+  anyManifestSchema, canFollow, isDurationOffBrief, madeOutsideAgent, messages, normalizeComposition, renderState,
   type FormatPreset, type Locale, type ManifestV2, type OutputFileInfo, type VersionComposition, type VersionEntry,
 } from '@motion-studio/shared';
 import { readCompositionFolder, readCompositionJson, type CompositionFile } from '../compositions/composition-files.ts';
@@ -288,14 +288,14 @@ export const EDITOR_WORK_DIR = ['work', 'editor'] as const;
  * Aligns `work/editor/<format>/` with `version` (decisions log 263): after a direct edit the agent's workspace holds an exact
  * copy of each of that version's own compositions, so the next turn starts from the edited files and not from sources in
  * `work/` that predate the edits. A copy already identical (same composition hash) is kept; any other entry of
- * `work/editor/` is removed. A version that is not an editor one leaves no `work/editor/` (a stale copy would mislead).
+ * `work/editor/` is removed. A version that is not an editor or local one leaves no `work/editor/` (a stale copy would mislead).
  * Runs only while no agent runs (under the creative's lock); `work/` is the agent's folder, so every folder is a real one
  * (`realDirChain`) and a link anywhere is removed as an entry, never followed. Returns the formats copied there.
  */
 export async function alignEditorCopies(creativeDir: string, version: VersionEntry | undefined): Promise<string[]> {
   const editorDir = join(creativeDir, ...EDITOR_WORK_DIR);
   const st = await lstat(editorDir).catch(() => null);
-  const own = version?.origin === 'editor' ? (version.compositions ?? []).filter((c) => c.followsFormat === undefined) : [];
+  const own = madeOutsideAgent(version) ? (version!.compositions ?? []).filter((c) => c.followsFormat === undefined) : [];
   if (own.length === 0) {
     if (st) { await rm(editorDir, { recursive: true, force: true }); await noteCoreChange(join(creativeDir, 'work')).catch(() => {}); }
     return [];

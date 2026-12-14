@@ -27,6 +27,17 @@ export interface FormatState {
  * One state per format of the creative: the brief's formats from `detail.formats` (computed with the shared rules when it
  * is missing), then formats only found in versions (no longer in the brief), without links or picks.
  */
+/**
+ * What a version card says about who made the version: an editor version shows its request; a local one (a push from a
+ * person's Claude Code) «Claude Code · <author>», then its request. Null for an agent version.
+ */
+export function versionSummaryOf(v: Pick<VersionEntry, 'origin' | 'request' | 'author'> | undefined, localLabel: (author: string) => string): string | null {
+  if (v?.origin === 'editor') return v.request || null;
+  if (v?.origin !== 'local') return null;
+  const label = localLabel(v.author ?? '');
+  return v.request ? `${label}: ${v.request}` : label;
+}
+
 export function formatStates(detail: CreativeDetail, presets: FormatPreset[]): Record<string, FormatState> {
   const { brief, exportPicks } = detail.creative;
   const links = effectiveLinks(brief.links, brief.formats);
