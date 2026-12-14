@@ -14,7 +14,9 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@motion-studio/composition-runtime": "workspace:*",
     "@motion-studio/core": "workspace:*",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "jsdom": "^26.1.0"
   }
 }

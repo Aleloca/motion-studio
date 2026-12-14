@@ -25,13 +25,39 @@ export async function linkedProject(projectDir?: string): Promise<{ root: string
   return { root, link, api: await Api.connect(link.server) };
 }
 
-const remoteOf = (api: Api, link: Pick<ProjectLink, 'workspaceId' | 'project'>): Remote => ({
+export const remoteOf = (api: Api, link: Pick<ProjectLink, 'workspaceId' | 'project'>): Remote => ({
   url: `${api.server}/git/${encodeURIComponent(link.workspaceId)}/${encodeURIComponent(link.project)}.git`,
   token: api.token,
 });
-const authorOf = (api: Api): Author => ({ name: api.user.name, email: api.user.email });
+export const authorOf = (api: Api): Author => ({ name: api.user.name, email: api.user.email });
 const short = (sha: string) => sha.slice(0, 7);
-const projectPath = (link: ProjectLink) => `/api/w/${encodeURIComponent(link.workspaceId)}/projects/${encodeURIComponent(link.project)}`;
+export const projectPath = (link: Pick<ProjectLink, 'workspaceId' | 'project'>) => `/api/w/${encodeURIComponent(link.workspaceId)}/projects/${encodeURIComponent(link.project)}`;
+
+export interface SyncAnswer {
+  head: string;
+  versions: Array<{ creative: string; version: number }>;
+  changed: string[];
+}
+
+/**
+ * Sends `commit` (a snapshot on top of `base`) to a new `refs/incoming/<uuid>` and asks the server to turn it into versions
+ * (`sync`); with `dryRun` the server only checks it (no version, no lock, and it deletes the pushed ref). The server's
+ * refusals come back as its `ApiError` (see `syncRefusal`).
+ */
+export async function sendCommit(repo: SourceRepo, api: Api, link: ProjectLink, o: { base: string; commit: string; message: string; dryRun?: boolean }): Promise<SyncAnswer> {
+  const ref = await repo.pushIncoming(remoteOf(api, link), o.commit);
+  return api.request<SyncAnswer>('POST', `${projectPath(link)}/sync`, { base: o.base, commit: o.commit, ref, message: o.message, ...(o.dryRun ? { dryRun: true } : {}) });
+}
+
+/** The text of a sync refusal that is not a list of problems: the server moved on, or a lock is someone else's. Undefined otherwise. */
+export function syncRefusal(e: ApiError): string | undefined {
+  if (e.code === 'sync-behind') return BEHIND_TEXT;
+  if (e.status === 423) {
+    const lock = (e.body as { lock?: LockView } | undefined)?.lock;
+    return `${lock?.holder?.name ?? 'Someone else'} holds the lock on ${lock?.scope ?? 'a creative this push changes'}: ask them in the app, or wait.`;
+  }
+  return undefined;
+}
 
 /** A tool's answer, with what the lock keeper has to say (a lock lost meanwhile). */
 function answer(root: string, lines: string[]): string {
@@ -194,19 +220,16 @@ export function registerProjectTools(registerTool: RegisterTool): void {
       if (commit === base) return answer(root, ['Nothing to send: nothing changed since the last sync.']);
 
       const remote = remoteOf(api, link);
-      const ref = await repo.pushIncoming(remote, commit);
-      let res: { head: string; versions: Array<{ creative: string; version: number }>; changed: string[] };
+      let res: SyncAnswer;
       try {
-        res = await api.request('POST', `${projectPath(link)}/sync`, { base, commit, ref, message });
+        res = await sendCommit(repo, api, link, { base, commit, message });
       } catch (e) {
         if (!(e instanceof ApiError)) throw e;
         const nothing = 'Nothing was changed, on the server or in this folder.';
         if (e.code === 'sync-behind') throw new Error(BEHIND_TEXT);
         if (e.status === 422) throw new Error([`The server refused the push (${e.problems?.length ?? 0} problem(s)). ${nothing}`, ...(e.problems ?? [e.message]).map((p) => `- ${p}`)].join('\n'));
-        if (e.status === 423) {
-          const lock = (e.body as { lock?: LockView } | undefined)?.lock;
-          throw new Error(`${lock?.holder?.name ?? 'Someone else'} holds the lock on ${lock?.scope ?? 'a creative this push changes'}: ask them in the app, or wait. ${nothing}`);
-        }
+        const refused = syncRefusal(e);
+        if (refused) throw new Error(`${refused} ${nothing}`);
         throw e;
       }
 

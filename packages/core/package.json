@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./zip-writer": "./src/zip/zip-writer.ts"
+    "./zip-writer": "./src/zip/zip-writer.ts",
+    "./composition-server": "./src/compositions/composition-server.ts",
+    "./composition-files": "./src/compositions/composition-files.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

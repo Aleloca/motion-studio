@@ -8,6 +8,7 @@ import { ApiError } from './client.ts';
 import { registerAccountTools } from './tools/account.ts';
 import { registerLockTools } from './tools/locks.ts';
 import { registerProjectTools } from './tools/projects.ts';
+import { registerWorkTools } from './tools/work.ts';
 
 export const serverInfo = { name: 'motion-studio', version: plugin.version };
 const server = new McpServer(serverInfo);
@@ -45,6 +46,7 @@ export const toolNames = (): string[] => [...names];
 registerAccountTools(registerTool);
 registerProjectTools(registerTool);
 registerLockTools(registerTool);
+registerWorkTools(registerTool);
 
 /** Run as the plugin's server (`node motion-studio-mcp.mjs`), not when a test imports the registry. */
 function isMain(): boolean {

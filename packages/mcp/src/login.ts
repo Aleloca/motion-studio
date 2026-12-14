@@ -24,10 +24,10 @@ const PAGE = (title: string, text: string) =>
   `<body style="font:16px system-ui;display:grid;place-items:center;height:90vh;margin:0;color:#1b1c1f;background:#f6f6f4">` +
   `<div style="text-align:center;max-width:28rem"><h1 style="font-size:20px">${title}</h1><p style="color:#6b6e76">${text}</p></div>`;
 
-function openBrowser(url: string): void {
+export function openBrowser(url: string, what = 'login'): void {
   // Headless machines (or tests): only show the link.
   if (process.env.MOTION_STUDIO_NO_BROWSER === '1') {
-    console.error(`Motion Studio login: open ${url}`);
+    console.error(`Motion Studio ${what}: open ${url}`);
     return;
   }
   const [cmd, args]: [string, string[]] =

@@ -29,6 +29,7 @@ import type { RegisterTool } from '../src/index.ts';
 import { existingKeeper, stopAllKeepers } from '../src/lock-keeper.ts';
 import { registerLockTools } from '../src/tools/locks.ts';
 import { BEHIND_TEXT, PUSHED_TEXT, registerProjectTools } from '../src/tools/projects.ts';
+import { READY_TEXT, registerWorkTools } from '../src/tools/work.ts';
 
 const exec = promisify(execFile);
 const FAKE = fileURLToPath(new URL('../../core/test/fixtures/fake-claude.mjs', import.meta.url));
@@ -41,6 +42,7 @@ const tools = new Map<string, Handler>();
 const register: RegisterTool = (name, _schema, handler) => void tools.set(name, handler as unknown as Handler);
 registerProjectTools(register);
 registerLockTools(register);
+registerWorkTools(register);
 const tool = (name: string, args: Record<string, unknown> = {}) => tools.get(name)!(args);
 
 let dir: string;
@@ -229,6 +231,28 @@ describe('the plugin against a real server', { timeout: 120_000 }, () => {
     expect(problems.some((l) => l.includes('.studio/notes.md'))).toBe(true);
     expect(await store.readVersions(slug)).toHaveLength(1);
     expect(snapshotFiles(local)).toEqual(before);
+  });
+
+  it('validate: the server\'s dry run makes no version and leaves no pushed ref; its problems are listed; a clean draft is ready', async () => {
+    const { ws, slug, store } = await setup();
+    const local = join(work, 'mine');
+    await tool('clone_project', { workspace: 'Studio', project: 'acme', dir: local });
+    const incoming = async () => (await exec('git', ['--git-dir', join(dir, 'plugin-git', ws.id, 'acme.git'), 'for-each-ref', 'refs/incoming/'], { env: hardenedGitEnv() })).stdout.trim();
+
+    write(local, compPath(slug, 2), composition('#c02060'));
+    write(local, '.studio/notes.md', 'mine');
+    const refused = await tool('validate', { project_dir: local });
+    expect(refused).toContain('Not ready: the server found');
+    expect(refused).toMatch(/^- .*\.studio\/notes\.md/m);
+    expect(await incoming()).toBe('');
+
+    rmSync(join(local, '.studio/notes.md'));
+    const ready = await tool('validate', { project_dir: local });
+    expect(ready).toContain(`it would make ${slug} v2`);
+    expect(ready).toContain(READY_TEXT);
+    expect(await incoming()).toBe('');
+    expect(await store.readVersions(slug)).toHaveLength(1);
+    expect(await tool('push', { message: 'after the check', project_dir: local })).toContain(`- ${slug}: v2`);
   });
 
   it('a pull that conflicts: push is refused locally, with no network call, until the markers are gone', async () => {

@@ -116,12 +116,18 @@ importers:
         specifier: ^4.0.0
         version: 4.6.5
     devDependencies:
+      '@motion-studio/composition-runtime':
+        specifier: workspace:*
+        version: link:../composition-runtime
       '@motion-studio/core':
         specifier: workspace:*
         version: link:../core
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0
 
   packages/mcp-studio: {}
 
