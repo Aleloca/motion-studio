@@ -8,6 +8,15 @@
         "value": "instrument sans",
         "createdAt": "2026-10-24T11:50:57.796Z",
         "reason": "incumbent site body face in site/src/css/tokens.css (existing visual system, kept for this surface)"
+      },
+      {
+        "rule": "overused-font",
+        "value": "*",
+        "files": [
+          "packages/core/test/site-fonts.test.ts"
+        ],
+        "createdAt": "2026-12-14T11:33:31.463Z",
+        "reason": "controller: test fixture data for the site-fonts reader (font names are inputs, not UI design)"
       }
     ]
   }
