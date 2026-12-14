@@ -133,7 +133,8 @@ export function withoutUserinfo(raw: string): string {
 
 const adminEmailError = (email: string) => new Error(`ADMIN_EMAIL is not a valid email address: "${email}"`);
 
-function checkOrigin(opts: PlatformServerOptions): string | undefined {
+/** `PLATFORM_ORIGIN`, checked: an http(s) origin, `https:` when cookies are Secure, required unless they are not. Its serialized origin. */
+export function checkOrigin(opts: Pick<PlatformServerOptions, 'origin' | 'insecureCookies'>): string | undefined {
   if (opts.origin !== undefined && opts.origin !== '') {
     let u: URL | null = null;
     try { u = new URL(opts.origin); } catch { /* refused below */ }

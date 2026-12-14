@@ -51,7 +51,7 @@ The Vite dev server proxies `/api` (websockets included) and `/r-media` to `http
 
 The server's language is one setting for the whole server (saved in the platform database): a server admin changes it in Settings, and it survives restarts.
 
-In production run the entry point with node's `--disable-warning=ExperimentalWarning` (the platform database uses `node:sqlite`), as `pnpm platform:dev` does.
+In production run the production entry, `packages/core/src/platform/server.ts` (`pnpm --filter @motion-studio/core start`, or the Docker image's command). It reads the same environment without the development switches (`PLATFORM_INSECURE_COOKIES`, `MS_DEV_UI_ORIGIN`), checks all of it before starting, and runs with node's `--disable-warning=ExperimentalWarning` (the platform database uses `node:sqlite`).
 
 **Deployment note.** If a reverse proxy runs on the same host, block `/w/*` at the proxy. That path is the agents' bridge back to their workspace core and is accepted only from loopback: requests the proxy forwards come from loopback too, so they would otherwise look local.
 

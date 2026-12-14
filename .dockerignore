@@ -1,0 +1,18 @@
+# The build context of the server image (Dockerfile). Tests stay in: the `gates` target runs them.
+**/node_modules
+**/dist
+**/coverage
+**/*.log
+**/.DS_Store
+.git
+.github
+.worktrees
+.superpowers
+.impeccable
+**/.impeccable
+.env
+.env.*
+apps/desktop/release
+apps/cli/*.tgz
+site
+docs
