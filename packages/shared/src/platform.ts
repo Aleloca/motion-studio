@@ -100,6 +100,28 @@ export type LoginResponse = z.infer<typeof loginResponseSchema>;
 export const totpCodeRequestSchema = z.strictObject({ code: z.string().regex(/^\d{6}$/) });
 export type TotpCodeRequest = z.infer<typeof totpCodeRequestSchema>;
 
+// ---- plugin for local Claude Code (phase 7) ----
+
+/** A plugin token of the signed-in user, as the account page lists it (never the token itself). */
+export const pluginTokenViewSchema = z.object({
+  id: z.string(), name: z.string(), createdAt: z.number(), expiresAt: z.number(), lastUsedAt: z.number().nullable(),
+});
+export type PluginTokenView = z.infer<typeof pluginTokenViewSchema>;
+
+/** The consent screen's approval: the plugin's loopback redirect, its PKCE challenge and state, and a fresh 2FA code. */
+export const oauthAuthorizeRequestSchema = z.strictObject({
+  redirectUri: z.string().max(200),
+  codeChallenge: z.string().regex(/^[\w-]{43}$/),
+  state: z.string().max(200),
+  clientName: z.string().trim().min(1).max(100),
+  code: z.string().regex(/^\d{6}$/),
+});
+export type OAuthAuthorizeRequest = z.infer<typeof oauthAuthorizeRequestSchema>;
+
+/** Where the consent screen sends the browser: the plugin's redirect with `code` and `state`. */
+export const oauthAuthorizeResponseSchema = z.object({ redirect: z.string() });
+export type OAuthAuthorizeResponse = z.infer<typeof oauthAuthorizeResponseSchema>;
+
 export const meResponseSchema = z.object({
   user: userSchema,
   workspaces: z.array(workspaceViewSchema.extend({ role: z.union([workspaceRoleSchema, z.literal('server-admin')]) })),

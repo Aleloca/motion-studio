@@ -9,7 +9,7 @@ export type PlatformErrorCode =
   | 'invalid-request' | 'not-found' | 'role' | 'self-change' | 'workspaces-unavailable'
   | 'storage-off' | 'storage-held' | 'limit-above-server' | 'locked' | 'agent-running' | 'no-takeover'
   | 'review-not-found' | 'review-link-exists' | 'review-read-only' | 'review-round-closed' | 'review-not-yours'
-  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired';
+  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'totp-required' | 'bad-totp';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {

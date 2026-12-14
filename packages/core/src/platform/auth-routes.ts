@@ -2,8 +2,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { z } from 'zod';
 import {
   inviteAcceptRequestSchema, loginRequestSchema, passwordChangeRequestSchema, profileRequestSchema, totpBeginRequestSchema, totpCodeRequestSchema,
-  totpDisableRequestSchema, type AuditEntryInput, type InviteInfoResponse, type LoginResponse, type MeResponse, type TotpBeginResponse,
-  type User,
+  totpDisableRequestSchema, type AuditEntryInput, type InviteInfoResponse, type LoginResponse, type MeResponse, type PluginTokenView,
+  type TotpBeginResponse, type User,
 } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { AccountError, type Accounts } from './accounts.ts';
@@ -12,6 +12,7 @@ import type { PlatformDb } from './db.ts';
 import {
   isTotpRequired, PlatformError, requireTotpIfNeeded, requireUser, sessionCookie, type RateLimit,
 } from './guards.ts';
+import type { PluginTokens } from './plugin-tokens.ts';
 import type { Workspaces } from './workspaces.ts';
 
 const MINUTE = 60_000;
@@ -23,6 +24,8 @@ export interface PlatformContext {
   accounts: Accounts;
   workspaces: Workspaces;
   audit: AuditLog;
+  /** The tokens of the plugin for local Claude Code (phase 7). */
+  pluginTokens: PluginTokens;
   rateLimit: RateLimit;
   now: () => number;
   secureCookies: boolean;
@@ -210,5 +213,20 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     const { name } = parseBody(profileRequestSchema, req.body);
     accounts.setName(s.userId, name);
     return { ok: true };
+  });
+
+  // ---- plugin tokens (phase 7) ----
+
+  app.get('/api/auth/plugin-tokens', async (req): Promise<PluginTokenView[]> => {
+    const s = requireTotpIfNeeded(req);
+    return ctx.pluginTokens.list(s.userId);
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/auth/plugin-tokens/:id', async (req, reply) => {
+    const s = requireTotpIfNeeded(req);
+    const token = ctx.pluginTokens.list(s.userId).find((x) => x.id === req.params.id);
+    if (!token || !ctx.pluginTokens.revoke(s.userId, token.id)) throw new PlatformError(404, 'not-found', t().errors.notFound);
+    audit.append({ ...userActor(s.user, req), action: 'plugin.token.revoked', target: s.user.email, details: { client: token.name } });
+    return reply.status(204).send();
   });
 }

@@ -13,6 +13,8 @@ import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
 import { AuditLog, clientOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
+import { registerOAuthRoutes } from './oauth-routes.ts';
+import { PluginTokens } from './plugin-tokens.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
 import { registerLockRoutes } from './lock-routes.ts';
@@ -209,6 +211,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     accounts: new Accounts(store, deps.secretKey, now, backupSoon),
     workspaces: new Workspaces(store, deps.dataDir, now, backupSoon),
     audit: new AuditLog(store, now),
+    pluginTokens: new PluginTokens(store, now),
     rateLimit: createRateLimit(now),
     now,
     secureCookies: !deps.insecureCookies,
@@ -307,6 +310,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   app.get('/api/server-info', async () => ({ version, previewOrigin: preview?.origin() ?? '' }));
 
   registerAuthRoutes(app, ctx);
+  registerOAuthRoutes(app, ctx);
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
   if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
 

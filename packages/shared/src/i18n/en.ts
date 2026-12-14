@@ -4863,6 +4863,8 @@ export const en = {
     reviewTooManyNotes: 'This version already has the most notes it can take.',
     reviewNoLink: 'This creative has no review link yet: create one first.',
     reviewMediaExpired: 'This video or image link has expired: reload the page.',
+    pluginInvalidRedirect: 'This sign-in request has an invalid return address: start it again from Claude Code.',
+    pluginTotpRequired: 'Turn on two-factor authentication in your account before connecting Claude Code.',
     approvalNotYours: 'Only the person who started this agent, or a workspace admin, can answer this request.',
     jobNotYours: 'Only the person who started this, or a workspace admin, can stop it or write to it.',
     notOnServer: 'This is not available on the server.',

@@ -52,7 +52,7 @@ export class AccountError extends WorkspaceError {
   }
 }
 
-interface UserRow {
+export interface UserRow {
   id: string; email: string; name: string; password_hash: string;
   totp_secret_enc: string | null; totp_pending_enc: string | null; totp_last_step: number | null;
   is_admin: number; disabled: number;
@@ -63,7 +63,7 @@ interface InviteRow {
   expires_at: number; accepted_at: number | null;
 }
 
-const toUser = (r: UserRow): User => ({
+export const toUser = (r: UserRow): User => ({
   id: r.id, email: r.email, name: r.name, isAdmin: r.is_admin === 1, disabled: r.disabled === 1, totpEnabled: r.totp_secret_enc !== null,
 });
 

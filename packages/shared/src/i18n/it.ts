@@ -4802,6 +4802,8 @@ export const it: Messages = {
     reviewTooManyNotes: 'Questa versione ha già il massimo di note possibili.',
     reviewNoLink: 'Questa creatività non ha ancora un link di revisione: creane uno prima.',
     reviewMediaExpired: 'Il link di questo video o immagine è scaduto: ricarica la pagina.',
+    pluginInvalidRedirect: 'Questa richiesta di accesso ha un indirizzo di ritorno non valido: riavviala da Claude Code.',
+    pluginTotpRequired: 'Attiva la verifica in due passaggi nel tuo account prima di collegare Claude Code.',
     approvalNotYours: "Può rispondere solo chi ha avviato l'agente, oppure un amministratore dello spazio di lavoro.",
     jobNotYours: "Solo chi l'ha avviato, oppure un amministratore dello spazio di lavoro, può fermarlo o scrivergli.",
     notOnServer: 'Questa funzione non è disponibile sul server.',

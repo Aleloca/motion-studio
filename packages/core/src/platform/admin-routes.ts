@@ -84,6 +84,7 @@ function afterMemberRemoved(ctx: PlatformContext, workspaceId: string, userId: s
   ctx.releaseLocksOf?.(userId, workspaceId);
 }
 function afterUserDisabled(ctx: PlatformContext, userId: string): void {
+  ctx.pluginTokens.revokeAllOf(userId);
   ctx.closeSocketsOf?.(userId);
   ctx.releaseLocksOf?.(userId);
 }

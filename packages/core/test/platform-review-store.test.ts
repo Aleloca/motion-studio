@@ -182,16 +182,17 @@ describe('ReviewStore rounds and notes', () => {
 });
 
 describe('schema v8', () => {
-  it('migration 8 applies on a v7 database; SCHEMA_VERSION is 8', () => {
-    expect(SCHEMA_VERSION).toBe(8);
-    p.db.exec('DROP TABLE review_views; DROP TABLE review_replies; DROP TABLE review_notes; DROP TABLE review_rounds; DROP TABLE review_links; DELETE FROM schema_version WHERE version = 8');
+  it('migration 8 (and the later ones) applies on a v7 database', () => {
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(8);
+    // Phase 7's migration 9 is undone too, so the database is a real v7 one.
+    p.db.exec('DROP TABLE oauth_codes; DROP TABLE api_tokens; DROP TABLE review_views; DROP TABLE review_replies; DROP TABLE review_notes; DROP TABLE review_rounds; DROP TABLE review_links; DELETE FROM schema_version WHERE version >= 8');
     p.close();
     const raw = new DatabaseSync(join(dir, 'platform.sqlite'));
     expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(7);
     raw.close();
     p = openPlatformDb(dir);
-    expect((p.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(8);
+    expect((p.db.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(SCHEMA_VERSION);
     const names = (p.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((r) => r.name);
-    for (const n of ['review_links', 'review_rounds', 'review_notes', 'review_replies', 'review_views']) expect(names).toContain(n);
+    for (const n of ['api_tokens', 'oauth_codes', 'review_links', 'review_rounds', 'review_notes', 'review_replies', 'review_views']) expect(names).toContain(n);
   });
 });

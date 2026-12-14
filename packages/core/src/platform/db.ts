@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -278,6 +278,20 @@ const MIGRATIONS: Record<number, string> = {
       client_hash TEXT NOT NULL,
       first_at INTEGER NOT NULL,
       PRIMARY KEY (round_id, client_hash)
+    );
+  `,
+  // Phase 7: the plugin for local Claude Code. Its API tokens (only their sha256 is kept) and the one-minute OAuth codes
+  // that the consent screen hands to the plugin's loopback redirect.
+  9: `
+    CREATE TABLE api_tokens (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+      last_used_at INTEGER, revoked_at INTEGER
+    );
+    CREATE INDEX api_tokens_user ON api_tokens(user_id);
+    CREATE TABLE oauth_codes (
+      code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), code_challenge TEXT NOT NULL,
+      redirect_uri TEXT NOT NULL, client_name TEXT NOT NULL, expires_at INTEGER NOT NULL
     );
   `,
 };
