@@ -7,6 +7,8 @@ import './systemchecks.css';
 
 /** Pace of the check reveal (prototype: 280 ms per row). */
 const REVEAL_MS = 280;
+/** The fix of the machine's own Claude sign-in row (core doctor.ts); the server's accounts row has another. */
+const CLAUDE_SIGN_IN = 'claude auth login';
 
 /**
  * The server's doctor checks (Settings → System check; the "server not ready" notice for a server admin), revealed one by
@@ -51,8 +53,9 @@ export function SystemChecks({ checks, checking, run, revealedRun, loadError, on
     );
   }
   const done = visible >= checks.length;
-  // The plain-words requirement, under the Claude Code rows while one of them is not ready (user report 91).
-  const claudeNotReady = checks.some((c) => (c.id === 'claude' || c.id === 'claude-auth') && !c.ok);
+  // The plain-words requirement, under the Claude Code rows while one of them is not ready (user report 91). Not for the
+  // server's Claude accounts row (no sign-in command there): the accounts are a server admin's, not a plan to buy here.
+  const claudeNotReady = checks.some((c) => !c.ok && (c.id === 'claude' || (c.id === 'claude-auth' && c.fix === CLAUDE_SIGN_IN)));
   const lastClaude = Math.max(checks.findIndex((c) => c.id === 'claude'), checks.findIndex((c) => c.id === 'claude-auth'));
   return (
     <ul className="ms-syschecks" aria-label={w.checksList} aria-busy={!done || undefined}>

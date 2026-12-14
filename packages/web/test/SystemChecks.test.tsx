@@ -108,4 +108,16 @@ describe('SystemChecks', () => {
     expect(within(note).queryByText('Recommended')).toBeNull();
     expect(within(note).queryByRole('button', { name: 'Check again' })).toBeNull();
   });
+  it('the server\'s Claude accounts row: its remedy in plain words, no sign-in command and no note about Claude plans', () => {
+    vi.useFakeTimers();
+    setup({ checks: [
+      okChecks[0]!,
+      { id: 'claude-auth', label: 'Claude sign-in', required: true, ok: false, message: 'No Claude account is assigned to this workspace', fix: 'A server admin assigns one in Administration › Claude accounts' },
+    ] });
+    act(() => { vi.advanceTimersByTime(2000); });
+    const auth = row('Claude sign-in');
+    expect(within(auth).getByText('A server admin assigns one in Administration › Claude accounts')).toBeTruthy();
+    expect(screen.queryByText(/claude auth login/)).toBeNull();
+    expect(screen.queryByText(/needs a paid Claude plan/)).toBeNull();
+  });
 });

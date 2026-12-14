@@ -48,7 +48,7 @@ export async function createSharedCoreDeps(opts: SharedCoreDepsOptions): Promise
     git: new Git(),
     runner: new ClaudeCodeRunner(claudeCommand),
     mcpCommand, sandbox,
-    doctor: async (extra) => { await toolPath(); await media.refresh(); return runDoctor({ exec: execCommand, claudeCommand, sandbox: extra.sandbox, workspacePath: extra.workspacePath ?? null, configDir, home: homedir(), ffmpegInfo: () => findFfmpeg(), ...(extra.agentOptIn ? { agentOptIn: extra.agentOptIn } : {}) }); },
+    doctor: async (extra) => { await toolPath(); await media.refresh(); return runDoctor({ exec: execCommand, claudeCommand, sandbox: extra.sandbox, workspacePath: extra.workspacePath ?? null, configDir, home: homedir(), ffmpegInfo: () => findFfmpeg(), ...(extra.agentOptIn ? { agentOptIn: extra.agentOptIn } : {}), ...(extra.claudeAccounts ? { claudeAccounts: extra.claudeAccounts } : {}) }); },
     // Phase 13: `claude --version` for the capability table (cached by the server).
     claudeVersion: async () => {
       const [bin, ...prefix] = claudeCommand;

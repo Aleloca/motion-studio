@@ -299,3 +299,37 @@ describe('runDoctor · rows for each system and plan (user report 91)', () => {
     expect(checks.find((c) => c.id === 'node')!.technical).toBe(true);
   });
 });
+
+describe('runDoctor · the server\'s Claude accounts replace the sign-in check', () => {
+  const loggedOut = { ...allGood, 'claude auth status --json': ok(JSON.stringify({ loggedIn: false })) };
+  it('an assigned account: ok, without asking the server\'s own Claude Code', async () => {
+    const calls: string[] = [];
+    const exec: CommandExec = async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return fakeExec(loggedOut)(cmd, args); };
+    const checks = await runDoctor({ exec, claudeCommand: ['claude'], nodeVersion: 'v24.9.0', claudeAccounts: async () => 'available' });
+    const row = checks.find((c) => c.id === 'claude-auth')!;
+    expect(row).toMatchObject({ required: true, ok: true, message: t().doctor.claudeAccountAssigned });
+    expect(row.fix).toBeUndefined();
+    expect(calls).not.toContain('claude auth status --json');
+    expect(hasBlockingFailure(checks)).toBe(false);
+  });
+  it('every assigned account at its limit: ok (runs wait), saying until when', async () => {
+    const until = new Date(2026, 11, 14, 15, 30).getTime();
+    const checks = await runDoctor({ exec: fakeExec(loggedOut), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', claudeAccounts: async () => ({ limitedUntil: until }) });
+    const row = checks.find((c) => c.id === 'claude-auth')!;
+    expect(row.ok).toBe(true);
+    expect(row.fix).toBeUndefined();
+    expect(row.message).toContain('15:30');
+    expect(hasBlockingFailure(checks)).toBe(false);
+  });
+  it('no account assigned: a blocking row whose remedy is the admin\'s page, no shell command', async () => {
+    const checks = await runDoctor({ exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', claudeAccounts: async () => 'none' });
+    expect(checks.find((c) => c.id === 'claude-auth')).toMatchObject({
+      required: true, ok: false, message: t().doctor.claudeAccountNone, fix: t().doctor.claudeAccountNoneFix,
+    });
+    expect(hasBlockingFailure(checks)).toBe(true);
+  });
+  it('without the option the server\'s own sign-in is checked as before', async () => {
+    const checks = await runDoctor({ exec: fakeExec(loggedOut), claudeCommand: ['claude'], nodeVersion: 'v24.9.0' });
+    expect(checks.find((c) => c.id === 'claude-auth')).toMatchObject({ ok: false, message: t().doctor.notAuthenticated, fix: 'claude auth login' });
+  });
+});

@@ -4,7 +4,7 @@ import type { SandboxSupport } from './agent/sandbox.ts';
 import { isBadArchError, type CommandExec, type CommandResult } from './exec.ts';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { t } from './i18n.ts';
+import { currentLocale, t } from './i18n.ts';
 import { folderWithGlobChars, SLUG_RE } from './workspace-store.ts';
 import { execFfVia } from './media/ffmpeg-exec.ts';
 import { capabilitiesFor, parseClaudeVersion, verifiedFor, type CapabilityOptIn } from './agent/agent-capabilities.ts';
@@ -44,6 +44,11 @@ export async function runDoctor(opts: {
    * row (Claude Code has no sandbox there).
    */
   platform?: NodeJS.Platform;
+  /**
+   * The server's Claude accounts (platform): the workspace's assigned accounts replace the check of this machine's own
+   * Claude sign-in (`claude auth status`), which the server never uses. Absent: the sign-in is checked.
+   */
+  claudeAccounts?: () => Promise<'none' | 'available' | { limitedUntil: number }>;
 }): Promise<DoctorCheck[]> {
   const { exec } = opts;
   const [claudeBin, ...claudePrefix] = opts.claudeCommand;
@@ -99,7 +104,15 @@ export async function runDoctor(opts: {
       ? { id: 'claude', label: 'Claude Code', required: true, ok: false, message: d.claudeMissing, fix: platform === 'win32' ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash' }
       : { id: 'claude', label: 'Claude Code', required: true, ok: false, message: brokenMessage(claude) });
 
-  if (!claudeOk) {
+  if (opts.claudeAccounts) {
+    // Accounts at their limit are not a blocker: runs wait for the reset by themselves.
+    const a = await opts.claudeAccounts();
+    checks.push(a === 'none'
+      ? { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: false, message: d.claudeAccountNone, fix: d.claudeAccountNoneFix }
+      : a === 'available'
+      ? { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: true, message: d.claudeAccountAssigned }
+      : { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: true, message: d.claudeAccountLimited({ time: new Date(a.limitedUntil).toLocaleTimeString(currentLocale(), { hour: '2-digit', minute: '2-digit' }) }) });
+  } else if (!claudeOk) {
     // Nothing to do on this row yet: no remedy, no button (user report 91).
     checks.push({
       id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: false,

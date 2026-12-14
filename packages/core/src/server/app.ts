@@ -108,8 +108,14 @@ export interface ServerDeps {
   appConfig: AppConfigStore;
   git: Git;
   runner: AgentRunner;
-  /** Receives the server's (cached) sandbox detection, so the report includes the sandbox check. */
-  doctor: (extra: { sandbox: () => Promise<SandboxSupport>; workspacePath?: string | null; agentOptIn?: CapabilityOptIn }) => Promise<DoctorCheck[]>;
+  /**
+   * Receives the server's (cached) sandbox detection, so the report includes the sandbox check. `claudeAccounts`, from the
+   * platform: the workspace's assigned Claude accounts replace the check of the machine's own sign-in (`runDoctor`).
+   */
+  doctor: (extra: {
+    sandbox: () => Promise<SandboxSupport>; workspacePath?: string | null; agentOptIn?: CapabilityOptIn;
+    claudeAccounts?: () => Promise<'none' | 'available' | { limitedUntil: number }>;
+  }) => Promise<DoctorCheck[]>;
   /**
    * Phase 13: the installed Claude Code version (`claude --version`), null when it does not answer. Cached by the server
    * for a minute; absent = unknown, so live input and interrupt stay off (agent-capabilities.ts, decision 804).

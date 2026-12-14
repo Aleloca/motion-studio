@@ -7,6 +7,9 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Git } from '../src/git.ts';
+import { runDoctor } from '../src/doctor.ts';
+import type { CommandExec } from '../src/exec.ts';
+import { t } from '../src/i18n.ts';
 import type { ServerDeps } from '../src/server/app.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { NoClaudeAccountError, type RunLeaseRequest } from '../src/agent/run-hooks.ts';
@@ -398,6 +401,37 @@ describe('WorkspaceHost', () => {
     const bare = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never });
     await bare.get(ws);
     expect(seen[1]).toBeUndefined();
+    await bare.close();
+  });
+  it('the start-up checks of each workspace read its assigned Claude accounts, not the server\'s own sign-in', async () => {
+    await three();
+    const other = new Workspaces(p, dir, now).create('Two', 'u-admin').id;
+    const doctors: Array<ServerDeps['doctor']> = [];
+    const build = async (deps: ServerDeps) => {
+      doctors.push(deps.doctor);
+      deps.onRoute?.({ method: 'GET', url: '/api/x' });
+      return Fastify();
+    };
+    // The machine's doctor as core-deps builds it, on a Claude Code that is not signed in.
+    const exec: CommandExec = async (cmd, args) => {
+      const line = [cmd, ...args].join(' ');
+      if (line === 'claude auth status --json') return { code: 0, stdout: '{"loggedIn":false}', stderr: '', notFound: false };
+      return { code: 0, stdout: 'version 2.1.292', stderr: '', notFound: false };
+    };
+    const doctor: ServerDeps['doctor'] = (extra) => runDoctor({ exec, claudeCommand: ['claude'], nodeVersion: 'v24.9.0', ...(extra.claudeAccounts ? { claudeAccounts: extra.claudeAccounts } : {}) });
+    const baseDeps = { git: new Git(), runner: { start: () => { throw new Error('no'); } }, doctor, sandbox: async () => ({ available: false, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [] };
+    const host = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never, claudeAccounts: accounts });
+    await host.get(ws);
+    await host.get(other);
+    const sandbox = async () => ({ available: true, reason: '' });
+    const rowOf = async (d: ServerDeps['doctor']) => (await d({ sandbox })).find((c) => c.id === 'claude-auth');
+    expect(await rowOf(doctors[0]!)).toMatchObject({ ok: true, required: true, message: t().doctor.claudeAccountAssigned });
+    expect(await rowOf(doctors[1]!)).toMatchObject({ ok: false, required: true, message: t().doctor.claudeAccountNone, fix: t().doctor.claudeAccountNoneFix });
+    await host.close();
+    // Without the server's accounts the core's own sign-in is checked, as in the single-user app.
+    const bare = new WorkspaceHost({ dataDir: dir, store: p, secretKey: randomBytes(32), baseDeps, build: build as never });
+    await bare.get(ws);
+    expect(await rowOf(doctors[2]!)).toMatchObject({ ok: false, fix: 'claude auth login' });
     await bare.close();
   });
 });
