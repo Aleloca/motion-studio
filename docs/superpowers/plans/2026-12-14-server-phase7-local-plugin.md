@@ -482,6 +482,7 @@ Rules:
   - `export function feedbackText(review: ReviewHooks, project: string, creative: string): string`: the exact text `check_feedback` returns today, which now calls it.
   - `GET /api/w/:id/review/:project/:scope/feedback` (viewer and up) answers `{ text: string }`.
   - `LockView.via?: 'plugin'`.
+  - (Controller ruling, from Task 4: the project's `.gitignore` excludes `outputs/`, so a clone has no compositions.) `GET /api/projects/:slug/creatives/:c/versions/:n/compositions.zip` (`'viewer'` in the route policy): a stored zip (core zip-writer) of `creatives/<c>/outputs/v<n>/compositions/**`, paths relative to `compositions/`. 404 for a missing version or a legacy version with no compositions. Test: the zip of a v1 lists `<fmt>/composition.json` and its assets, byte-identical.
 
 - [ ] **Step 1: Write the failing tests.**
   - `generate-plugin-confirm.test.ts`, with a fake provider fetch (as the existing generate tests):
@@ -641,6 +642,7 @@ What the consent screen does:
   - `held(): string[]`
   - The heartbeat interval is 30 s by default; `active` means a `touched()` in the last 10 min. A refused heartbeat (423) drops the scope and remembers why for the next tool answer.
 - Tools:
+  - (Controller ruling, from Task 4: `outputs/` is in the project's `.gitignore`.) After every clone and pull, for each creative, the tool downloads the latest version's `compositions.zip` (Task 6) into `outputs/v<N>/compositions/`, and removes other local `outputs/vK/` folders except the draft `outputs/v<N+1>/`. `snapshot` force-adds `creatives/*/outputs/v<latest+1>/compositions/**` (and nothing else under `outputs/`). The e2e test asserts a clone has `outputs/v1/compositions/<fmt>/composition.json`.
   - `clone_project { workspace, project, dir? }`
     - The default `dir` is `./<project slug>`. The target must be empty or missing.
     - It writes `.motion-studio.json`, checks out `HEAD` and sets the base.
