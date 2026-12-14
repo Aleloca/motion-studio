@@ -6,10 +6,11 @@ import { describe, expect, it } from 'vitest';
 const BUNDLE = fileURLToPath(new URL('../../../plugin/server/motion-studio-mcp.mjs', import.meta.url));
 
 describe('the MCP server', () => {
-  it('registers the account, project, lock and work tools, and does not start on stdio when imported', async () => {
+  it('registers the account, project, lock, work, service and review tools, and does not start on stdio when imported', async () => {
     const { serverInfo, toolNames } = await import('../src/index.ts');
     expect(serverInfo).toEqual({ name: 'motion-studio', version: '0.1.0' });
-    expect(toolNames()).toEqual(['login', 'whoami', 'list_projects', 'clone_project', 'pull', 'push', 'resolve', 'status', 'import_project', 'lock', 'unlock', 'validate', 'preview', 'export']);
+    expect(toolNames()).toEqual(['login', 'whoami', 'list_projects', 'clone_project', 'pull', 'push', 'resolve', 'status', 'import_project', 'lock', 'unlock', 'validate', 'preview', 'export',
+      'generate_image', 'tts', 'sound_effect', 'music', 'list_voices', 'stock_search', 'stock_download', 'fonts_fetch', 'start_subtitles', 'check_feedback', 'share_with_client', 'reply']);
   });
 
   it.skipIf(!existsSync(BUNDLE))('answers initialize as motion-studio', async () => {

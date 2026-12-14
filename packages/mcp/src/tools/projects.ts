@@ -107,6 +107,44 @@ async function* each<T>(xs: T[]): AsyncIterable<T> {
   yield* xs;
 }
 
+/**
+ * The pull tool's work, also run by the tools that make files on the server (generations, stock, fonts, subtitles): the
+ * answer's text, and the files the server changed since the last sync (paths in the project).
+ */
+export async function pullFolder(projectDir?: string): Promise<{ text: string; changed: string[] }> {
+  const { root, link, api } = await linkedProject(projectDir);
+  existingKeeper(root)?.touched();
+  const repo = await SourceRepo.open(root);
+  const before = await localLatestVersions(root);
+  const head = await repo.fetch(remoteOf(api, link));
+  const base = await repo.base();
+  const lines: string[] = [];
+  let conflicts: string[] = [];
+  let changed: string[] = [];
+  if (base === head) {
+    lines.push('Already up to date with the server.');
+  } else {
+    changed = base
+      ? (await repo.git(['diff-tree', '-r', '--no-renames', '--name-only', '-z', base, head])).split('\0').filter(Boolean)
+      : [];
+    conflicts = await repo.merge(head, authorOf(api));
+    lines.push(`Merged the server's changes (commit ${short(head)}) into ${root}.`);
+    if (changed.length) lines.push(`Changed on the server (${changed.length}):`, ...changed.slice(0, 200).map((f) => `- ${f}`), ...(changed.length > 200 ? [`- … and ${changed.length - 200} more`] : []));
+  }
+  const out = await refreshOutputs(api, link, root, before);
+  lines.push('', ...creativeLines(out));
+  if (conflicts.length) {
+    const marked: string[] = [];
+    const unmarked: string[] = [];
+    for (const f of conflicts) (await repo.hasMarkers(f) ? marked : unmarked).push(f);
+    if (marked.length) lines.push('', `Conflicts: resolve the conflict markers in: ${marked.join(', ')}, then push.`);
+    if (unmarked.length) {
+      lines.push('', `Conflicts git could not mark (a binary file, or changed on one side and deleted on the other): ${unmarked.join(', ')}. Put the version you want in place (or delete the file), or keep the file as it is now with the resolve tool; then push. Push is refused until then.`);
+    }
+  }
+  return { text: answer(root, lines), changed };
+}
+
 export function registerProjectTools(registerTool: RegisterTool): void {
   registerTool(
     'clone_project',
@@ -163,38 +201,7 @@ export function registerProjectTools(registerTool: RegisterTool): void {
         'Merge into this folder what changed on the server since the last sync (versions made in the app or by colleagues; three-way merge, local changes kept), and download each creative\'s latest compositions. Conflicts are left as <<<<<<< ======= >>>>>>> markers in the listed files: resolve them, then push.',
       inputSchema: { project_dir: z.string().optional() },
     },
-    async ({ project_dir }) => {
-      const { root, link, api } = await linkedProject(project_dir);
-      existingKeeper(root)?.touched();
-      const repo = await SourceRepo.open(root);
-      const before = await localLatestVersions(root);
-      const head = await repo.fetch(remoteOf(api, link));
-      const base = await repo.base();
-      const lines: string[] = [];
-      let conflicts: string[] = [];
-      if (base === head) {
-        lines.push('Already up to date with the server.');
-      } else {
-        const changed = base
-          ? (await repo.git(['diff-tree', '-r', '--no-renames', '--name-only', '-z', base, head])).split('\0').filter(Boolean)
-          : [];
-        conflicts = await repo.merge(head, authorOf(api));
-        lines.push(`Merged the server's changes (commit ${short(head)}) into ${root}.`);
-        if (changed.length) lines.push(`Changed on the server (${changed.length}):`, ...changed.slice(0, 200).map((f) => `- ${f}`), ...(changed.length > 200 ? [`- … and ${changed.length - 200} more`] : []));
-      }
-      const out = await refreshOutputs(api, link, root, before);
-      lines.push('', ...creativeLines(out));
-      if (conflicts.length) {
-        const marked: string[] = [];
-        const unmarked: string[] = [];
-        for (const f of conflicts) (await repo.hasMarkers(f) ? marked : unmarked).push(f);
-        if (marked.length) lines.push('', `Conflicts: resolve the conflict markers in: ${marked.join(', ')}, then push.`);
-        if (unmarked.length) {
-          lines.push('', `Conflicts git could not mark (a binary file, or changed on one side and deleted on the other): ${unmarked.join(', ')}. Put the version you want in place (or delete the file), or keep the file as it is now with the resolve tool; then push. Push is refused until then.`);
-        }
-      }
-      return answer(root, lines);
-    },
+    async ({ project_dir }) => (await pullFolder(project_dir)).text,
   );
 
   registerTool(
