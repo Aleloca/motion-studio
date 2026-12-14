@@ -195,4 +195,42 @@ describe('plugin OAuth', () => {
     const live = p.db.prepare('SELECT COUNT(*) AS n FROM api_tokens WHERE revoked_at IS NULL').get() as { n: number };
     expect(live.n).toBe(0);
   });
+  /** A token issued for the user directly (the store, a second connection). */
+  function issueFor(userId: string): string {
+    const t = new PluginTokens(p, () => clock);
+    const v = randomBytes(32).toString('base64url');
+    const code = t.createCode({ userId, codeChallenge: challengeOf(v), redirectUri: REDIRECT, clientName: 'c' });
+    return t.exchange({ code, codeVerifier: v, redirectUri: REDIRECT })!.token;
+  }
+
+  /** Enrolls a new second factor for the user (as they would after losing the old one). */
+  function reEnroll(userId: string) {
+    const { secret } = acc.beginTotp(userId);
+    acc.confirmTotp(userId, totpCode(secret, stepNow()));
+  }
+
+  it('an admin TOTP reset revokes the plugin tokens: a new factor does not revive them', async () => {
+    const { user } = await totpUser();
+    const old = issueFor(user.id);
+    const { token } = acc.createInvite({ email: 'root@x.test', isAdmin: true, createdBy: null });
+    await acc.acceptInvite(token, { name: 'Root', password: PW });
+    const adminCookie = await signIn('root@x.test');
+    const res = await app.inject({ method: 'POST', url: `/api/admin/users/${user.id}/reset-totp`, headers: { cookie: adminCookie } });
+    expect(res.statusCode).toBe(200);
+    clock += STEP;
+    reEnroll(user.id);
+    expect(new PluginTokens(p, () => clock).verify(old)).toBeNull();
+  });
+
+  it('turning TOTP off revokes the plugin tokens: a new factor does not revive them', async () => {
+    const { user, secret, cookie } = await totpUser();
+    const old = issueFor(user.id);
+    const res = await app.inject({
+      method: 'POST', url: '/api/account/totp/disable', headers: { cookie }, payload: { password: PW, code: totpCode(secret, stepNow()) },
+    });
+    expect(res.statusCode).toBe(200);
+    clock += STEP;
+    reEnroll(user.id);
+    expect(new PluginTokens(p, () => clock).verify(old)).toBeNull();
+  });
 });

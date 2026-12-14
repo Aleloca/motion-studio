@@ -42,8 +42,20 @@ export function parseBody<S extends z.ZodType>(schema: S, body: unknown): z.infe
   return r.data;
 }
 
-const userActor = (user: Pick<User, 'id' | 'email'>, req: FastifyRequest): Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip'> =>
+export const userActor = (user: Pick<User, 'id' | 'email'>, req: FastifyRequest): Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip'> =>
   ({ actorType: 'user', actorId: user.id, actorLabel: user.email, ip: req.ip });
+
+/** Runs a TOTP code check (counted by the accounts' TOTP lockout); a lock is audited as `auth.locked`. */
+export async function codeCheck<T>(audit: AuditLog, user: User, req: FastifyRequest, check: () => T | Promise<T>): Promise<T> {
+  try {
+    return await check();
+  } catch (err) {
+    if (err instanceof AccountError && err.accountCode === 'locked') {
+      audit.append({ ...userActor(user, req), action: 'auth.locked', target: user.email, details: { factor: 'totp' } });
+    }
+    throw err;
+  }
+}
 
 export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): void {
   const { accounts, audit } = ctx;
@@ -57,17 +69,6 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
   const clearCookie = (reply: FastifyReply) => reply.header('Set-Cookie', sessionCookie('', 0, ctx.secureCookies));
   /** Password-checking account routes: a stolen session cannot brute-force the password (shared budget per user). */
   const passwordAttempt = (userId: string) => ctx.rateLimit(`password:${userId}`, 10, MINUTE);
-  /** Runs a TOTP code check (counted by the accounts' TOTP lockout); a lock is audited as `auth.locked`. */
-  const codeCheck = async <T>(user: User, req: FastifyRequest, check: () => T | Promise<T>): Promise<T> => {
-    try {
-      return await check();
-    } catch (err) {
-      if (err instanceof AccountError && err.accountCode === 'locked') {
-        audit.append({ ...userActor(user, req), action: 'auth.locked', target: user.email, details: { factor: 'totp' } });
-      }
-      throw err;
-    }
-  };
 
   // ---- sign-in ----
 
@@ -98,7 +99,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     if (!s.user.totpEnabled) throw new AccountError('totp-not-pending');
     if (s.totpVerified) return { ok: true };
     try {
-      await codeCheck(s.user, req, () => accounts.checkTotp(s.userId, code));
+      await codeCheck(audit, s.user, req, () => accounts.checkTotp(s.userId, code));
     } catch (err) {
       if (err instanceof AccountError && err.accountCode === 'bad-totp') {
         audit.append({ ...userActor(s.user, req), action: 'auth.login_failed', target: s.user.email, details: { reason: 'bad-totp' } });
@@ -191,7 +192,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     const s = enrolling(req);
     ctx.rateLimit(`totp:${s.userId}`, 10, MINUTE);
     const { code } = parseBody(totpCodeRequestSchema, req.body);
-    await codeCheck(s.user, req, () => accounts.confirmTotp(s.userId, code));
+    await codeCheck(audit, s.user, req, () => accounts.confirmTotp(s.userId, code));
     // The session that just proved the new factor counts as verified.
     accounts.markTotpVerified(req.platform.sessionId!);
     audit.append({ ...userActor(s.user, req), action: 'auth.totp_enabled', target: s.user.email });
@@ -203,7 +204,9 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     passwordAttempt(s.userId);
     const body = parseBody(totpDisableRequestSchema, req.body);
     if (isTotpRequired(ctx.store)) throw new PlatformError(403, '2fa-required', t().platform.twoFactorCannotDisable);
-    await codeCheck(s.user, req, () => accounts.disableTotp(s.userId, body.password, body.code));
+    await codeCheck(audit, s.user, req, () => accounts.disableTotp(s.userId, body.password, body.code));
+    // A plugin token holds only while the user keeps this second factor: a new one later must not revive it.
+    ctx.pluginTokens.revokeAllOf(s.userId);
     audit.append({ ...userActor(s.user, req), action: 'auth.totp_disabled', target: s.user.email });
     return { ok: true };
   });

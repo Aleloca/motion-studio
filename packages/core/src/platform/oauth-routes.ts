@@ -1,9 +1,8 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { oauthAuthorizeRequestSchema, type OAuthAuthorizeResponse, type User } from '@motion-studio/shared';
+import { oauthAuthorizeRequestSchema, type OAuthAuthorizeResponse } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
-import { AccountError } from './accounts.ts';
-import { parseBody, type PlatformContext } from './auth-routes.ts';
+import { codeCheck, parseBody, userActor as actor, type PlatformContext } from './auth-routes.ts';
 import { PlatformError, requireTotpIfNeeded } from './guards.ts';
 import { isLoopbackRedirect, PLUGIN_TOKEN_DAYS } from './plugin-tokens.ts';
 
@@ -15,9 +14,6 @@ const tokenRequestSchema = z.object({
   code_verifier: z.string().min(43).max(128),
   redirect_uri: z.string().max(200),
 });
-
-const actor = (user: Pick<User, 'id' | 'email'>, req: FastifyRequest) =>
-  ({ actorType: 'user' as const, actorId: user.id, actorLabel: user.email, ip: req.ip });
 
 /**
  * The plugin's sign-in (phase 7): authorization code with PKCE and a loopback redirect (RFC 8252). The plugin opens
@@ -40,15 +36,7 @@ export function registerOAuthRoutes(app: FastifyInstance, ctx: PlatformContext):
     const body = parseBody(oauthAuthorizeRequestSchema, req.body);
     if (!isLoopbackRedirect(body.redirectUri)) throw new PlatformError(400, 'invalid-redirect', t().platform.pluginInvalidRedirect);
     if (!s.user.totpEnabled) throw new PlatformError(403, 'totp-required', t().platform.pluginTotpRequired);
-    let fresh: boolean;
-    try {
-      fresh = accounts.verifyUserTotp(s.userId, body.code);
-    } catch (err) {
-      if (err instanceof AccountError && err.accountCode === 'locked') {
-        audit.append({ ...actor(s.user, req), action: 'auth.locked', target: s.user.email, details: { factor: 'totp' } });
-      }
-      throw err;
-    }
+    const fresh = await codeCheck(audit, s.user, req, () => accounts.verifyUserTotp(s.userId, body.code));
     if (!fresh) {
       audit.append({ ...actor(s.user, req), action: 'plugin.mfa_failed', target: s.user.email });
       throw new PlatformError(400, 'bad-totp', t().platform.badTotp);

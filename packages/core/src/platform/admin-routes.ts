@@ -127,6 +127,8 @@ export function registerAdminRoutes(
   scope.post<{ Params: { id: string } }>('/users/:id/reset-totp', async (req) => {
     const s = requireServerAdmin(req);
     accounts.resetTotp(req.params.id);
+    // The user's plugin tokens go with the factor: enrolling a new one later must not revive them.
+    ctx.pluginTokens.revokeAllOf(req.params.id);
     const user = accounts.listUsers().find((u) => u.id === req.params.id);
     audit.append({ ...userActor(s.user, req), action: 'admin.totp_reset', target: user?.email ?? req.params.id });
     return { ok: true };
