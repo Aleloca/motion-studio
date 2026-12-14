@@ -10,7 +10,7 @@ type MeWorkspace = MeResponse['workspaces'][number];
 /** How long the login tool waits for the browser before answering with the link (the flow goes on in the background). */
 const LOGIN_WAIT_MS = 120_000;
 
-function pickWorkspace(me: MeResponse, wanted: string): MeWorkspace {
+export function pickWorkspace(me: MeResponse, wanted: string): MeWorkspace {
   const w = me.workspaces.find((x) => x.id === wanted || x.name.toLowerCase() === wanted.toLowerCase());
   if (!w) throw new Error(`No workspace "${wanted}". Yours: ${me.workspaces.map((x) => x.name).join(', ') || 'none'}.`);
   if (w.role === 'viewer') throw new Error(`You are a viewer in "${w.name}": viewers cannot work on it from Claude Code.`);
@@ -64,10 +64,11 @@ export function registerAccountTools(registerTool: RegisterTool): void {
     {
       title: 'List Motion Studio projects',
       description: 'The projects of one workspace, or of every workspace where you are not a viewer.',
-      inputSchema: { workspace: z.string().optional().describe('workspace name or id') },
+      inputSchema: { workspace: z.string().optional().describe('workspace name or id'), project_dir: z.string().optional() },
     },
-    async ({ workspace }) => {
-      const api = await Api.connect();
+    async ({ workspace, project_dir }) => {
+      // A linked folder works with its own server; otherwise the default sign-in.
+      const api = await Api.connect((await readProjectLink(projectRoot(project_dir)))?.server);
       const me = await api.request<MeResponse>('GET', '/api/auth/me');
       const workspaces = workspace ? [pickWorkspace(me, workspace)] : me.workspaces.filter((w) => w.role !== 'viewer');
       if (!workspaces.length) return 'You have no workspace you can work on from Claude Code (none, or only as a viewer).';

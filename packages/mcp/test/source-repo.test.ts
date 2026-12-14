@@ -1,0 +1,146 @@
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CONFLICTS_FILE, SourceRepo } from '../src/source-repo.ts';
+
+const exec = promisify(execFile);
+const ME = { name: 'Mia', email: 'mia@x.test' };
+const ENV = { ...process.env, GIT_AUTHOR_NAME: 'Srv', GIT_AUTHOR_EMAIL: 's@x.test', GIT_COMMITTER_NAME: 'Srv', GIT_COMMITTER_EMAIL: 's@x.test' };
+
+let tmp: string;
+let bare: string;
+let server: string;
+
+const git = (cwd: string, args: string[]) => exec('git', args, { cwd, env: ENV }).then((r) => r.stdout.trim());
+const write = (root: string, rel: string, text: string) => {
+  mkdirSync(dirname(join(root, rel)), { recursive: true });
+  writeFileSync(join(root, rel), text);
+};
+const remote = () => ({ url: bare, token: 'not-a-real-token' });
+
+/** The "server": a working repository whose commits are pushed to a bare one (the remote the folder fetches). */
+async function serverCommit(files: Record<string, string>, msg: string): Promise<string> {
+  for (const [rel, text] of Object.entries(files)) write(server, rel, text);
+  await git(server, ['add', '-A']);
+  await git(server, ['commit', '-q', '-m', msg]);
+  await git(server, ['push', '-q', bare, 'HEAD:refs/heads/main']);
+  return git(server, ['rev-parse', 'HEAD']);
+}
+
+async function cloneInto(dir: string): Promise<SourceRepo> {
+  mkdirSync(dir, { recursive: true });
+  const repo = await SourceRepo.open(dir);
+  const head = await repo.fetch(remote());
+  await repo.checkout(head);
+  await repo.setBase(head);
+  return repo;
+}
+
+beforeEach(async () => {
+  tmp = mkdtempSync(join(tmpdir(), 'ms-source-repo-'));
+  bare = join(tmp, 'remote.git');
+  server = join(tmp, 'server');
+  await exec('git', ['init', '-q', '--bare', '--initial-branch=main', bare]);
+  await exec('git', ['init', '-q', '--initial-branch=main', server]);
+  await serverCommit({
+    '.gitignore': 'outputs/\ncreatives/*/work/tmp/\n',
+    'project.json': '{"name":"Acme"}\n',
+    'creatives/promo/versions.json': JSON.stringify({ schemaVersion: 1, versions: [{ n: 1 }] }),
+    'creatives/promo/work/notes.md': 'line one\nline two\n',
+  }, 'first');
+});
+afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe('SourceRepo', () => {
+  it('snapshot leaves .motion-studio/ and .motion-studio.json out, and force-adds only the draft compositions', async () => {
+    const dir = join(tmp, 'local');
+    const repo = await cloneInto(dir);
+    const base = (await repo.base())!;
+    write(dir, '.motion-studio.json', '{"server":"x"}');
+    write(dir, '.motion-studio/notes.txt', 'private');
+    write(dir, '.env', 'SECRET=1');
+    write(dir, 'creatives/promo/outputs/v1/compositions/f/composition.json', '{"old":true}');
+    write(dir, 'creatives/promo/outputs/v2/compositions/f/composition.json', '{"new":true}');
+    write(dir, 'creatives/promo/outputs/v2/render.mp4', 'video');
+    write(dir, 'creatives/promo/work/tmp/scratch.txt', 'tmp');
+    write(dir, 'creatives/promo/work/notes.md', 'line one\nline two\nline three\n');
+    const commit = await repo.snapshot('mine', ME, base);
+    const files = (await repo.git(['ls-tree', '-r', '--name-only', commit])).split('\n').filter(Boolean);
+    expect(files.sort()).toEqual([
+      '.gitignore', 'creatives/promo/outputs/v2/compositions/f/composition.json', 'creatives/promo/versions.json', 'creatives/promo/work/notes.md', 'project.json',
+    ]);
+    expect(await repo.git(['log', '-1', '--format=%an <%ae>', commit])).toBe('Mia <mia@x.test>\n');
+    expect(await repo.changes()).toEqual(['A creatives/promo/outputs/v2/compositions/f/composition.json', 'M creatives/promo/work/notes.md']);
+    // Nothing changed: the parent itself.
+    const again = await repo.snapshot('same', ME, commit);
+    expect(again).toBe(commit);
+  });
+
+  it('never touches the user\'s own .git', async () => {
+    const dir = join(tmp, 'local');
+    mkdirSync(dir, { recursive: true });
+    await exec('git', ['init', '-q', '--initial-branch=mine', dir]);
+    write(dir, 'own.txt', 'x');
+    await git(dir, ['add', 'own.txt']);
+    await git(dir, ['commit', '-q', '-m', 'own']);
+    const before = { head: await git(dir, ['rev-parse', 'HEAD']), index: readFileSync(join(dir, '.git', 'index')), refs: await git(dir, ['show-ref']) };
+    const repo = await SourceRepo.open(dir);
+    const head = await repo.fetch(remote());
+    await repo.checkout(head);
+    await repo.setBase(head);
+    write(dir, 'creatives/promo/work/notes.md', 'changed\n');
+    const commit = await repo.snapshot('mine', ME, head);
+    // The user's .git is not part of the snapshot, and is as it was.
+    expect((await repo.git(['ls-tree', '-r', '--name-only', commit])).split('\n')).not.toContain('.git/HEAD');
+    expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(before.head);
+    expect(readFileSync(join(dir, '.git', 'index'))).toEqual(before.index);
+    expect(await git(dir, ['show-ref'])).toBe(before.refs);
+    expect(readFileSync(join(dir, '.motion-studio', '.gitignore'), 'utf8')).toBe('*\n');
+  });
+
+  it('merge of a remote change to a file also changed locally writes conflict markers and lists it until resolved', async () => {
+    const dir = join(tmp, 'local');
+    const repo = await cloneInto(dir);
+    write(dir, 'creatives/promo/work/notes.md', 'line one\nline two (mine)\n');
+    const head = await serverCommit({ 'creatives/promo/work/notes.md': 'line one\nline two (theirs)\n', 'brand/guidelines.md': 'new\n' }, 'theirs');
+    expect(await repo.fetch(remote())).toBe(head);
+    const conflicts = await repo.merge(head, ME);
+    expect(conflicts).toEqual(['creatives/promo/work/notes.md']);
+    expect(JSON.parse(readFileSync(join(dir, CONFLICTS_FILE), 'utf8'))).toEqual(['creatives/promo/work/notes.md']);
+    const text = readFileSync(join(dir, 'creatives/promo/work/notes.md'), 'utf8');
+    expect(text).toMatch(/^<<<<<<< /m);
+    expect(text).toMatch(/^>>>>>>> /m);
+    expect(readFileSync(join(dir, 'brand/guidelines.md'), 'utf8')).toBe('new\n');
+    expect(await repo.base()).toBe(head);
+    expect(await repo.unresolved()).toEqual(['creatives/promo/work/notes.md']);
+
+    write(dir, 'creatives/promo/work/notes.md', 'line one\nline two (both)\n');
+    expect(await repo.unresolved()).toEqual([]);
+  });
+
+  it('a clean merge keeps local changes and clears the recorded conflicts', async () => {
+    const dir = join(tmp, 'local');
+    const repo = await cloneInto(dir);
+    write(dir, CONFLICTS_FILE, JSON.stringify(['creatives/promo/work/notes.md']));
+    write(dir, 'creatives/promo/work/extra.md', 'mine\n');
+    const head = await serverCommit({ 'brand/guidelines.md': 'new\n' }, 'theirs');
+    await repo.fetch(remote());
+    expect(await repo.merge(head, ME)).toEqual([]);
+    expect(readFileSync(join(dir, 'creatives/promo/work/extra.md'), 'utf8')).toBe('mine\n');
+    expect(readFileSync(join(dir, 'brand/guidelines.md'), 'utf8')).toBe('new\n');
+    expect(() => readFileSync(join(dir, CONFLICTS_FILE))).toThrow();
+  });
+
+  it('pushIncoming pushes to a new refs/incoming/<uuid v4>', async () => {
+    const dir = join(tmp, 'local');
+    const repo = await cloneInto(dir);
+    write(dir, 'creatives/promo/work/notes.md', 'changed\n');
+    const commit = await repo.snapshot('mine', ME, await repo.base());
+    const ref = await repo.pushIncoming(remote(), commit);
+    expect(ref).toMatch(/^refs\/incoming\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(await exec('git', ['--git-dir', bare, 'rev-parse', ref]).then((r) => r.stdout.trim())).toBe(commit);
+  });
+});

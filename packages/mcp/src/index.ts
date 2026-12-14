@@ -6,6 +6,8 @@ import type { z } from 'zod';
 import plugin from '../../../plugin/.claude-plugin/plugin.json' with { type: 'json' };
 import { ApiError } from './client.ts';
 import { registerAccountTools } from './tools/account.ts';
+import { registerLockTools } from './tools/locks.ts';
+import { registerProjectTools } from './tools/projects.ts';
 
 export const serverInfo = { name: 'motion-studio', version: plugin.version };
 const server = new McpServer(serverInfo);
@@ -41,6 +43,8 @@ export const registerTool: RegisterTool = (name, schema, handler) => {
 export const toolNames = (): string[] => [...names];
 
 registerAccountTools(registerTool);
+registerProjectTools(registerTool);
+registerLockTools(registerTool);
 
 /** Run as the plugin's server (`node motion-studio-mcp.mjs`), not when a test imports the registry. */
 function isMain(): boolean {

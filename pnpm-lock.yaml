@@ -116,6 +116,9 @@ importers:
         specifier: ^4.0.0
         version: 4.6.5
     devDependencies:
+      '@motion-studio/core':
+        specifier: workspace:*
+        version: link:../core
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
