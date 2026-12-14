@@ -54,7 +54,8 @@ export function syncRefusal(e: ApiError): string | undefined {
   if (e.code === 'sync-behind') return BEHIND_TEXT;
   if (e.status === 423) {
     const lock = (e.body as { lock?: LockView } | undefined)?.lock;
-    return `${lock?.holder?.name ?? 'Someone else'} holds the lock on ${lock?.scope ?? 'a creative this push changes'}: ask them in the app, or wait.`;
+    if (!lock?.holder?.name) return e.message;
+    return `${lock.holder.name} holds the lock on ${lock.scope}: ask them in the app, or wait.`;
   }
   return undefined;
 }
@@ -251,7 +252,7 @@ export function registerProjectTools(registerTool: RegisterTool): void {
         await repo.setBase(res.head);
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) throw new Error(`The push made ${madeText} on the server, but this folder could not be updated: ${e.message} Then run pull.`);
-        throw new Error(`The push made ${madeText} on the server; run pull to bring the folder up to date.`);
+        throw new Error(`The push made ${madeText} on the server, but this folder could not be updated (${(e as Error).message}). Run pull to bring it up to date.`);
       }
       await rm(join(root, CONFLICTS_FILE), { force: true });
       const out = await refreshOutputs(api, link, root).catch((): RefreshResult => ({ creatives: [], notes: ['The compositions could not be downloaded: run pull to refresh them.'] }));

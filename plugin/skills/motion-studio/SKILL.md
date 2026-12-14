@@ -104,7 +104,7 @@ A creative with variants is a group: `<c>` is variant A, and `<c>~b`, `<c>~c`…
 
 ## Paid services
 
-`generate_image`, `tts`, `sound_effect` and `music` run on the workspace's provider keys and budget. Called without `confirm` they only answer the estimated cost. Tell the user the cost and ask; call again with `confirm: true` only after they say yes. Never set `confirm: true` on your own. The files land in the project's `assets/` and are pulled into the folder: copy what a composition uses into its own `assets/`.
+`generate_image`, `tts`, `sound_effect` and `music` run on the workspace's provider keys and budget. Called without `confirm` they only answer the estimated cost (and the budget's warning, when the workspace is at 80% or more). Tell the user the cost and ask; call again with `confirm: true` and the `max_usd` the answer gave only after they say yes. Never set `confirm: true` on your own. If the cost went up since, nothing runs and the new cost is the answer: ask again. The files land in the project's `assets/` and are pulled into the folder: copy what a composition uses into its own `assets/`.
 
 Free: `list_voices` (voice ids for `tts`), `stock_search` and `stock_download` (Pexels, Unsplash; keep the attribution), `fonts_fetch`.
 

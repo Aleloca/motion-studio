@@ -14,7 +14,7 @@ const COMMANDS = ['clone', 'feedback', 'export'].map((c) => `plugin/commands/${c
  * Backticked lowercase words in the skill and commands that are not tool names: argument names and values the texts
  * mention on their own. Anything else of that shape must be a registered tool.
  */
-const NOT_TOOLS = new Set(['project_dir', 'confirm', 'mode', 'lang', 'method', 'version', 'formats', 'dest', 'message', 'creative',
+const NOT_TOOLS = new Set(['project_dir', 'confirm', 'max_usd', 'mode', 'lang', 'method', 'version', 'formats', 'dest', 'message', 'creative',
   'resolved', 'answered', 'retime', 'whisper', 'none', 'true']);
 
 /** The frontmatter fields of a Markdown file (`key: value` lines between the leading `---` fences). */

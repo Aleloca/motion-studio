@@ -1,9 +1,10 @@
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
+import { COMPOSITION_MAX_BYTES } from '@motion-studio/shared';
 import { ApiError, type Api } from './client.ts';
 import type { ProjectLink } from './config.ts';
-import { localLatestVersions } from './source-repo.ts';
+import { localLatestVersions, throughLink } from './source-repo.ts';
 
 /**
  * The project's `.gitignore` leaves `outputs/` out of git, so after a clone, a pull or a push each creative's latest
@@ -13,8 +14,14 @@ import { localLatestVersions } from './source-repo.ts';
 
 const exists = (p: string) => stat(p).then(() => true, () => false);
 
-/** The regular files of a zip (stored or deflated), by POSIX path; a name that could leave the folder is refused. */
-function unzip(buf: Buffer): Array<{ name: string; data: Buffer }> {
+/** At most this much, all files of a compositions zip together, once inflated (a file: at most COMPOSITION_MAX_BYTES). */
+export const COMPOSITIONS_ZIP_MAX_BYTES = 2 * 1024 ** 3;
+
+/**
+ * The regular files of a zip (stored or deflated), by POSIX path; a name that could leave the folder is refused, and so is
+ * a file over `limits.file` or a total over `limits.total` once inflated.
+ */
+export function unzip(buf: Buffer, limits = { file: COMPOSITION_MAX_BYTES, total: COMPOSITIONS_ZIP_MAX_BYTES }): Array<{ name: string; data: Buffer }> {
   let end = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 0xffff); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -26,10 +33,13 @@ function unzip(buf: Buffer): Array<{ name: string; data: Buffer }> {
   const count = buf.readUInt16LE(end + 10);
   let p = buf.readUInt32LE(end + 16);
   const out: Array<{ name: string; data: Buffer }> = [];
+  let total = 0;
+  const tooLarge = () => new Error(`the compositions zip is too large once unpacked (over ${limits.file} bytes for a file, or ${limits.total} in all)`);
   for (let k = 0; k < count; k++) {
     if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error('the compositions zip is damaged');
     const method = buf.readUInt16LE(p + 10);
     const csize = buf.readUInt32LE(p + 20);
+    const usize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
@@ -44,7 +54,24 @@ function unzip(buf: Buffer): Array<{ name: string; data: Buffer }> {
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     const raw = buf.subarray(start, start + csize);
     if (method !== 0 && method !== 8) throw new Error(`the compositions zip uses an unknown compression (${method})`);
-    out.push({ name, data: method === 0 ? Buffer.from(raw) : inflateRawSync(raw) });
+    const room = Math.min(limits.file, limits.total - total);
+    if (usize > room) throw tooLarge();
+    let data: Buffer;
+    if (method === 0) {
+      if (raw.length > room) throw tooLarge();
+      data = Buffer.from(raw);
+    } else {
+      // Inflated no further than the room left: the declared size is not trusted.
+      try {
+        data = inflateRawSync(raw, { maxOutputLength: Math.max(room, 1) });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError) throw tooLarge();
+        throw e;
+      }
+      if (data.length > room) throw tooLarge();
+    }
+    total += data.length;
+    out.push({ name, data });
   }
   return out;
 }
@@ -67,12 +94,20 @@ export async function refreshOutputs(api: Api, link: ProjectLink, root: string, 
   await mkdir(tmp, { recursive: true });
   for (const [slug, latest] of await localLatestVersions(root)) {
     result.creatives.push({ slug, latest });
-    const outputs = join(root, 'creatives', slug, 'outputs');
+    const rel = `creatives/${slug}/outputs`;
+    const outputs = join(root, rel);
+    // Nothing is written, moved or removed through a symbolic link (it could lead out of the folder).
+    const linked = (...under: string[]) => throughLink(root, [rel, ...under].join('/'));
+    if (await linked(`v${latest}`, 'compositions')) {
+      result.notes.push(`${slug}: outputs/ (or a folder in it) is a symbolic link, so its compositions were not refreshed. Replace the link with a real folder, then run pull.`);
+      continue;
+    }
     const old = before?.get(slug);
     if (old !== undefined && latest > old) {
       const draft = join(outputs, `v${old + 1}`, 'compositions');
       const next = join(outputs, `v${latest + 1}`, 'compositions');
-      if ((await exists(draft)) && !(await exists(next))) {
+      const safe = !(await linked(`v${old + 1}`, 'compositions')) && !(await linked(`v${latest + 1}`, 'compositions'));
+      if (safe && (await exists(draft)) && !(await exists(next))) {
         await mkdir(dirname(next), { recursive: true });
         await rename(draft, next);
         result.notes.push(

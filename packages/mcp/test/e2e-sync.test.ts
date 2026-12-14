@@ -278,6 +278,41 @@ describe('the plugin against a real server', { timeout: 120_000 }, () => {
     expect(readFileSync(join(projectDir, notes), 'utf8')).toBe('from both\n');
   });
 
+  it('a clean pull after a conflicting one keeps the conflict: push is still refused until the markers are gone', async () => {
+    const { slug, projectDir } = await setup();
+    const local = join(work, 'mine');
+    await tool('clone_project', { workspace: 'Studio', project: 'acme', dir: local });
+    const notes = `creatives/${slug}/work/notes.md`;
+    write(projectDir, notes, 'from the server\n');
+    await new Git().commitAll(projectDir, 'server notes');
+    write(local, notes, 'from my computer\n');
+    expect(await tool('pull', { project_dir: local })).toContain(`resolve the conflict markers in: ${notes}`);
+
+    writeFileSync(join(projectDir, 'other.md'), 'a colleague\n');
+    await new Git().commitAll(projectDir, 'a colleague');
+    expect(await tool('pull', { project_dir: local })).toContain('- other.md');
+    const seen = requests;
+    await expect(tool('push', { message: 'both', project_dir: local })).rejects.toThrow(`resolve the conflict markers (<<<<<<< / >>>>>>> lines) in: ${notes}`);
+    expect(requests).toBe(seen);
+  });
+
+  it('a push refused by someone else\'s lock names the holder and the creative', async () => {
+    const { slug, bobCall } = await setup();
+    const local = join(work, 'mine');
+    await tool('clone_project', { workspace: 'Studio', project: 'acme', dir: local });
+    expect((await bobCall('POST', '/locks', { project: 'acme', scope: slug })).statusCode).toBe(200);
+    write(local, compPath(slug, 2), composition('#c02060'));
+    await expect(tool('push', { message: 'warmer', project_dir: local })).rejects.toThrow(`Bob holds the lock on ${slug}: ask them in the app, or wait. Nothing was changed`);
+  });
+
+  it('a member made a viewer: git\'s 403 is said in words, never as git\'s raw error', async () => {
+    const { ws, mia } = await setup();
+    const local = join(work, 'mine');
+    await tool('clone_project', { workspace: 'Studio', project: 'acme', dir: local });
+    wss.setMember(ws.id, mia.user.id, 'viewer', { isServerAdmin: true });
+    await expect(tool('pull', { project_dir: local })).rejects.toThrow('read-only members (viewers) cannot work on this workspace from Claude Code');
+  });
+
   it('a binary conflict: push is refused until resolve keeps the file as it is, then push sends it', async () => {
     const { slug, projectDir } = await setup();
     const bin = `creatives/${slug}/work/frame.bin`;

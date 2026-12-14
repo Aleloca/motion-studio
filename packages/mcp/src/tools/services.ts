@@ -41,17 +41,19 @@ export async function waitForJob(api: Api, link: Pick<ProjectLink, 'workspaceId'
 
 const usd = (x: number) => `$${x < 0.01 ? x.toFixed(4) : x.toFixed(2)}`;
 
-interface Estimate { estimatedUsd: number | null; provider: string; title: string; detail: string }
+interface Estimate { estimatedUsd: number | null; provider: string; title: string; detail: string; warn?: string }
 
 /** The request the paid tools send: the UI's body of the generate route. */
 interface GenerateRequest { kind: 'image' | 'voice' | 'sfx' | 'music'; provider: 'openai' | 'elevenlabs'; prompt?: string; text?: string; options: Record<string, unknown> }
 
 /**
- * A paid generation in two steps. Without `confirm` the server's estimate is the answer, for the person to agree to; with it
- * the estimate is asked again and sent back as `confirmedUsd` (the workspace budget gate still applies on the server), the
- * job is waited for, the folder pulled, and the new files under assets/ listed.
+ * A paid generation in two steps. Without `confirm` (or without the `maxUsd` the person agreed to) the server's estimate is
+ * the answer (with the budget's warning, at 80% or more), for the person to agree to. With both the estimate is asked
+ * again: higher than `maxUsd`, nothing runs and the new estimate is the answer; else `maxUsd` is sent as `confirmedUsd`
+ * (the workspace budget gate still applies on the server), the job is waited for, the folder pulled, and the new files
+ * under assets/ listed.
  */
-async function generate(req: GenerateRequest, confirm: boolean | undefined, projectDir: string | undefined): Promise<string> {
+async function generate(req: GenerateRequest, confirm: boolean | undefined, maxUsd: number | undefined, projectDir: string | undefined): Promise<string> {
   const { root, link, api } = await linkedProject(projectDir);
   existingKeeper(root)?.touched();
   const url = `${projectPath(link)}/generate`;
@@ -60,10 +62,14 @@ async function generate(req: GenerateRequest, confirm: boolean | undefined, proj
   if (est.estimatedUsd === null) {
     throw new Error(`The cost of this generation (${est.title}) is not known in advance, so it cannot be confirmed from Claude Code. Ask the user to run it in the Motion Studio app.`);
   }
-  if (!confirm) {
-    return [`This costs about ${usd(est.estimatedUsd)} on the workspace's ${label} key. Ask the user; if they agree, call again with confirm: true.`, `${est.title}: ${est.detail}`].join('\n');
-  }
-  const { jobId } = await api.request<{ jobId: string }>('POST', url, { ...req, confirmedUsd: est.estimatedUsd });
+  const ask = [
+    `This costs about ${usd(est.estimatedUsd)} on the workspace's ${label} key. Ask the user; if they agree, call again with confirm: true and max_usd: ${est.estimatedUsd}.`,
+    `${est.title}: ${est.detail}`,
+    ...(est.warn ? [`Budget: ${est.warn}`] : []),
+  ];
+  if (!confirm || maxUsd === undefined) return ask.join('\n');
+  if (est.estimatedUsd > maxUsd) return [`The cost went up since the user agreed to ${usd(maxUsd)}: nothing was generated.`, ...ask].join('\n');
+  const { jobId } = await api.request<{ jobId: string }>('POST', url, { ...req, confirmedUsd: maxUsd });
   await waitForJob(api, link, jobId);
   const { text, changed } = await pullFolder(projectDir);
   const files = changed.filter((f) => f.startsWith('assets/'));
@@ -71,6 +77,7 @@ async function generate(req: GenerateRequest, confirm: boolean | undefined, proj
 }
 
 const confirmArg = z.boolean().optional().describe('true only after the user agreed to the estimated cost');
+const maxUsdArg = z.number().min(0).optional().describe('with confirm: true, the max_usd the estimate answer gave (the cost the user agreed to)');
 const nameArg = z.string().max(60).optional().describe('file name (without extension)');
 const dirArg = z.string().optional();
 
@@ -91,7 +98,7 @@ function pendingText(creative: string, p: TranscriptionPending): string {
 }
 
 export function registerServiceTools(registerTool: RegisterTool): void {
-  const paid = 'The server runs it on the workspace\'s own provider key. Without confirm it only answers the estimated cost: tell the user the cost and call again with confirm: true only if they agree.';
+  const paid = 'The server runs it on the workspace\'s own provider key. Without confirm it only answers the estimated cost: tell the user the cost and call again with confirm: true and the max_usd the answer gives, only if they agree.';
   registerTool(
     'generate_image',
     {
@@ -99,11 +106,11 @@ export function registerServiceTools(registerTool: RegisterTool): void {
       description: `Generate an image with OpenAI and add it to the project's assets/. ${paid}`,
       inputSchema: {
         prompt: z.string(), width: z.number().int(), height: z.number().int(), quality: z.enum(['low', 'medium', 'high', 'auto']).optional(),
-        background: z.enum(['transparent', 'opaque', 'auto']).optional(), name: nameArg, confirm: confirmArg, project_dir: dirArg,
+        background: z.enum(['transparent', 'opaque', 'auto']).optional(), name: nameArg, confirm: confirmArg, max_usd: maxUsdArg, project_dir: dirArg,
       },
     },
-    async ({ prompt, width, height, quality, background, name, confirm, project_dir }) =>
-      generate({ kind: 'image', provider: 'openai', prompt, options: { width, height, quality, background, name } }, confirm, project_dir),
+    async ({ prompt, width, height, quality, background, name, confirm, max_usd, project_dir }) =>
+      generate({ kind: 'image', provider: 'openai', prompt, options: { width, height, quality, background, name } }, confirm, max_usd, project_dir),
   );
 
   registerTool(
@@ -113,11 +120,11 @@ export function registerServiceTools(registerTool: RegisterTool): void {
       description: `Speak a text (text to speech) and add the audio to the project's assets/. Use list_voices for voice ids. ${paid}`,
       inputSchema: {
         text: z.string(), provider: z.enum(['openai', 'elevenlabs']).optional().describe('default openai'), voice: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(), instructions: z.string().optional(),
-        format: z.enum(['mp3', 'wav']).optional(), name: nameArg, confirm: confirmArg, project_dir: dirArg,
+        format: z.enum(['mp3', 'wav']).optional(), name: nameArg, confirm: confirmArg, max_usd: maxUsdArg, project_dir: dirArg,
       },
     },
-    async ({ text, provider, voice, instructions, format, name, confirm, project_dir }) =>
-      generate({ kind: 'voice', provider: provider ?? 'openai', text, options: { voice, instructions, format, name } }, confirm, project_dir),
+    async ({ text, provider, voice, instructions, format, name, confirm, max_usd, project_dir }) =>
+      generate({ kind: 'voice', provider: provider ?? 'openai', text, options: { voice, instructions, format, name } }, confirm, max_usd, project_dir),
   );
 
   registerTool(
@@ -126,11 +133,11 @@ export function registerServiceTools(registerTool: RegisterTool): void {
       title: 'Generate a sound effect (paid)',
       description: `Generate a sound effect with ElevenLabs and add it to the project's assets/. ${paid}`,
       inputSchema: {
-        prompt: z.string(), durationSec: z.number().optional(), loop: z.boolean().optional(), promptInfluence: z.number().optional(), name: nameArg, confirm: confirmArg, project_dir: dirArg,
+        prompt: z.string(), durationSec: z.number().optional(), loop: z.boolean().optional(), promptInfluence: z.number().optional(), name: nameArg, confirm: confirmArg, max_usd: maxUsdArg, project_dir: dirArg,
       },
     },
-    async ({ prompt, durationSec, loop, promptInfluence, name, confirm, project_dir }) =>
-      generate({ kind: 'sfx', provider: 'elevenlabs', prompt, options: { durationSec, loop, promptInfluence, name } }, confirm, project_dir),
+    async ({ prompt, durationSec, loop, promptInfluence, name, confirm, max_usd, project_dir }) =>
+      generate({ kind: 'sfx', provider: 'elevenlabs', prompt, options: { durationSec, loop, promptInfluence, name } }, confirm, max_usd, project_dir),
   );
 
   registerTool(
@@ -138,10 +145,10 @@ export function registerServiceTools(registerTool: RegisterTool): void {
     {
       title: 'Generate music (paid)',
       description: `Generate a music track with ElevenLabs and add it to the project's assets/. ${paid}`,
-      inputSchema: { prompt: z.string(), durationSec: z.number(), instrumental: z.boolean().optional(), name: nameArg, confirm: confirmArg, project_dir: dirArg },
+      inputSchema: { prompt: z.string(), durationSec: z.number(), instrumental: z.boolean().optional(), name: nameArg, confirm: confirmArg, max_usd: maxUsdArg, project_dir: dirArg },
     },
-    async ({ prompt, durationSec, instrumental, name, confirm, project_dir }) =>
-      generate({ kind: 'music', provider: 'elevenlabs', prompt, options: { durationSec, instrumental, name } }, confirm, project_dir),
+    async ({ prompt, durationSec, instrumental, name, confirm, max_usd, project_dir }) =>
+      generate({ kind: 'music', provider: 'elevenlabs', prompt, options: { durationSec, instrumental, name } }, confirm, max_usd, project_dir),
   );
 
   registerTool(

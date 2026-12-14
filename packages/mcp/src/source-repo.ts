@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ApiError, SIGNED_OUT_MESSAGE } from './client.ts';
 
@@ -44,10 +44,13 @@ export const EXCLUDES = [
 
 export class GitMissingError extends Error {}
 
-/** A conflicting file of the last pull, with the sha256 of what the pull wrote there (null: it left no file). */
+/**
+ * A conflicting file of a pull, with the sha256 of what the pull wrote there (null: it left no file; absent, in a list
+ * written by an older plugin: only its markers count).
+ */
 interface ConflictRecord {
   path: string;
-  written: string | null;
+  written?: string | null;
 }
 
 export interface Remote {
@@ -62,6 +65,59 @@ export interface Author {
 
 /** What git says when the server refused the token (revoked, expired, 2FA off): never a prompt, always «sign in again». */
 const AUTH_FAILED = /\b401\b|authentication failed|could not read username|terminal prompts disabled|unauthorized/i;
+/** The server's other refusals of a git call, by HTTP status (git prints `The requested URL returned error: <status>`). */
+const HTTP_REFUSALS: Record<number, { code: string; text: string }> = {
+  403: { code: 'plugin-viewer', text: 'The server refused: read-only members (viewers) cannot work on this workspace from Claude Code. Ask a workspace admin for another role.' },
+  404: { code: 'not-found', text: 'The server has no such project, or you have no access to it. Check the workspace and project with list_projects.' },
+  409: { code: 'git-unsafe', text: 'The server refused this project\'s repository (it failed the server\'s safety checks). Ask a workspace admin to check the project in the app.' },
+  503: { code: 'git-unavailable', text: 'git is not available on the server, so projects cannot be synced. Ask the server\'s admin to install it.' },
+};
+
+/** Why git's answer is a server refusal, as an ApiError; undefined when it is something else. */
+function httpRefusal(text: string): ApiError | undefined {
+  if (AUTH_FAILED.test(text)) return new ApiError(401, SIGNED_OUT_MESSAGE, 'plugin-signed-out');
+  const status = /returned error: (\d{3})/i.exec(text)?.[1];
+  const known = status ? HTTP_REFUSALS[Number(status)] : /repository '[^']*' not found/i.test(text) ? HTTP_REFUSALS[404] : undefined;
+  return known ? new ApiError(Number(status ?? 404), known.text, known.code) : undefined;
+}
+
+/**
+ * A path's segment as a case-insensitive file system may see it: NFC, case-folded, without the invisible characters
+ * macOS ignores in names, and without the trailing dots and spaces Windows drops (a segment made only of them stays).
+ */
+const fold = (seg: string) => {
+  const s = seg.normalize('NFC').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '');
+  return (s.replace(/[. ]+$/, '') || s).toLowerCase();
+};
+/** The first segments of a server tree that would land in the plugin's own files (the private git, the link file). */
+const PRIVATE_TOP = new Set(['.motion-studio', '.motion-studio.json']);
+
+/**
+ * Why a tree must never be written into the folder (undefined: it may). A server project is not trusted: a tree whose
+ * paths reach `.motion-studio/` (the private git: its config would run commands on the next git call) or a `.git`, or
+ * that holds a symlink or a submodule (a write or a removal through it would leave the folder), is refused whole.
+ */
+export function unsafeTreeEntry(entries: Array<{ mode: string; path: string }>, o: { modes: boolean }): string | undefined {
+  for (const { mode, path } of entries) {
+    const segs = path.split('/').map(fold);
+    if (PRIVATE_TOP.has(segs[0]!) || segs.some((s) => s === '.git')) return `${JSON.stringify(path)} would overwrite the folder's own Motion Studio or git files`;
+    if (o.modes && mode === '160000') return `${JSON.stringify(path)} is a submodule`;
+    if (o.modes && mode === '120000') return `${JSON.stringify(path)} is a symbolic link`;
+  }
+  return undefined;
+}
+
+/** Whether a folder or file of the folder is reached through a symbolic link (`self`: `rel` itself counts too). */
+export async function throughLink(root: string, rel: string, self = true): Promise<boolean> {
+  const segs = rel.split(/[\\/]/).filter(Boolean);
+  const upto = self ? segs.length : segs.length - 1;
+  for (let i = 1; i <= upto; i++) {
+    const st = await lstat(join(root, ...segs.slice(0, i))).catch(() => null);
+    if (!st) return false;
+    if (st.isSymbolicLink()) return true;
+  }
+  return false;
+}
 
 /**
  * Each creative's latest version number (0: none yet), from the `creatives/<c>/versions.json` files of the folder (the
@@ -121,13 +177,16 @@ export class SourceRepo {
     delete env.SSH_ASKPASS;
     if (opts.remote) {
       // The token goes through the environment, never the command line, a URL or a config file.
-      env.GIT_CONFIG_COUNT = '3';
+      // No redirect is followed: the header must never reach another host.
+      env.GIT_CONFIG_COUNT = '4';
       env.GIT_CONFIG_KEY_0 = 'http.extraHeader';
       env.GIT_CONFIG_VALUE_0 = `Authorization: Bearer ${opts.remote.token}`;
       env.GIT_CONFIG_KEY_1 = 'credential.helper';
       env.GIT_CONFIG_VALUE_1 = '';
       env.GIT_CONFIG_KEY_2 = 'core.askPass';
       env.GIT_CONFIG_VALUE_2 = '';
+      env.GIT_CONFIG_KEY_3 = 'http.followRedirects';
+      env.GIT_CONFIG_VALUE_3 = 'false';
     }
     if (opts.author) {
       env.GIT_AUTHOR_NAME = env.GIT_COMMITTER_NAME = opts.author.name || opts.author.email || 'Motion Studio';
@@ -139,7 +198,8 @@ export class SourceRepo {
         if (err && typeof code === 'number' && opts.okExit?.includes(code)) return resolve(stdout);
         if (!err) return resolve(stdout);
         const text = (stderr || err.message).trim();
-        if (opts.remote && AUTH_FAILED.test(text)) return reject(new ApiError(401, SIGNED_OUT_MESSAGE, 'plugin-signed-out'));
+        const refused = opts.remote ? httpRefusal(text) : undefined;
+        if (refused) return reject(refused);
         const e = new Error(`git ${args[0]}: ${text}`) as Error & { code?: unknown };
         e.code = code;
         reject(e);
@@ -169,7 +229,8 @@ export class SourceRepo {
 
   /** Fetches the server's `HEAD`; returns the commit fetched. */
   async fetch(remote: Remote): Promise<string> {
-    await this.git(['fetch', '--quiet', '--no-tags', remote.url, `+HEAD:${REMOTE}`], { remote });
+    // Every object fetched is checked (malformed trees, `.git` paths and the like are refused by git itself).
+    await this.git(['-c', 'transfer.fsckObjects=true', 'fetch', '--quiet', '--no-tags', remote.url, `+HEAD:${REMOTE}`], { remote });
     const sha = await this.ref(REMOTE);
     if (!sha) throw new Error('git fetch gave no commit');
     return sha;
@@ -229,11 +290,38 @@ export class SourceRepo {
     return ref;
   }
 
-  /** Write a commit's files into the folder (files of `from` that `to` doesn't have are deleted). */
+  /**
+   * Refuses a tree that must never be written into the folder (`unsafeTreeEntry`). `modes`: a symbolic link or a submodule
+   * is refused too (always for what the server sends: it never takes one in a push; a merged tree's can only be the
+   * folder's own).
+   */
+  async assertSafeTree(treeish: string, o: { modes: boolean } = { modes: true }): Promise<void> {
+    const out = await this.git(['ls-tree', '-r', '-z', '--full-tree', treeish]);
+    const entries = out.split('\0').filter(Boolean).map((line) => {
+      const tab = line.indexOf('\t');
+      return { mode: line.slice(0, line.indexOf(' ')), path: line.slice(tab + 1) };
+    });
+    const why = unsafeTreeEntry(entries, o);
+    if (why) throw new Error(`The server's project cannot be written into this folder: ${why}. Nothing was changed here; tell a workspace admin.`);
+  }
+
+  /**
+   * Write a commit's files into the folder (files of `from` that `to` doesn't have are deleted). A server commit: it is
+   * checked first (`assertSafeTree`), and nothing is removed through a symbolic link.
+   */
   async checkout(to: string, from?: string): Promise<void> {
+    await this.assertSafeTree(to);
+    await this.write(to, from);
+  }
+
+  private async write(to: string, from?: string): Promise<void> {
     if (from) {
       const out = await this.git(['diff-tree', '-r', '--no-renames', '--name-only', '--diff-filter=D', '-z', from, to]);
-      for (const path of out.split('\0').filter(Boolean)) await rm(join(this.root, path), { force: true });
+      const gone = out.split('\0').filter(Boolean);
+      const linked: string[] = [];
+      for (const path of gone) if (await throughLink(this.root, path, false)) linked.push(path);
+      if (linked.length) throw new Error(`These files are reached through a symbolic link of the folder, so they were not deleted: ${linked.join(', ')}. Nothing was changed here.`);
+      for (const path of gone) await rm(join(this.root, path), { force: true });
     }
     await this.git(['read-tree', to]);
     await this.git(['checkout-index', '--all', '--force']);
@@ -241,11 +329,16 @@ export class SourceRepo {
 
   /**
    * Merge the server's `head` into the local files: three-way, with the last synced commit as base. Conflicting files get
-   * the usual conflict markers and are recorded in CONFLICTS_FILE (cleared by a clean merge). Returns the conflicting paths.
+   * the usual conflict markers and are recorded in CONFLICTS_FILE, beside the earlier ones still unresolved (the file goes
+   * only when none is left). Returns the conflicting paths of this merge.
    */
   async merge(head: string, author: Author): Promise<string[]> {
+    // The server's commit is checked whole; the merged tree only for its paths (its links can only be the folder's own).
+    await this.assertSafeTree(head);
     const base = await this.base();
     const local = await this.snapshot('Local changes (before pull)', author, base);
+    // Read before the merge writes anything: a conflict left by an earlier pull stays listed until it is resolved.
+    const earlier = await this.unresolvedRecords();
     let conflicts: string[] = [];
     if (local !== head) {
       // Exit code 1 means merged with conflicts (the tree then holds files with conflict markers).
@@ -256,16 +349,21 @@ export class SourceRepo {
       });
       const [tree, ...paths] = out.split('\n').filter(Boolean);
       if (!tree) throw new Error('git merge-tree gave no result');
-      await this.checkout(tree, local);
+      await this.assertSafeTree(tree, { modes: false });
+      await this.write(tree, local);
       conflicts = [...new Set(paths)];
     }
     await this.setBase(head);
-    if (conflicts.length) {
-      const recorded: ConflictRecord[] = [];
-      for (const path of conflicts) recorded.push({ path, written: await this.contentHash(path) });
-      await writeFile(join(this.root, CONFLICTS_FILE), JSON.stringify(recorded, null, 2) + '\n');
-    } else await rm(join(this.root, CONFLICTS_FILE), { force: true });
+    await this.recordConflicts(conflicts, earlier);
     return conflicts;
+  }
+
+  /** CONFLICTS_FILE after a merge: the earlier records still unresolved, plus this merge's conflicts; removed when empty. */
+  private async recordConflicts(conflicts: string[], earlier: ConflictRecord[]): Promise<void> {
+    const recorded: ConflictRecord[] = earlier.filter((r) => !conflicts.includes(r.path));
+    for (const path of conflicts) recorded.push({ path, written: await this.contentHash(path) });
+    if (recorded.length) await writeFile(join(this.root, CONFLICTS_FILE), JSON.stringify(recorded, null, 2) + '\n');
+    else await rm(join(this.root, CONFLICTS_FILE), { force: true });
   }
 
   /** The sha256 of a file of the folder, or null when it is missing. */
@@ -309,6 +407,11 @@ export class SourceRepo {
    * the other). Changing, replacing or deleting such a file resolves it.
    */
   async unresolved(): Promise<string[]> {
+    return (await this.unresolvedRecords()).map((r) => r.path);
+  }
+
+  /** The records of CONFLICTS_FILE not resolved yet (see `unresolved`). */
+  private async unresolvedRecords(): Promise<ConflictRecord[]> {
     let listed: unknown;
     try {
       listed = JSON.parse(await readFile(join(this.root, CONFLICTS_FILE), 'utf8'));
@@ -316,11 +419,14 @@ export class SourceRepo {
       return [];
     }
     if (!Array.isArray(listed)) return [];
-    const out: string[] = [];
+    const out: ConflictRecord[] = [];
     for (const item of listed as unknown[]) {
       const rec = typeof item === 'string' ? { path: item } : (item as Partial<ConflictRecord> | null);
       if (!rec || typeof rec.path !== 'string') continue;
-      if ((await this.hasMarkers(rec.path)) || ('written' in rec && (await this.contentHash(rec.path)) === rec.written)) out.push(rec.path);
+      const written = typeof rec.written === 'string' || rec.written === null ? rec.written : undefined;
+      if ((await this.hasMarkers(rec.path)) || (written !== undefined && (await this.contentHash(rec.path)) === written)) {
+        out.push(written === undefined ? { path: rec.path } : { path: rec.path, written });
+      }
     }
     return out;
   }

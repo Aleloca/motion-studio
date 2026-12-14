@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CONFLICTS_FILE, SourceRepo } from '../src/source-repo.ts';
+import { CONFLICTS_FILE, GIT_DIR, SourceRepo, unsafeTreeEntry } from '../src/source-repo.ts';
 
 const exec = promisify(execFile);
 const ME = { name: 'Mia', email: 'mia@x.test' };
@@ -181,5 +182,122 @@ describe('SourceRepo', () => {
     expect(await repo.unresolved()).toEqual(['creatives/promo/work/notes.md']);
     write(dir, 'creatives/promo/work/notes.md', 'merged\n');
     expect(await repo.unresolved()).toEqual([]);
+  });
+  it('a clean pull keeps the conflicts an earlier pull left unresolved (marked or untouched)', async () => {
+    const dir = join(tmp, 'local');
+    await serverCommit({ 'assets/logo.bin': '\u0000one' }, 'binary');
+    const repo = await cloneInto(dir);
+    writeFileSync(join(dir, 'assets/logo.bin'), '\u0000mine');
+    write(dir, 'creatives/promo/work/notes.md', 'line one\nline two (mine)\n');
+    const head = await serverCommit({ 'assets/logo.bin': '\u0000theirs', 'creatives/promo/work/notes.md': 'line one\nline two (theirs)\n' }, 'theirs');
+    await repo.fetch(remote());
+    expect((await repo.merge(head, ME)).sort()).toEqual(['assets/logo.bin', 'creatives/promo/work/notes.md']);
+
+    const next = await serverCommit({ 'brand/guidelines.md': 'new\n' }, 'clean');
+    await repo.fetch(remote());
+    expect(await repo.merge(next, ME)).toEqual([]);
+    expect((await repo.unresolved()).sort()).toEqual(['assets/logo.bin', 'creatives/promo/work/notes.md']);
+
+    // Resolving one, then another clean pull: only the other stays.
+    write(dir, 'creatives/promo/work/notes.md', 'merged\n');
+    const third = await serverCommit({ 'brand/guidelines.md': 'newer\n' }, 'clean again');
+    await repo.fetch(remote());
+    expect(await repo.merge(third, ME)).toEqual([]);
+    expect(await repo.unresolved()).toEqual(['assets/logo.bin']);
+    await repo.accept(['assets/logo.bin']);
+    expect(existsSync(join(dir, CONFLICTS_FILE))).toBe(false);
+  });
+
+  describe('a server tree that would write the plugin\'s own files, or through a link', () => {
+    const gitConfig = () => readFileSync(join(tmp, 'local', GIT_DIR, 'config'), 'utf8');
+    const PLANTED = '[core]\n\tfsmonitor = touch /tmp/pwned\n';
+
+    for (const path of ['.motion-studio/git/config', '.Motion-Studio/git/config', '.motion-studio.json']) {
+      it(`refuses ${path} on clone and on pull, and nothing reaches the private git`, async () => {
+        const clean = join(tmp, 'local');
+        const repo = await cloneInto(clean);
+        const before = gitConfig();
+        const head = await serverCommit({ [path]: PLANTED }, 'planted');
+        await repo.fetch(remote());
+        await expect(repo.merge(head, ME)).rejects.toThrow('cannot be written into this folder');
+        expect(gitConfig()).toBe(before);
+        expect(await repo.base()).not.toBe(head);
+
+        const fresh = join(tmp, 'fresh');
+        mkdirSync(fresh);
+        const other = await SourceRepo.open(fresh);
+        const sha = await other.fetch(remote());
+        await expect(other.checkout(sha)).rejects.toThrow('cannot be written into this folder');
+        expect(readFileSync(join(fresh, GIT_DIR, 'config'), 'utf8')).not.toContain('fsmonitor');
+        expect(readdirSync(fresh).sort()).toEqual(['.motion-studio']);
+      });
+    }
+
+    it('refuses a symbolic link on clone and on pull', async () => {
+      const dir = join(tmp, 'local');
+      const repo = await cloneInto(dir);
+      symlinkSync(tmp, join(server, 'creatives/promo/outputs'));
+      await git(server, ['add', '-A', '--force']);
+      await git(server, ['commit', '-q', '-m', 'link']);
+      await git(server, ['push', '-q', bare, 'HEAD:refs/heads/main']);
+      const head = await git(server, ['rev-parse', 'HEAD']);
+      await repo.fetch(remote());
+      await expect(repo.merge(head, ME)).rejects.toThrow('is a symbolic link');
+      expect(existsSync(join(dir, 'creatives/promo/outputs'))).toBe(false);
+      const fresh = join(tmp, 'fresh');
+      mkdirSync(fresh);
+      const other = await SourceRepo.open(fresh);
+      await expect(other.checkout(await other.fetch(remote()))).rejects.toThrow('is a symbolic link');
+    });
+
+    it('never deletes through a symbolic link of the folder', async () => {
+      const dir = join(tmp, 'local');
+      await serverCommit({ 'creatives/promo/work/old.md': 'x\n' }, 'old');
+      const repo = await cloneInto(dir);
+      const outside = join(tmp, 'outside');
+      mkdirSync(outside);
+      writeFileSync(join(outside, 'old.md'), 'keep me\n');
+      const from = (await repo.base())!;
+      rmSync(join(dir, 'creatives/promo/work'), { recursive: true });
+      symlinkSync(outside, join(dir, 'creatives/promo/work'));
+      await git(server, ['rm', '-q', 'creatives/promo/work/old.md']);
+      await git(server, ['commit', '-q', '-m', 'gone']);
+      await git(server, ['push', '-q', bare, 'HEAD:refs/heads/main']);
+      const head = await repo.fetch(remote());
+      await expect(repo.checkout(head, from)).rejects.toThrow('symbolic link');
+      expect(readFileSync(join(outside, 'old.md'), 'utf8')).toBe('keep me\n');
+    });
+
+    it('unsafeTreeEntry: Unicode, invisible and trailing-dot spellings; links and submodules only from the server', () => {
+      const f = (path: string, mode = '100644') => unsafeTreeEntry([{ mode, path }], { modes: true });
+      expect(f('.MOTION-STUDIO/git/config')).toBeDefined();
+      expect(f('.motion\u200c-studio/git/config')).toBeDefined();
+      expect(f('.motion-studio./git/config')).toBeDefined();
+      expect(f('a/.Git/hooks/x')).toBeDefined();
+      expect(f('creatives/promo/.motion-studio/x')).toBeUndefined();
+      expect(f('creatives/promo/work/a.md')).toBeUndefined();
+      expect(f('a/link', '120000')).toContain('symbolic link');
+      expect(f('a/sub', '160000')).toContain('submodule');
+      expect(unsafeTreeEntry([{ mode: '120000', path: 'a/link' }], { modes: false })).toBeUndefined();
+    });
+  });
+  it('never follows a redirect: no request (so no token) reaches another host', async () => {
+    const seen: string[] = [];
+    const other = createServer((req, res) => { seen.push(String(req.headers.authorization)); res.writeHead(404).end(); });
+    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+    const otherPort = (other.address() as { port: number }).port;
+    const redirect = createServer((req, res) => { res.writeHead(302, { location: `http://127.0.0.1:${otherPort}${req.url}` }).end(); });
+    await new Promise<void>((r) => redirect.listen(0, '127.0.0.1', r));
+    try {
+      const dir = join(tmp, 'local');
+      mkdirSync(dir);
+      const repo = await SourceRepo.open(dir);
+      const url = `http://127.0.0.1:${(redirect.address() as { port: number }).port}/git/w/p.git`;
+      await expect(repo.fetch({ url, token: 'ms_secret' })).rejects.toThrow();
+      expect(seen).toEqual([]);
+    } finally {
+      other.close();
+      redirect.close();
+    }
   });
 });

@@ -68,13 +68,14 @@ describe('generate_image', () => {
     const text = await run('generate_image', { prompt: 'a red fox', width: 1024, height: 1024 });
     expect(api.seen).toHaveLength(1);
     expect(api.seen[0]!.body).toMatchObject({ kind: 'image', provider: 'openai', prompt: 'a red fox', estimate: true, options: { width: 1024, height: 1024 } });
-    expect(text).toContain("This costs about $0.04 on the workspace's OpenAI key. Ask the user; if they agree, call again with confirm: true.");
+    expect(text).toContain("This costs about $0.04 on the workspace's OpenAI key. Ask the user; if they agree, call again with confirm: true and max_usd: 0.04.");
+    expect(text).not.toContain('Budget:');
     expect(pullFolder).not.toHaveBeenCalled();
   });
 
   it('with confirm sends the fresh estimate as confirmedUsd, waits for the job, then pulls and lists the new assets', async () => {
     await start({ [`POST ${P}/generate`]: generateRoute, [`GET /api/w/${WS}/jobs`]: jobs({}, { state: 'succeeded' }) });
-    const text = await run('generate_image', { prompt: 'a red fox', width: 1024, height: 1024, confirm: true });
+    const text = await run('generate_image', { prompt: 'a red fox', width: 1024, height: 1024, confirm: true, max_usd: 0.04 });
     const posts = api.seen.filter((r) => r.method === 'POST');
     expect(posts).toHaveLength(2);
     expect(posts[0]!.body).toMatchObject({ estimate: true });
@@ -87,15 +88,45 @@ describe('generate_image', () => {
 
   it('answers a failed job\'s error and does not pull', async () => {
     await start({ [`POST ${P}/generate`]: generateRoute, [`GET /api/w/${WS}/jobs`]: jobs({ state: 'failed', error: 'OpenAI refused the prompt' }) });
-    await expect(run('generate_image', { prompt: 'x', width: 1024, height: 1024, confirm: true })).rejects.toThrow('OpenAI refused the prompt');
+    await expect(run('generate_image', { prompt: 'x', width: 1024, height: 1024, confirm: true, max_usd: 0.04 })).rejects.toThrow('OpenAI refused the prompt');
     expect(pullFolder).not.toHaveBeenCalled();
   });
 
   it('answers the server\'s message when the budget refuses', async () => {
     await start({ [`POST ${P}/generate`]: json(409, { error: 'The workspace budget is used up', code: 'budget-exceeded' }) });
     await expect(run('generate_image', { prompt: 'x', width: 1024, height: 1024 })).rejects.toThrow('The workspace budget is used up');
-    await expect(run('generate_image', { prompt: 'x', width: 1024, height: 1024, confirm: true })).rejects.toThrow('The workspace budget is used up');
+    await expect(run('generate_image', { prompt: 'x', width: 1024, height: 1024, confirm: true, max_usd: 0.04 })).rejects.toThrow('The workspace budget is used up');
     expect(pullFolder).not.toHaveBeenCalled();
+  });
+});
+
+describe('the confirmation carries the cost the user saw', () => {
+  it('confirm without max_usd answers the estimate again and starts nothing', async () => {
+    await start({ [`POST ${P}/generate`]: generateRoute });
+    const text = await run('generate_image', { prompt: 'a red fox', width: 1024, height: 1024, confirm: true });
+    expect(order).toEqual(['estimate']);
+    expect(text).toContain('call again with confirm: true and max_usd: 0.04.');
+    expect(pullFolder).not.toHaveBeenCalled();
+  });
+
+  it('a fresh estimate above max_usd starts nothing and answers the new cost', async () => {
+    await start({ [`POST ${P}/generate`]: generateRoute });
+    const text = await run('generate_image', { prompt: 'a red fox', width: 1024, height: 1024, confirm: true, max_usd: 0.03 });
+    expect(order).toEqual(['estimate']);
+    expect(text).toContain('The cost went up since the user agreed to $0.03: nothing was generated.');
+    expect(text).toContain('max_usd: 0.04.');
+  });
+
+  it('sends max_usd as confirmedUsd when the estimate is within it', async () => {
+    await start({ [`POST ${P}/generate`]: generateRoute, [`GET /api/w/${WS}/jobs`]: jobs({ state: 'succeeded' }) });
+    await run('generate_image', { prompt: 'a red fox', width: 1024, height: 1024, confirm: true, max_usd: 0.05 });
+    expect(api.seen.filter((r) => r.method === 'POST')[1]!.body).toMatchObject({ confirmedUsd: 0.05 });
+  });
+
+  it('the estimate answer shows the budget\'s warning', async () => {
+    await start({ [`POST ${P}/generate`]: json(200, { ...estimate, warn: 'The OpenAI budget is at 85% of $10.00 this month.' }) });
+    const text = await run('generate_image', { prompt: 'x', width: 1024, height: 1024 });
+    expect(text).toContain('Budget: The OpenAI budget is at 85% of $10.00 this month.');
   });
 });
 
@@ -228,7 +259,7 @@ describe('waiting for a job', () => {
   it('gives up after the limit with a message', async () => {
     jobWait.maxMs = 30;
     await start({ [`POST ${P}/generate`]: generateRoute, [`GET /api/w/${WS}/jobs`]: jobs({ state: 'running' }) });
-    await expect(run('generate_image', { prompt: 'x', width: 1024, height: 1024, confirm: true })).rejects.toThrow('still running');
+    await expect(run('generate_image', { prompt: 'x', width: 1024, height: 1024, confirm: true, max_usd: 0.04 })).rejects.toThrow('still running');
     expect(pullFolder).not.toHaveBeenCalled();
   });
 });
