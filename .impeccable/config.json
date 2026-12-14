@@ -17,6 +17,15 @@
         ],
         "createdAt": "2026-12-14T11:33:31.463Z",
         "reason": "controller: test fixture data for the site-fonts reader (font names are inputs, not UI design)"
+      },
+      {
+        "rule": "overused-font",
+        "value": "*",
+        "files": [
+          "packages/core/test/network-guard.test.ts"
+        ],
+        "createdAt": "2026-12-14T11:51:11.193Z",
+        "reason": "controller: test URL fixture for the network guard (font name inside a URL, not UI design)"
       }
     ]
   }
