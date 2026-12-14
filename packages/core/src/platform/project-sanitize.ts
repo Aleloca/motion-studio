@@ -17,6 +17,12 @@ import { MirrorError } from './storage/folder-mirror.ts';
 
 /** The agent's own configuration a project may carry: never trusted, removed. */
 export const REMOVED_PROTECTED = ['.claude', '.mcp.json', 'CLAUDE.local.md', '.studio/permissions.json'] as const;
+/**
+ * Phase 7: a plugin's own files at the project's root (`.motion-studio/`, its private git; `.motion-studio.json`), under
+ * any spelling a case-insensitive disk reads the same: removed, so a pull never writes them into a member's folder.
+ */
+const PLUGIN_FILES = new Set(['.motion-studio', '.motion-studio.json']);
+const isPluginFile = (name: string) => PLUGIN_FILES.has(name.normalize('NFC').toLowerCase());
 /** Files the core writes when it creates a project: put back to the server's own content. */
 export const RESET_PROTECTED: ReadonlyArray<readonly [string, string]> = [
   ['CLAUDE.md', CLAUDE_MD], ['.studio/context.md', CONTEXT_MD], ['.gitattributes', GITATTRIBUTES],
@@ -75,8 +81,8 @@ export interface ResetResult {
 }
 
 /**
- * Removes REMOVED_PROTECTED, puts RESET_PROTECTED back to the templates (rewritten only when they differ) and merges the
- * `.gitignore`. Links are never followed (`rm` of the entry itself; a `.studio` that is not a folder is replaced).
+ * Removes REMOVED_PROTECTED and the plugin's files, puts RESET_PROTECTED back to the templates (rewritten only when they
+ * differ) and merges the `.gitignore`. Links are never followed (`rm` of the entry itself; a `.studio` that is not a folder is replaced).
  */
 export async function resetProtectedFiles(dir: string): Promise<ResetResult> {
   const paths: string[] = [];
@@ -89,6 +95,12 @@ export async function resetProtectedFiles(dir: string): Promise<ResetResult> {
     await rm(p, { recursive: true, force: true });
     removed++;
     paths.push(rel);
+  }
+  for (const name of await readdir(dir)) {
+    if (!isPluginFile(name)) continue;
+    await rm(join(dir, name), { recursive: true, force: true });
+    removed++;
+    paths.push(name);
   }
   await mkdir(join(dir, '.studio'), { recursive: true });
   for (const [rel, content] of RESET_PROTECTED) {

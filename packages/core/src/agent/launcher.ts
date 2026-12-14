@@ -80,10 +80,13 @@ export function agentToolsFor(kind: AgentJobKind, o: { reviewTools: boolean; hel
 
 /** Characters that make Claude Code's sandbox read a path as a glob. */
 export const GLOB_CHARS = /[[\]*?]/;
-/** Project entries the agent may never write, whatever the job or sandbox mode. */
-const PROTECTED_PROJECT_DIRS = ['.git', '.claude', '.studio'];
+/**
+ * Project entries the agent may never write, whatever the job or sandbox mode. `.motion-studio` (phase 7): a plugin's
+ * private git lives there in a synced folder; the server never versions it, and the agent never plants one.
+ */
+const PROTECTED_PROJECT_DIRS = ['.git', '.claude', '.studio', '.motion-studio'];
 /** `.gitattributes` too (decisions log 141): it can drive a git filter, so it is tripwired; the core's own maintenance write is noted. */
-const PROTECTED_PROJECT_FILES = ['CLAUDE.md', 'CLAUDE.local.md', '.mcp.json', '.gitattributes'];
+const PROTECTED_PROJECT_FILES = ['CLAUDE.md', 'CLAUDE.local.md', '.mcp.json', '.gitattributes', '.motion-studio.json'];
 /** The intent journal of an asset rename (decisions log 339): the core reads it back at open, so it is named on its own besides `.studio`. */
 export const RENAME_JOURNAL_FILE = '.studio/rename-journal.json';
 /*

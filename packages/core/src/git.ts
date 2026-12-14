@@ -18,11 +18,12 @@ const HARDENED = HARDENED_FLAGS;
 
 /**
  * Never versioned, whatever the project's .gitignore says: the sandbox caches, the agent's scratch folders and the
- * core's caches (`.studio/cache/`, e.g. output hashes). They go
+ * core's caches (`.studio/cache/`, e.g. output hashes), and the files of a plugin's synced folder (`.motion-studio/`: its
+ * private git, whose config a pull would write into a member's computer; `.motion-studio.json`). They go
  * into `.git/info/exclude` (the agent cannot write `.git/`) rather than an exclude pathspec: git 2.50 makes
  * `git add -A -- . ':(exclude).cache'` exit 1 when `.cache/` is also gitignored and present.
  */
-export const LOCAL_EXCLUDES = ['/.cache/', '/creatives/*/work/tmp/', '/.studio/cache/', '/.studio/rename-journal.json'] as const;
+export const LOCAL_EXCLUDES = ['/.cache/', '/creatives/*/work/tmp/', '/.studio/cache/', '/.studio/rename-journal.json', '/.motion-studio/', '/.motion-studio.json'] as const;
 
 /**
  * Appends the missing LOCAL_EXCLUDES to `<dir>/.git/info/exclude`, keeping its other lines. Skipped when `<dir>/.git`

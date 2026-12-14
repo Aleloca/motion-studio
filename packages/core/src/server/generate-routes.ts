@@ -89,9 +89,9 @@ const asWorkspaceError = (e: unknown): never => {
  * validated and the key checked at once; the paid call then runs as a core job (`asset-generation`) that asks the same
  * confirmation as the agent tools, can be cancelled, and registers its result in the library (then commits it).
  * Server phase 7 (the plugin): `estimate: true` runs the checks, the key and the budget gate and answers
- * `{ estimatedUsd, provider, title, detail }` with no job; `confirmedUsd` (only from a plugin request, else 400
- * `invalid-request`) skips the approval card when the estimate is within it (the budget gate still runs), and the usage
- * line and its audit say `confirmedBy: 'plugin'`.
+ * `{ estimatedUsd, provider, title, detail, warn? }` (`warn`: the budget gate's warning, from 80%) with no job;
+ * `confirmedUsd` (only from a plugin request, else 400 `invalid-request`) skips the approval card when the estimate is
+ * within it (the budget gate still runs), and the usage line and its audit say `confirmedBy: 'plugin'`.
  */
 export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutesContext) {
   const keyChecks = ctx.keyChecks;
@@ -142,10 +142,12 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     // again before its confirmation, so this check holds nothing: released at once).
     const { rule, ...cost } = paidOf(b, checked.size, checked.prompt);
     // The job does not exist yet: the request's own actor is named (the job will capture the same one when queued).
-    passPaidGate(ctx.paidGate, { jobId, operation: rule, ...cost, actor }).release();
+    const pass = passPaidGate(ctx.paidGate, { jobId, operation: rule, ...cost, actor });
+    pass.release();
     if (extra.data.estimate) {
       const card = cardOf(b, checked);
-      return reply.send({ estimatedUsd: cost.estimatedUsd, provider: cost.provider, title: card.title, detail: card.detail });
+      // Spec §16: the person who launches is warned from 80% of a budget (the plugin shows it with the estimate).
+      return reply.send({ estimatedUsd: cost.estimatedUsd, provider: cost.provider, title: card.title, detail: card.detail, ...(pass.warn ? { warn: pass.warn } : {}) });
     }
     const preConfirmed = confirmed !== undefined && cost.estimatedUsd !== null && cost.estimatedUsd <= confirmed;
 

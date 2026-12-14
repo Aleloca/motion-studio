@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { PROJECT_LOCK_SCOPE, lockScopeOf, type AgentServerStatus, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, lockScopeOf, type AgentServerStatus, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
 import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
@@ -103,6 +103,13 @@ export interface WorkspaceHostOptions {
 interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge; routes: CoreRoute[] }
 interface LiveSocket { userId: string; close(code: number, reason: string): void }
 
+/** A 423 `locked` refusal that carries the lock held (its holder and scope reach the plugin as `lock`). */
+function lockedError(held: LockView): CodedError {
+  const err = new CodedError(423, t().platform.lockedBy({ name: held.holder.name }), 'locked');
+  err.lock = held;
+  return err;
+}
+
 /**
  * `url` without its first `drop` path segments, `prefix` put in their place. The rest of the path and the query string are
  * kept byte for byte (signed URLs are signed over the internal path). `id` must be the last dropped segment, decoded: a
@@ -164,8 +171,11 @@ export class WorkspaceHost {
   /** Who hears each workspace's platform events (its core's hub, through `externalEvents`). */
   private readonly listeners = new Map<string, Set<(m: ServerMessage) => void>>();
   private readonly sweepTimer: NodeJS.Timeout;
-  /** Phase 7: the plugin's quarantine repositories (a sync reads the pushed commit there, then deletes its ref). */
-  private readonly gitGateway: GitGateway;
+  /**
+   * Phase 7: the plugin's quarantine repositories (a sync reads the pushed commit there, then deletes its ref). The git
+   * routes serve pushes through this same instance (one lock per repository, one log).
+   */
+  readonly gitGateway: GitGateway;
   private platformPort: number | null = null;
   private closed = false;
   /** One sandbox detection for every core and the admin's agents card (Task 6). */
@@ -224,14 +234,14 @@ export class WorkspaceHost {
         const a = actor();
         for (const scope of scopes) {
           const held = this.locks.check(workspaceId, project, scope, a);
-          if (held) throw new CodedError(423, t().platform.lockedBy({ name: held.holder.name }), 'locked');
+          if (held) throw lockedError(held);
         }
       },
       assertNotLocked: (project, scopes) => {
         const a = actor();
         for (const scope of scopes) {
           const held = this.locks.peek(workspaceId, project, scope, a);
-          if (held) throw new CodedError(423, t().platform.lockedBy({ name: held.holder.name }), 'locked');
+          if (held) throw lockedError(held);
         }
       },
       released: (project, scopes) => {

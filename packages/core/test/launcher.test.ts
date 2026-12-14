@@ -306,7 +306,7 @@ describe('AgentLauncher', () => {
       for (const k of keys) delete process.env[k];
     }
   });
-  it('protects .git, .claude, CLAUDE.md, CLAUDE.local.md and .mcp.json (and their real paths) for every job kind, sandbox or not', { timeout: 90_000 }, async () => {
+  it('protects .git, .claude, .motion-studio, CLAUDE.md, CLAUDE.local.md, .mcp.json and .motion-studio.json (and their real paths) for every job kind, sandbox or not', { timeout: 90_000 }, async () => {
     const real = await newProject();
     const linkParent = await newProject();
     const linked = join(linkParent, 'link');
@@ -317,14 +317,14 @@ describe('AgentLauncher', () => {
       for (const available of [false, true]) {
         const { args } = await launch({ sandbox: async () => ({ available, reason: 'x' }) }, kind, linked);
         for (const d of [linked, realDir]) {
-          expect(args).toEqual(expect.arrayContaining([...protectedDirRules(d, '.git'), ...protectedDirRules(d, '.claude')]));
-          for (const f of ['CLAUDE.md', 'CLAUDE.local.md', '.mcp.json', '.gitattributes', '.studio/rename-journal.json']) {
+          expect(args).toEqual(expect.arrayContaining([...protectedDirRules(d, '.git'), ...protectedDirRules(d, '.claude'), ...protectedDirRules(d, '.motion-studio')]));
+          for (const f of ['CLAUDE.md', 'CLAUDE.local.md', '.mcp.json', '.gitattributes', '.studio/rename-journal.json', '.motion-studio.json']) {
             expect(args).toEqual(expect.arrayContaining(tools.map((t) => `${t}(/${escapeGlob(join(d, f))})`)));
           }
           if (available) {
             const settings = JSON.parse(args[args.indexOf('--settings') + 1]!);
             expect(settings.sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(
-              ['.git', '.claude', '.studio', 'CLAUDE.md', 'CLAUDE.local.md', '.mcp.json', '.gitattributes', '.studio/rename-journal.json'].map((n) => join(d, n)),
+              ['.git', '.claude', '.studio', '.motion-studio', 'CLAUDE.md', 'CLAUDE.local.md', '.mcp.json', '.gitattributes', '.studio/rename-journal.json', '.motion-studio.json'].map((n) => join(d, n)),
             ));
           }
         }

@@ -351,6 +351,19 @@ describe('Git.commitAll and the sandbox cache', () => {
     expect(lines.filter((l) => l === '/.cache/')).toHaveLength(1);
     expect(lines.filter((l) => l === '/creatives/*/work/tmp/')).toHaveLength(1);
   });
+  it('never versions a plugin\'s .motion-studio/ or .motion-studio.json (phase 7)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ms-exclude-plugin-'));
+    const git = new Git();
+    await git.init(dir);
+    await mkdir(join(dir, '.motion-studio', 'git'), { recursive: true });
+    await writeFile(join(dir, '.motion-studio', 'git', 'config'), '[core]\n\tfsmonitor = x\n');
+    await writeFile(join(dir, '.motion-studio.json'), '{}');
+    await writeFile(join(dir, 'a.txt'), '1');
+    await git.commitAll(dir, 'v1');
+    const { stdout } = await promisify(execFile)('git', ['ls-files'], { cwd: dir });
+    expect(stdout.split('\n').filter((l) => l.startsWith('.motion-studio'))).toEqual([]);
+    expect(stdout).toContain('a.txt');
+  });
   it('init writes the exclusions too', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ms-exclude-init-'));
     await new Git().init(dir);

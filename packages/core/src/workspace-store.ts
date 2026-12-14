@@ -16,6 +16,7 @@ import {
   type ProjectListItem,
   type WorkspaceSettings,
   type WorkspaceSettingsView,
+  type LockView,
 } from '@motion-studio/shared';
 import type { Git } from './git.ts';
 import { JsonFileError, readJsonFile, writeJsonFileAtomic } from './json-file.ts';
@@ -40,6 +41,8 @@ export class CodedError extends WorkspaceError {
   problems?: string[];
   /** Task 25: subtitle lines removed before the refusal (`retranslateSubtitles`), sent as `dropped`. */
   dropped?: number;
+  /** Phase 7: the lock behind a 423 `locked` (who holds it, on what), sent as `lock`. */
+  lock?: LockView;
   constructor(status: 400 | 403 | 404 | 409 | 413 | 422 | 423 | 429 | 503, message: string, public readonly apiCode: string, public readonly retryAfterSec?: number) {
     super(status, message);
     this.name = 'CodedError';

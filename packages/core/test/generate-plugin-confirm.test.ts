@@ -36,6 +36,7 @@ let broker: ApprovalBroker;
 let calls: string[];
 let records: UsageRecord[];
 let gateOk: boolean;
+let gateWarn: string | undefined;
 const git = new Git();
 const media: MediaTools = { ...NoMediaTools, available: true, probe: async () => ({ width: 8, height: 8, durationSec: null }) as never };
 const fakeFetch = (async (url: string) => {
@@ -48,7 +49,7 @@ const fakeFetch = (async (url: string) => {
 async function boot(actor: PlatformActor) {
   const vault = new MemoryVault();
   await vault.set('openai', 'sk-test-openai-0123456789');
-  const paidGate: ServerDeps['paidGate'] = () => (gateOk ? { ok: true } : { ok: false, code: 'budget-exceeded', message: 'Over budget' });
+  const paidGate: ServerDeps['paidGate'] = () => (gateOk ? { ok: true, ...(gateWarn ? { warn: gateWarn } : {}) } : { ok: false, code: 'budget-exceeded', message: 'Over budget' });
   app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git, doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, keyChecks: new KeyCheckCache(), media,
@@ -72,6 +73,7 @@ beforeEach(async () => {
   calls = [];
   records = [];
   gateOk = true;
+  gateWarn = undefined;
 });
 afterEach(async () => { await app.close(); vi.restoreAllMocks(); });
 
@@ -83,8 +85,18 @@ describe('generate from Claude Code', () => {
     const body = r.json();
     expect(body).toMatchObject({ provider: 'openai', title: expect.any(String), detail: expect.stringContaining('A blue banner') });
     expect(body.estimatedUsd).toBeGreaterThan(0);
+    expect(body).not.toHaveProperty('warn');
     expect(await jobs()).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it('the estimate carries the budget gate\'s warning (spec §16: from 80%)', async () => {
+    await boot(PLUGIN);
+    gateWarn = 'The OpenAI budget is at 85% of $10.00 this month.';
+    const r = await post({ ...IMAGE, estimate: true });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().warn).toBe(gateWarn);
+    expect(await jobs()).toEqual([]);
   });
 
   it('confirmedUsd from a request that is not the plugin\'s: 400 invalid-request', async () => {

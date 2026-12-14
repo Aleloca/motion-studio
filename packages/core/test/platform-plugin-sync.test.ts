@@ -137,13 +137,15 @@ const auditRows = (action: string, ws: string) =>
   p.db.prepare('SELECT * FROM audit_log WHERE action = ? AND workspace_id = ? ORDER BY id').all(action, ws) as Array<Record<string, unknown>>;
 
 describe('sync through the platform', { timeout: 60_000 }, () => {
-  it('a creative locked by someone else: 423 locked, nothing written', async () => {
+  it('a creative locked by someone else: 423 locked with the lock held, nothing written', async () => {
     const { ws, mia, bob, slug, projectDir, call, actor, url } = await setup();
     host.locks.acquire(ws.id, 'acme', slug, actor(bob));
     const pushed = await pushVersion(url, mia.token, slug);
     const r = await call('POST', '/projects/acme/sync', { ...pushed, message: 'v1' });
     expect(r.statusCode, r.body).toBe(423);
     expect(r.json().code).toBe('locked');
+    // The lock held rides along: the plugin names its holder and creative.
+    expect(r.json().lock).toMatchObject({ scope: slug, holder: { userId: bob.user.id } });
     expect(await new CreativeStore(projectDir).readVersions(slug)).toEqual([]);
     expect(host.locks.list(ws.id).find((l) => l.scope === slug)?.holder.userId).toBe(bob.user.id);
   });

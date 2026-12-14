@@ -245,11 +245,16 @@ describe('project import', { timeout: 60_000 }, () => {
       writeFileSync(join(f, '.gitignore'), 'secret/\n');
       mkdirSync(join(f, 'secret'));
       writeFileSync(join(f, 'secret', 'key.txt'), 'ignored by the user\n');
+      // A plugin's private git (its config would run on a member's computer after a pull), in any letter case: never kept.
+      mkdirSync(join(f, '.motion-studio', 'git'), { recursive: true });
+      writeFileSync(join(f, '.motion-studio', 'git', 'config'), '[core]\n\tfsmonitor = touch /tmp/x\n');
+      writeFileSync(join(f, '.Motion-Studio.JSON'), '{}');
+      git(f, 'add', '-f', '.motion-studio', '.Motion-Studio.JSON');
     });
     const res = await s.upload(zipOf(folder, 'guarded/'));
     expect(res.statusCode, res.body).toBe(201);
     const placed = join(s.projectsDir, 'guarded');
-    for (const rel of ['.claude', '.mcp.json', 'CLAUDE.local.md', '.studio/permissions.json']) expect(existsSync(join(placed, rel)), rel).toBe(false);
+    for (const rel of ['.claude', '.mcp.json', 'CLAUDE.local.md', '.studio/permissions.json', '.motion-studio', '.Motion-Studio.JSON']) expect(existsSync(join(placed, rel)), rel).toBe(false);
     expect(readFileSync(join(placed, 'CLAUDE.md'), 'utf8')).toBe(CLAUDE_MD);
     expect(readFileSync(join(placed, '.studio', 'context.md'), 'utf8')).toBe(CONTEXT_MD);
     expect(readFileSync(join(placed, '.gitattributes'), 'utf8')).toBe(GITATTRIBUTES);
@@ -261,11 +266,11 @@ describe('project import', { timeout: 60_000 }, () => {
     // Committed: HEAD's tree is the working tree, and the removed files are not in it.
     expect(git(placed, 'log', '--format=%s').trim().split('\n')[0]).toBe(t().platform.importCommit);
     expect(git(placed, 'status', '--porcelain', '--untracked-files=all').trim()).toBe('');
-    expect(git(placed, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toMatch(/\.claude\/|\.mcp\.json|CLAUDE\.local\.md|permissions\.json/);
+    expect(git(placed, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toMatch(/\.claude\/|\.mcp\.json|CLAUDE\.local\.md|permissions\.json|\.motion-studio/i);
     await expect(activeIntegrityStore().assertUsable(placed)).resolves.toBeUndefined();
     expect(await activeIntegrityStore().lastGood(placed)).toEqual(await snapshotProtected(placed));
     const entry = new AuditLog(p).query({ action: 'project.imported' }).entries[0];
-    expect(entry?.details).toMatchObject({ resetProtected: 4 });
+    expect(entry?.details).toMatchObject({ resetProtected: 6 }); // the four agent files and the plugin's two
     expect(existsSync(marker)).toBe(false);
   });
 
