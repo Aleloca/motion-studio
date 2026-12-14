@@ -6,6 +6,7 @@ import { parseRoute } from '../routes.ts';
 import { SystemChecks } from '../screens/SystemChecks.tsx';
 import { ConnectClaude } from './ConnectClaude.tsx';
 import { AcceptInvite } from './AcceptInvite.tsx';
+import { AccountScreen } from './AccountScreen.tsx';
 import { EnrollTotp } from './EnrollTotp.tsx';
 import { RoleProvider } from './role.tsx';
 import { ServerAdminScreen, ServerAuditScreen } from './ServerAdminScreen.tsx';
@@ -13,7 +14,10 @@ import { SignIn } from './SignIn.tsx';
 import { inviteTokenOfPath, lastWorkspace, logout, rememberWorkspace, replacePath, useSession, usePathname, workspaceIdOfPath } from './session.ts';
 import './platform.css';
 
-/** `/admin` (and `/admin/`): the server administration, outside any workspace; `#/audit` there is the server audit log. */
+/**
+ * `/admin` (and `/admin/`): the server administration, outside any workspace; `#/audit` there is the server audit log,
+ * `#/account` the signed-in user's account.
+ */
 export const isAdminPath = (path: string): boolean => /^\/admin\/?$/.test(path);
 
 const useHash = (): string => useSyncExternalStore((l) => { addEventListener('hashchange', l); return () => removeEventListener('hashchange', l); }, () => location.hash);
@@ -52,7 +56,15 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
   if (me.mustEnrollTotp) return frame(<EnrollTotp />);
   if (connect.name === 'connect') return frame(<ConnectClaude query={connect.query} />);
   // The screens refuse a user who is not a server admin themselves (nothing is fetched then).
-  if (admin) return frame(<AdminPage name={me.user.name || me.user.email} hasWorkspaces={me.workspaces.length > 0}>{hash === '#/audit' ? <ServerAuditScreen /> : <ServerAdminScreen />}</AdminPage>);
+  // `#/account` there: the account screen (2FA, connected computers), for a server admin who has no workspace to open it in.
+  if (admin) {
+    const account = hash === '#/account';
+    return frame(
+      <AdminPage name={me.user.name || me.user.email} hasWorkspaces={me.workspaces.length > 0} account={account}>
+        {account ? <AccountScreen /> : hash === '#/audit' ? <ServerAuditScreen /> : <ServerAdminScreen />}
+      </AdminPage>,
+    );
+  }
   if (!id) return frame(target || toAdmin ? <Boot /> : <Message kind="noWorkspaces" />);
   const mine = me.workspaces.find((w) => w.id === id);
   if (!mine) return frame(<Message kind="noAccess" />);
@@ -60,15 +72,16 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
 }
 
 /**
- * The standalone administration: a top bar with who is signed in and Sign out (no workspace shell here), the screen, and a
- * way to the workspaces once there are some.
+ * The standalone administration: a top bar with who is signed in, their account (or, there, the way back to the
+ * administration) and Sign out (no workspace shell here), the screen, and a way to the workspaces once there are some.
  */
-function AdminPage({ name, hasWorkspaces, children }: { name: string; hasWorkspaces: boolean; children: ReactNode }) {
+function AdminPage({ name, hasWorkspaces, account, children }: { name: string; hasWorkspaces: boolean; account: boolean; children: ReactNode }) {
   const p = useT().web.platform;
   return (
     <div className="ms-platform-admin">
       <header className="ms-platform-adminbar" aria-label={p.adminBar}>
         <span className="ms-platform-adminbar-name">{name}</span>
+        {account ? <a href="#/">{p.admin.title}</a> : <a href="#/account">{p.menu.account}</a>}
         <Button variant="ghost" onClick={() => { void logout().catch(() => undefined); }}>{p.signOut}</Button>
       </header>
       {hasWorkspaces ? <p className="ms-platform-note"><a href="/">{p.goBack}</a></p> : null}

@@ -595,6 +595,30 @@ describe('administration outside any workspace', () => {
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
   });
 
+  it('/admin has a My account link: a server admin with no workspace reaches the account screen (2FA) there', async () => {
+    history.replaceState(null, '', '/admin');
+    base(() => fresh());
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
+    const link = within(screen.getByRole('banner')).getByRole('link', { name: 'My account' });
+    expect(link.getAttribute('href')).toBe('#/account');
+    await userEvent.click(link);
+    expect(await screen.findByRole('button', { name: 'Turn on two-step verification' })).toBeTruthy();
+    expect(location.pathname).toBe('/admin');
+    expect(location.hash).toBe('#/account');
+    // And back to the administration from the bar.
+    await userEvent.click(within(screen.getByRole('banner')).getByRole('link', { name: 'Administration' }));
+    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
+  });
+
+  it('/admin#/account opens the account screen directly', async () => {
+    history.replaceState(null, '', '/admin#/account');
+    base(() => fresh());
+    render(<App />);
+    expect(await screen.findByRole('button', { name: 'Turn on two-step verification' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Administration' })).toBeNull();
+  });
+
   it('the Administration entry of the account menu opens /admin', async () => {
     open('#/');
     server({ 'GET /api/auth/me': () => reply(200, meOf('admin', true)) });
