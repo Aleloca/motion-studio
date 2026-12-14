@@ -1,6 +1,7 @@
 # The Caddy of deploy/compose.standalone.yaml: HTTPS for the app host and the preview host (MS_PANEL_HOST and
 # MS_PREVIEW_HOST from .env, required by the compose file; the defaults here only let `caddy validate` run alone).
-# Caddy passes Host unchanged and appends the client to X-Forwarded-For.
+# Caddy passes Host unchanged. It does not trust a client's own X-Forwarded-For (no trusted_proxies) and replaces it with
+# the address the connection comes from: the server, trusting this project's subnet, reads the real client.
 {$MS_PANEL_HOST:studio.example.com}, {$MS_PREVIEW_HOST:preview.studio.example.com} {
 	encode zstd gzip
 	reverse_proxy motion-studio:4400

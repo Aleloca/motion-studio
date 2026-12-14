@@ -17,6 +17,17 @@ Motion Studio's server is one Docker image, `ghcr.io/aleloca/motion-studio`. It 
 
 One render and two agent runs at once need about **4 vCPU and 8 GB** of memory. Disk: every opened workspace is kept on the host in full, plus the Whisper models (about 2 GB for both) and the image (about 2 GB).
 
+The compose files cap the container, so a runaway render or agent cannot starve the host's other services:
+
+| Setting | Value in the files | How to size it |
+|---|---|---|
+| `mem_limit` | `12g` | What the host can spare after its other services, and at least 8 GB. At the limit the kernel stops a process inside the container (a render or an agent run fails), never a neighbour. |
+| `cpus` | `8` | Half the host's vCPUs on a shared host; all of them on a dedicated one. |
+| `pids_limit` | `4096` | Enough for Chrome and a few agents with their tools; a fork bomb in a sandbox stops there. |
+| `logging` | `json-file`, 5 files of 20 MB | The container's logs stay under 100 MB on the host's disk. |
+
+The values in the files are for the first server, a 16 vCPU / 30 GB host shared with other services. Change them in the compose file; keep the queue limits below them.
+
 Start with the queue limits low and raise them when the host has room. In **Administration → Queue**, on the whole server: **agent runs 2, renders 1** (the defaults are 4 and 2). The jobs beyond the limits wait in line and start by themselves.
 
 ## DNS
@@ -32,13 +43,14 @@ The preview must be on a host of its own (another port is not enough): the brows
 
 ## Container security options
 
-The server runs every agent inside bubblewrap, and Chrome renders inside its own sandbox. Both need user namespaces, which Docker's default container profile forbids, and Ubuntu 24.04 restricts them for unprivileged processes (`kernel.apparmor_restrict_unprivileged_userns = 1`). The compose files start the container with three options, the least set that works, measured on Ubuntu 24.04 (each one is necessary):
+The server runs every agent inside bubblewrap, and Chrome renders inside its own sandbox. Both need user namespaces, which Docker's default container profile forbids, and Ubuntu 24.04 restricts them for unprivileged processes (`kernel.apparmor_restrict_unprivileged_userns = 1`). The compose files start the container with three options, the least set that works, measured on Ubuntu 24.04 (each one is necessary), and one that only takes away:
 
 | Option | Why |
 |---|---|
 | `seccomp=./seccomp-bwrap.json` | Docker's default seccomp profile plus `clone`, `unshare`, `mount`, `umount2` and `pivot_root` with new namespaces, for the container's user (no capability is added). |
 | `apparmor=motion-studio-bwrap` | Docker's own `docker-default` profile plus `userns`, `mount` and `pivot_root`, so the sandboxes may create their namespaces and build their file system view. |
 | `systempaths=unconfined` | Lets bubblewrap mount a fresh `/proc` for the sandbox. The AppArmor profile still denies `/proc/kcore`, `/proc/sysrq-trigger` and writes to `/proc/sys`; the container's user is uid 1000 with no capabilities. |
+| `no-new-privileges:true` | Hardening, not needed by the sandboxes: no process in the container can gain privileges through a setuid binary or file capabilities. The isolation checks pass with it (`scripts/linux-gates.sh`). |
 
 The AppArmor profile is loaded on the host once, by root, and kept in `/etc/apparmor.d/` so it is loaded again at boot:
 
@@ -52,6 +64,17 @@ It changes nothing for the other containers on the host, and the host-wide setti
 - **Profile not loaded:** Docker refuses to start the container ("unable to apply apparmor profile").
 - **Container started without the options** (another orchestrator, an edited compose file): the server starts, but every agent run is refused with `isolation-unavailable` and renders fail because Chrome has no usable sandbox. **Administration → Agents** says "Isolation not available" with the reason. The server never runs an agent without its sandbox.
 
+## The proxy network
+
+Behind a reverse proxy that already runs in Docker, the server joins a network of its own, `ms_proxy`, that only it and the proxy are on, and publishes no port. Never put it on the proxy's existing network: the other services there, and their databases, would be one hop from the container the agents run in.
+
+```bash
+docker network create ms_proxy                      # once
+docker network connect ms_proxy <proxy container>   # live, the proxy keeps running
+```
+
+A live connection is lost when the proxy's container is recreated. For a proxy started by Compose, add the network to its service in a `compose.override.yaml` next to its compose file ([`deploy/examples/stubwise-compose.override.yaml`](../deploy/examples/stubwise-compose.override.yaml)); it applies at the proxy's next recreate. `PLATFORM_TRUST_PROXY` is the subnet of `ms_proxy`: `docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'`.
+
 ## `.env`
 
 Copy `deploy/.env.example` to `.env` next to the compose file, `chmod 600`, and fill it in. The server reads:
@@ -62,15 +85,25 @@ Copy `deploy/.env.example` to `.env` next to the compose file, `chmod 600`, and 
 | `PORT` | `4400`. |
 | `PLATFORM_ORIGIN` | The app's address, `https://` only. |
 | `PREVIEW_ORIGIN` | The preview's address, on another host. |
-| `SECRET_KEY` | **Secret.** 32 random bytes as 64 hex characters, generated on the host (`openssl rand -hex 32`, written straight into `.env`). It encrypts the stored secrets and the bucket's backups: keep a copy somewhere safe. |
-| `ADMIN_EMAIL` | The first server admin's address. |
-| `PLATFORM_TRUST_PROXY` | The reverse proxy's network subnet, e.g. `172.18.0.0/16` ([`deploy/README.md`](../deploy/README.md) shows how to read it). The server then takes the client's address from `X-Forwarded-For`, only from a peer inside it, so rate limits and the audit log see the real client. |
+| `SECRET_KEY` | **Secret.** 32 random bytes as 64 hex characters, generated on the host (`openssl rand -hex 32`, written straight into `.env`, see below). It encrypts the stored secrets and the bucket's backups: keep a copy somewhere safe, and never change it on a server that has run. |
+| `ADMIN_EMAIL` | The first server admin's address. Required until the server has an admin (or a pending admin invite): without it the server does not start. |
+| `PLATFORM_TRUST_PROXY` | The subnet of `ms_proxy`, the network the server shares with the proxy (see [The proxy network](#the-proxy-network)), e.g. `172.20.0.0/16`. The server then takes the client's address from `X-Forwarded-For`, only from a peer inside it, so rate limits and the audit log see the real client. That is safe because Caddy does not pass on a client's own `X-Forwarded-For`: it replaces it with the address the connection comes from. |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` | The bucket: all five or none. The two keys are **secret**. `S3_PATH_STYLE=0` switches to virtual-hosted addressing. |
 | `TZ` | The server's time zone, e.g. `Europe/Rome`. |
 
-The compose file also reads `MS_TAG` (the image tag), `PROXY_NETWORK` (the proxy's Docker network) and, for the standalone file, `MS_PANEL_HOST` and `MS_PREVIEW_HOST`.
+The compose file also reads `MS_TAG` (the image tag), `PROXY_NETWORK` (the network shared with the proxy, default `ms_proxy`) and, for the standalone file, `MS_PANEL_HOST` and `MS_PREVIEW_HOST`.
 
-Every value is checked before the server starts. A missing or wrong one (no `SECRET_KEY`, a short key, a preview on the app's host, a partial `S3_*` set, a bucket that refuses the credentials on a fresh volume) stops the container with one line naming the variable, and no secret in it. The session cookie is always `Secure`: there is no plain-HTTP mode in production.
+`SECRET_KEY` is generated on the host straight into `.env`, never on a command line. The command refuses when `.env` already has a key:
+
+```bash
+if grep -q '^SECRET_KEY=.' .env; then echo "SECRET_KEY already set: not replacing it" >&2; false
+else (umask 077; { grep -v '^SECRET_KEY=' .env; printf 'SECRET_KEY=%s\n' "$(openssl rand -hex 32)"; } > .env.new) && mv .env.new .env
+fi
+```
+
+**A changed `SECRET_KEY` makes the bucket and its backups unreadable:** the server refuses a bucket marked with another key, and the backups and the stored secrets open only with the key that sealed them.
+
+Every value is checked before the server starts. A missing or wrong one (no `SECRET_KEY`, a short key, a preview on the app's host, a partial `S3_*` set, a bucket that refuses the credentials on a fresh volume, no `ADMIN_EMAIL` while the server has no admin) stops the container with one line naming the variable, and no secret in it. The session cookie is always `Secure`: there is no plain-HTTP mode in production.
 
 **Claude accounts are never configured in `.env` or the environment.** A server admin adds them in the app (see [Administration](#administration)).
 
@@ -80,17 +113,30 @@ Two more variables exist for the programs, and the image already sets them: `CHR
 
 ## First start and the admin invite
 
-```bash
-docker compose up -d
-docker compose ps                                     # wait for "healthy"
-docker compose logs motion-studio | grep 'First admin invite'
-```
+Before the proxy sends anything to the server, check the runtime, in this order:
+
+1. **The AppArmor profile is loaded:** `aa-status | grep motion-studio-bwrap`.
+2. **The image can be pulled anonymously:** `DOCKER_CONFIG="$(mktemp -d)" docker pull ghcr.io/aleloca/motion-studio:<tag>` (an empty Docker configuration, so the host's logins are not used). GHCR packages start private: make the package public, or log the host in with a token that may only read packages, `docker login ghcr.io -u <user> --password-stdin < token-file`.
+3. **It starts healthy:**
+   ```bash
+   docker compose up -d
+   docker compose ps                                     # wait for "healthy"
+   ```
+4. **It runs under the profile:** `docker compose exec motion-studio cat /proc/1/attr/current` prints `motion-studio-bwrap (enforce)`.
+5. **It stops cleanly:** `docker compose restart`, then `docker compose logs --since 3m motion-studio` has no `Shutdown timed out`, and the restart took well under the 70 s grace period (no SIGKILL; `docker compose stop` leaves `Exited (0)`, not `137`).
+6. **The invite is logged:** `docker compose logs motion-studio | grep 'First admin invite'`.
 
 While the server has no admin, it creates an invite for `ADMIN_EMAIL` and prints its link once. Open it, choose a password, and turn on two-step verification in **Account**. You land in **Administration** (`/admin`), where you create the first workspace and invite the others.
 
 A lost link: add `ADMIN_INVITE_REISSUE=1` to `.env`, run `docker compose up -d`, read the new link in the logs, then remove the line.
 
-With a reverse proxy already on the host, add its site block now (`deploy/caddy/motion-studio.caddy` for Caddy, `deploy/nginx/motion-studio.conf` for nginx), validate its configuration and reload it.
+With a reverse proxy already on the host, add its site block now (`deploy/caddy/motion-studio.caddy` for Caddy, `deploy/nginx/motion-studio.conf` for nginx):
+
+1. `dig +short` each of the two hostnames returns the host's address (the proxy asks for their certificates as soon as it loads them).
+2. The folder you copy the snippet into is the one the proxy reads: for Caddy, the host folder mounted at `/etc/caddy/conf.d` (`docker inspect <caddy container> -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'`).
+3. `caddy validate`, and only if it passes, `caddy reload` (never a restart of the proxy). A failed validation: remove the snippet; nothing was reloaded.
+
+Then, once the admin exists: **Administration → Agents** reads "Isolation active", one real agent turn runs (after adding a Claude account), one render completes, and the server audit log shows your own address on the sign-in. [`deploy/README.md`](../deploy/README.md) has the full sequence for a host shared with other services.
 
 ## Administration
 
@@ -124,7 +170,9 @@ The volume itself (`docker volume inspect motion-studio_ms-data`) can also be co
 docker compose pull && docker compose up -d
 ```
 
-The container is replaced and the `ms-data` volume is kept: database, workspaces and the bucket's sync state survive. On SIGTERM the server finishes uploading to the bucket first; the compose files give it 70 s. `MS_TAG` in `.env` pins a version (`0.2.0`, or `0.2` for its patch releases); unset, it is `latest`, built from `main`. Going back to an older image is not guaranteed to work on a database a newer one has already upgraded.
+The container is replaced and the `ms-data` volume is kept: database, workspaces and the bucket's sync state survive. On SIGTERM the server finishes uploading to the bucket first; the compose files give it 70 s. `MS_TAG` in `.env` pins a version (`0.2.0`, or `0.2` for its patch releases); unset, it is `latest`, built from `main`. On a shared host, pin a version: the server then changes only when you choose. Going back to an older image is not guaranteed to work on a database a newer one has already upgraded.
+
+When a release changes `compose.yaml` or `seccomp-bwrap.json`, copy them again next to `.env` before `up -d`; when it changes the AppArmor profile, install it again and reload it (`apparmor_parser -r -W /etc/apparmor.d/motion-studio-bwrap`). The release notes say so, and [`deploy/README.md`](../deploy/README.md) has the commands.
 
 ## The Claude Code plugin
 

@@ -251,6 +251,17 @@ Run 20, with the pinned set and the rebuilt image:
 - live and isolation tests **35/35, `linux-gates: ALL PASSED`**, 15 tool calls, every `/proc` step run;
 - first attempt.
 
+### `no-new-privileges:true` added (fix wave after the final review, 2026-12-14): passed (run 11)
+
+The pinned set plus `--security-opt no-new-privileges:true`, same image, on Colima (Ubuntu 24.04, `motion-studio-bwrap` loaded):
+- every run: bwrap probe OK, Chrome probe OK, Chrome tests 5/5;
+- runs 1-10: the live test failed only on steps the model did not run ("the agent ran no …", once "stopped by a safety
+  classifier"), each run a different step; every assertion on a step that ran passed, and the token appeared in no log;
+- run 11: live and isolation tests **35/35, `linux-gates: ALL PASSED`**, 15 tool calls.
+
+So the option breaks neither sandbox: it is now in both compose files and in the script's pinned set. The live test's
+dependence on the model (decision 2222) was the only cause of the failed runs.
+
 ### Manual check with `pnpm platform:dev`: pending
 
 Not run: it needs a working account. Steps, with the platform started as in CONTRIBUTING.md ("Running the platform server locally") and the web build served (or `MS_API_TARGET`):

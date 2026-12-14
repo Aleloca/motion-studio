@@ -1,5 +1,7 @@
 # Motion Studio server behind a reverse proxy that already runs on this host (Caddy, nginx, Traefik…) in Docker.
-# The container publishes no port: it joins the proxy's network, where the proxy reaches it as `motion-studio:4400`.
+# The container publishes no port: it joins a dedicated external network (`ms_proxy`, created once with
+# `docker network create ms_proxy`) that only it and the proxy are on, where the proxy reaches it as `motion-studio:4400`.
+# Never the network of the proxy's other services: their databases would be one hop from the agent's container.
 # Next to this file: `.env` (from .env.example) and `seccomp-bwrap.json` (from deploy/docker/). The AppArmor profile
 # `motion-studio-bwrap` must be loaded on the host first. Steps in deploy/README.md and docs/self-hosting.md.
 #   docker compose pull && docker compose up -d
@@ -14,6 +16,14 @@ services:
     restart: unless-stopped
     # The server flushes the bucket on SIGTERM and gives up after 60 s: give it that long before a SIGKILL.
     stop_grace_period: 70s
+    # Resource ceilings, so a runaway render or agent cannot starve the host's other services. Sized for a shared
+    # 16 vCPU / 30 GB host (docs/self-hosting.md, "Sizing"): set them to what the host can spare.
+    pids_limit: 4096
+    mem_limit: 12g
+    cpus: 8
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
     # The agent sandbox (bubblewrap) and Chrome's own sandbox need user namespaces in the container. The least set that
     # works, each option necessary (docs/self-hosting.md, "Container security options"). Without them the server
     # starts, but agent runs and renders answer isolation-unavailable.
@@ -21,6 +31,8 @@ services:
       - seccomp=./seccomp-bwrap.json
       - apparmor=motion-studio-bwrap
       - systempaths=unconfined
+      # Nothing in the container may gain privileges through a setuid binary or file capabilities (no sandbox needs it).
+      - no-new-privileges:true
     volumes:
       - ms-data:/data
     networks:
@@ -33,4 +45,4 @@ volumes:
 networks:
   proxy:
     external: true
-    name: ${PROXY_NETWORK:-stubwise_default}
+    name: ${PROXY_NETWORK:-ms_proxy}

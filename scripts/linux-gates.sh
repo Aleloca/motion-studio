@@ -25,7 +25,7 @@ set -euo pipefail
 
 # The least option set with which bubblewrap and Chrome's sandbox both work (each option measured as needed; the AppArmor
 # profile must be loaded on the host first): docs/superpowers/notes/2026-12-11-claude-server-probe.md, "Linux gates".
-PINNED_OPTS=(--security-opt seccomp=deploy/docker/seccomp-bwrap.json --security-opt apparmor=motion-studio-bwrap --security-opt systempaths=unconfined)
+PINNED_OPTS=(--security-opt seccomp=deploy/docker/seccomp-bwrap.json --security-opt apparmor=motion-studio-bwrap --security-opt systempaths=unconfined --security-opt no-new-privileges:true)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"

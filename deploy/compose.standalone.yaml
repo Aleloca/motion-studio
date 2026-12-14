@@ -13,10 +13,19 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 70s
+    # Resource ceilings (docs/self-hosting.md, "Sizing"): set them to what the host can spare.
+    pids_limit: 4096
+    mem_limit: 12g
+    cpus: 8
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
     security_opt:
       - seccomp=./seccomp-bwrap.json
       - apparmor=motion-studio-bwrap
       - systempaths=unconfined
+      # Nothing in the container may gain privileges through a setuid binary or file capabilities (no sandbox needs it).
+      - no-new-privileges:true
     volumes:
       - ms-data:/data
 
