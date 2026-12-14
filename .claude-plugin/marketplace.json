@@ -1,0 +1,12 @@
+{
+  "name": "motion-studio",
+  "owner": { "name": "Aleloca" },
+  "description": "Motion Studio: work on a self-hosted Motion Studio server from Claude Code.",
+  "plugins": [
+    {
+      "name": "motion-studio",
+      "source": "./plugin",
+      "description": "Sign in to your Motion Studio server, clone a project, and push local work back as versions."
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@motion-studio/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Motion Studio MCP server for Claude Code: work on a self-hosted Motion Studio server's projects from a local Claude Code",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@motion-studio/shared": "workspace:*",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

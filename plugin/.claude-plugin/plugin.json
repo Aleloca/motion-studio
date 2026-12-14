@@ -1,0 +1,10 @@
+{
+  "name": "motion-studio",
+  "version": "0.1.0",
+  "description": "Work on your self-hosted Motion Studio server's projects from Claude Code: sign in, clone a project, edit compositions locally and push them back as versions.",
+  "author": { "name": "Aleloca" },
+  "homepage": "https://github.com/Aleloca/motion-studio",
+  "repository": "https://github.com/Aleloca/motion-studio",
+  "license": "MIT",
+  "keywords": ["motion graphics", "video", "compositions", "creatives"]
+}

@@ -14,7 +14,8 @@
     "check:i18n": "node scripts/check-i18n.mjs",
     "build": "pnpm --filter @motion-studio/composition-runtime build && pnpm --filter @motion-studio/web build",
     "dev": "pnpm --parallel --filter @motion-studio/core --filter @motion-studio/web dev",
-    "platform:dev": "pnpm --filter @motion-studio/core platform:dev"
+    "platform:dev": "pnpm --filter @motion-studio/core platform:dev",
+    "build:plugin": "pnpm --filter @motion-studio/mcp build"
   },
   "devDependencies": {
     "typescript": "^5.9.0",
