@@ -5,7 +5,7 @@
  * codebases; without the sandbox the run is refused; the agent's environment holds no server secret.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -164,7 +164,7 @@ describe('launcher with requireSandbox', () => {
     expect(req.disallowedTools).toContain(`Read(/${join(dataDir, 'workspaces', WS, 'projects', 'other')}/**)`);
   });
 
-  it('the agent\'s env never holds SECRET_KEY, S3_* or another account\'s token, and TMPDIR points inside the project\'s .cache', async () => {
+  it('the agent\'s env never holds SECRET_KEY, S3_* or another account\'s token; TMPDIR is a short /tmp/ms-run-<hex> and CLAUDE_CODE_TMPDIR is inside the project\'s .cache', async () => {
     const { project } = layout();
     const planted: Record<string, string> = {
       SECRET_KEY: 'k'.repeat(64), S3_SECRET_KEY: 's3-secret', S3_ACCESS_KEY: 's3-access', S3_WHATEVER: 'x', PLATFORM_ORIGIN: 'https://x',
@@ -188,9 +188,11 @@ describe('launcher with requireSandbox', () => {
       expect(Object.keys(env).filter((k) => k.startsWith('S3_') || k.startsWith('AWS_'))).toEqual([]);
       expect(JSON.stringify(env)).not.toContain(TOKEN_OTHER);
       expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe(TOKEN_A);
-      // Final review A-C1: the run's own folder, also Claude Code's temp root; removed once the run is over.
-      expect(env.TMPDIR).toMatch(new RegExp(`^${join(project, '.cache', 'tmp').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/run-[0-9a-f]{16}$`));
-      expect(env.CLAUDE_CODE_TMPDIR).toBe(env.TMPDIR);
+      // Final review A-C1: the run's own folder for Claude Code's temp root; removed once the run is over.
+      expect(env.CLAUDE_CODE_TMPDIR).toMatch(new RegExp(`^${join(project, '.cache', 'tmp').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/run-[0-9a-f]{16}$`));
+      expect(existsSync(env.CLAUDE_CODE_TMPDIR!)).toBe(false);
+      // Phase 8a (finding 1): Claude Code puts its Unix sockets in TMPDIR, so it is short (a socket path holds 108 bytes).
+      expect(env.TMPDIR).toMatch(/^\/tmp\/ms-run-[0-9a-f]{16}$/);
       expect(existsSync(env.TMPDIR!)).toBe(false);
     } finally {
       vi.unstubAllEnvs();
@@ -199,13 +201,16 @@ describe('launcher with requireSandbox', () => {
 });
 
 describe('final review: per-run temp root, /proc, the server user\'s Claude files, checks after a wait', () => {
-  it('A-C1: a server run gets CLAUDE_CODE_TMPDIR and TMPDIR in its own folder inside the project, removed after the run', async () => {
+  it('A-C1: a server run gets CLAUDE_CODE_TMPDIR in its own folder inside the project and (phase 8a) TMPDIR in its own /tmp/ms-run-<hex>, both removed after the run', async () => {
     const { project } = layout();
     const seen: Array<{ tmp: string; existed: boolean; mode: number }> = [];
+    const shortSeen: Array<{ tmp: string; existed: boolean; mode: number }> = [];
     const runner: AgentRunner = {
       start(req, onEvent) {
         const tmp = req.env!.CLAUDE_CODE_TMPDIR!;
         seen.push({ tmp, existed: existsSync(tmp), mode: statSync(tmp).mode & 0o777 });
+        const short = req.env!.TMPDIR!;
+        shortSeen.push({ tmp: short, existed: existsSync(short), mode: statSync(short).mode & 0o777 });
         return new FakeRunner().start(req, onEvent);
       },
     };
@@ -221,6 +226,15 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     }
     // Two runs, two folders: no run's Bash shares another's temp root.
     expect(seen[0]!.tmp).not.toBe(seen[1]!.tmp);
+    // Phase 8a: the short TMPDIR of `claude` (its Unix sockets), private, per run, removed after it.
+    expect(shortSeen).toHaveLength(2);
+    for (const r of shortSeen) {
+      expect(r.tmp).toMatch(/^\/tmp\/ms-run-[0-9a-f]{16}$/);
+      expect(r.existed).toBe(true);
+      expect(r.mode).toBe(0o700);
+      expect(existsSync(r.tmp), 'removed after the run').toBe(false);
+    }
+    expect(shortSeen[0]!.tmp).not.toBe(shortSeen[1]!.tmp);
   });
 
   it('A-C1: a `.cache/tmp` the agent made a link refuses the run (nothing outside the project is used or removed)', async () => {
@@ -317,6 +331,76 @@ describe('final review: per-run temp root, /proc, the server user\'s Claude file
     await expect(started).rejects.toThrow();
     expect(runner.calls).toHaveLength(0);
     expect(ended).toEqual([expect.objectContaining({ status: 'failed' })]);
+  });
+});
+
+describe('phase 8a: what the Linux sandbox leaves in .git', () => {
+  /** A minimal repository layout: the files the integrity snapshot reads. */
+  function gitLayout(project: string) {
+    mkdirSync(join(project, '.git', 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(project, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(project, '.git', 'config'), '[core]\n\tbare = false\n');
+  }
+  /** A runner that, while it runs, does what `write` says in the project (as bubblewrap's mount points would). */
+  const writingRunner = (write: () => void): FakeRunner => {
+    const r = new FakeRunner();
+    const start = r.start.bind(r);
+    r.start = (req, onEvent) => { write(); return start(req, onEvent); };
+    return r;
+  };
+
+  it('new empty files and folders in .git (bubblewrap mount points) are removed after the run: no quarantine', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    const git = join(project, '.git');
+    const runner = writingRunner(() => {
+      writeFileSync(join(git, 'config.worktree'), '');
+      writeFileSync(join(git, 'commondir'), '');
+      for (const d of ['worktrees', 'lfs/objects', 'NOTES_MERGE_WORKTREE']) mkdirSync(join(git, d), { recursive: true });
+    });
+    const launcher = isolatedLauncher(runner, AVAILABLE);
+    const result = await (await launcher.start(startInput(project))).done;
+    expect(result.status).toBe('succeeded');
+    for (const n of ['config.worktree', 'commondir', 'worktrees', 'lfs', 'NOTES_MERGE_WORKTREE']) expect(existsSync(join(git, n)), n).toBe(false);
+    expect((await launcher.integrity.status(project)).quarantined).toBe(false);
+    expect(existsSync(join(git, 'HEAD'))).toBe(true);
+  });
+
+  it('a new non-empty file in .git still quarantines the project (and is left in place)', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    const git = join(project, '.git');
+    const runner = writingRunner(() => { writeFileSync(join(git, 'commondir'), '/elsewhere\n'); writeFileSync(join(git, 'config.worktree'), ''); });
+    const launcher = isolatedLauncher(runner, AVAILABLE);
+    await expect((await launcher.start(startInput(project))).done).rejects.toThrow('.git/commondir');
+    expect(readFileSync(join(git, 'commondir'), 'utf8')).toBe('/elsewhere\n');
+    expect((await launcher.integrity.status(project)).quarantined).toBe(true);
+  });
+
+  it('a new .git/commondir holding only "." (what `claude` writes at start on Linux) is removed; any other content still quarantines', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    const git = join(project, '.git');
+    const launcher = isolatedLauncher(writingRunner(() => { writeFileSync(join(git, 'commondir'), '.'); }), AVAILABLE);
+    expect((await (await launcher.start(startInput(project))).done).status).toBe('succeeded');
+    expect(existsSync(join(git, 'commondir'))).toBe(false);
+    const other = isolatedLauncher(writingRunner(() => { writeFileSync(join(git, 'commondir'), '..'); }), AVAILABLE);
+    await expect((await other.start({ ...startInput(project), jobId: 'j2' })).done).rejects.toThrow('.git/commondir');
+    expect(readFileSync(join(git, 'commondir'), 'utf8')).toBe('..');
+  });
+
+  it('an empty file or folder that was in .git before the run is left alone', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    const git = join(project, '.git');
+    writeFileSync(join(git, 'description'), '');
+    mkdirSync(join(git, 'branches'));
+    const runner = writingRunner(() => { mkdirSync(join(git, 'branches', 'new-empty')); });
+    const launcher = isolatedLauncher(runner, AVAILABLE);
+    expect((await (await launcher.start(startInput(project))).done).status).toBe('succeeded');
+    expect(existsSync(join(git, 'description'))).toBe(true);
+    expect(existsSync(join(git, 'branches'))).toBe(true);
+    expect(existsSync(join(git, 'branches', 'new-empty'))).toBe(false);
   });
 });
 

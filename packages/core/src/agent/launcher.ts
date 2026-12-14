@@ -15,6 +15,7 @@ import { currentLocale, t } from '../i18n.ts';
 import { buildAgentPolicy, CACHE_DIR, sandboxPath, type AgentJobKind } from './policy.ts';
 import { CREATIVE_CORE_COPY_GLOB, CREATIVE_CORE_FILES, creativeCoreFiles, detachProtectedLinks, PROPOSAL_LOG } from './protected-links.ts';
 import { armTripwire, isEmptyCcWrites } from './run-tripwire.ts';
+import { listGitEntries, removeNewEmptyGitEntries } from './sandbox-leftovers.ts';
 import { findNestedAgentConfig, NESTED_AGENT_NAMES, NESTED_SCAN_LIMIT, neutralizeNestedAgentConfig } from './nested-config.ts';
 import { IntegrityStore, ProjectQuarantinedError, snapshotDiff } from '../project-integrity.ts';
 import type { AgentRun, AgentRunner, AgentRunResult, AgentTurnRequest } from './runner.ts';
@@ -100,7 +101,8 @@ const AGENT_UNSET_ENV = [...SECRET_ENV];
 const SERVER_ENV_PREFIXES = ['S3_', 'PLATFORM_', 'AWS_'];
 /**
  * Task 6: an isolated run's temporary folders, inside the project's cache (writable, git-ignored, never mirrored). Final
- * review A-C1: each run has its own `<project>/.cache/tmp/run-<random>` (TMPDIR and CLAUDE_CODE_TMPDIR), removed after it.
+ * review A-C1: each run has its own `<project>/.cache/tmp/run-<random>` (CLAUDE_CODE_TMPDIR), removed after it; phase 8a: its
+ * TMPDIR is a short `/tmp/ms-run-<random>` (Claude Code's Unix sockets), removed after it too.
  */
 export const RUN_TMP_DIR = 'tmp';
 /** Final review A-I2: denied to the agent's file tools on the server, never put in the sandbox's denyRead (it has its own). */
@@ -168,7 +170,7 @@ export interface LauncherDeps {
   /**
    * Server phase 4, Task 6 (spec §10): no run without the sandbox. A run the sandbox would not cover (not available, or a
    * caller's `sandboxed: false`) is refused with IsolationUnavailableError, before anything is held or spawned. Each run
-   * also gets `TMPDIR=<project>/.cache/tmp` and no `S3_*`, `PLATFORM_*`, `AWS_*` variable. The core always passes it
+   * also gets its own temp folders (CLAUDE_CODE_TMPDIR in `<project>/.cache/tmp`, TMPDIR in `/tmp/ms-run-*`) and no `S3_*`, `PLATFORM_*`, `AWS_*` variable. The core always passes it
    * (ServerDeps.requireSandbox, default true; `false` is a test-only seam). Absent here (launcher unit tests): a run without
    * the sandbox is allowed.
    */
@@ -394,6 +396,11 @@ export class AgentLauncher {
     // Measured live (decision 2127): Claude Code 2.1.341 still gives its sandboxed Bash `/tmp/claude-<uid>`, shared by
     // every run of the server (accepted by the user, spec §5).
     const runTmp = this.deps.requireSandbox ? await makeRunTmp(i.projectDir, realDir) : null;
+    // Phase 8a (finding 1): `claude` puts its Unix sockets (the sandbox's network bridges) in TMPDIR, and a socket path holds
+    // 108 bytes: the project's folder is too long for it, so TMPDIR is a short private `/tmp/ms-run-<hex>` (not denied: the
+    // sockets must be reachable from inside the sandbox). Other runs of the same user can read it while it lives, as
+    // `/tmp/claude-<uid>` (decision 2127).
+    const shortTmp = runTmp ? await makeShortRunTmp().catch(async (err) => { await removeRunTmp(runTmp, i.projectDir, realDir).catch(() => {}); throw err; }) : null;
     const studioTools = agentToolsFor(i.kind, { reviewTools: this.deps.reviewTools === true, helper: i.appScope?.helper === true });
     const policyFor = (deny: typeof serverDeny) => buildAgentPolicy({
       kind: i.kind, sandbox, projectDir: i.projectDir, home, configDir,
@@ -423,6 +430,7 @@ export class AgentLauncher {
       if (first) await Promise.all([configFile, tokenFile].map((f) => (f ? rm(f, { force: true }).catch(() => {}) : undefined)));
       // Final review A-C1: on every call (a cancelled process may still write there before it exits).
       if (runTmp) await removeRunTmp(runTmp, i.projectDir, realDir).catch(() => {});
+      if (shortTmp) await removeShortRunTmp(shortTmp).catch(() => {});
     };
     let mcp: Pick<AgentTurnRequest, 'mcpConfigPath' | 'permissionPromptTool'> = {};
     // Final wave P9: without the sandbox the agent can write the workspace settings: they are held for the run and any
@@ -567,6 +575,8 @@ export class AgentLauncher {
         await warn(t().jobs.workspacePathGlob);
       }
       const tripwire = await armTripwire(i.projectDir, { logs: weakRoot });
+      // Phase 8a (finding 2): what `.git` holds before the sandbox's mount points can appear there.
+      const gitBefore = sandbox ? await listGitEntries(i.projectDir) : null;
       // Changes made between runs (a leftover process, an edit while the app was closed) are compared against the state the
       // last clean run ended with: the arm must not take a tampered state as its baseline.
       const lastGood = await this.integrity.lastGood(i.projectDir);
@@ -603,7 +613,7 @@ export class AgentLauncher {
         cwd: framesCwd ?? i.projectDir, ...request,
         addDirs: policy.addDirs, allowedTools: policy.allowedTools, disallowedTools: policy.disallowedTools,
         ...(policy.settings ? { settings: policy.settings } : {}), ...mcp,
-        env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env, ...(runTmp ? { TMPDIR: runTmp, CLAUDE_CODE_TMPDIR: runTmp } : {}), ...lease?.env },
+        env: { MCP_TOOL_TIMEOUT: '900000', ...policy.env, ...(runTmp ? { TMPDIR: shortTmp ?? runTmp, CLAUDE_CODE_TMPDIR: runTmp } : {}), ...lease?.env },
         unsetEnv: [
           ...AGENT_UNSET_ENV,
           ...(this.deps.requireSandbox ? Object.keys(process.env).filter((k) => SERVER_ENV_PREFIXES.some((p) => k.startsWith(p))) : []),
@@ -671,6 +681,8 @@ export class AgentLauncher {
         if (settingsCheck?.changed) await warn(settingsCheck.reverted ? t().jobs.workspaceSettingsReverted : t().jobs.workspaceSettingsNotReverted);
         if (settingsCheck?.holdBroken) await warn(t().jobs.settingsHoldBroken);
         await detachLinks();
+        // Phase 8a (finding 2): the sandbox's leftover mount points (new AND empty) go before the checks below see them.
+        await removeNewEmptyGitEntries(i.projectDir, gitBefore).catch(() => {});
         // Decision 2066, point 3: agent configuration that appeared below the root during the run is a tamper. The project is
         // quarantined against the pre-run state and stays so while any nested configuration is there (`nested-config`).
         const after = await findNestedAgentConfig(i.projectDir, { limit: scanLimit });
@@ -829,6 +841,22 @@ export async function makeRunTmp(projectDir: string, realDir: string): Promise<s
     throw new Error(t().jobs.runTmpUnsafe({ path: dir }));
   }
   return dir;
+}
+
+/** Phase 8a: a new private folder `/tmp/ms-run-<16 hex>` (0700), the short TMPDIR of one run's `claude`. */
+export async function makeShortRunTmp(base = '/tmp'): Promise<string> {
+  const dir = join(base, `ms-run-${randomBytes(8).toString('hex')}`);
+  // Fails if anything is already there (no folder or link of someone else is reused).
+  await mkdir(dir, { mode: 0o700 });
+  await chmod(dir, 0o700);
+  return dir;
+}
+
+/** Removes a run's short TMPDIR (a link in its place is removed itself, never followed). */
+export async function removeShortRunTmp(dir: string): Promise<void> {
+  const st = await lstat(dir).catch(() => null);
+  if (!st) return;
+  await rm(dir, st.isSymbolicLink() ? { force: true } : { recursive: true, force: true });
 }
 
 /** Removes a run's folder, only while `.cache` and `.cache/tmp` are still real folders inside the project (no link followed). */

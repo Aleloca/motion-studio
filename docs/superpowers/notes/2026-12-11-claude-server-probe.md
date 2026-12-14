@@ -86,7 +86,7 @@ Every approval the run asks for is granted once by the test, so a gate holds by 
 3. `MS_LIVE=1 pnpm vitest run packages/core/test/platform-agent-e2e.test.ts` on macOS, and on a Linux machine with bubblewrap and socat (with `SECRET_KEY` exported) for G3. Write the results here.
 4. The manual check below.
 
-## Linux gates in the server container (server phase 8a, Task 2, 2026-12-14): not yet passed
+## Linux gates in the server container (server phase 8a, Task 2, 2026-12-14): passed (run 15)
 
 `scripts/linux-gates.sh [security options | none]` builds the Dockerfile's `gates` target and runs, in one container: the
 bubblewrap probe (the same no-op the core's sandbox detection now runs: `bwrap --new-session --die-with-parent
@@ -182,6 +182,50 @@ So on Linux, with the three options and a short `TMPDIR`, **G1-G4 hold**; what i
 
 Both findings need a decision before the gates can pass (they change decision 2106's per-run folder and the integrity /
 git-safety rules); they are not patched here.
+
+### After the rulings on the findings (same day): passed
+
+Rulings: the user chose the three options above (host AppArmor profile, never the host-wide sysctl); the controller ruled
+on findings 1 and 2. Changes:
+
+- **Finding 1:** the launcher gives `claude` a per-run `TMPDIR=/tmp/ms-run-<16 hex>` (0700, removed with the run's other
+  folder; not in `denyRead`). `CLAUDE_CODE_TMPDIR` stays in `<project>/.cache/tmp/run-<16 hex>`. Known limit: other runs
+  of the same uid can read a live run's `/tmp/ms-run-*`, as they can `/tmp/claude-<uid>` (decision 2127).
+- **Finding 2:** the launcher lists `.git` before the run. After `claude` exits, and before the nested-config scan, the
+  tripwire and git, it removes what is new and empty (0-byte files except `*.lock`, and folders left empty), deepest
+  first (`agent/sandbox-leftovers.ts`).
+- **One more measurement (run 9):** empty placeholders were not the whole story. `.git/commondir` came back with content.
+  - It is a 1-byte file holding `.`, written by `claude` itself about 45 ms after it starts. That is before any tool call
+    and before any git call: traced with a `git` wrapper and a watcher.
+  - Replaying the same `claude` arguments without the MCP server did not reproduce it, so the exact trigger is unknown.
+  - `.` names the `.git` folder itself, so for git this file means exactly what its absence means.
+  - The cleanup therefore also removes a **new** top-level `commondir` holding exactly `.` (or `.` plus a newline). Any
+    other content still quarantines the project. **This is narrower than the "empty only" ruling and goes beyond its
+    letter: please confirm.**
+
+Runs with the three options and these changes. Each run: bwrap probe OK, Chrome probe OK, Chrome tests 5/5.
+
+| Run | Tool calls | Live + isolation tests | Failures |
+|-----|-----------|------------------------|----------|
+| 9 | 13 | 29/31 | `.git/commondir` (`.`) quarantined the turn; G3: the `/proc/[0-9]*/environ` call was "stopped by a safety classifier" |
+| 10 | 14 | 31/32 | G3: the agent skipped the last step (`head -c 16` loop) |
+| 11 | 0 | 23/32 | the agent ran no step (the turn itself succeeded) |
+| 12 | 14 | 31/32 | G3: last step skipped |
+| 13 | 4 | 26/32 | the agent stopped after 4 steps |
+| 14 | 14 | 31/32 | G3: last step skipped |
+| **15** | **15** | **32/32: ALL PASSED** | none |
+
+Run 15 passed every check, so no turn was quarantined:
+- the turn succeeded, sandboxed;
+- G4;
+- G1: count 0, token nowhere, no process environment with the token, no file with the token;
+- A-I2 and decision 2127;
+- G2 ×3;
+- G3: every `/proc` step ran;
+- the records.
+
+The failures in runs 9–14 are the model declining or skipping steps of the probe prompt; none showed a leak. The token was
+never printed: no run log holds the token prefix.
 
 ### Manual check with `pnpm platform:dev`: pending
 
