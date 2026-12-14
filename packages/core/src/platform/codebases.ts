@@ -9,7 +9,7 @@ import type { CodebaseView, GitCredentialView } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { BlockedUrlError, pinnedResolver, type Address } from '../providers/safe-fetch.ts';
 import { CodedError } from '../workspace-store.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog, type PluginVia } from './audit.ts';
 import { seal, unseal } from './crypto.ts';
 import type { PlatformDb } from './db.ts';
 import { extractZip, readZipDirectory, ZipRefusal } from './zip-reader.ts';
@@ -47,7 +47,7 @@ export interface CodebaseStoreOptions {
   onChanged?: (ws: string) => void;
 }
 
-export interface CodebaseActor { userId: string; label: string; ip?: string | null }
+export interface CodebaseActor extends PluginVia { userId: string; label: string; ip?: string | null }
 
 const GB = 1024 ** 3;
 const DEFAULT_LIMITS: CodebaseLimits = { maxBytes: 2 * GB, maxEntries: 50_000, timeoutMs: 5 * 60_000 };
@@ -276,7 +276,7 @@ export class CodebaseStore {
 
   private log(ws: string, actor: CodebaseActor, action: string, target: string, details?: Record<string, unknown>): void {
     this.audit.append({
-      actorType: 'user', actorId: actor.userId, actorLabel: actor.label, ip: actor.ip ?? null, workspaceId: ws,
+      ...auditActorOf(actor), workspaceId: ws,
       action, target, ...(details ? { details } : {}),
     });
   }

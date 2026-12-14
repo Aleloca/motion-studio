@@ -3,7 +3,7 @@ import { budgetCapsSchema, type BudgetView } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
 import type { Budgets } from './budgets.ts';
-import { PlatformError, requireTotpIfNeeded } from './guards.ts';
+import { PlatformError, pluginVia, requireTotpIfNeeded } from './guards.ts';
 
 /**
  * `GET/PUT /api/w/:id/budget` (spec §2.7, §16), run by the platform itself. Every member reads the caps and the month's
@@ -28,7 +28,7 @@ export function registerBudgetRoutes(scope: FastifyInstance, ctx: PlatformContex
     const { s, role } = roleIn(req, req.params.id);
     if (role !== 'admin' && role !== 'server-admin') throw new PlatformError(403, 'role', t().platform.roleRequired);
     const caps = parseBody(budgetCapsSchema, req.body);
-    budgets.setCaps(req.params.id, caps, { userId: s.user.id, label: s.user.email, ip: req.ip });
+    budgets.setCaps(req.params.id, caps, { userId: s.user.id, label: s.user.email, ip: req.ip, ...pluginVia(req) });
     return budgets.view(req.params.id);
   });
 }

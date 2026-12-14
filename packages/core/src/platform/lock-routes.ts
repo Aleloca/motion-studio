@@ -5,7 +5,7 @@ import {
 import { t } from '../i18n.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
 import { LockError, type CreativeLocks } from './creative-locks.ts';
-import { actingRole, PlatformError, requireTotpIfNeeded } from './guards.ts';
+import { actingRole, PlatformError, pluginVia, requireTotpIfNeeded } from './guards.ts';
 
 /**
  * Server phase 4, Task 8 (spec §11): the creative and project locks of a workspace, for members, workspace admins and
@@ -23,7 +23,7 @@ export function registerLockRoutes(scope: FastifyInstance, ctx: PlatformContext,
   const editor = (req: FastifyRequest, id: string): PlatformActor => {
     const { s, role } = reader(req, id);
     if (role === 'viewer' && !s.user.isAdmin) throw new PlatformError(403, 'role', t().platform.roleTooLow);
-    return { userId: s.user.id, label: s.user.email, role: actingRole(req, role), ...(req.platform.plugin ? { via: 'plugin' as const } : {}) };
+    return { userId: s.user.id, label: s.user.email, role: actingRole(req, role), ...pluginVia(req) };
   };
   const answer = <T>(reply: FastifyReply, fn: () => T): T | FastifyReply => {
     try {

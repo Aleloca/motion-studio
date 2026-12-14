@@ -1,7 +1,7 @@
 import { lockScopeOf, type LockView, type PlatformActor } from '@motion-studio/shared';
 import { RunLockedError } from '../agent/run-hooks.ts';
 import { t } from '../i18n.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog } from './audit.ts';
 import type { PlatformDb } from './db.ts';
 import { PlatformError } from './guards.ts';
 
@@ -36,7 +36,7 @@ interface Row {
   last_seen_at: number; last_active_at: number; takeover_by: string | null; takeover_at: number | null;
 }
 
-type Actor = Pick<PlatformActor, 'userId' | 'label'> | null;
+type Actor = Pick<PlatformActor, 'userId' | 'label' | 'via' | 'tokenName'> | null;
 
 const agentBusy = () => new PlatformError(409, 'agent-running', t().platform.lockAgentRunning);
 
@@ -279,7 +279,7 @@ export class CreativeLocks {
 
   private log(row: Row, action: string, actor: Actor, details: Record<string, unknown>): void {
     this.opts.audit.append({
-      ...(actor ? { actorType: 'user' as const, actorId: actor.userId, actorLabel: actor.label } : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }),
+      ...(actor ? auditActorOf(actor) : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }),
       workspaceId: row.workspace_id, action, target: `${row.project}/${row.scope}`, details,
     });
   }

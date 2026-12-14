@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { PlatformActor, SessionView, User, WorkspaceRole } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { WorkspaceError } from '../workspace-store.ts';
+import { auditActorOf, clientOf, type PluginVia } from './audit.ts';
 import type { PlatformDb } from './db.ts';
 import type { PluginTokens } from './plugin-tokens.ts';
 import type { Workspaces } from './workspaces.ts';
@@ -102,13 +103,28 @@ export function pluginRole(role: WorkspaceRole | 'server-admin'): WorkspaceRole 
  * does not exist or a stranger to it, 403 `plugin-viewer` for a viewer.
  */
 export function pluginWorkspaceActor(
-  workspaces: Pick<Workspaces, 'roleOf' | 'get'>, user: User, workspaceId: string,
+  workspaces: Pick<Workspaces, 'roleOf' | 'get'>, user: User, workspaceId: string, plugin: PluginSignIn,
 ): { actor: PlatformActor; policyRole: WorkspaceRole } {
   const role = workspaces.roleOf(user, workspaceId);
   if (role === null) throw new PlatformError(404, 'not-found', t().errors.notFound);
   try { workspaces.get(workspaceId); } catch { throw new PlatformError(404, 'not-found', t().errors.notFound); }
   const policyRole = pluginRole(role);
-  return { actor: { userId: user.id, label: user.email, role: policyRole, via: 'plugin' }, policyRole };
+  return { actor: { userId: user.id, label: user.email, role: policyRole, via: 'plugin', tokenName: plugin.tokenName }, policyRole };
+}
+
+/** The plugin's mark for the actors a request builds: `{ via: 'plugin', tokenName }` from the plugin, otherwise nothing. */
+export function pluginVia(req: FastifyRequest): PluginVia {
+  const plugin = req.platform?.plugin ?? null;
+  return plugin ? { via: 'plugin', tokenName: plugin.tokenName } : {};
+}
+
+/**
+ * Who an audit row of a signed-in request names, with its address and client: the user (client `browser` or `desktop`),
+ * or the plugin (see auditActorOf).
+ */
+export function requestActor(req: FastifyRequest, user: User) {
+  const via = pluginVia(req);
+  return { ...auditActorOf({ userId: user.id, label: user.email, ip: req.ip, ...via }), client: clientOf(req.headers['user-agent'], via.via === 'plugin') };
 }
 
 /**

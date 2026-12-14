@@ -10,7 +10,7 @@ import { t } from '../i18n.ts';
 import { CodedError } from '../workspace-store.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
 import type { CodebaseActor, CodebaseStore } from './codebases.ts';
-import { PlatformError, requireTotpIfNeeded } from './guards.ts';
+import { PlatformError, pluginVia, requireTotpIfNeeded } from './guards.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,7 +31,7 @@ export async function registerCodebaseRoutes(scope: FastifyInstance, ctx: Platfo
   const adminOf = (req: FastifyRequest, id: string): CodebaseActor => {
     const { s, role } = roleIn(req, id);
     if (role !== 'admin' && role !== 'server-admin') throw new PlatformError(403, 'role', t().platform.roleRequired);
-    return { userId: s.user.id, label: s.user.email, ip: req.ip };
+    return { userId: s.user.id, label: s.user.email, ip: req.ip, ...pluginVia(req) };
   };
   const codebaseId = (raw: string) => {
     if (!UUID.test(raw)) throw new PlatformError(404, 'not-found', t().errors.notFound);

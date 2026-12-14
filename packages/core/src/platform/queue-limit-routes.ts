@@ -4,10 +4,10 @@ import {
 } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
-import { PlatformError, requireServerAdmin, requireTotpIfNeeded } from './guards.ts';
+import { PlatformError, pluginVia, requireServerAdmin, requireTotpIfNeeded } from './guards.ts';
 import type { QueueLimitsActor, ServerJobGate } from './server-job-gate.ts';
 
-const actorOf = (s: SessionView, req: FastifyRequest): QueueLimitsActor => ({ userId: s.user.id, label: s.user.email, ip: req.ip });
+const actorOf = (s: SessionView, req: FastifyRequest): QueueLimitsActor => ({ userId: s.user.id, label: s.user.email, ip: req.ip, ...pluginVia(req) });
 
 const aboveServer = (max: number) => new PlatformError(400, 'limit-above-server', t().platform.limitAboveServer({ max }));
 

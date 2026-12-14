@@ -1,12 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   adminInviteRequestSchema, auditQuerySchema, memberRoleRequestSchema, serverSettingsSchema, userUpdateRequestSchema,
-  workspaceInviteRequestSchema, workspaceNameRequestSchema, type AuditEntryInput, type InviteLinkResponse, type ServerSettings,
+  workspaceInviteRequestSchema, workspaceNameRequestSchema, type InviteLinkResponse, type ServerSettings,
   type AgentServerStatus, type StorageStatus, type User,
 } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { retentionDays, setRetentionDays, type AuditFilter } from './audit.ts';
-import { parseBody, type PlatformContext } from './auth-routes.ts';
+import { parseBody, userActor, type PlatformContext } from './auth-routes.ts';
 import { StorageUnavailableError, type StorageService } from './storage/storage-service.ts';
 import { actsAsServerAdmin, isTotpRequired, PlatformError, requireServerAdmin, requireTotpIfNeeded, setTotpRequired } from './guards.ts';
 
@@ -25,8 +25,6 @@ function unitLabel(unit: string, names: Map<string, string>): string {
   return m[2] ? `${name} / ${m[2]}` : name;
 }
 
-const userActor = (user: Pick<User, 'id' | 'email'>, req: FastifyRequest): Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip'> =>
-  ({ actorType: 'user', actorId: user.id, actorLabel: user.email, ip: req.ip });
 
 /** `<origin>/invite/<token>`: the configured origin, otherwise the request's own scheme and `Host`. */
 function inviteLink(origin: string | undefined, req: FastifyRequest, token: string): string {

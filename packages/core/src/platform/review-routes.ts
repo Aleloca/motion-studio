@@ -6,9 +6,8 @@ import {
 import { CREATIVE_SLUG_RE, CreativeStore } from '../creatives/creative-store.ts';
 import { t } from '../i18n.ts';
 import { SLUG_RE } from '../workspace-store.ts';
-import { requestActor } from './audit.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
-import { actingRole, PlatformError, requireTotpIfNeeded } from './guards.ts';
+import { actingRole, PlatformError, pluginVia, requestActor, requireTotpIfNeeded } from './guards.ts';
 import { reviewHooksFor } from './review-hooks.ts';
 import { REVIEW_MAX_NAME, type LinkRow } from './review-store.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
@@ -86,7 +85,7 @@ export function registerReviewRoutes(scope: FastifyInstance, ctx: PlatformContex
     const exists = await new CreativeStore(join(deps.dataDir, 'workspaces', id, 'projects', project)).get(group).then(() => true, () => false);
     if (!exists) throw notFound();
     const role = actingRole(req, ctx.workspaces.roleOf(user, id)!);
-    const { link } = reviews.create(id, project, group, locale, { userId: user.id, label: user.email, role, ...(req.platform.plugin ? { via: 'plugin' as const } : {}) });
+    const { link } = reviews.create(id, project, group, locale, { userId: user.id, label: user.email, role, ...pluginVia(req) });
     changed(req, user, 'review.link.created', { link: link.id, locale });
     return view(req)!;
   });

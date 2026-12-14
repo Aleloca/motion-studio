@@ -12,7 +12,7 @@ import { writeJsonFileAtomic } from '../json-file.ts';
 import { readRegularFile } from '../safe-read.ts';
 import { snapshotProtected, type IntegrityStore } from '../project-integrity.ts';
 import { CodedError, SLUG_RE, slugify } from '../workspace-store.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog, type PluginVia } from './audit.ts';
 import { emptyHooks, sanitizeProjectFolder } from './project-sanitize.ts';
 import { MirrorError, projectExclude } from './storage/folder-mirror.ts';
 import type { StorageService } from './storage/storage-service.ts';
@@ -49,7 +49,7 @@ export interface ImportDeps {
   limits?: ZipCheckLimits;
 }
 
-export interface ImportActor { userId: string; label: string; ip?: string | null }
+export interface ImportActor extends PluginVia { userId: string; label: string; ip?: string | null }
 
 export interface ImportInput {
   /** The uploaded zip (the caller removes it). */
@@ -206,7 +206,7 @@ export async function importProject(deps: ImportDeps, ws: string, input: ImportI
     let stored = false;
     try { stored = (await deps.storage?.syncUnitNow(dir)) ?? false; } catch { stored = false; }
     deps.audit.append({
-      actorType: 'user', actorId: actor.userId, actorLabel: actor.label, ip: actor.ip ?? null, workspaceId: ws,
+      ...auditActorOf(actor), workspaceId: ws,
       action: 'project.imported', target: slug,
       details: { originalName: input.originalName, renamed, droppedCodebases: project.linked, resetProtected: protectedRemoved, bytes: input.bytes },
     });

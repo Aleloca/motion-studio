@@ -11,7 +11,7 @@ import { t } from '../i18n.ts';
 import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
-import { AuditLog, requestActor } from './audit.ts';
+import { AuditLog } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { registerOAuthRoutes } from './oauth-routes.ts';
 import { PluginTokens } from './plugin-tokens.ts';
@@ -33,7 +33,7 @@ import { openPlatformDb, type PlatformDb } from './db.ts';
 import { registerImportRoutes } from './import-routes.ts';
 import {
   createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, pluginMayReach, pluginRole, pluginSignIn,
-  pluginWorkspaceActor, readBearer, readSessionCookie, requireTotpIfNeeded, totpRefusal,
+  pluginWorkspaceActor, readBearer, readSessionCookie, requestActor, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
@@ -420,8 +420,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
           // The route policy needs the core's own router (the pattern it matches is what decides): it runs inside the core,
           // before any body or handler (WorkspaceHost.authorize). A server admin keeps that reach as a member too, except
           // from the plugin (phase 7): there the membership role counts, and a server admin who is no member is a workspace admin.
-          const { actor, policyRole } = req.platform.plugin
-            ? pluginWorkspaceActor(ctx.workspaces, s.user, id)
+          const plugin = req.platform.plugin;
+          const { actor, policyRole } = plugin
+            ? pluginWorkspaceActor(ctx.workspaces, s.user, id, plugin)
             : (() => { const a = workspaceActor(ctx, s.user, id); return { actor: a, policyRole: s.user.isAdmin ? 'server-admin' as const : a.role }; })();
           await host.get(id); // a failed build is answered here, as a platform error
           host.actors.set(req.raw, actor);

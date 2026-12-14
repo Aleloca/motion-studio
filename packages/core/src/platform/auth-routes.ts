@@ -7,10 +7,10 @@ import {
 } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { AccountError, type Accounts } from './accounts.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog } from './audit.ts';
 import type { PlatformDb } from './db.ts';
 import {
-  isTotpRequired, PlatformError, requireTotpIfNeeded, requireUser, sessionCookie, type RateLimit,
+  isTotpRequired, PlatformError, pluginVia, requireTotpIfNeeded, requireUser, sessionCookie, type RateLimit,
 } from './guards.ts';
 import type { PluginTokens } from './plugin-tokens.ts';
 import type { Workspaces } from './workspaces.ts';
@@ -42,8 +42,9 @@ export function parseBody<S extends z.ZodType>(schema: S, body: unknown): z.infe
   return r.data;
 }
 
-export const userActor = (user: Pick<User, 'id' | 'email'>, req: FastifyRequest): Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip'> =>
-  ({ actorType: 'user', actorId: user.id, actorLabel: user.email, ip: req.ip });
+/** The audit actor of a signed-in person's request: the user, or the plugin when it came from there (see auditActorOf). */
+export const userActor = (user: Pick<User, 'id' | 'email'>, req: FastifyRequest): Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip' | 'client'> =>
+  auditActorOf({ userId: user.id, label: user.email, ip: req.ip, ...pluginVia(req) });
 
 /** Runs a TOTP code check (counted by the accounts' TOTP lockout); a lock is audited as `auth.locked`. */
 export async function codeCheck<T>(audit: AuditLog, user: User, req: FastifyRequest, check: () => T | Promise<T>): Promise<T> {

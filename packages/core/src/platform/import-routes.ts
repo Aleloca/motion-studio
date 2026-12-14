@@ -9,7 +9,7 @@ import type { ImportResult } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { CodedError } from '../workspace-store.ts';
 import type { PlatformContext } from './auth-routes.ts';
-import { PlatformError, requireTotpIfNeeded } from './guards.ts';
+import { PlatformError, pluginVia, requireTotpIfNeeded } from './guards.ts';
 import { IMPORT_LIMITS, importProject } from './project-import.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
@@ -59,7 +59,7 @@ export async function registerImportRoutes(
         const bytes = (await stat(tmp)).size;
         const result = await importProject(
           { dataDir, git: host.git, integrity: host.integrity, storage: storage ?? null, audit: ctx.audit },
-          ws, { filePath: tmp, originalName, bytes }, { userId: s.user.id, label: s.user.email, ip: req.ip },
+          ws, { filePath: tmp, originalName, bytes }, { userId: s.user.id, label: s.user.email, ip: req.ip, ...pluginVia(req) },
         );
         reply.status(201);
         return result;

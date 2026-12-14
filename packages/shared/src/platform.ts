@@ -10,6 +10,8 @@ export const platformActorSchema = z.object({
   role: z.union([workspaceRoleSchema, z.literal('server-admin')]),
   /** Set when the request came from the plugin for a local Claude Code (phase 7): signed in with its token. */
   via: z.literal('plugin').optional(),
+  /** With `via`: the name of the plugin token the request signed in with (the audit names it). */
+  tokenName: z.string().optional(),
 });
 export type PlatformActor = z.infer<typeof platformActorSchema>;
 

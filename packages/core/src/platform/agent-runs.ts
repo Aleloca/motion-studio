@@ -6,7 +6,7 @@ import { isSessionId, lockScopeOf, type AgentEvent, type PlatformActor } from '@
 import { NoClaudeAccountError, PROJECT_SCOPE, runLockScope, type AgentRunHooks, type RunLease, type RunLeaseRequest } from '../agent/run-hooks.ts';
 import type { AgentRunResult } from '../agent/runner.ts';
 import { redact } from '../secrets/vault.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog } from './audit.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
 import type { PlatformDb } from './db.ts';
 
@@ -389,6 +389,6 @@ const runKey = (workspaceId: string, projectSlug: string, scope: string) => `${w
 
 function actorOf(actor: PlatformActor | null) {
   return actor
-    ? { actorType: 'user' as const, actorId: actor.userId, actorLabel: actor.label }
+    ? auditActorOf(actor)
     : { actorType: 'system' as const, actorId: null, actorLabel: 'system' };
 }

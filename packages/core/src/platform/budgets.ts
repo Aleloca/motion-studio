@@ -2,7 +2,7 @@ import type { BudgetCaps, BudgetScope, BudgetSpent, BudgetView, PaidProvider, Pl
 import type { PaidGateResult } from '../approvals/confirm-paid.ts';
 import { t } from '../i18n.ts';
 import { isPaidRecord, paidUsageOf } from '../usage/paid-usage.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog, type PluginVia } from './audit.ts';
 import type { PlatformDb } from './db.ts';
 
 /** The UTC calendar month of `now()`, as `YYYY-MM`: budgets start over at midnight UTC on the 1st. */
@@ -50,7 +50,7 @@ export class Budgets {
   }
 
   /** Saves the caps (`budget.changed` in the audit, with the caps before and after). */
-  setCaps(ws: string, caps: BudgetCaps, actor: { userId: string; label: string; ip?: string | null }): BudgetCaps {
+  setCaps(ws: string, caps: BudgetCaps, actor: { userId: string; label: string; ip?: string | null } & PluginVia): BudgetCaps {
     const before = this.caps(ws);
     this.db.prepare(
       `INSERT INTO workspace_budgets (workspace_id, total_usd, openai_usd, elevenlabs_usd, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -59,7 +59,7 @@ export class Budgets {
     ).run(ws, caps.totalUsd, caps.openaiUsd, caps.elevenlabsUsd, actor.userId, this.now());
     const after = this.caps(ws);
     this.audit.append({
-      actorType: 'user', actorId: actor.userId, actorLabel: actor.label, ip: actor.ip ?? null, workspaceId: ws,
+      ...auditActorOf(actor), workspaceId: ws,
       action: 'budget.changed', details: { from: before, to: after },
     });
     return after;

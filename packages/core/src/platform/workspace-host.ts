@@ -16,7 +16,7 @@ import { DownloadArea } from '../creatives/download-area.ts';
 import { SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
 import { serverDenyPaths } from './agent-isolation.ts';
 import { PlatformAgentRuns } from './agent-runs.ts';
-import { AuditLog } from './audit.ts';
+import { AuditLog, auditActorOf } from './audit.ts';
 import { serverTrash } from './server-trash.ts';
 import { reviewHooksFor } from './review-hooks.ts';
 import { ReviewStore } from './review-store.ts';
@@ -272,7 +272,7 @@ export class WorkspaceHost {
       onChange: ({ provider, action }) => {
         const actor = this.actorScope.getStore() ?? null;
         this.audit.append({
-          actorType: actor ? 'user' : 'system', actorId: actor?.userId ?? null, actorLabel: actor?.label ?? 'system',
+          ...(actor ? auditActorOf(actor) : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }),
           workspaceId, action: action === 'set' ? 'secrets.set' : 'secrets.removed', target: provider,
         });
       },
@@ -301,7 +301,7 @@ export class WorkspaceHost {
       // `export.created`, when an export finishes, by whoever started it: the creative, the files, the bytes, the download.
       onExportDone: ({ project, creative, download, bytes, actor }) => {
         this.audit.append({
-          actorType: actor ? 'user' : 'system', actorId: actor?.userId ?? null, actorLabel: actor?.label ?? 'system', workspaceId: id,
+          ...(actor ? auditActorOf(actor) : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }), workspaceId: id,
           action: 'export.created', target: `${project}/${creative}`,
           details: { project, creative, download: download.id, files: download.files, bytes },
         });

@@ -1,5 +1,4 @@
-import type { FastifyRequest } from 'fastify';
-import type { AuditActorType, AuditEntry, AuditEntryInput, User } from '@motion-studio/shared';
+import type { AuditActorType, AuditEntry, AuditEntryInput } from '@motion-studio/shared';
 import type { PlatformDb } from './db.ts';
 
 const DAY = 86_400_000;
@@ -10,17 +9,22 @@ export function clientOf(userAgent: string | undefined, plugin = false): 'browse
   return /\bElectron\//.test(userAgent ?? '') ? 'desktop' : 'browser';
 }
 
+/** The plugin's mark an actor carries when its request signed in with a plugin token (phase 7). */
+export interface PluginVia {
+  via?: 'plugin';
+  tokenName?: string;
+}
+
 /**
- * Who an audit row of a signed-in request names: the user, or for a plugin request (`actorType: 'plugin'`) the user and the
- * token's name (`<email> · <token name>`); the request's address and client with it.
+ * The actor fields of an audit row for a person's action. From the plugin: `actorType: 'plugin'`, the label
+ * `<email> · <token name>` and client `plugin`. Otherwise the user, with no client (the rows as they always were).
  */
-export function requestActor(req: FastifyRequest, user: User) {
-  const plugin = req.platform?.plugin ?? null;
-  return {
-    actorType: plugin ? 'plugin' as const : 'user' as const, actorId: user.id,
-    actorLabel: plugin ? `${user.email} · ${plugin.tokenName}` : user.email,
-    ip: req.ip, client: clientOf(req.headers['user-agent'], plugin !== null),
-  };
+export function auditActorOf(a: { userId: string; label: string; ip?: string | null } & PluginVia):
+  Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip' | 'client'> {
+  if (a.via === 'plugin') {
+    return { actorType: 'plugin', actorId: a.userId, actorLabel: `${a.label} · ${a.tokenName ?? '?'}`, ip: a.ip ?? null, client: 'plugin' };
+  }
+  return { actorType: 'user', actorId: a.userId, actorLabel: a.label, ip: a.ip ?? null };
 }
 
 const DEFAULT_RETENTION = 365;

@@ -25,6 +25,7 @@ const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url
 const PW = 'correct horse battery';
 const REDIRECT = 'http://127.0.0.1:5123/callback';
 const TOKEN_NAME = 'Claude Code (laptop)';
+const brief = { goal: 'Lancio app', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' };
 
 let dir: string;
 let app: FastifyInstance;
@@ -72,6 +73,18 @@ async function pluginUser(name: string, isAdmin = false) {
   return { user, token: out.token, secret };
 }
 
+type AuditRow = { id: number; actor_type: string; actor_id: string; actor_label: string; client: string | null };
+/** The newest audit row of the workspace whose action is like `action`, polled until it is written (`core.request` is written once the reply ends). */
+async function auditRow(action: string, workspaceId: string, ms = 5_000): Promise<AuditRow> {
+  const start = Date.now();
+  for (;;) {
+    const row = p.db.prepare('SELECT * FROM audit_log WHERE action LIKE ? AND workspace_id = ? ORDER BY id DESC LIMIT 1').get(action, workspaceId) as AuditRow | undefined;
+    if (row) return row;
+    if (Date.now() - start > ms) throw new Error(`no ${action} audit row`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const call = (token: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) =>
   app.inject({ method, url, payload: payload as object, headers: bearer(token) });
@@ -82,6 +95,7 @@ async function setup() {
   const member = await pluginUser('Mia');
   const viewer = await pluginUser('Vic');
   const serverAdmin = await pluginUser('Boss', true);
+  wss.setMember(ws.id, owner.user.id, 'admin', { isServerAdmin: true });
   wss.setMember(ws.id, member.user.id, 'member', { isServerAdmin: true });
   wss.setMember(ws.id, viewer.user.id, 'viewer', { isServerAdmin: true });
   return { ws, w: `/api/w/${ws.id}`, owner, member, viewer, serverAdmin };
@@ -92,16 +106,39 @@ describe('the plugin token on workspace routes', () => {
     const { ws, w, member } = await setup();
     const list = await call(member.token, 'GET', `${w}/projects`);
     expect(list.statusCode, list.body).toBe(200);
+    // A request the core serves: `core.request`, once answered.
     const created = await call(member.token, 'POST', `${w}/projects`, { name: 'Acme' });
     expect(created.statusCode, created.body).toBeLessThan(300);
-    // A platform route of the workspace (the locks) takes the token too.
-    expect((await call(member.token, 'GET', `${w}/locks`)).statusCode).toBe(200);
-    await new Promise((r) => setTimeout(r, 20));
-    const row = p.db.prepare(`SELECT * FROM audit_log WHERE action = 'core.request' AND workspace_id = ? ORDER BY id DESC LIMIT 1`).get(ws.id) as {
-      actor_type: string; actor_id: string; actor_label: string; client: string;
-    };
-    expect(row).toMatchObject({ actor_type: 'plugin', actor_id: member.user.id, client: 'plugin' });
-    expect(row.actor_label).toBe(`${member.user.email} · ${TOKEN_NAME}`);
+    const core = await auditRow('core.request', ws.id);
+    expect(core).toMatchObject({ actor_type: 'plugin', actor_id: member.user.id, client: 'plugin' });
+    expect(core.actor_label).toBe(`${member.user.email} · ${TOKEN_NAME}`);
+    // A platform route of the workspace: taking a lock.
+    const creative = await call(member.token, 'POST', `${w}/projects/acme/creatives`, { title: 'Promo', brief, generate: false });
+    expect(creative.statusCode, creative.body).toBeLessThan(300);
+    const slug = (creative.json() as { slug: string }).slug;
+    const lock = await call(member.token, 'POST', `${w}/locks`, { project: 'acme', scope: slug });
+    expect(lock.statusCode, lock.body).toBe(200);
+    const taken = await auditRow('lock.%', ws.id);
+    expect(taken).toMatchObject({ actor_type: 'plugin', actor_id: member.user.id, client: 'plugin' });
+    expect(taken.actor_label.endsWith(` · ${TOKEN_NAME}`)).toBe(true);
+  });
+
+  it('a workspace admin\'s budget change from the plugin is audited as the plugin; from the browser as before', async () => {
+    const { ws, w, owner } = await setup();
+    const caps = { totalUsd: 50, openaiUsd: null, elevenlabsUsd: null };
+    const res = await call(owner.token, 'PUT', `${w}/budget`, caps);
+    expect(res.statusCode, res.body).toBe(200);
+    const row = await auditRow('budget.changed', ws.id);
+    expect(row).toMatchObject({ actor_type: 'plugin', actor_label: `${owner.user.email} · ${TOKEN_NAME}`, client: 'plugin' });
+    // A workspace admin signed in with a cookie (no 2FA): the row it always was, without a client.
+    const { token: invite } = acc.createInvite({ email: 'web@x.test', createdBy: null });
+    const web = (await acc.acceptInvite(invite, { name: 'Web', password: PW })).user;
+    wss.setMember(ws.id, web.id, 'admin', { isServerAdmin: true });
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: web.email, password: PW } });
+    const cookie = String(login.headers['set-cookie']).split(';')[0]!;
+    const byWeb = await app.inject({ method: 'PUT', url: `${w}/budget`, payload: { ...caps, totalUsd: 60 }, headers: { cookie } });
+    expect(byWeb.statusCode, byWeb.body).toBe(200);
+    expect(await auditRow('budget.changed', ws.id)).toMatchObject({ actor_type: 'user', actor_id: web.id, actor_label: web.email, client: null });
   });
 
   it('a viewer is refused with 403 plugin-viewer, on forwarded and platform routes alike', async () => {

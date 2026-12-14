@@ -1,6 +1,6 @@
 import { DEFAULT_QUEUE_LIMITS, type QueueLimits, type WorkspaceQueueLimits } from '@motion-studio/shared';
 import { gateResource, type Admission, type GateResource, type JobGate } from '../jobs/job-gate.ts';
-import type { AuditLog } from './audit.ts';
+import { auditActorOf, type AuditLog, type PluginVia } from './audit.ts';
 import type { ClaudeAvailability } from './claude-accounts.ts';
 import type { PlatformDb } from './db.ts';
 
@@ -18,7 +18,7 @@ const MIN_SAMPLES = 3;
 /** setTimeout's longest delay; a later reset is reached in steps. */
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
-export interface QueueLimitsActor { userId: string; label: string; ip?: string | null }
+export interface QueueLimitsActor extends PluginVia { userId: string; label: string; ip?: string | null }
 
 export interface ServerJobGateOptions {
   /** Where the limits are kept (`server_settings`, `workspace_limits`). */
@@ -273,7 +273,7 @@ export class ServerJobGate {
 
   private record(actor: QueueLimitsActor, workspaceId: string | null, from: unknown, to: unknown): void {
     this.opts.audit?.append({
-      actorType: 'user', actorId: actor.userId, actorLabel: actor.label, ip: actor.ip ?? null, workspaceId,
+      ...auditActorOf(actor), workspaceId,
       action: 'queue.limits.changed', details: { from, to },
     });
   }
