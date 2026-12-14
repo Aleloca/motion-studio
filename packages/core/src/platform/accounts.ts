@@ -164,6 +164,13 @@ export class Accounts {
    * `reissue` (`ADMIN_INVITE_REISSUE=1`, the recovery for a lost link): the pending admin invites for that email are
    * revoked (expired now) and a new one is minted; still only while no admin exists.
    */
+  /** True while the server has no admin and no live admin invite: only `ADMIN_EMAIL` can then make the first admin. */
+  needsFirstAdmin(): boolean {
+    if (this.db.prepare('SELECT 1 AS x FROM users WHERE is_admin = 1 LIMIT 1').get()) return false;
+    return !this.db.prepare('SELECT 1 AS x FROM invites WHERE is_admin = 1 AND accepted_at IS NULL AND expires_at > ? LIMIT 1')
+      .get(this.now());
+  }
+
   bootstrapAdmin(email: string, opts: { reissue?: boolean } = {}): { token: string } | null {
     const addr = emailSchema.safeParse(email);
     if (!addr.success) throw new AccountError('email-invalid');

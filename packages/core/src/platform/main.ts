@@ -56,6 +56,11 @@ export interface PlatformServerOptions {
   adminEmail?: string;
   /** `ADMIN_INVITE_REISSUE=1`: while no admin exists, revoke the pending admin invite for `adminEmail` and print a new one. */
   reissueAdminInvite?: boolean;
+  /**
+   * The production entry's rule: refuse to start when the database has no admin and no live admin invite and `adminEmail`
+   * is unset (nobody could ever sign in as an admin). Default off (tests).
+   */
+  requireAdminEmail?: boolean;
   /** The web build to serve (with the SPA fallback for the UI's paths). */
   webDir?: string;
   /** `PLATFORM_INSECURE_COOKIES=1`: session cookie without `Secure` (local HTTP only). */
@@ -290,6 +295,9 @@ export async function startPlatformServer(
     for (const d of SERVER_FOLDERS) mkdirSync(join(opts.dataDir, d), { recursive: true, mode: 0o700 });
     // Checked before anything starts; the invite itself is minted only once the server listens (a failed start leaves none).
     if (opts.adminEmail !== undefined && !emailSchema.safeParse(opts.adminEmail).success) throw adminEmailError(opts.adminEmail);
+    if (opts.requireAdminEmail && !opts.adminEmail && new Accounts(store, secretKey).needsFirstAdmin()) {
+      throw new Error('ADMIN_EMAIL is required until the server has an admin: set it to the first admin\'s address');
+    }
 
     // One language for the whole server (the locale is process-wide): saved in server_settings, applied now, saved again
     // whenever a server admin changes it through a workspace's language route.

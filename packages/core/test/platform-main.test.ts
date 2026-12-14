@@ -213,6 +213,24 @@ describe('startPlatformServer', () => {
     await expect(start({ adminEmail: 'not-an-email' })).rejects.toThrow(/ADMIN_EMAIL.*not-an-email/);
   });
 
+  it('with requireAdminEmail, refuses to start without ADMIN_EMAIL only while there is no admin and no live admin invite', async () => {
+    await expect(start({ adminEmail: undefined, requireAdminEmail: true }))
+      .rejects.toThrow(/^ADMIN_EMAIL is required until the server has an admin/);
+    // Without the rule (the default) the same start goes on.
+    await (await start({ adminEmail: undefined })).close();
+    // A live admin invite: the link was printed at an earlier start, so the server starts without ADMIN_EMAIL.
+    const store = openPlatformDb(dir);
+    const acc = new Accounts(store, Buffer.from(secretKey, 'hex'));
+    const { token } = acc.createInvite({ email: 'boss@example.test', isAdmin: true, createdBy: null });
+    store.close();
+    await (await start({ adminEmail: undefined, requireAdminEmail: true })).close();
+    // An admin: same.
+    const store2 = openPlatformDb(dir);
+    await new Accounts(store2, Buffer.from(secretKey, 'hex')).acceptInvite(token, { name: 'Boss', password: PW });
+    store2.close();
+    await (await start({ adminEmail: undefined, requireAdminEmail: true })).close();
+  });
+
   it('passes the shared deps once to every workspace core: one runner, git, render, media, sandbox, Chrome installer and language', async () => {
     const seen: ServerDeps[] = [];
     const s = await start({ buildCore: async (deps) => { seen.push(deps); return buildServer(deps); } });

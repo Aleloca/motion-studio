@@ -64,6 +64,7 @@ describe('serverConfigFromEnv', () => {
       adminEmail: 'admin@example.test',
       trustProxy: '172.18.0.0/16',
       reissueAdminInvite: false,
+      requireAdminEmail: true,
       s3: { endpoint: 'http://127.0.0.1:9100', bucket: 'motion-studio', region: 'us-east-1', pathStyle: true },
     });
     expect(opts).not.toHaveProperty('insecureCookies');

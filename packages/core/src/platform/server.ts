@@ -44,6 +44,8 @@ export function serverConfigFromEnv(env: NodeJS.ProcessEnv, dev: DevServerOption
     ...(env.PREVIEW_ORIGIN ? { previewOrigin: env.PREVIEW_ORIGIN } : {}),
     ...(env.ADMIN_EMAIL ? { adminEmail: env.ADMIN_EMAIL } : {}),
     reissueAdminInvite: env.ADMIN_INVITE_REISSUE === '1',
+    // Checked once the database is open (after a restore from the bucket): no admin and no live admin invite.
+    requireAdminEmail: true,
     ...(trustProxy ? { trustProxy } : {}),
     webDir: WEB_DIR,
     s3,

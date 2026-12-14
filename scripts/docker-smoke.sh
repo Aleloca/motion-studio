@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test of the Motion Studio server image (`pnpm docker:smoke`): build, start, admin invite, accept + create a project,
-# restart on the same volume, restore on an empty volume from the bucket, volume owner, wrong environment.
+# restart on the same volume, restore on an empty volume from the bucket, volume owner, wrong environment (no SECRET_KEY,
+# refused S3 credentials, no ADMIN_EMAIL while there is no admin).
 # Uses the local S3 test server (scripts/minio-test.sh) and TEST-ONLY S3 credentials; nothing it generates is printed.
 # The agent sandbox is not exercised here (no custom security options): the server starts and reports no sandbox.
 set -uo pipefail
@@ -14,8 +15,8 @@ URL="http://127.0.0.1:$PORT"
 ORIGIN=https://smoke.example.test   # the production entry refuses http: origins; requests send it as their Origin
 EMAIL=smoke@example.com
 RUN="$$"
-C1=ms-smoke-1-$RUN C2=ms-smoke-2-$RUN C3=ms-smoke-3-$RUN C4=ms-smoke-4-$RUN
-V1=ms-smoke-vol1-$RUN V2=ms-smoke-vol2-$RUN V3=ms-smoke-vol3-$RUN V4=ms-smoke-vol4-$RUN
+C1=ms-smoke-1-$RUN C2=ms-smoke-2-$RUN C3=ms-smoke-3-$RUN C4=ms-smoke-4-$RUN C5=ms-smoke-5-$RUN
+V1=ms-smoke-vol1-$RUN V2=ms-smoke-vol2-$RUN V3=ms-smoke-vol3-$RUN V4=ms-smoke-vol4-$RUN V5=ms-smoke-vol5-$RUN
 TMP="$(mktemp -d)"; chmod 700 "$TMP"
 SECRET_KEY="$(openssl rand -hex 32)"
 PASSWORD="$(openssl rand -hex 16)"
@@ -23,8 +24,8 @@ COOKIE=""
 FAILED=0
 
 cleanup() {
-  docker rm -f "$C1" "$C2" "$C3" "$C4" >/dev/null 2>&1
-  docker volume rm -f "$V1" "$V2" "$V3" "$V4" >/dev/null 2>&1
+  docker rm -f "$C1" "$C2" "$C3" "$C4" "$C5" >/dev/null 2>&1
+  docker volume rm -f "$V1" "$V2" "$V3" "$V4" "$V5" >/dev/null 2>&1
   scripts/minio-test.sh down >/dev/null 2>&1
   docker network rm "$NET" >/dev/null 2>&1
   rm -rf "$TMP"
@@ -141,7 +142,9 @@ has_project() { api GET "/api/w/$WS/projects" | grep -q "\"$SLUG\""; }
 docker stop -t 70 "$C1" >/dev/null && docker rm "$C1" >/dev/null || fail "restart" "stop"
 run_server "$C1" "$V1" "$TMP/env" publish
 wait_healthy "$C1" || { docker logs "$C1" 2>&1 | tail -15; fail "restart" "not healthy after restart"; }
-docker logs "$C1" 2>&1 | grep -q "restored from the bucket" && fail "restart" "the database was restored from the bucket on a volume that has it"
+# The logs go to a file first: `docker logs | grep -q` under pipefail fails when grep exits before docker logs is done.
+docker logs "$C1" >"$TMP/restart.log" 2>&1 || fail "restart" "docker logs"
+grep -q "restored from the bucket" "$TMP/restart.log" && fail "restart" "the database was restored from the bucket on a volume that has it"
 login || fail "restart" "the admin cannot sign in after the restart"
 has_project || fail "restart" "the project is gone"
 pass "restart: user and project survive on the same volume"
@@ -151,7 +154,8 @@ docker stop -t 70 "$C1" >/dev/null && docker rm "$C1" >/dev/null || fail "restor
 docker volume create "$V2" >/dev/null
 run_server "$C2" "$V2" "$TMP/env" publish
 wait_healthy "$C2" || { docker logs "$C2" 2>&1 | tail -15; fail "restore" "not healthy on the empty volume"; }
-docker logs "$C2" 2>&1 | grep -q "restored from the bucket" || fail "restore" "no restore line in the logs"
+docker logs "$C2" >"$TMP/restore.log" 2>&1 || fail "restore" "docker logs"
+grep -q "restored from the bucket" "$TMP/restore.log" || fail "restore" "no restore line in the logs"
 COOKIE=""; rm -f "$TMP/cookie.h"; login || fail "restore" "the admin cannot sign in on the restored server"
 has_project || fail "restore" "the project is missing after the restore"
 pass "restore: empty volume + same SECRET_KEY and bucket brings back user and project"
@@ -175,15 +179,20 @@ expect_refused() { # step name, container, volume, envfile, text the log line ho
   [ "$(docker inspect --format '{{.State.Running}}' "$2")" = false ] || fail "$1" "the container did not stop"
   code="$(docker inspect --format '{{.State.ExitCode}}' "$2")"
   [ "$code" != 0 ] || fail "$1" "exit code 0"
-  local log; log="$(docker logs "$2" 2>&1)"
-  echo "$log" | grep -q "$5" || fail "$1" "no '$5' in the log"
-  [ "$(echo "$log" | grep -c .)" = 1 ] || fail "$1" "the log is not one line ($(echo "$log" | grep -c .) lines)"
-  for secret in "$SECRET_KEY" ms-test-secret-key bad-secret-value; do echo "$log" | grep -qF "$secret" && fail "$1" "a secret is in the log"; done
+  local log="$TMP/$2.log" lines
+  docker logs "$2" >"$log" 2>&1 || fail "$1" "docker logs"
+  grep -q "$5" "$log" || fail "$1" "no '$5' in the log"
+  lines="$(grep -c . "$log")"
+  [ "$lines" = 1 ] || fail "$1" "the log is not one line ($lines lines)"
+  for secret in "$SECRET_KEY" ms-test-secret-key bad-secret-value; do grep -qF "$secret" "$log" && fail "$1" "a secret is in the log"; done
   pass "$1: exit $code, one log line"
 }
 grep -v '^SECRET_KEY=' "$TMP/env" > "$TMP/env-nokey"; chmod 600 "$TMP/env-nokey"
 expect_refused "wrong env: SECRET_KEY missing" "$C3" "$V3" "$TMP/env-nokey" "SECRET_KEY is required"
 write_env "$TMP/env-badS3" "$SECRET_KEY" "bad-secret-value"
 expect_refused "wrong env: bad S3 secret" "$C4" "$V4" "$TMP/env-badS3" "the bucket refused the credentials"
+# No ADMIN_EMAIL on a server with no admin (an empty volume and no bucket to restore from): nobody could ever be admin.
+grep -v -e '^ADMIN_EMAIL=' -e '^S3_' "$TMP/env" > "$TMP/env-noadmin"; chmod 600 "$TMP/env-noadmin"
+expect_refused "wrong env: ADMIN_EMAIL missing with no admin" "$C5" "$V5" "$TMP/env-noadmin" "ADMIN_EMAIL is required until the server has an admin"
 
 echo "ALL PASS"
