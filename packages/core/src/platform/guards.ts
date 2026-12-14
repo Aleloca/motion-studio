@@ -1,15 +1,18 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { SessionView } from '@motion-studio/shared';
+import type { PlatformActor, SessionView, User, WorkspaceRole } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
 import { WorkspaceError } from '../workspace-store.ts';
 import type { PlatformDb } from './db.ts';
+import type { PluginTokens } from './plugin-tokens.ts';
+import type { Workspaces } from './workspaces.ts';
 
 export type PlatformErrorCode =
   | 'signed-out' | '2fa-required' | '2fa-pending' | 'not-admin' | 'cross-origin' | 'rate-limited'
   | 'invalid-request' | 'not-found' | 'role' | 'self-change' | 'workspaces-unavailable'
   | 'storage-off' | 'storage-held' | 'limit-above-server' | 'locked' | 'agent-running' | 'no-takeover'
   | 'review-not-found' | 'review-link-exists' | 'review-read-only' | 'review-round-closed' | 'review-not-yours'
-  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'totp-required' | 'bad-totp';
+  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'totp-required' | 'bad-totp'
+  | 'plugin-signed-out' | 'plugin-not-allowed' | 'plugin-viewer';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {
@@ -22,13 +25,24 @@ export class PlatformError extends WorkspaceError {
   }
 }
 
-/** What the platform knows about the request's sender, set from the `ms_session` cookie before any route runs. */
+/** The plugin token a request signed in with (phase 7). */
+export interface PluginSignIn {
+  tokenId: string;
+  tokenName: string;
+}
+
+/**
+ * What the platform knows about the request's sender, set before any route runs: from the plugin's `Authorization: Bearer`
+ * token when there is one, otherwise from the `ms_session` cookie.
+ */
 export interface PlatformRequestState {
   session: SessionView | null;
   /** The raw session id from the cookie, when it names a live session (logout, password change, TOTP step). */
   sessionId: string | null;
   /** `server_settings.require_totp`, read only for requests with a session. */
   totpRequired: boolean;
+  /** Set when the request signed in with a plugin token (its `session` is the token's user, `sessionId` null). */
+  plugin: PluginSignIn | null;
 }
 
 declare module 'fastify' {
@@ -56,6 +70,64 @@ export function readSessionCookie(header: string | undefined): string | null {
 
 export function sessionCookie(value: string, maxAgeSec: number, secure: boolean): string {
   return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}${secure ? '; Secure' : ''}`;
+}
+
+// ---- plugin token (phase 7) ----
+
+/** The token of an `Authorization: Bearer …` header (possibly empty); undefined when the request sends no Bearer header. */
+export function readBearer(header: string | undefined): string | undefined {
+  const m = /^Bearer(?:[ \t]+(.*))?$/i.exec(header?.trim() ?? '');
+  return m ? (m[1] ?? '').trim() : undefined;
+}
+
+/** The plugin's sign-in with a token: its user and the token, or 401 `plugin-signed-out` (unknown, revoked, expired, user disabled or without 2FA). */
+export function pluginSignIn(tokens: PluginTokens, raw: string): { user: User; plugin: PluginSignIn; expiresAt: number } {
+  const v = tokens.verify(raw);
+  if (!v) throw new PlatformError(401, 'plugin-signed-out', t().platform.pluginSignedOut);
+  return { user: v.user, plugin: { tokenId: v.tokenId, tokenName: v.tokenName }, expiresAt: v.expiresAt };
+}
+
+/**
+ * The role a plugin request acts with in a workspace, from the user's role there (`Workspaces.roleOf`): the membership role,
+ * and a server admin who is not a member acts as a workspace admin (never with a server admin's reach). A viewer cannot
+ * work from Claude Code: 403 `plugin-viewer`.
+ */
+export function pluginRole(role: WorkspaceRole | 'server-admin'): WorkspaceRole {
+  if (role === 'viewer') throw new PlatformError(403, 'plugin-viewer', t().platform.pluginViewer);
+  return role === 'server-admin' ? 'admin' : role;
+}
+
+/**
+ * A plugin request's actor in a workspace (`via: 'plugin'`) and the role the route policy checks: 404 for a workspace that
+ * does not exist or a stranger to it, 403 `plugin-viewer` for a viewer.
+ */
+export function pluginWorkspaceActor(
+  workspaces: Pick<Workspaces, 'roleOf' | 'get'>, user: User, workspaceId: string,
+): { actor: PlatformActor; policyRole: WorkspaceRole } {
+  const role = workspaces.roleOf(user, workspaceId);
+  if (role === null) throw new PlatformError(404, 'not-found', t().errors.notFound);
+  try { workspaces.get(workspaceId); } catch { throw new PlatformError(404, 'not-found', t().errors.notFound); }
+  const policyRole = pluginRole(role);
+  return { actor: { userId: user.id, label: user.email, role: policyRole, via: 'plugin' }, policyRole };
+}
+
+/**
+ * The role a signed-in request acts with in a workspace where the user's role (`Workspaces.roleOf`) is `role`: a server
+ * admin's whenever the user is one, except for a plugin request (see pluginRole).
+ */
+export function actingRole(req: FastifyRequest, role: WorkspaceRole | 'server-admin'): WorkspaceRole | 'server-admin' {
+  if (req.platform.plugin) return pluginRole(role);
+  return req.platform.session?.user.isAdmin ? 'server-admin' : role;
+}
+
+/** Whether the request has a server admin's reach: its user is one and it did not come from the plugin. */
+export function actsAsServerAdmin(req: FastifyRequest): boolean {
+  return req.platform.session?.user.isAdmin === true && req.platform.plugin === null;
+}
+
+/** Where a plugin request may go: the workspace routes, `GET /api/auth/me` and the git routes. */
+export function pluginMayReach(method: string, path: string): boolean {
+  return /^\/(?:api\/w|git)(?:\/|$)/.test(path) || (method === 'GET' && path === '/api/auth/me');
 }
 
 // ---- server settings ----

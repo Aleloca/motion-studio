@@ -1,11 +1,26 @@
-import type { AuditActorType, AuditEntry, AuditEntryInput } from '@motion-studio/shared';
+import type { FastifyRequest } from 'fastify';
+import type { AuditActorType, AuditEntry, AuditEntryInput, User } from '@motion-studio/shared';
 import type { PlatformDb } from './db.ts';
 
 const DAY = 86_400_000;
 
-/** The audit's `client` of a request: the desktop app (Electron's user agent) or a browser. */
-export function clientOf(userAgent: string | undefined): 'browser' | 'desktop' {
+/** The audit's `client` of a request: the plugin for a local Claude Code, the desktop app (Electron's user agent) or a browser. */
+export function clientOf(userAgent: string | undefined, plugin = false): 'browser' | 'desktop' | 'plugin' {
+  if (plugin) return 'plugin';
   return /\bElectron\//.test(userAgent ?? '') ? 'desktop' : 'browser';
+}
+
+/**
+ * Who an audit row of a signed-in request names: the user, or for a plugin request (`actorType: 'plugin'`) the user and the
+ * token's name (`<email> · <token name>`); the request's address and client with it.
+ */
+export function requestActor(req: FastifyRequest, user: User) {
+  const plugin = req.platform?.plugin ?? null;
+  return {
+    actorType: plugin ? 'plugin' as const : 'user' as const, actorId: user.id,
+    actorLabel: plugin ? `${user.email} · ${plugin.tokenName}` : user.email,
+    ip: req.ip, client: clientOf(req.headers['user-agent'], plugin !== null),
+  };
 }
 
 const DEFAULT_RETENTION = 365;

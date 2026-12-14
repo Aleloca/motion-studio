@@ -88,7 +88,7 @@ export class PluginTokens {
   }
 
   /** The token's user, or null (unknown, revoked, expired, user disabled or without the second factor). */
-  verify(raw: string): { tokenId: string; tokenName: string; user: User } | null {
+  verify(raw: string): { tokenId: string; tokenName: string; user: User; expiresAt: number } | null {
     if (!TOKEN_SHAPE.test(raw)) return null;
     const at = this.now();
     const row = this.db.prepare('SELECT * FROM api_tokens WHERE token_hash = ?').get(sha256(raw)) as TokenRow | undefined;
@@ -98,7 +98,7 @@ export class PluginTokens {
     if (row.last_used_at === null || at - row.last_used_at >= LAST_USED_EVERY) {
       this.db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(at, row.id);
     }
-    return { tokenId: row.id, tokenName: row.name, user };
+    return { tokenId: row.id, tokenName: row.name, user, expiresAt: row.expires_at };
   }
 
   /** The user's live tokens (not revoked, not expired), newest first. */

@@ -11,7 +11,7 @@ import { t } from '../i18n.ts';
 import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
-import { AuditLog, clientOf } from './audit.ts';
+import { AuditLog, requestActor } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { registerOAuthRoutes } from './oauth-routes.ts';
 import { PluginTokens } from './plugin-tokens.ts';
@@ -32,7 +32,8 @@ import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
 import { registerImportRoutes } from './import-routes.ts';
 import {
-  createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, readSessionCookie, requireTotpIfNeeded, totpRefusal,
+  createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, pluginMayReach, pluginRole, pluginSignIn,
+  pluginWorkspaceActor, readBearer, readSessionCookie, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
@@ -299,9 +300,19 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   if (preview && previewHost) registerPreviewForward(app, { previewHost, server: preview.server });
   app.addHook('onRequest', originCheck(deps.origin));
   app.addHook('onRequest', async (req) => {
+    req.platform = { session: null, sessionId: null, totpRequired: false, plugin: null };
+    // Phase 7: the plugin's token signs in instead of the cookie (it wins over one sent with it), and only where the plugin
+    // may go. WebSocket upgrades never come here: they take the cookie alone.
+    const bearer = readBearer(req.headers.authorization);
+    if (bearer !== undefined) {
+      const { user, plugin, expiresAt } = pluginSignIn(ctx.pluginTokens, bearer);
+      if (!pluginMayReach(req.method, pathOf(req.url))) throw new PlatformError(403, 'plugin-not-allowed', t().platform.pluginNotAllowed);
+      req.platform = { session: { userId: user.id, user, totpVerified: true, expiresAt }, sessionId: null, totpRequired: isTotpRequired(store), plugin };
+      return;
+    }
     const raw = readSessionCookie(req.headers.cookie);
     const session = raw ? ctx.accounts.session(raw) : null;
-    req.platform = { session, sessionId: session ? raw : null, totpRequired: session ? isTotpRequired(store) : false };
+    req.platform = { session, sessionId: session ? raw : null, totpRequired: session ? isTotpRequired(store) : false, plugin: null };
   });
 
   // Public, no session and no rate limit: what the desktop shell and the settings read before anyone signs in.
@@ -328,10 +339,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       const res = reply.raw;
       try {
         ctx.audit.append({
-          actorType: 'user', actorId: user.id, actorLabel: user.email, workspaceId, action: 'core.request',
+          ...requestActor(req, user), workspaceId, action: 'core.request',
           target: m?.pattern ?? null,
           details: { method: req.method, status: res.statusCode, params: redactParams(m?.params ?? {}), ...(res.writableFinished ? {} : { aborted: true }) },
-          ip: req.ip, client: clientOf(req.headers['user-agent']),
         });
       } catch (err) { logError(err); }
     };
@@ -355,9 +365,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       if (status !== 200 && !(status === 206 && /^bytes=0-/.test(String(req.headers.range ?? '').trim()))) return;
       try {
         ctx.audit.append({
-          actorType: 'user', actorId: user.id, actorLabel: user.email, workspaceId, action: 'export.downloaded', target: m.params.id ?? null,
+          ...requestActor(req, user), workspaceId, action: 'export.downloaded', target: m.params.id ?? null,
           details: { project: m.params.slug, download: m.params.id, file: m.pattern === DOWNLOAD_ROUTES.zip ? 'zip' : m.params.name, status },
-          ip: req.ip, client: clientOf(req.headers['user-agent']),
         });
       } catch (err) { logError(err); }
     };
@@ -372,8 +381,14 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     markGuarded(scope);
     scope.addHook('onRequest', async (req) => {
       // Any workspace id that is not a UUID: 404 before the guards.
-      if (!UUID.test(workspaceIdOf(req))) throw notFound();
-      requireTotpIfNeeded(req);
+      const id = workspaceIdOf(req);
+      if (!UUID.test(id)) throw notFound();
+      const s = requireTotpIfNeeded(req);
+      // Phase 7: a viewer cannot work from Claude Code, on the platform's own routes as on the core's (403 `plugin-viewer`).
+      if (req.platform.plugin) {
+        const role = ctx.workspaces.roleOf(s.user, id);
+        if (role !== null) pluginRole(role);
+      }
     });
     // Tripwire: whatever the path parsing above, a handler never sees an `:id` that is not a UUID.
     scope.addHook('preHandler', async (req) => {
@@ -402,12 +417,15 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
         const handler = async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
           const s = requireTotpIfNeeded(req);
           const id = req.params.id;
-          const actor = workspaceActor(ctx, s.user, id);
           // The route policy needs the core's own router (the pattern it matches is what decides): it runs inside the core,
-          // before any body or handler (WorkspaceHost.authorize). A server admin keeps that reach as a member too.
+          // before any body or handler (WorkspaceHost.authorize). A server admin keeps that reach as a member too, except
+          // from the plugin (phase 7): there the membership role counts, and a server admin who is no member is a workspace admin.
+          const { actor, policyRole } = req.platform.plugin
+            ? pluginWorkspaceActor(ctx.workspaces, s.user, id)
+            : (() => { const a = workspaceActor(ctx, s.user, id); return { actor: a, policyRole: s.user.isAdmin ? 'server-admin' as const : a.role }; })();
           await host.get(id); // a failed build is answered here, as a platform error
           host.actors.set(req.raw, actor);
-          host.policyRoles.set(req.raw, s.user.isAdmin ? 'server-admin' : actor.role);
+          host.policyRoles.set(req.raw, policyRole);
           // State-changing requests only: reads and CORS preflights (OPTIONS) change nothing.
           if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, s.user);
           else if (req.method === 'GET') auditDownloadWhenAnswered(req, reply, id, s.user);

@@ -8,6 +8,8 @@ export const platformActorSchema = z.object({
   userId: z.string(),
   label: z.string(),
   role: z.union([workspaceRoleSchema, z.literal('server-admin')]),
+  /** Set when the request came from the plugin for a local Claude Code (phase 7): signed in with its token. */
+  via: z.literal('plugin').optional(),
 });
 export type PlatformActor = z.infer<typeof platformActorSchema>;
 

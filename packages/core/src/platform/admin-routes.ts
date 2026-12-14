@@ -8,7 +8,7 @@ import { t } from '../i18n.ts';
 import { retentionDays, setRetentionDays, type AuditFilter } from './audit.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
 import { StorageUnavailableError, type StorageService } from './storage/storage-service.ts';
-import { isTotpRequired, PlatformError, requireServerAdmin, requireTotpIfNeeded, setTotpRequired } from './guards.ts';
+import { actsAsServerAdmin, isTotpRequired, PlatformError, requireServerAdmin, requireTotpIfNeeded, setTotpRequired } from './guards.ts';
 
 const CSV_MAX_ROWS = 10_000;
 
@@ -217,7 +217,7 @@ export function registerWorkspaceAdminRoutes(scope: FastifyInstance, ctx: Platfo
     // A server admin's role holds for any id: an unknown workspace is 404 for them too (members, invites, audit).
     try { workspaces.get(id); } catch { throw new PlatformError(404, 'not-found', t().errors.notFound); }
     if (role !== 'admin' && role !== 'server-admin') throw new PlatformError(403, 'role', t().platform.roleRequired);
-    return { s, actor: { isServerAdmin: s.user.isAdmin } };
+    return { s, actor: { isServerAdmin: actsAsServerAdmin(req) } };
   };
 
   scope.get<{ Params: { id: string } }>('/:id/members', async (req) => {

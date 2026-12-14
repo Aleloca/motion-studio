@@ -6,9 +6,9 @@ import {
 import { CREATIVE_SLUG_RE, CreativeStore } from '../creatives/creative-store.ts';
 import { t } from '../i18n.ts';
 import { SLUG_RE } from '../workspace-store.ts';
-import { clientOf } from './audit.ts';
+import { requestActor } from './audit.ts';
 import { parseBody, type PlatformContext } from './auth-routes.ts';
-import { PlatformError, requireTotpIfNeeded } from './guards.ts';
+import { actingRole, PlatformError, requireTotpIfNeeded } from './guards.ts';
 import { reviewHooksFor } from './review-hooks.ts';
 import { REVIEW_MAX_NAME, type LinkRow } from './review-store.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
@@ -62,8 +62,7 @@ export function registerReviewRoutes(scope: FastifyInstance, ctx: PlatformContex
   const changed = (req: FastifyRequest<{ Params: Params }>, user: User, action: string, details: Record<string, unknown>) => {
     const { id, project, scope: group } = req.params;
     ctx.audit.append({
-      actorType: 'user', actorId: user.id, actorLabel: user.email, workspaceId: id, action, target: `${project}/${group}`,
-      details, ip: req.ip, client: clientOf(req.headers['user-agent']),
+      ...requestActor(req, user), workspaceId: id, action, target: `${project}/${group}`, details,
     });
     host.broadcast(id, { type: 'review', project, scope: group, event: 'link' });
     deps.onChanged?.();
@@ -86,8 +85,8 @@ export function registerReviewRoutes(scope: FastifyInstance, ctx: PlatformContex
     await host.get(id);
     const exists = await new CreativeStore(join(deps.dataDir, 'workspaces', id, 'projects', project)).get(group).then(() => true, () => false);
     if (!exists) throw notFound();
-    const role = user.isAdmin ? 'server-admin' : ctx.workspaces.roleOf(user, id)!;
-    const { link } = reviews.create(id, project, group, locale, { userId: user.id, label: user.email, role });
+    const role = actingRole(req, ctx.workspaces.roleOf(user, id)!);
+    const { link } = reviews.create(id, project, group, locale, { userId: user.id, label: user.email, role, ...(req.platform.plugin ? { via: 'plugin' as const } : {}) });
     changed(req, user, 'review.link.created', { link: link.id, locale });
     return view(req)!;
   });

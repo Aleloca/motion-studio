@@ -132,6 +132,11 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
       if (req.headers.cookie?.includes('ms_session=')) clearCookie(reply);
       throw new PlatformError(401, 'signed-out', t().platform.signedOut);
     }
+    // Phase 7: the plugin's token has no cookie, and no server admin's reach (a workspace it is no member of: as its admin).
+    if (req.platform.plugin) {
+      const workspaces = ctx.workspaces.listFor(s.user).map((w) => (w.role === 'server-admin' ? { ...w, role: 'admin' as const } : w));
+      return { user: s.user, workspaces, mustEnrollTotp: false, totpPending: false };
+    }
     // Sliding expiry: the cookie follows the session's (renewed) expiry.
     reply.header('Set-Cookie', sessionCookie(req.platform.sessionId!, (s.expiresAt - ctx.now()) / 1000, ctx.secureCookies));
     const totpPending = s.user.totpEnabled && !s.totpVerified;
