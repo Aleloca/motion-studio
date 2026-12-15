@@ -226,7 +226,9 @@ describe('turns over WebSocket', () => {
     const args = JSON.parse(await readFile(join(base, 'args.json'), 'utf8')).args as string[];
     expect(args.filter((a, i) => args[i - 1] === '--add-dir')).toEqual([codebase]);
     expect(args).toContain(`Edit(/${codebase}/**)`);
-    expect(args).not.toContain('--allowedTools'); // the console has no default tools
+    // The console has no default tools: its allow list is only the project's own Edit rule (granted by rule, env scrub).
+    const allowed = args.indexOf('--allowedTools') === -1 ? [] : args.slice(args.indexOf('--allowedTools') + 1, args.findIndex((a, k) => k > args.indexOf('--allowedTools') && a.startsWith('--')) >>> 0);
+    expect(allowed.length > 0 && allowed.every((r) => /^Edit\(.*\/acme\/\*\*\)$/.test(r))).toBe(true);
     // Decision 792: the overlapping stored folder is left out with a progress line that names it.
     const skipped = messages.flatMap((m) => (m.type === 'agent' && m.jobId === id && m.event.kind === 'progress' ? [m.event.text] : []));
     expect(skipped).toContain(t().jobs.codebaseIgnored({ path: base, reason: t().errors.codebaseOverlap }));

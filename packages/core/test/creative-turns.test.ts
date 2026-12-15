@@ -82,7 +82,8 @@ describe('CreativeTurnService', { timeout: 90_000 }, () => {
     await finalState((await service.start(ref, { text: 'ancora', pins: [] })).id);
     const all = await prompts();
     expect(all).toHaveLength(3);
-    for (const { args } of all) expect(args.slice(args.indexOf('--allowedTools') + 1)).toEqual([...AGENT_ALLOWED_TOOLS]);
+    // The project's own Edit rule follows the tools (edits in the project are granted by rule since the env scrub).
+    for (const { args } of all) expect(args.slice(args.indexOf('--allowedTools') + 1).filter((r) => !/^Edit\(.*\/\*\*\)$/.test(r))).toEqual([...AGENT_ALLOWED_TOOLS]);
   });
 
   it('a turn Motion Studio asks for itself (app): its instruction reaches the prompt only, never the chat as the user\'s (subtitles Task 19)', async () => {
