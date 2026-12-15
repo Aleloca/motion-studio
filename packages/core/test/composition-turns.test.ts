@@ -7,7 +7,7 @@
  * `starFileMissing` versus `notRendered`. The real frames in Chrome are in previews.chrome.test.ts.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -21,7 +21,8 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AgentBridge } from '../src/bridge/bridge.ts';
 import { CompositionFolderError, folderProblem, readCompositionFolder } from '../src/compositions/composition-files.ts';
 import { checkComposition, checkTargets, writeNormalized } from '../src/creatives/composition-contract.ts';
-import { acceptedDurationsOf } from '../src/creatives/composition-turn.ts';
+import { acceptedDurationsOf, seedTargets } from '../src/creatives/composition-turn.ts';
+import { slotUntouched } from '../src/creatives/creative-turns.ts';
 import { UrlSigner } from '../src/server/signed-urls.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { storyboardDir, storyboardPlan, sweepStoryboardTemps } from '../src/creatives/previews.ts';
@@ -383,8 +384,8 @@ describe('the draft of a change (server report of 2026-12-15)', { timeout: 120_0
     }
     const prompt = prompts().at(-1)!.prompt;
     expect(prompt).toContain(`- creatives/${slug}/outputs/v2/compositions/<format-id>/ already holds a draft for these formats (test-wide, test-tall): Motion Studio put there an exact copy of v1's composition`);
-    expect(prompt).toContain('Edit it in place');
-    expect(prompt).toContain(`never copy from \`creatives/${slug}/outputs/v*\``);
+    expect(prompt).toContain('Work on it in place');
+    expect(prompt).toContain('Never copy from the earlier versions\' folders');
     expect(prompt).toContain(`- Never write into the other \`creatives/${slug}/outputs/v*\` folders: they hold earlier versions.`);
   });
 
@@ -416,6 +417,7 @@ describe('the draft of a change (server report of 2026-12-15)', { timeout: 120_0
     await turn(slug, { text: 'Add subtitles' });
     expect(prompts().length).toBe(before + 1);
     expect(prompts().at(-1)!.prompt).toContain('already holds a draft');
+    expect(prompts().at(-1)!.prompt).toContain('- A turn that leaves these drafts exactly as they are (e.g. one that only calls a tool) makes no new version.');
     expect((await store().readVersions(slug)).map((v) => v.n)).toEqual([1]);
     expect(await systemTexts(slug)).toContain(t().jobs.noOutputChanged({ n: 1, brief: false }));
     // The unsaved folder (the drafts) is gone: the next turn takes v2 again.
@@ -434,6 +436,39 @@ describe('the draft of a change (server report of 2026-12-15)', { timeout: 120_0
     expect(prompts().length).toBe(before + 1);
     expect((await store().readVersions(slug)).map((v) => v.n)).toEqual([1]);
     expect(await systemTexts(slug)).toContain(t().jobs.noOutputChanged({ n: 1, brief: false }));
+  });
+
+  it('a regenerate turn is seeded too, and told to rework the draft rather than rebuild it from memory (review I2)', async () => {
+    const slug = await create(['test-wide']);
+    const v1 = await versionOf(slug, 1);
+    process.env.FAKE_CLAUDE_SEED_SNAPSHOT = seedDir();
+    await turn(slug, { formats: ['test-wide'] });
+    expect((await readCompositionFolder(join(seedDir(), 'test-wide'))).hash).toBe(v1.compositions![0]!.hash);
+    const prompt = prompts().at(-1)!.prompt;
+    expect(prompt).toContain('already holds a draft for this format (test-wide)');
+    expect(prompt).toContain('rework this draft (its assets are already here)');
+  });
+
+  it('a hard link planted in the base is detached first: the draft is still made (review M3)', async () => {
+    const slug = await create(['test-wide']);
+    const v1 = await versionOf(slug, 1);
+    linkSync(join(compDir(slug, 1, 'test-wide'), 'composition.json'), join(store().dir(slug), 'work', 'second-name.json'));
+    process.env.FAKE_CLAUDE_SEED_SNAPSHOT = seedDir();
+    process.env.FAKE_CLAUDE_SCENARIO = 'composition_edit';
+    await turn(slug, { text: 'Red' });
+    expect((await readCompositionFolder(join(seedDir(), 'test-wide'))).hash).toBe(v1.compositions![0]!.hash);
+    expect((await systemTexts(slug)).some((x) => x.includes('composition.json'))).toBe(true);
+  });
+
+  it('a base whose composition no longer has its recorded hash gets no draft for it; the others do (review M6)', async () => {
+    const slug = await create(['test-wide', 'test-tall']);
+    // Changed on disk after its version was saved: not carriable, so the agent builds it as before.
+    writeFileSync(join(compDir(slug, 1, 'test-wide'), 'extra.txt'), 'changed later');
+    process.env.FAKE_CLAUDE_SEED_SNAPSHOT = seedDir();
+    await turn(slug, { text: 'Again' });
+    expect(existsSync(join(seedDir(), 'test-wide'))).toBe(false);
+    expect((await readCompositionFolder(join(seedDir(), 'test-tall'))).hash).toBe((await versionOf(slug, 1)).compositions!.find((c) => c.format === 'test-tall')!.hash);
+    expect(prompts().at(-1)!.prompt).toContain('already holds a draft for this format (test-tall)');
   });
 
   it('a first generation has no draft', async () => {
@@ -869,6 +904,66 @@ describe('export of v2 versions', { timeout: 120_000 }, () => {
 });
 
 describe('units', () => {
+  describe('drafts (server report of 2026-12-15)', () => {
+    /** A creative folder with v1's composition of `test-wide` and `test-tall` (each a composition.json and an asset). */
+    const creativeWithV1 = async () => {
+      const dir = join(base, 'units-creative');
+      const comps: Array<{ format: string; dir: string; hash: string }> = [];
+      for (const f of ['test-wide', 'test-tall']) {
+        const d = join(dir, 'outputs', 'v1', 'compositions', f);
+        mkdirSync(join(d, 'assets'), { recursive: true });
+        writeFileSync(join(d, 'composition.json'), JSON.stringify({ f }));
+        writeFileSync(join(d, 'assets', 'a.txt'), `asset of ${f}`);
+        comps.push({ format: f, dir: `compositions/${f}`, hash: (await readCompositionFolder(d)).hash });
+      }
+      return { dir, v1: { n: 1, compositions: comps, outputs: [], problems: [] } as unknown as VersionEntry };
+    };
+    const seed = async () => {
+      const c = await creativeWithV1();
+      const seeded = await seedTargets({ creativeDir: c.dir, n: 2, base: c.v1, targets: ['test-wide', 'test-tall'], editorCopies: [] });
+      return { ...c, seeded, v2: join(c.dir, 'outputs', 'v2') };
+    };
+
+    it('slotUntouched: the drafts as seeded are untouched; empty folders too; any other change is the agent\'s write (review M6)', async () => {
+      const { seeded, v2 } = await seed();
+      expect([...seeded.keys()]).toEqual(['test-wide', 'test-tall']);
+      expect(await slotUntouched(v2, seeded)).toBe(true);
+      mkdirSync(join(v2, 'compositions', 'test-wide', '.claude', '.cc-writes'), { recursive: true });
+      mkdirSync(join(v2, 'scratch'), { recursive: true });
+      expect(await slotUntouched(v2, seeded)).toBe(true);
+      // Without the seeds, the same folder holds files: written.
+      expect(await slotUntouched(v2)).toBe(false);
+    });
+    it('slotUntouched: a draft replaced by a symlink, an extra file in a draft, a stray file next to compositions/, a removed draft are writes', async () => {
+      const cases: Array<(v2: string, dir: string) => void> = [
+        (v2, dir) => { rmSync(join(v2, 'compositions', 'test-wide'), { recursive: true }); symlinkSync(join(dir, 'outputs', 'v1', 'compositions', 'test-wide'), join(v2, 'compositions', 'test-wide')); },
+        (v2) => writeFileSync(join(v2, 'compositions', 'test-tall', 'assets', 'more.txt'), 'x'),
+        (v2) => writeFileSync(join(v2, 'notes.txt'), 'x'),
+        (v2) => writeFileSync(join(v2, 'compositions', 'stray.json'), '{}'),
+        (v2) => rmSync(join(v2, 'compositions', 'test-tall'), { recursive: true }),
+      ];
+      for (const [k, change] of cases.entries()) {
+        const { seeded, v2, dir } = await seed();
+        change(v2, dir);
+        expect(await slotUntouched(v2, seeded), `case ${k}`).toBe(false);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    it('seedTargets: a format whose copy fails has no draft, the others do; an unsafe compositions folder throws (review M4)', async () => {
+      const c = await creativeWithV1();
+      // The base's asset is no longer the recorded one: test-wide cannot be copied.
+      writeFileSync(join(c.dir, 'outputs', 'v1', 'compositions', 'test-wide', 'assets', 'a.txt'), 'changed');
+      const seeded = await seedTargets({ creativeDir: c.dir, n: 2, base: c.v1, targets: ['test-wide', 'test-tall'], editorCopies: [] });
+      expect([...seeded.keys()]).toEqual(['test-tall']);
+      expect(existsSync(join(c.dir, 'outputs', 'v2', 'compositions', 'test-wide'))).toBe(false);
+      // outputs/v3/compositions is a link elsewhere: never followed, the turn fails.
+      mkdirSync(join(c.dir, 'outputs', 'v3'), { recursive: true });
+      mkdirSync(join(base, 'elsewhere'), { recursive: true });
+      symlinkSync(join(base, 'elsewhere'), join(c.dir, 'outputs', 'v3', 'compositions'));
+      await expect(seedTargets({ creativeDir: c.dir, n: 3, base: c.v1, targets: ['test-tall'], editorCopies: [] })).rejects.toThrow();
+      expect(readdirSync(join(base, 'elsewhere'))).toEqual([]);
+    });
+  });
   it('the startup sweep removes old storyboard temp folders only', async () => {
     const pdir = mkdtempSync(join(tmpdir(), 'ms-test-sb-sweep-'));
     try {

@@ -408,6 +408,35 @@ describe('buildCreativePrompt, output contract v2 (Task 5b)', () => {
     // Never in a fix prompt: it repeats the problems only.
     expect(buildCreativePrompt({ ...v2, kind: 'fix', problems: ['p'], directEdit: { version: 4, summary: 's', copies: [] } })).not.toContain('## Direct edits');
   });
+  it('seeded drafts (server report of 2026-12-15): rework in place, never from memory, never from the earlier folders; "no new version" only when it holds (review I2, M1, M2)', () => {
+    const formats = ['instagram-post-1x1', 'web-banner-300x250'];
+    const p = buildCreativePrompt({ ...v2, kind: 'iteration', userText: 'x', formats, seeded: { version: 1, formats, editor: [], untouchedKeeps: true } });
+    expect(p).toContain('- creatives/2026-10-07-lancio-app/outputs/v2/compositions/<format-id>/ already holds a draft for these formats (instagram-post-1x1, web-banner-300x250): Motion Studio put there an exact copy of v1\'s composition, every file and asset included.');
+    expect(p).toContain('Do not rebuild it from memory: when the request needs larger changes, rework this draft (its assets are already here).');
+    expect(p).toContain('Never copy from the earlier versions\' folders');
+    expect(p).not.toContain('from scratch');
+    expect(p).not.toContain('never copy from `creatives/2026-10-07-lancio-app/outputs/v*`');
+    expect(p).toContain('makes no new version.\n');
+    const notKept = buildCreativePrompt({ ...v2, kind: 'iteration', userText: 'x', formats, seeded: { version: 1, formats, editor: [], untouchedKeeps: false } });
+    expect(notKept).toContain('already holds a draft');
+    expect(notKept).not.toContain('A turn that leaves these drafts exactly as they are');
+    expect(buildCreativePrompt({ ...v2, kind: 'iteration', userText: 'x', formats })).not.toContain('already holds a draft');
+  });
+  it('direct edits with drafts: the seeded formats are edited in the drafts, a target without a draft keeps work/editor/ as its source (review M5)', () => {
+    const formats = ['instagram-post-1x1', 'web-banner-300x250'];
+    const directEdit = { version: 4, summary: 's', copies: formats };
+    const all = buildCreativePrompt({ ...v2, kind: 'iteration', userText: 'x', formats, directEdit, seeded: { version: 4, formats, editor: formats, untouchedKeeps: true } });
+    expect(all).toContain('- The delivery folder of this version already holds those compositions with the user\'s edits (instagram-post-1x1, web-banner-300x250; see Where to work): edit them there.');
+    expect(all).not.toContain('is the current source');
+    expect(all).toContain('assets/lib/` of those compositions: they are already in the drafts.');
+    const partial = buildCreativePrompt({ ...v2, kind: 'iteration', userText: 'x', formats, directEdit, seeded: { version: 4, formats: ['instagram-post-1x1'], editor: ['instagram-post-1x1'] } });
+    expect(partial).toContain('already holds that composition with the user\'s edits (instagram-post-1x1; see Where to work): edit it there.');
+    expect(partial).toContain('work/editor/<format-id>/` is the current source of that format (web-banner-300x250)');
+    expect(partial).toContain('they are already in the drafts (instagram-post-1x1); copy them with the composition for web-banner-300x250.');
+    // A copy of a format the turn does not target is not named as a source.
+    const one = buildCreativePrompt({ ...v2, kind: 'iteration', userText: 'x', formats: ['instagram-post-1x1'], directEdit, seeded: { version: 4, formats: ['instagram-post-1x1'], editor: ['instagram-post-1x1'] } });
+    expect(one).not.toContain('is the current source');
+  });
   it('the sandbox section of a composition turn has no rendering-engine advice', () => {
     const p = buildCreativePrompt({ ...v2, kind: 'first', sandboxed: true });
     expect(p).toContain('Do not chain `cd <dir> && <command>`');

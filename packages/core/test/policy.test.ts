@@ -38,11 +38,34 @@ describe('buildAgentPolicy with sandbox', () => {
 describe('buildAgentPolicy: edits inside the project are granted by rule (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)', () => {
   // With the env scrub on (server runs), Claude Code 2.1.341 runs in the default mode whatever --permission-mode says
   // (verified live on the server, 2026-12-15): acceptEdits no longer covers the project, so an explicit Edit rule does.
-  it('every kind gets Edit on the project, both spellings, with and without sandbox; the deny rules still win', () => {
+  it('every writing kind (creative, console, brand-analysis, describe) gets Edit on the project, both spellings, with and without sandbox; the deny rules still win', () => {
     for (const sandbox of [true, false]) {
-      const p = buildAgentPolicy({ ...base, sandbox, projectDir: '/data/ws/projects/p [x]', projectRealDir: '/srv/ws/projects/p [x]', protectedDirs: ['/data/ws/projects/p [x]/creatives/c/outputs/v1'] });
-      expect(p.allowedTools).toEqual(expect.arrayContaining(['Edit(//data/ws/projects/p \\[x\\]/**)', 'Edit(//srv/ws/projects/p \\[x\\]/**)']));
-      expect(p.disallowedTools).toEqual(expect.arrayContaining(['Edit(//data/ws/projects/p \\[x\\]/creatives/c/outputs/v1/**)']));
+      for (const kind of ['creative', 'console', 'brand-analysis', 'describe'] as const) {
+        const p = buildAgentPolicy({ ...base, kind, sandbox, projectDir: '/data/ws/projects/p [x]', projectRealDir: '/srv/ws/projects/p [x]', protectedDirs: ['/data/ws/projects/p [x]/creatives/c/outputs/v1'] });
+        expect(p.allowedTools).toEqual(expect.arrayContaining(['Edit(//data/ws/projects/p \\[x\\]/**)', 'Edit(//srv/ws/projects/p \\[x\\]/**)']));
+        expect(p.disallowedTools).toEqual(expect.arrayContaining(['Edit(//data/ws/projects/p \\[x\\]/creatives/c/outputs/v1/**)']));
+      }
+    }
+  });
+  it('the kinds that never edit get no Edit allow at all (review M6)', () => {
+    for (const sandbox of [true, false]) {
+      for (const kind of ['localize', 'brief', 'creative-group', 'video-analysis', 'variant-directions', 'subtitles-translate'] as const) {
+        const p = buildAgentPolicy({ ...base, kind, sandbox, projectDir: '/data/p', projectRealDir: '/srv/p' });
+        expect(p.allowedTools.filter((r) => r.startsWith('Edit(')), kind).toEqual([]);
+      }
+    }
+  });
+  it('the editing tools are denied on the sensitive home entries and the config folder, for every kind, with and without sandbox (review I1)', () => {
+    for (const sandbox of [true, false]) {
+      for (const kind of ['creative', 'console', 'brand-analysis', 'describe', 'localize', 'brief'] as const) {
+        const d = buildAgentPolicy({ ...base, kind, sandbox, projectDir: '/data/p' }).disallowedTools;
+        for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']) {
+          expect(d, `${kind} ${tool}`).toEqual(expect.arrayContaining([
+            `${tool}(//Users/me/.ssh/**)`, `${tool}(//Users/me/.netrc)`,
+            `${tool}(//Users/me/Library/Application Support/Motion Studio/**)`,
+          ]));
+        }
+      }
     }
   });
   it('no project folder, no rule; one spelling when the real path is the same', () => {

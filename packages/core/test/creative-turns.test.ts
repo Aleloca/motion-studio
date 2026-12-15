@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { testLauncher } from './helpers/launcher.ts';
 import { AGENT_ALLOWED_TOOLS } from '../src/agent/runner.ts';
+import { ruleGlob } from '../src/codebases.ts';
 import { BrandStore } from '../src/brand/brand-store.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { CreativeTurnService, type CreativeRef } from '../src/creatives/creative-turns.ts';
@@ -83,7 +84,9 @@ describe('CreativeTurnService', { timeout: 90_000 }, () => {
     const all = await prompts();
     expect(all).toHaveLength(3);
     // The project's own Edit rule follows the tools (edits in the project are granted by rule since the env scrub).
-    for (const { args } of all) expect(args.slice(args.indexOf('--allowedTools') + 1).filter((r) => !/^Edit\(.*\/\*\*\)$/.test(r))).toEqual([...AGENT_ALLOWED_TOOLS]);
+    // Both spellings of the project folder (tmpdir is a link on macOS: /var → /private/var), exactly.
+    const projectEdits = [...new Set([ref.projectDir, await realpath(ref.projectDir)])].map((d) => `Edit(/${ruleGlob(d)}/**)`);
+    for (const { args } of all) expect(args.slice(args.indexOf('--allowedTools') + 1)).toEqual([...AGENT_ALLOWED_TOOLS, ...projectEdits]);
   });
 
   it('a turn Motion Studio asks for itself (app): its instruction reaches the prompt only, never the chat as the user\'s (subtitles Task 19)', async () => {

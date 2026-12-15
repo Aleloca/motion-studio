@@ -8,7 +8,8 @@ import { buildClaudeArgs } from '../src/agent/claude-code-runner.ts';
 import { buildAgentPolicy, type PolicyInput } from '../src/agent/policy.ts';
 import type { AgentRunner, AgentTurnRequest } from '../src/agent/runner.ts';
 import { AppConfigStore } from '../src/app-config.ts';
-import { caseFoldGlob, findCodebaseSecrets, resolveBrandCodebase, secretReadRules, secretSandboxGlobs } from '../src/codebases.ts';
+import { caseFoldGlob, dirDenyRules, fileDenyRules, findCodebaseSecrets, resolveBrandCodebase, secretReadRules, secretSandboxGlobs } from '../src/codebases.ts';
+import { sensitiveHomeEntries } from '../src/agent/sandbox.ts';
 import { Git } from '../src/git.ts';
 import { buildTestCore } from './helpers/core-app.ts';
 import { fixtureCodebase } from './helpers/brand-codebase.ts';
@@ -112,9 +113,19 @@ describe('buildAgentPolicy for a brand analysis of codebases', () => {
       { ...base, kind: 'describe', codebases: [], codebaseSecrets: undefined },
       { ...base, kind: 'localize', codebases: [], codebaseSecrets: undefined },
     ];
+    // Review I1 (2026-12-15) added, on purpose, the editing tools' deny rules on the sensitive home entries and the config
+    // folder (defence in depth for the project's Edit grant): the policy is the frozen one plus exactly those rules.
+    const editTools = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
     for (const c of cases) {
       const { codebaseSecrets: _s, brandWebsite: _w, ...legacyInput } = c;
-      expect(buildAgentPolicy(c), `${c.kind} sandbox=${c.sandbox}`).toEqual(legacyPolicy({ ...legacyInput }));
+      const sensitive = sensitiveHomeEntries(c.home);
+      const added = [...dirDenyRules(editTools, [...sensitive.dirs, c.configDir]), ...fileDenyRules(editTools, sensitive.files)];
+      const legacy = legacyPolicy({ ...legacyInput });
+      // Right after the Read rules on the sensitive files.
+      const at = legacy.disallowedTools.indexOf(fileDenyRules(['Read'], sensitive.files).at(-1)!) + 1;
+      expect(at).toBeGreaterThan(0);
+      const expected = { ...legacy, disallowedTools: [...legacy.disallowedTools.slice(0, at), ...added, ...legacy.disallowedTools.slice(at)] };
+      expect(buildAgentPolicy(c), `${c.kind} sandbox=${c.sandbox}`).toEqual(expected);
     }
   });
   it('a creative keeps its codebase rules unchanged (no secret rules, Edit only)', () => {

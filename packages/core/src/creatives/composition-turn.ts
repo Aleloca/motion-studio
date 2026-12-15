@@ -334,35 +334,42 @@ export async function alignEditorCopies(creativeDir: string, version: VersionEnt
  * sha-verified, the copied folder hashed again). A target the base lacks, a legacy base or a folder that no longer matches
  * gets no draft: the agent builds it as before. Returns target → the hash of its draft (the base's recorded hash), which
  * tells after the run whether the agent left it as it was (`slotUntouched` in creative-turns.ts). Runs before the agent,
- * on a version folder the turn just cleared.
+ * on a version folder the turn just cleared. Throws only when `outputs/v<n>/compositions` is not a real folder of the
+ * creative (the turn fails as an unsafe version folder); a format whose copy fails otherwise just has no draft (review M4).
  */
 export async function seedTargets(o: { creativeDir: string; n: number; base: VersionEntry | undefined; targets: readonly string[]; editorCopies: readonly string[] }): Promise<Map<string, string>> {
   const seeded = new Map<string, string>();
   const { creativeDir, n, base } = o;
   if (!base?.compositions?.length || o.targets.length === 0) return seeded;
   await versionDirReady(creativeDir, n);
+  const compsRel = `outputs/v${n}/compositions`;
+  const chain = ['outputs', `v${n}`, 'compositions'];
+  if ((await isRealDirChain(creativeDir, chain)) === 'missing') await mkdir(join(creativeDir, ...chain)).catch((e: NodeJS.ErrnoException) => { if (e.code !== 'EEXIST') throw e; });
+  if ((await isRealDirChain(creativeDir, chain)) !== 'ok') throw new Error(`${compsRel} is not a folder of the creative`);
   for (const t of o.targets) {
     const entry = base.compositions.find((c) => c.format === t && c.followsFormat === undefined);
     if (!entry) continue;
-    let cc: CarriedComposition | null = null;
-    let sourceRel: string | undefined;
-    if (o.editorCopies.includes(t) && (await isRealDirChain(creativeDir, [...EDITOR_WORK_DIR, t])) === 'ok') {
-      const folder = await readCompositionFolder(join(creativeDir, ...EDITOR_WORK_DIR, t)).catch(() => null);
-      if (folder && folder.hash === entry.hash) {
-        cc = { entry, files: folder.files, duration: null };
-        sourceRel = `${EDITOR_WORK_DIR.join('/')}/${t}`;
+    const dest = join(creativeDir, ...chain, t);
+    try {
+      let cc: CarriedComposition | null = null;
+      let sourceRel: string | undefined;
+      if (o.editorCopies.includes(t) && (await isRealDirChain(creativeDir, [...EDITOR_WORK_DIR, t])) === 'ok') {
+        const folder = await readCompositionFolder(join(creativeDir, ...EDITOR_WORK_DIR, t)).catch(() => null);
+        if (folder && folder.hash === entry.hash) {
+          cc = { entry, files: folder.files, duration: null };
+          sourceRel = `${EDITOR_WORK_DIR.join('/')}/${t}`;
+        }
       }
+      cc ??= await carriableComposition(creativeDir, base, t);
+      if (!cc) continue;
+      // Whatever is there (nothing, after the turn cleared the folder) is removed as an entry, never followed.
+      const st = await lstat(dest).catch(() => null);
+      if (st) await rm(dest, st.isDirectory() ? { recursive: true, force: true } : { force: true });
+      if ((await copyComposition(creativeDir, base.n, cc, `${compsRel}/${t}`, sourceRel)) === 'ok') seeded.set(t, entry.hash);
+    } catch (err) {
+      console.warn(`Motion Studio: no draft of ${t} for v${n}: ${(err as Error).message}`);
+      await rm(dest, { recursive: true, force: true }).catch(() => {});
     }
-    cc ??= await carriableComposition(creativeDir, base, t);
-    if (!cc) continue;
-    const compsRel = `outputs/v${n}/compositions`;
-    if ((await isRealDirChain(creativeDir, ['outputs', `v${n}`, 'compositions'])) === 'missing') await mkdir(join(creativeDir, ...compsRel.split('/')));
-    if ((await isRealDirChain(creativeDir, ['outputs', `v${n}`, 'compositions'])) !== 'ok') break;
-    const dest = join(creativeDir, ...compsRel.split('/'), t);
-    // Whatever is there (nothing, after the turn cleared the folder) is removed as an entry, never followed.
-    const st = await lstat(dest).catch(() => null);
-    if (st) await rm(dest, st.isDirectory() ? { recursive: true, force: true } : { force: true });
-    if ((await copyComposition(creativeDir, base.n, cc, `${compsRel}/${t}`, sourceRel)) === 'ok') seeded.set(t, entry.hash);
   }
   return seeded;
 }

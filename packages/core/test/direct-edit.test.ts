@@ -718,14 +718,8 @@ describe('refusals', { timeout: 120_000 }, () => {
     release();
     await waitJob(rjob.id);
     expect((await store().readVersions(slug)).map((v) => v.n)).toEqual([1]);
-    // The stopped turn left at most the core's draft of v2 (an exact copy of v1's composition), never a version; the save
-    // clears it.
-    const v2Dir = join(store().dir(slug), 'outputs', 'v2');
-    if (existsSync(v2Dir)) {
-      expect(readdirSync(v2Dir)).toEqual(['compositions']);
-      expect(readdirSync(join(v2Dir, 'compositions'))).toEqual(['test-wide']);
-      expect((await readCompositionFolder(join(v2Dir, 'compositions', 'test-wide'))).hash).toBe((await versionOf(slug, 1))!.compositions![0]!.hash);
-    }
+    // The cancelled turn removed its unsaved folder, the core's draft of v2 included (review M8).
+    expect(existsSync(join(store().dir(slug), 'outputs', 'v2'))).toBe(false);
     // Once both are over, the same draft saves.
     expect((await save(slug, body)).statusCode).toBe(200);
   });

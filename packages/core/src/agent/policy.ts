@@ -149,6 +149,11 @@ export function buildAgentPolicy(i: PolicyInput): AgentPolicy {
     // the declared intent, harmless, in case a version honours them. The bridge's approve also refuses such paths.
     ...dirDenyRules(['Grep', 'Glob'], [i.configDir]),
     ...fileDenyRules(['Read'], sensitive.files),
+    // Defence in depth for the project's Edit grant below (review I1): the sensitive home entries and the config folder are
+    // denied to every editing tool too, whatever a link inside the project points at (Claude Code already resolves links
+    // and refuses a write outside the working folders: verified live, 2.1.341, env scrub on).
+    ...dirDenyRules(EDIT_TOOLS, [...sensitive.dirs, i.configDir]),
+    ...fileDenyRules(EDIT_TOOLS, sensitive.files),
     ...(i.serverDeny ? [
       ...dirDenyRules(SERVER_DENY_TOOLS, [...i.serverDeny.dirs, ...(i.serverDeny.toolDirs ?? [])]),
       ...fileDenyRules(SERVER_DENY_TOOLS, i.serverDeny.files),

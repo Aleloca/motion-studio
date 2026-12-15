@@ -216,7 +216,7 @@ function durationOffOf(r: TargetsCheck): { duration: number; target: number } | 
  * other file or link counts as written, and so does a draft changed or removed. A folder that cannot be read counts as
  * written too.
  */
-async function slotUntouched(dir: string, seeded: ReadonlyMap<string, string> = new Map()): Promise<boolean> {
+export async function slotUntouched(dir: string, seeded: ReadonlyMap<string, string> = new Map()): Promise<boolean> {
   for (const [format, hash] of seeded) {
     const folder = await readCompositionFolder(join(dir, 'compositions', format)).catch(() => null);
     if (folder?.hash !== hash) return false;
@@ -1107,6 +1107,8 @@ export class CreativeTurnService {
     const locale = currentLocale();
     // Set once the last agent turn is over: from then on an abort no longer cancels (the version gets saved).
     let finalizing = false;
+    /** The version number this turn writes, once known: a cancel removes its unsaved folder (the core's drafts included). */
+    let unsavedN: number | undefined;
     // Phase 13: the turn's live side (made at start; a stand-in when the job was enqueued some other way).
     const live = this.live.get(jobId) ?? new LiveTurn(jobId, NO_LIVE, ref);
     this.live.set(jobId, live);
@@ -1125,6 +1127,7 @@ export class CreativeTurnService {
       const latest = versions.at(-1);
       const n = await store.nextVersionNumber(slug);
       await this.clearStaleOutputs(store, slug, n, versions);
+      unsavedN = n;
       const presets = await this.deps.presets();
       const model = (await this.deps.model()) ?? undefined;
       const initial = await store.get(slug);
@@ -1209,7 +1212,7 @@ export class CreativeTurnService {
           await this.videoAnalyses.waitForBrief(ref, slug, creative.brief.assets, signal, {
             note: async (e) => { await store.appendConversation(slug, { type: 'system', at: now(), level: 'info', ...e }); this.changed(ref); },
           });
-          if (signal.aborted) return await this.cancelled(ref, store, previous, false, this.stoppedOf(jobId));
+          if (signal.aborted) return await this.cancelled(ref, store, previous, false, this.stoppedOf(jobId), n);
         }
         const analyses = versions.length === 0 && this.videoAnalyses ? await this.videoAnalyses.analysisRefs(ref, creative.brief.assets).catch(() => ({})) : {};
         const { context, existing } = await this.buildContext(ref, store, creative.linkedCodebases, turnServices, paidOff);
@@ -1313,18 +1316,12 @@ export class CreativeTurnService {
         // A base made in the editor (decisions log 263): `work/editor/` holds an exact copy of its compositions, and the prompt
         // says so; any other base leaves no stale copy there.
         let directEdit: PromptInput['directEdit'];
-        /** Target → the hash of the draft the core put in its delivery folder before the agent ran (`seedTargets`). */
-        let seeded: ReadonlyMap<string, string> = new Map();
+        /** The formats `alignEditorCopies` copied to `work/editor/` (the drafts' source for those). */
+        let editorCopies: string[] = [];
         if (turnContract === 'compositions') {
-          const copies = await alignEditorCopies(creativeDir, base);
-          if (base && madeOutsideAgent(base)) directEdit = { version: base.n, summary: editorLineSummary(versions, base), copies, steps: directEditSteps(versions, base) };
-          // The server's 2026-12-15 report: the agent's draft of each target is an exact copy of the base's composition (the
-          // direct-edit copy when there is one), already in the delivery folder, so it edits in place (see `seedTargets`).
-          if (versions.length > 0) {
-            try { seeded = await seedTargets({ creativeDir, n, base, targets, editorCopies: copies }); } catch { throw new Error(j.versionFolderUnsafe({ n })); }
-          }
+          editorCopies = await alignEditorCopies(creativeDir, base);
+          if (base && madeOutsideAgent(base)) directEdit = { version: base.n, summary: editorLineSummary(versions, base), copies: editorCopies, steps: directEditSteps(versions, base) };
         }
-        const seededFrom = base && seeded.size > 0 ? { version: base.n, formats: targets.filter((f) => seeded.has(f)), editor: (directEdit?.copies ?? []).filter((f) => seeded.has(f)) } : undefined;
         const keptDurations = [...accepted].map(([format, durationSec]) => ({ format, durationSec }));
         const earlier = await earlierOutputDirs(creativeDir, n);
         // A hard link made while a version folder was still writable (during its own turn) would stay a writable second
@@ -1335,6 +1332,16 @@ export class CreativeTurnService {
           const list = linked.slice(0, 5).join(', ') + (linked.length > 5 ? ', …' : '');
           await store.appendConversation(slug, { type: 'system', at: now(), level: 'warning', text: j.earlierLinksDetached({ list }) });
         }
+        // The server's 2026-12-15 report: the agent's draft of each target is an exact copy of the base's composition (the
+        // direct-edit copy when there is one), already in the delivery folder, so it edits in place (see `seedTargets`).
+        // After the links of the earlier folders are detached (a hard-linked file of the base would not be copied: review
+        // M3), before their snapshot (the copy only reads them). Only an unsafe version folder fails the turn; a format
+        // whose copy fails has no draft (review M4).
+        /** Target → the hash of the draft the core put in its delivery folder before the agent ran (`seedTargets`). */
+        let seeded: ReadonlyMap<string, string> = new Map();
+        if (turnContract === 'compositions' && versions.length > 0) {
+          try { seeded = await seedTargets({ creativeDir, n, base, targets, editorCopies }); } catch { throw new Error(j.versionFolderUnsafe({ n })); }
+        }
         const earlierBefore = await snapshotOutputs(creativeDir, earlier);
         // Report 33 (decision 1120): a turn whose agent writes nothing in the version folder changes no output when every
         // target is one the latest version delivers as it is now (its own composition, still the recorded one): no repair
@@ -1342,6 +1349,9 @@ export class CreativeTurnService {
         // primary that cannot be carried or a base that is not the latest version keep the check and its repairs.
         const keepable = Boolean(latest && base && base.n === latest.n) && plan.unlinked.length === 0
           && (await Promise.all(targets.map(async (f) => (base!.compositions?.length ? Boolean(await carriableComposition(creativeDir, base!, f)) : hasFormat(base!, f))))).every(Boolean);
+        // What the prompt says of the drafts; "left as they are, no version" only when that holds (`keepable`: review M2).
+        const seededFrom = base && seeded.size > 0
+          ? { version: base.n, formats: targets.filter((f) => seeded.has(f)), editor: editorCopies.filter((f) => seeded.has(f)), untouchedKeeps: keepable } : undefined;
 
         let attempt = 1;
         let sawSession = false;
@@ -1378,7 +1388,7 @@ export class CreativeTurnService {
           const givenNow: LiveMessage[] = [];
           // Phase 13: a redirect waiting for this attempt (the fallback: the last run was cancelled) is its prompt.
           const redirect = await live.serial(async () => { const r = live.redirect; live.redirect = null; return r; });
-          if (signal.aborted) return await this.cancelled(ref, store, previous, versions.length > 0, this.stoppedOf(jobId));
+          if (signal.aborted) return await this.cancelled(ref, store, previous, versions.length > 0, this.stoppedOf(jobId), n);
           // One decision per attempt, shared by the prompt's claims and the launched policy.
           const sandboxed = await this.deps.launcher.sandboxed();
           // With no session to go on (the agent has not started yet), a redirect joins the request in the attempt's prompt.
@@ -1545,7 +1555,7 @@ export class CreativeTurnService {
           if (outcome.status !== 'succeeded' && !sawSession) {
             await live.serial(async () => { for (const m of [...givenNow, ...carry]) if (m.state === 'prompt') m.state = 'pending'; });
           }
-          if (outcome.status === 'cancelled') return await this.cancelled(ref, store, previous, versions.length > 0, this.stoppedOf(jobId));
+          if (outcome.status === 'cancelled') return await this.cancelled(ref, store, previous, versions.length > 0, this.stoppedOf(jobId), n);
           if (outcome.status === 'failed') throw new AgentFailure(outcome.error ?? t().errors.turnFailed);
           resumeSessionId = outcome.sessionId ?? resumeSessionId;
           forkSession = false;
@@ -1583,7 +1593,7 @@ export class CreativeTurnService {
           await store.appendConversation(slug, { type: 'system', at: now(), level: 'warning', text: j.earlierOutputsChanged({ list }) });
         }
       } else if (signal.aborted) {
-        return await this.cancelled(ref, store, previous, versions.length > 0);
+        return await this.cancelled(ref, store, previous, versions.length > 0, undefined, n);
       }
 
       finalizing = true;
@@ -1670,7 +1680,7 @@ export class CreativeTurnService {
       // creative's lock, best effort; nothing it does can mark the turn as failed (fix minor 3).
       if (saved.compositions && !signal.aborted) this.storyboardsLater(ref, store, n);
     } catch (err) {
-      if (signal.aborted && !finalizing) return await this.cancelled(ref, store, previous, (await store.readVersions(slug)).length > 0, this.stoppedOf(jobId));
+      if (signal.aborted && !finalizing) return await this.cancelled(ref, store, previous, (await store.readVersions(slug)).length > 0, this.stoppedOf(jobId), unsavedN);
       // Ruling T8-B: someone else took the creative's lock while the turn waited: it never started. Said in the chat, the
       // creative goes back to how it was, and the job ends cancelled with the same message.
       if (err instanceof RunLockedError) {
@@ -2458,7 +2468,13 @@ export class CreativeTurnService {
     return sessionId ? { sessionId, at: now(), jobId } : undefined;
   }
 
-  private async cancelled(ref: CreativeRef, store: CreativeStore, previous: CreativeStatus, hasVersions: boolean, stopped?: CreativeFile['stoppedSession']): Promise<'cancelled'> {
+  /**
+   * `unsavedN`: the version the cancelled turn was writing (review M8): its folder goes unless that version was saved, so
+   * the core's drafts (and the agent's partial work) are not committed with the state. Never given by a turn that did not
+   * start (another job holds the creative then).
+   */
+  private async cancelled(ref: CreativeRef, store: CreativeStore, previous: CreativeStatus, hasVersions: boolean, stopped?: CreativeFile['stoppedSession'], unsavedN?: number): Promise<'cancelled'> {
+    if (unsavedN !== undefined) await this.clearStaleOutputs(store, ref.creativeSlug, unsavedN, await store.readVersions(ref.creativeSlug)).catch(() => {});
     const restored: CreativeStatus = previous === 'ready' || previous === 'incomplete' || previous === 'draft'
       ? previous : hasVersions ? 'ready' : 'draft';
     // Phase 13 (spec §3): the stopped turn's session is remembered for the next turn (only when its agent had started one).
