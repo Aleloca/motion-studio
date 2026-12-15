@@ -69,6 +69,14 @@ export const reviewPublishBodySchema = z.object({
 }).strict();
 export type ReviewPublishBody = z.infer<typeof reviewPublishBodySchema>;
 
+/**
+ * The changelog as the client reads it. Agents sometimes pass a JSON-escaped quote (`\"`) inside the text, which the
+ * client page would show with its backslash: a backslash right before a quote is dropped. Nothing else changes.
+ */
+export function cleanChangelog(text: string): string {
+  return text.replace(/\\(["“”])/g, '$1');
+}
+
 export interface ReviewPublishDeps {
   queue: JobQueue;
   hooks: ReviewHooks;
@@ -104,7 +112,7 @@ export class ReviewPublishService {
   async start(ref: CreativeRef & { store: CreativeStore }, body: ReviewPublishBody, actor: PlatformActor): Promise<JobSummary> {
     const parsed = reviewPublishBodySchema.safeParse(body);
     if (!parsed.success) throw invalid();
-    const b = parsed.data;
+    const b = { ...parsed.data, ...(parsed.data.changelog !== undefined ? { changelog: cleanChangelog(parsed.data.changelog) } : {}) };
     if (!this.deps.hooks.hasLink(ref.projectSlug, ref.creativeSlug)) throw noLink();
     const creative = await ref.store.get(ref.creativeSlug);
     if (!(await ref.store.readVersions(ref.creativeSlug)).some((v) => v.n === b.version)) throw new WorkspaceError(404, t().errors.versionNotFound);

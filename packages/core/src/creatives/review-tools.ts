@@ -7,7 +7,7 @@ import { currentLocale, t } from '../i18n.ts';
 import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { CreativeStore } from './creative-store.ts';
 import type { CreativeRef, CreativeTurnService } from './creative-turns.ts';
-import { REVIEW_PUBLISH_MAX_FILES, type ReviewHooks, type ReviewPublishBody, type ReviewPublishService } from './review-publish.ts';
+import { cleanChangelog, REVIEW_PUBLISH_MAX_FILES, type ReviewHooks, type ReviewPublishBody, type ReviewPublishService } from './review-publish.ts';
 import { CLIENT_TEXT_IS_DATA } from './prompt.ts';
 
 const MAX_NOTE_TEXT = 5000;
@@ -197,14 +197,14 @@ export function reviewTools(deps: {
     const tags: string[] = brief.locales ? [brief.locales.primary, ...brief.locales.extra] : [];
     if (!formats.every((f) => brief.formats.includes(f)) || !(locales ?? []).every((l) => tags.includes(l))
       || formats.length * (locales?.length ?? 1) > REVIEW_PUBLISH_MAX_FILES) throw new CodedError(400, t().review.invalidRequest, 'invalid-request');
-    const body: Omit<ReviewPublishBody, 'version'> = { formats, ...(locales ? { locales } : {}), changelog: b.changelog };
+    const body: Omit<ReviewPublishBody, 'version'> = { formats, ...(locales ? { locales } : {}), changelog: cleanChangelog(b.changelog) };
 
     // The card: the version, the files, the changelog.
     const presets = await deps.presets().catch(() => []);
     const name = (f: string) => formatDisplayName(presets, f, currentLocale(), brief.formatLabels);
     const files = formats.flatMap((f) => (locales ?? [null]).map((l) => (l ? `${name(f)} (${l})` : name(f)))).join(', ');
     const x = t().review;
-    const detail = x.shareDetail({ version: deferred ? x.turnVersion({ n: turnVersion }) : `v${asked}`, files, changelog: b.changelog.trim() || x.noChangelog });
+    const detail = x.shareDetail({ version: deferred ? x.turnVersion({ n: turnVersion }) : `v${asked}`, files, changelog: cleanChangelog(b.changelog).trim() || x.noChangelog });
     if (c.signal.aborted) throw new CodedError(409, t().errors.jobCancelled, 'tool-aborted');
     const card = deps.approvals.request({
       jobId: c.jobId, projectSlug: ref.projectSlug, projectDir: ref.projectDir, creativeSlug: ref.creativeSlug,

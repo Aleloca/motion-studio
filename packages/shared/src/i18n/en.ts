@@ -974,6 +974,7 @@ export const en = {
       noLanguage: 'No language',
       readOnly: 'You can watch, but not leave notes.',
       sent: 'Sent. You will get the next version at this same link.',
+      sentApproved: 'Approved. The team knows this version is good.',
       hintVideo: 'Stop on the right moment, then leave a note on a spot in the picture or on the whole video.',
       hintImage: 'You can leave a note on a spot in the picture or on the whole image.',
       noteHere: 'Leave a note on this moment',

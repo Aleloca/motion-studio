@@ -20,6 +20,11 @@ type Copy = Messages['review']['page'];
 const TEXT_MAX = 5000;
 /** Media renewals in a row without the media loading: past this a broken file stops asking the server again. */
 const MAX_RENEWALS = 2;
+/**
+ * The player's height: the window less the header, the timeline marks, the note button with its hint and the decision bar
+ * (about 320px), so the note button stays in view on a laptop screen without scrolling; never below 240px.
+ */
+const STAGE_HEIGHT = 'max(240px, 100vh - 320px)';
 
 // ---- the public API ----
 
@@ -363,7 +368,7 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
       ) : (
         <main className="ms-rv-main">
           <section className="ms-rv-player">
-            <div ref={stage} className="ms-rv-stage" style={{ aspectRatio: `${file.width} / ${file.height}`, width: `min(100%, calc(72vh * ${file.width} / ${file.height}))` }}>
+            <div ref={stage} className="ms-rv-stage" style={{ aspectRatio: `${file.width} / ${file.height}`, width: `min(100%, calc(${STAGE_HEIGHT} * ${file.width} / ${file.height}))` }}>
               {isVideo ? (
                 <video
                   key={file.key} ref={media} src={file.url} controls playsInline preload="metadata"
@@ -464,7 +469,7 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
 
       {round && (
         <footer className="ms-rv-foot">
-          {round.status !== 'open' ? <p className="ms-rv-line" role="status">{copy.sent}</p> : writable && (
+          {round.status !== 'open' ? <p className="ms-rv-line" role="status">{round.decision === 'approved' ? copy.sentApproved : copy.sent}</p> : writable && (
             <div className="ms-rv-row">
               <button type="button" className="ms-rv-btn" disabled={busy} onClick={() => withName(() => setDecision('changes'))}>{copy.askChanges}</button>
               <button type="button" className="ms-rv-btn ms-rv-primary" disabled={busy} onClick={() => withName(() => setDecision('approved'))}>{copy.approve}</button>

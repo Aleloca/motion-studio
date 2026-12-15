@@ -958,6 +958,7 @@ export const it: Messages = {
       noLanguage: 'Senza lingua',
       readOnly: 'Puoi guardare, ma non lasciare note.',
       sent: 'Inviato. Riceverai la prossima versione su questo stesso link.',
+      sentApproved: 'Approvata. Il team sa che questa versione va bene.',
       hintVideo: 'Fermati sul momento giusto, poi lascia una nota su un punto dell\'immagine o su tutto il video.',
       hintImage: 'Puoi lasciare una nota su un punto dell\'immagine o su tutta l\'immagine.',
       noteHere: 'Lascia una nota su questo momento',

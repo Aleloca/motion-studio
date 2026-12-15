@@ -240,7 +240,8 @@ describe('client review page', () => {
     expect(document.activeElement).toBe(message);
     fireEvent.change(message, { target: { value: 'Perfetto' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Approva' }));
-    expect(await screen.findByText('Inviato. Riceverai la prossima versione su questo stesso link.')).toBeTruthy();
+    expect(await screen.findByText('Approvata. Il team sa che questa versione va bene.')).toBeTruthy();
+    expect(screen.queryByText('Inviato. Riceverai la prossima versione su questo stesso link.')).toBeNull();
     expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ round: 'r2', decision: 'approved', message: 'Perfetto', author: 'Anna' });
     expect(screen.queryByRole('button', { name: 'Approva' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Chiedi modifiche' })).toBeNull();
