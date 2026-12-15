@@ -65,6 +65,9 @@ if (ENDPOINT) {
 const roots: string[] = [];
 afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
+// No auto maintenance after the test's own commits: git >= 2.54 detaches it, and its `.git/objects/maintenance.lock` would
+// come and go while the folder is zipped or scanned.
+const NO_AUTO_MAINTENANCE = ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
 const gitLog = (dir: string) => execFileSync('git', ['log', '--format=%H %s'], { cwd: dir, stdio: 'pipe' }).toString().trim();
 
 describe.each(harnesses)('storage end to end: $name', ({ make }) => {
@@ -107,7 +110,7 @@ describe.each(harnesses)('storage end to end: $name', ({ make }) => {
       mkdirSync(join(acme, 'creatives', 'x', 'outputs', 'v1'), { recursive: true });
       writeFileSync(join(acme, 'creatives', 'x', 'brief.md'), 'A launch teaser\n');
       execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@x.test', 'add', '-A'], { cwd: acme, stdio: 'pipe' });
-      execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@x.test', 'commit', '-q', '-m', 'Teaser: v1'], { cwd: acme, stdio: 'pipe' });
+      execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@x.test', ...NO_AUTO_MAINTENANCE, 'commit', '-q', '-m', 'Teaser: v1'], { cwd: acme, stdio: 'pipe' });
       await send(`/api/w/${ws.id}/projects/acme`, 'PUT', cookieA, { description: 'Spring campaign' });
       // 5 MB of delivered work: gitignored, but mirrored.
       const clip = randomBytes(5 * 1024 * 1024);
@@ -120,7 +123,7 @@ describe.each(harnesses)('storage end to end: $name', ({ make }) => {
       const { slug: localSlug } = await localStore.createProject({ name: 'Legacy' });
       writeFileSync(join(local, localSlug, 'notes.md'), 'my notes\n');
       execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@x.test', 'add', '-A'], { cwd: join(local, localSlug), stdio: 'pipe' });
-      execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@x.test', 'commit', '-q', '-m', 'second commit'], { cwd: join(local, localSlug), stdio: 'pipe' });
+      execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@x.test', ...NO_AUTO_MAINTENANCE, 'commit', '-q', '-m', 'second commit'], { cwd: join(local, localSlug), stdio: 'pipe' });
       const form = new FormData();
       form.append('file', new Blob([new Uint8Array(makeZip(entriesOf(join(local, localSlug), `${localSlug}/`)))]), 'legacy.zip');
       const imported = (await send(`/api/w/${ws.id}/projects/import`, 'POST', cookieA, form)).json as { slug: string; renamed: boolean };
