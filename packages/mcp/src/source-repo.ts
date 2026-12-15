@@ -207,7 +207,11 @@ export class SourceRepo {
         e.code = code;
         reject(e);
       });
-      child.stdin?.end(opts.input ?? '');
+      // Most commands never read stdin and may exit before it is closed: writing to their closed pipe raises
+      // EPIPE on the stream, which would be uncaught. Git's exit code already says whether the command worked.
+      child.stdin?.on('error', () => {});
+      if (opts.input !== undefined) child.stdin?.end(opts.input);
+      else child.stdin?.end();
     });
   }
 

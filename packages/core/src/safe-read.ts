@@ -20,9 +20,26 @@ export type SafeFile =
 const isMissing = (e: unknown) => { const c = (e as NodeJS.ErrnoException).code; return c === 'ENOENT' || c === 'ENOTDIR'; };
 const FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
+/**
+ * How many times a read starts over when the path was replaced by another regular file between the `lstat` and the open:
+ * an atomic write (a new file renamed over the old one) does exactly that, and a concurrent reader must still see the
+ * file (old or new), never "not a regular file". Each attempt makes every check again.
+ */
+const SWAP_ATTEMPTS = 5;
+
 type Handle = Awaited<ReturnType<typeof open>>;
+type Opened = { fh: Handle; size: number } | Exclude<SafeFile, { kind: 'file' } | { kind: 'too-large' }>;
 /** Opens `path` only if it is (still) the regular file `lstat` saw; otherwise says what it is. Other errors throw. */
-async function openRegular(path: string): Promise<{ fh: Handle; size: number } | Exclude<SafeFile, { kind: 'file' } | { kind: 'too-large' }>> {
+async function openRegular(path: string): Promise<Opened> {
+  for (let attempt = 1; ; attempt++) {
+    const r = await openRegularOnce(path);
+    if (r !== 'swapped') return r;
+    if (attempt >= SWAP_ATTEMPTS) return { kind: 'special' };
+  }
+}
+
+/** One attempt: `swapped` when the file opened is a regular file, but not the one `lstat` saw. */
+async function openRegularOnce(path: string): Promise<Opened | 'swapped'> {
   let st;
   try { st = await lstat(path); } catch (e) { if (isMissing(e)) return { kind: 'missing' }; throw e; }
   if (st.isSymbolicLink()) return { kind: 'link' };
@@ -35,7 +52,8 @@ async function openRegular(path: string): Promise<{ fh: Handle; size: number } |
     throw e;
   }
   const fs = await fh.stat().catch(async (e: unknown) => { await fh.close(); throw e; });
-  if (!fs.isFile() || fs.ino !== st.ino || fs.dev !== st.dev) { await fh.close(); return { kind: 'special' }; }
+  if (!fs.isFile()) { await fh.close(); return { kind: 'special' }; }
+  if (fs.ino !== st.ino || fs.dev !== st.dev) { await fh.close(); return 'swapped'; }
   return { fh, size: fs.size };
 }
 
@@ -82,6 +100,14 @@ export async function hashRegularFile(path: string): Promise<{ kind: 'file'; sha
  * the same lstat, `O_NOFOLLOW | O_NONBLOCK` open, same-file `fstat` and size cap.
  */
 export function readRegularFileSync(path: string, maxBytes: number): SafeFile {
+  for (let attempt = 1; ; attempt++) {
+    const r = readRegularFileSyncOnce(path, maxBytes);
+    if (r !== 'swapped') return r;
+    if (attempt >= SWAP_ATTEMPTS) return { kind: 'special' };
+  }
+}
+
+function readRegularFileSyncOnce(path: string, maxBytes: number): SafeFile | 'swapped' {
   let st;
   try { st = lstatSync(path); } catch (e) { if (isMissing(e)) return { kind: 'missing' }; throw e; }
   if (st.isSymbolicLink()) return { kind: 'link' };
@@ -95,7 +121,8 @@ export function readRegularFileSync(path: string, maxBytes: number): SafeFile {
   }
   try {
     const fs = fstatSync(fd);
-    if (!fs.isFile() || fs.ino !== st.ino || fs.dev !== st.dev) return { kind: 'special' };
+    if (!fs.isFile()) return { kind: 'special' };
+    if (fs.ino !== st.ino || fs.dev !== st.dev) return 'swapped';
     if (fs.size > maxBytes) return { kind: 'too-large', size: fs.size };
     const buf = Buffer.alloc(maxBytes + 1);
     let n = 0;

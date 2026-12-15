@@ -179,11 +179,12 @@ async function appMarkup(locale: 'en' | 'it', state: State): Promise<Record<Tab,
 
 /**
  * Ellipses allowed to show less than 48 px or a quarter of their text: scene names (scenes column and the timeline's scenes
- * lane), the crumbs (bar: at 1024 px the project and creative crumbs keep ~16-31 px, the folding of decision 713), and the
- * timeline's clip names. They are also the only ellipses expected at all: a new one fails the test until it is reviewed and
- * added.
+ * lane), the crumbs (bar: at 1024 px the project and creative crumbs keep ~16-31 px, the folding of decision 713; the
+ * current crumb is `.ms-crumb > b`, keyed by its parent `ms-crumb`, the ancestor links are `.ms-crumb-text`: since the
+ * workspace switcher sits in the bar, the links fold too while "Rendering 42%" is up), and the timeline's clip names. They
+ * are also the only ellipses expected at all: a new one fails the test until it is reviewed and added.
  */
-const ELLIPSIS_OK = ['ms-fv-sb-text', 'ms-crumb', 'ms-tl-clip-name', 'ms-tl-scene', 'ms-tl-name'];
+const ELLIPSIS_OK = ['ms-fv-sb-text', 'ms-crumb', 'ms-crumb-text', 'ms-tl-clip-name', 'ms-tl-scene', 'ms-tl-name'];
 const MEASURE = `(async () => {
 const ELLIPSIS_OK = ${JSON.stringify(ELLIPSIS_OK)};
 await document.fonts.ready;

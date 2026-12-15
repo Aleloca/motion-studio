@@ -34,8 +34,10 @@ import { entriesOf, makeZip, type ZipEntry } from './helpers/zip-writer.ts';
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const PW = 'correct horse battery';
 
+// No auto maintenance: git >= 2.54 detaches it after a commit, and its `.git/objects/maintenance.lock` would come and go
+// while the test zips the folder (an ENOENT from the walk).
 const git = (cwd: string, ...args: string[]) =>
-  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@x.test', ...args], { cwd, stdio: 'pipe' }).toString();
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@x.test', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], { cwd, stdio: 'pipe' }).toString();
 
 describe('project import', { timeout: 60_000 }, () => {
   let dir: string;
