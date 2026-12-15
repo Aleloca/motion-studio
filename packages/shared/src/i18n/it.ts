@@ -1991,6 +1991,12 @@ export const it: Messages = {
           unassign: (p: { account: string; workspace: string }) => `Togli ${p.account} da ${p.workspace}`,
           readOnly: 'Solo un amministratore del server può cambiare questi account.',
           workspaceEmpty: 'A questo spazio di lavoro non è assegnato nessun account Claude: chiedilo a un amministratore del server.',
+          usedBy: (p) => `Usato da: ${p.names}`,
+          replaceTokenItem: 'Sostituisci il token…',
+          removeItem: 'Elimina',
+          moveUpShort: 'Sposta su',
+          unassignShort: 'Togli',
+          assignShort: 'Aggiungi',
         },
         queue: {
           title: 'Coda',

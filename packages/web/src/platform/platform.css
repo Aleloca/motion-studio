@@ -63,3 +63,8 @@
 .ms-admin-dialog h2 { margin: 0; font-size: 16px; }
 .ms-admin-dialog .ms-pf-form { max-width: none; }
 .ms-admin-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.ms-admin-order { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.ms-admin-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; counter-reset: ms-admin-chip; }
+.ms-admin-chip { counter-increment: ms-admin-chip; display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 10px; min-height: 28px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; }
+.ms-admin-chip > span::before { content: counter(ms-admin-chip) ". "; color: var(--faint); }
+.ms-admin-none { color: var(--warn); font-size: 12px; }

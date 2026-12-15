@@ -56,7 +56,10 @@ function adminServer(accounts: Account[], extra: Record<string, (req: Req) => Re
 }
 
 describe('Claude accounts, server admin', () => {
-  it('adds an account (label, kind, token field type=password), sees it listed with status, assigns it to a workspace', async () => {
+  const main = async () => within(await screen.findByRole('main'));
+  const menu = async (name: string) => { await userEvent.click(await screen.findByRole('button', { name: `Actions for ${name}` })); };
+
+  it('adds an account in a dialog (label, kind, token field type=password), sees it listed with status, assigns it to a workspace', async () => {
     open('#/admin/claude');
     const accounts: Account[] = [account({ id: 'a0', label: 'Old', status: 'limited', limitedUntil: Date.UTC(2026, 11, 11, 15, 30) }), account({ id: 'a9', label: 'Broken', status: 'error', lastError: 'token revoked' })];
     const seen = adminServer(accounts, {
@@ -73,47 +76,74 @@ describe('Claude accounts, server admin', () => {
       },
     });
     render(<App />);
-    const card = within(await screen.findByRole('region', { name: 'Claude accounts' }));
-    expect(await card.findByText('Old')).toBeTruthy();
-    expect(card.getByText(/^At the limit until /)).toBeTruthy();
-    expect(card.getByText('Error: token revoked')).toBeTruthy();
-    expect(card.getByText((_, el) => el?.tagName === 'P' && el.textContent === 'Paste the token you get with claude setup-token, or an API key')).toBeTruthy();
-    expect(card.getByText('claude setup-token', { selector: 'code' })).toBeTruthy();
+    const page = await main();
+    expect(await page.findByText('Old')).toBeTruthy();
+    // The head is the only title: no second heading inside the section.
+    expect(page.getAllByRole('heading', { name: 'Claude accounts' })).toHaveLength(1);
+    expect(page.getByText(/^At the limit until /)).toBeTruthy();
+    expect(page.getByText('Error: token revoked')).toBeTruthy();
+    // No form is always open: the token field is only in the dialog.
+    expect(page.queryByLabelText('Token or API key')).toBeNull();
 
-    await userEvent.type(card.getByLabelText('Account name'), 'Team Max');
-    await userEvent.click(card.getByRole('button', { name: /^Type/ }));
+    await userEvent.click(page.getByRole('button', { name: 'Add account' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add account' }));
+    expect(dialog.getByText((_, el) => el?.tagName === 'P' && el.textContent === 'Paste the token you get with claude setup-token, or an API key')).toBeTruthy();
+    expect(dialog.getByText('claude setup-token', { selector: 'code' })).toBeTruthy();
+    await userEvent.type(dialog.getByLabelText('Account name'), 'Team Max');
+    await userEvent.click(dialog.getByRole('button', { name: /^Type/ }));
     await userEvent.click(await screen.findByRole('option', { name: 'API key' }));
-    const token = card.getByLabelText('Token or API key') as HTMLInputElement;
+    const token = dialog.getByLabelText('Token or API key') as HTMLInputElement;
     expect(token.type).toBe('password');
+    expect(token.autocomplete).toBe('new-password');
     await userEvent.type(token, TOKEN);
-    await userEvent.click(card.getByRole('button', { name: 'Add account' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Add account' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'POST')?.body).toEqual({ label: 'Team Max', kind: 'api-key', secret: TOKEN }));
-    expect(await card.findByText('Team Max')).toBeTruthy();
-    await waitFor(() => expect((card.getByLabelText('Token or API key') as HTMLInputElement).value).toBe(''));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add account' })).toBeNull());
+    expect(await page.findByText('Team Max')).toBeTruthy();
+    expect(page.getByRole('status').textContent).toBe('Saved.');
     expect(document.body.textContent).not.toContain(TOKEN);
-    expect(card.getAllByText('Active').length).toBeGreaterThan(0);
+    expect(page.getAllByText('Active').length).toBeGreaterThan(0);
+    // Opened again, the dialog starts empty.
+    await userEvent.click(page.getByRole('button', { name: 'Add account' }));
+    const again = within(await screen.findByRole('dialog', { name: 'Add account' }));
+    expect((again.getByLabelText('Account name') as HTMLInputElement).value).toBe('');
+    expect((again.getByLabelText('Token or API key') as HTMLInputElement).value).toBe('');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add account' })).toBeNull());
 
-    await userEvent.click(card.getByRole('button', { name: /^Account to add to Acme/ }));
+    const order = within(page.getByRole('region', { name: 'Accounts of each workspace' }));
+    expect(order.getByText('Acme')).toBeTruthy();
+    expect(order.getByText('No account')).toBeTruthy();
+    await userEvent.click(order.getByRole('button', { name: /^Account to add to Acme/ }));
     await userEvent.click(await screen.findByRole('option', { name: 'Team Max' }));
-    await userEvent.click(card.getByRole('button', { name: 'Add to Acme' }));
+    await userEvent.click(order.getByRole('button', { name: 'Add to Acme' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ accountIds: ['a1'] }));
-    expect(await card.findByRole('button', { name: 'Remove Team Max from Acme' })).toBeTruthy();
+    expect(await order.findByRole('button', { name: 'Remove Team Max from Acme' })).toBeTruthy();
+    expect(order.queryByText('No account')).toBeNull();
   });
 
-  it('a refused token says why and keeps nothing', async () => {
+  it('a refused token keeps the add dialog open with the server\'s reason and an empty token field', async () => {
     open('#/admin/claude');
     adminServer([], {
       'POST /api/admin/claude-accounts': () => reply(422, { code: 'claude-token-invalid', error: 'Claude did not accept this token: Failed to authenticate (401)' }),
     });
     render(<App />);
-    const card = within(await screen.findByRole('region', { name: 'Claude accounts' }));
-    await userEvent.type(card.getByLabelText('Account name'), 'X');
-    await userEvent.type(card.getByLabelText('Token or API key'), TOKEN);
-    await userEvent.click(card.getByRole('button', { name: 'Add account' }));
-    expect((await card.findByRole('alert')).textContent).toContain('Failed to authenticate (401)');
+    const page = await main();
+    // No account yet: the card says so.
+    expect(await page.findByText('No Claude account yet: without one, the workspaces cannot use the agent.')).toBeTruthy();
+    await userEvent.click(page.getByRole('button', { name: 'Add account' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add account' }));
+    await userEvent.type(dialog.getByLabelText('Account name'), 'X');
+    await userEvent.type(dialog.getByLabelText('Token or API key'), TOKEN);
+    await userEvent.click(dialog.getByRole('button', { name: 'Add account' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain('Failed to authenticate (401)');
+    expect(screen.getByRole('dialog', { name: 'Add account' })).toBeTruthy();
+    expect((dialog.getByLabelText('Token or API key') as HTMLInputElement).value).toBe('');
+    expect((dialog.getByLabelText('Account name') as HTMLInputElement).value).toBe('X');
+    expect(page.queryByRole('status')).toBeNull();
   });
 
-  it('renames an account, replaces its token (the old one is never shown), and deletes it after a confirmation', async () => {
+  it('renames an account and replaces its token in dialogs (the old one is never shown), and deletes it after a confirmation', async () => {
     open('#/admin/claude');
     const accounts: Account[] = [account({ status: 'error', lastError: 'expired' })];
     const seen = adminServer(accounts, {
@@ -126,29 +156,80 @@ describe('Claude accounts, server admin', () => {
       'DELETE /api/admin/claude-accounts/a1': () => { accounts.length = 0; return reply(200, { ok: true }); },
     });
     render(<App />);
-    const card = within(await screen.findByRole('region', { name: 'Claude accounts' }));
-    const name = await card.findByLabelText('Name of Team Max') as HTMLInputElement;
+    const page = await main();
+    await menu('Team Max');
+    const item = await screen.findByRole('button', { name: 'Rename Team Max' });
+    expect(item.textContent).toBe('Rename…');
+    await userEvent.click(item);
+    const renameDialog = within(await screen.findByRole('dialog', { name: 'Rename Team Max' }));
+    const name = renameDialog.getByLabelText('Name of Team Max') as HTMLInputElement;
     await userEvent.clear(name);
     await userEvent.type(name, 'Team Ops');
-    await userEvent.click(card.getByRole('button', { name: 'Rename Team Max' }));
+    await userEvent.click(renameDialog.getByRole('button', { name: 'Rename Team Max' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'PATCH')?.body).toEqual({ label: 'Team Ops' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Rename Team Max' })).toBeNull());
+    expect(await page.findByText('Team Ops')).toBeTruthy();
 
-    const field = await card.findByLabelText('New token for Team Ops') as HTMLInputElement;
+    await menu('Team Ops');
+    const replace = await screen.findByRole('button', { name: 'Replace the token of Team Ops' });
+    expect(replace.textContent).toBe('Replace the token…');
+    await userEvent.click(replace);
+    const tokenDialog = within(await screen.findByRole('dialog', { name: 'Replace the token of Team Ops' }));
+    const field = tokenDialog.getByLabelText('New token for Team Ops') as HTMLInputElement;
     expect(field.type).toBe('password');
     expect(field.value).toBe('');
     await userEvent.type(field, TOKEN);
-    await userEvent.click(card.getByRole('button', { name: 'Replace the token of Team Ops' }));
+    await userEvent.click(tokenDialog.getByRole('button', { name: 'Replace the token of Team Ops' }));
     await waitFor(() => expect(seen.filter((r) => r.method === 'PATCH').at(-1)?.body).toEqual({ secret: TOKEN }));
-    await waitFor(() => expect((card.getByLabelText('New token for Team Ops') as HTMLInputElement).value).toBe(''));
-    expect(await card.findByText('Active')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Replace the token of Team Ops' })).toBeNull());
+    expect(await page.findByText('Active')).toBeTruthy();
     expect(document.body.textContent).not.toContain(TOKEN);
 
-    await userEvent.click(card.getByRole('button', { name: 'Delete Team Ops' }));
+    await menu('Team Ops');
+    const del = await screen.findByRole('button', { name: 'Delete Team Ops' });
+    expect(del.textContent).toBe('Delete');
+    await userEvent.click(del);
     await screen.findByRole('button', { name: 'Confirm' });
     expect(seen.some((r) => r.method === 'DELETE')).toBe(false);
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(seen.some((r) => r.method === 'DELETE' && r.url === '/api/admin/claude-accounts/a1')).toBe(true));
-    await waitFor(() => expect(card.queryByText('Team Ops')).toBeNull());
+    await waitFor(() => expect(page.queryByText('Team Ops')).toBeNull());
+  });
+
+  it('a refused replacement token keeps its dialog open with the reason and an empty field', async () => {
+    open('#/admin/claude');
+    adminServer([account({})], {
+      'PATCH /api/admin/claude-accounts/a1': () => reply(422, { code: 'claude-token-invalid', error: 'Claude did not accept this token: expired' }),
+    });
+    render(<App />);
+    await main();
+    await menu('Team Max');
+    await userEvent.click(await screen.findByRole('button', { name: 'Replace the token of Team Max' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Replace the token of Team Max' }));
+    await userEvent.type(dialog.getByLabelText('New token for Team Max'), TOKEN);
+    await userEvent.click(dialog.getByRole('button', { name: 'Replace the token of Team Max' }));
+    expect((await dialog.findByRole('alert')).textContent).toBe('Claude did not accept this token: expired');
+    expect((dialog.getByLabelText('New token for Team Max') as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('dialog', { name: 'Replace the token of Team Max' })).toBeTruthy();
+  });
+
+  it('an account row lists the workspaces that use it', async () => {
+    open('#/admin/claude');
+    const W2 = '22222222-2222-4333-8444-555555555555';
+    adminServer([account({ id: 'a1', label: 'Team Max' }), account({ id: 'a2', label: 'Spare' })], {
+      'GET /api/admin/workspaces': () => reply(200, [{ id: WS1, name: 'Farmakom', createdAt: 1, createdBy: 'u1' }, { id: W2, name: 'Wilco', createdAt: 2, createdBy: 'u1' }]),
+      [`GET /api/w/${WS1}/claude-accounts`]: () => reply(200, [{ id: 'a1', label: 'Team Max', status: 'active', limitedUntil: null }]),
+      [`GET /api/w/${W2}/claude-accounts`]: () => reply(200, [{ id: 'a2', label: 'Spare', status: 'active', limitedUntil: null }, { id: 'a1', label: 'Team Max', status: 'active', limitedUntil: null }]),
+    });
+    render(<App />);
+    const page = await main();
+    expect(await page.findByText('Used by: Farmakom, Wilco')).toBeTruthy();
+    expect(page.getByText('Used by: Wilco')).toBeTruthy();
+    // The order per workspace: Wilco's second account can move up, its first cannot.
+    const order = within(page.getByRole('region', { name: 'Accounts of each workspace' }));
+    expect(order.getByRole('button', { name: 'Move Team Max up in Wilco' }).textContent).toBe('Move up');
+    expect(order.queryByRole('button', { name: 'Move Spare up in Wilco' })).toBeNull();
+    expect(order.getByRole('button', { name: 'Remove Spare from Wilco' }).textContent).toBe('Remove');
   });
 });
 

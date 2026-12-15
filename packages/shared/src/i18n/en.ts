@@ -2014,6 +2014,12 @@ export const en = {
           unassign: (p: { account: string; workspace: string }) => `Remove ${p.account} from ${p.workspace}`,
           readOnly: 'Only a server administrator can change these accounts.',
           workspaceEmpty: 'No Claude account is assigned to this workspace: ask a server administrator.',
+          usedBy: (p: { names: string }) => `Used by: ${p.names}`,
+          replaceTokenItem: 'Replace the token…',
+          removeItem: 'Delete',
+          moveUpShort: 'Move up',
+          unassignShort: 'Remove',
+          assignShort: 'Add',
         },
         /** Server phase 4, Task 7 (spec §17): how many agent runs and renders run at once. */
         queue: {
