@@ -671,6 +671,8 @@ export const it: Messages = {
     claudeAccountLimited: (p) => `Gli account Claude di questo spazio di lavoro sono al limite di utilizzo fino alle ${p.time}: le esecuzioni dell'agente aspettano fino ad allora`,
     claudeAccountNone: 'Nessun account Claude è assegnato a questo spazio di lavoro',
     claudeAccountNoneFix: 'Un amministratore del server ne assegna uno in Amministrazione › Account Claude',
+    claudeAccountError: 'Tutti gli account Claude di questo spazio di lavoro sono in errore (per esempio un token revocato)',
+    claudeAccountErrorFix: 'Un amministratore del server sostituisce il token o assegna un altro account in Amministrazione › Account Claude',
     freePlan: 'Hai fatto l\'accesso con il piano gratuito di Claude, che non include Claude Code. Passa a Pro o Max (oppure accedi con un account Team, Enterprise o Console), poi accedi di nuovo.',
     workspacePathLabel: 'Percorso della cartella di lavoro',
     workspaceSettingsLabel: "Impostazioni dell'area di lavoro",

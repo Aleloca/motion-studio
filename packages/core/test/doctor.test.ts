@@ -328,6 +328,13 @@ describe('runDoctor · the server\'s Claude accounts replace the sign-in check',
     });
     expect(hasBlockingFailure(checks)).toBe(true);
   });
+  it('every assigned account in error: a blocking row that names the admin\'s page', async () => {
+    const checks = await runDoctor({ exec: fakeExec(allGood), claudeCommand: ['claude'], nodeVersion: 'v24.9.0', claudeAccounts: async () => 'error' });
+    expect(checks.find((c) => c.id === 'claude-auth')).toMatchObject({
+      required: true, ok: false, message: t().doctor.claudeAccountError, fix: t().doctor.claudeAccountErrorFix,
+    });
+    expect(hasBlockingFailure(checks)).toBe(true);
+  });
   it('without the option the server\'s own sign-in is checked as before', async () => {
     const checks = await runDoctor({ exec: fakeExec(loggedOut), claudeCommand: ['claude'], nodeVersion: 'v24.9.0' });
     expect(checks.find((c) => c.id === 'claude-auth')).toMatchObject({ ok: false, message: t().doctor.notAuthenticated, fix: 'claude auth login' });

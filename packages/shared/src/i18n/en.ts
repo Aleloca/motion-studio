@@ -673,6 +673,8 @@ export const en = {
     claudeAccountLimited: (p: { time: string }) => `The Claude accounts of this workspace are at their usage limit until ${p.time}: agent runs wait until then`,
     claudeAccountNone: 'No Claude account is assigned to this workspace',
     claudeAccountNoneFix: 'A server admin assigns one in Administration › Claude accounts',
+    claudeAccountError: 'Every Claude account of this workspace is in error (a revoked token, for example)',
+    claudeAccountErrorFix: 'A server admin replaces the token or assigns another account in Administration › Claude accounts',
     freePlan: 'You are signed in with the free Claude plan, which does not include Claude Code. Upgrade to Pro or Max (or sign in with a Team, Enterprise or Console account), then sign in again.',
     workspacePathLabel: 'Workspace folder path',
     workspaceSettingsLabel: 'Workspace settings',

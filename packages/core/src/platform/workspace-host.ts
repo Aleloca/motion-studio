@@ -371,7 +371,7 @@ export class WorkspaceHost {
     const app = await this.build({
       ...this.opts.baseDeps,
       // The start-up checks name the workspace's assigned Claude accounts, not the server's own Claude sign-in.
-      ...(this.opts.claudeAccounts ? { doctor: (extra) => this.opts.baseDeps.doctor({ ...extra, claudeAccounts: async () => this.opts.claudeAccounts!.availability(id) }) } : {}),
+      ...(this.opts.claudeAccounts ? { doctor: (extra) => this.opts.baseDeps.doctor({ ...extra, claudeAccounts: async () => this.opts.claudeAccounts!.health(id) }) } : {}),
       sandbox: this.sandbox, trash: serverTrash(this.opts.dataDir, id),
       // Server phase 6: exports are staged in `<dataDir>/downloads/<id>/` (outside `workspaces/`: never mirrored), 24 h.
       downloads: new DownloadArea(join(this.opts.dataDir, 'downloads', id), this.opts.now),

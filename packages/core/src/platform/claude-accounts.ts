@@ -256,6 +256,16 @@ export class ClaudeAccounts {
     return limited.length === 0 ? 'available' : { limitedUntil: Math.min(...limited) };
   }
 
+  /**
+   * The start-up checks' view: as `availability`, but `error` when every assigned account is in error (a revoked token...).
+   * The job gate keeps `available` for that case (a run is how an account comes back), while the checks name it.
+   */
+  health(workspaceId: string): ClaudeAvailability | 'error' {
+    const accounts = this.forWorkspace(workspaceId);
+    if (accounts.length > 0 && accounts.every((a) => a.status === 'error')) return 'error';
+    return this.availability(workspaceId);
+  }
+
   /** Calls `fn` after any change of an account or of an assignment; returns the unsubscribe. */
   onChange(fn: () => void): () => void {
     this.listeners.add(fn);

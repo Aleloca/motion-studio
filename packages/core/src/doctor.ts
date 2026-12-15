@@ -48,7 +48,7 @@ export async function runDoctor(opts: {
    * The server's Claude accounts (platform): the workspace's assigned accounts replace the check of this machine's own
    * Claude sign-in (`claude auth status`), which the server never uses. Absent: the sign-in is checked.
    */
-  claudeAccounts?: () => Promise<'none' | 'available' | { limitedUntil: number }>;
+  claudeAccounts?: () => Promise<'none' | 'available' | 'error' | { limitedUntil: number }>;
 }): Promise<DoctorCheck[]> {
   const { exec } = opts;
   const [claudeBin, ...claudePrefix] = opts.claudeCommand;
@@ -109,6 +109,8 @@ export async function runDoctor(opts: {
     const a = await opts.claudeAccounts();
     checks.push(a === 'none'
       ? { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: false, message: d.claudeAccountNone, fix: d.claudeAccountNoneFix }
+      : a === 'error'
+      ? { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: false, message: d.claudeAccountError, fix: d.claudeAccountErrorFix }
       : a === 'available'
       ? { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: true, message: d.claudeAccountAssigned }
       : { id: 'claude-auth', label: d.claudeAuthLabel, required: true, ok: true, message: d.claudeAccountLimited({ time: new Date(a.limitedUntil).toLocaleTimeString(currentLocale(), { hour: '2-digit', minute: '2-digit' }) }) });

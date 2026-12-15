@@ -156,6 +156,22 @@ describe('ClaudeAccounts', () => {
     expect(accounts.list()[0]).toMatchObject({ status: 'active', lastError: null, limitedUntil: null, lastUsedAt: clock });
   });
 
+  it('health: error only when every assigned account is in error; availability (the job gate) stays available then', async () => {
+    const accounts = newAccounts();
+    const w = new Workspaces(p, dir, now).create('One', 'u-admin').id;
+    expect(accounts.health(w)).toBe('none');
+    const a = await accounts.add('A', 'oauth-token', SECRET, ADMIN);
+    const b = await accounts.add('B', 'api-key', SECRET2, ADMIN);
+    accounts.assign(w, [a.id, b.id], ADMIN);
+    accounts.markError(a.id, 'revoked');
+    expect(accounts.health(w)).toBe('available');
+    accounts.markError(b.id, 'revoked');
+    expect(accounts.health(w)).toBe('error');
+    expect(accounts.availability(w)).toBe('available');
+    accounts.markOk(b.id);
+    expect(accounts.health(w)).toBe('available');
+  });
+
   it('update replaces the token after verifying it (invalid → 422, old token kept), renames, clears limited/error', async () => {
     const accounts = newAccounts();
     const a = await accounts.add('A', 'oauth-token', SECRET, ADMIN);
