@@ -1711,7 +1711,6 @@ export const en = {
       notReady: "The server isn't ready yet. Contact an admin.",
       notReadyChecks: 'What the server is missing:',
       openAdmin: 'Open the administration',
-      adminBar: 'Account',
       noAccess: 'You do not have access to this workspace.',
       goBack: 'Back to your workspaces',
       pageDenied: "You don't have access to this page.",
@@ -1903,7 +1902,18 @@ export const en = {
         retention: 'Keep the audit log for (days)',
         saveRetention: 'Save retention',
         retentionInvalid: 'Enter a number of days between 30 and 36500.',
-        auditLink: 'Server audit log',
+        nav: {
+          users: 'Users', workspaces: 'Workspaces', claude: 'Claude accounts', queue: 'Queue', security: 'Security', server: 'Server status',
+          audit: 'Audit log', cap: 'Server',
+        },
+        subs: {
+          users: 'Who can sign in to the server, who runs it, and invitations for new users.',
+          workspaces: "The server's workspaces, their names and who is in them.",
+          claude: 'The Claude accounts that run the agents, and which ones each workspace uses.',
+          queue: 'How many agent runs and renders go at once, on the whole server and in each workspace.',
+          security: 'Two-step verification and how long the audit log is kept.',
+          server: 'Whether the server is ready to work: agents, storage with backups, and transcription.',
+        },
         agents: {
           title: 'Agents',
           claudeVersion: (p: { version: string }) => `Claude Code on the server: ${p.version}`,

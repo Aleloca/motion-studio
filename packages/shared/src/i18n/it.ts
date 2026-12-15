@@ -1688,7 +1688,6 @@ export const it: Messages = {
       notReady: "Il server non è ancora pronto. Rivolgiti a un amministratore.",
       notReadyChecks: 'Cosa manca al server:',
       openAdmin: "Apri l'amministrazione",
-      adminBar: 'Account',
       noAccess: 'Non hai accesso a questo workspace.',
       goBack: 'Torna ai tuoi workspace',
       pageDenied: 'Non hai accesso a questa pagina.',
@@ -1880,7 +1879,18 @@ export const it: Messages = {
         retention: 'Conserva il registro attività per (giorni)',
         saveRetention: 'Salva la conservazione',
         retentionInvalid: 'Inserisci un numero di giorni tra 30 e 36500.',
-        auditLink: 'Registro attività del server',
+        nav: {
+          users: 'Utenti', workspaces: 'Workspace', claude: 'Account Claude', queue: 'Coda', security: 'Sicurezza', server: 'Stato del server',
+          audit: 'Registro attività', cap: 'Server',
+        },
+        subs: {
+          users: 'Chi può entrare nel server, chi lo amministra e gli inviti per i nuovi utenti.',
+          workspaces: 'Gli spazi di lavoro del server, i loro nomi e chi ne fa parte.',
+          claude: 'Gli account Claude che fanno girare gli agenti, e quali usa ogni workspace.',
+          queue: 'Quanti agenti e render girano insieme, su tutto il server e in ogni workspace.',
+          security: 'La verifica in due passaggi e per quanto tempo si tiene il registro attività.',
+          server: 'Se il server è pronto a lavorare: agenti, archivio con i backup e trascrizione.',
+        },
         agents: {
           title: 'Agenti',
           claudeVersion: (p) => `Claude Code sul server: ${p.version}`,

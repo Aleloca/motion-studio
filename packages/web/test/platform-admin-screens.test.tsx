@@ -322,8 +322,39 @@ describe('admin', () => {
     ...extra,
   });
 
+  it('the nav lists the six sections, the open one marked as the current page, and the audit log at the bottom', async () => {
+    open('#/admin/queue');
+    adminServer();
+    render(<App />);
+    const nav = within(await screen.findByRole('navigation', { name: 'Administration' }));
+    const items = nav.getAllByRole('button').map((b) => b.textContent);
+    expect(items).toEqual(['Users', 'Workspaces', 'Claude accounts', 'Queue', 'Security', 'Server status']);
+    expect(nav.getByRole('button', { name: 'Queue' }).getAttribute('aria-current')).toBe('page');
+    expect(nav.getByRole('button', { name: 'Users' }).getAttribute('aria-current')).toBeNull();
+    expect(nav.getByRole('link', { name: 'Audit log' }).getAttribute('href')).toBe('#/admin/audit');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Queue' })).toBeTruthy();
+    await userEvent.click(nav.getByRole('button', { name: 'Security' }));
+    expect(location.hash).toBe('#/admin/security');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Security' })).toBeTruthy();
+  });
+
+  it('the Server status entry has a green dot, amber when isolation is off', async () => {
+    open('#/admin/users');
+    adminServer();
+    const { unmount } = render(<App />);
+    const dot = async () => {
+      const entry = within(await screen.findByRole('navigation', { name: 'Administration' })).getByRole('button', { name: 'Server status' });
+      return entry.querySelector('.ms-set-dot')!;
+    };
+    await waitFor(async () => expect((await dot()).className).toBe('ms-set-dot'));
+    unmount();
+    adminServer({ 'GET /api/admin/agents': () => reply(200, { claudeVersion: null, isolation: { available: false, reason: 'no bubblewrap' } }) });
+    render(<App />);
+    await waitFor(async () => expect((await dot()).classList.contains('ms-warn')).toBe(true));
+  });
+
   it('server phase 4: saves the queue limits of the server and of the workspaces', async () => {
-    open('#/admin');
+    open('#/admin/queue');
     const seen = adminServer({ 'PUT /api/admin/queue-limits': (r) => reply(200, r.body) });
     render(<App />);
     const agent = (await screen.findAllByLabelText('Agent runs'))[0]!;
@@ -336,7 +367,7 @@ describe('admin', () => {
   });
 
   it('require-2FA toggle saves', async () => {
-    open('#/admin');
+    open('#/admin/security');
     const seen = adminServer({ 'PUT /api/admin/settings': (r) => reply(200, r.body) });
     render(<App />);
     await userEvent.click(await screen.findByRole('switch', { name: 'Require two-step verification for everyone' }));
@@ -344,7 +375,7 @@ describe('admin', () => {
   });
 
   it('saves the audit retention', async () => {
-    open('#/admin');
+    open('#/admin/security');
     const seen = adminServer({ 'PUT /api/admin/settings': (r) => reply(200, r.body) });
     render(<App />);
     const days = await screen.findByLabelText('Keep the audit log for (days)');
@@ -355,7 +386,7 @@ describe('admin', () => {
   });
 
   it('shows the Whisper block: the program, the models, install and (confirmed) remove', async () => {
-    open('#/admin');
+    open('#/admin/server');
     let installed = false;
     const view = () => ({
       program: { path: '/usr/local/bin/whisper-cli', version: '1.7.2' },
@@ -382,7 +413,7 @@ describe('admin', () => {
   });
 
   it('agents card: the Claude Code version and isolation on; isolation off is a red notice with the reason', async () => {
-    open('#/admin');
+    open('#/admin/server');
     adminServer();
     const { unmount } = render(<App />);
     const card = within(await screen.findByRole('region', { name: 'Agents' }));
@@ -398,7 +429,7 @@ describe('admin', () => {
   });
 
   it('storage card, off: a red notice that files stay on the server disk', async () => {
-    open('#/admin');
+    open('#/admin/server');
     adminServer({ 'GET /api/admin/storage': () => reply(200, storageOf({ configured: false, endpoint: null, bucket: null, units: 0, synced: 0, lastSyncAt: null, lastBackup: null })) });
     render(<App />);
     const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
@@ -407,7 +438,7 @@ describe('admin', () => {
   });
 
   it('storage card, ok: endpoint, bucket, counts, last sync and last backup; the button backs up and refreshes', async () => {
-    open('#/admin');
+    open('#/admin/server');
     let backups = 0;
     const seen = adminServer({
       'GET /api/admin/storage': () => reply(200, storageOf(backups ? { lastBackup: { at: Date.UTC(2026, 11, 10, 11, 0), size: 4096 } } : {})),
@@ -430,7 +461,7 @@ describe('admin', () => {
   });
 
   it('storage card, failing: lists the units with a localized reason (diverged: manual intervention), the raw message as detail', async () => {
-    open('#/admin');
+    open('#/admin/server');
     adminServer({
       'GET /api/admin/storage': () => reply(200, storageOf({
         failing: 2, synced: 2, lastError: 'workspaces/x/projects/acme: diverged: the copy in the bucket changed',
@@ -455,7 +486,7 @@ describe('admin', () => {
   });
 
   it('storage card, held: a red notice that nothing is saved; the backup button is off', async () => {
-    open('#/admin');
+    open('#/admin/server');
     adminServer({ 'GET /api/admin/storage': () => reply(200, storageOf({ held: true, failing: 1, lastError: 'the bucket could not be checked: unreachable' })) });
     render(<App />);
     const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
@@ -465,7 +496,7 @@ describe('admin', () => {
   });
 
   it('storage card: a backup the server refuses says why, in the language of the page', async () => {
-    open('#/admin');
+    open('#/admin/server');
     browserLanguages(['it-IT']);
     adminServer({ 'POST /api/admin/storage/backup': () => reply(409, { code: 'storage-held', error: 'x' }) });
     render(<App />);
@@ -475,7 +506,7 @@ describe('admin', () => {
   });
 
   it('says so when no Whisper program is found', async () => {
-    open('#/admin');
+    open('#/admin/server');
     adminServer({ 'GET /api/admin/whisper': () => reply(200, { program: null, models: [], install: null }) });
     render(<App />);
     const block = within(await screen.findByRole('region', { name: 'Transcription (Whisper)' }));
@@ -483,7 +514,7 @@ describe('admin', () => {
   });
 
   it('disables a user, resets 2FA, and refuses on yourself', async () => {
-    open('#/admin');
+    open('#/admin/users');
     const seen = adminServer({
       'PUT /api/admin/users/u3': () => reply(200, { ...users[1], disabled: true }),
       'POST /api/admin/users/u3/reset-totp': () => reply(200, { ok: true }),
@@ -507,7 +538,7 @@ describe('admin', () => {
   });
 
   it('invites a user and creates and renames a workspace', async () => {
-    open('#/admin');
+    open('#/admin/users');
     const seen = adminServer({
       'POST /api/admin/invites': () => reply(200, { link: 'https://ms.test/invite/abc' }),
       'POST /api/admin/workspaces': () => reply(200, { id: 'w2', name: 'Globex', createdAt: 2, createdBy: 'u1' }),
@@ -519,7 +550,8 @@ describe('admin', () => {
     await userEvent.click(invite.getByRole('button', { name: 'Create invitation' }));
     expect(((await screen.findByLabelText('Invitation link')) as HTMLInputElement).value).toBe('https://ms.test/invite/abc');
     expect(seen.find((r) => r.url === '/api/admin/invites')?.body).toEqual({ email: 'dee@example.test' });
-    const ws = within(screen.getByRole('region', { name: 'Workspaces' }));
+    await userEvent.click(within(screen.getByRole('navigation', { name: 'Administration' })).getByRole('button', { name: 'Workspaces' }));
+    const ws = within(await screen.findByRole('region', { name: 'Workspaces' }));
     await userEvent.type(ws.getByLabelText('New workspace name'), 'Globex');
     await userEvent.click(ws.getByRole('button', { name: 'Create workspace' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'POST' && r.url === '/api/admin/workspaces')?.body).toEqual({ name: 'Globex' }));
@@ -549,15 +581,54 @@ describe('administration outside any workspace', () => {
       'POST /api/admin/workspaces': (r) => { workspaces = [{ id: WS1, name: (r.body as { name: string }).name, role: 'server-admin', createdAt: 2, createdBy: 'u1' }]; return reply(200, workspaces[0]); },
     });
     render(<App />);
-    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Users' })).toBeTruthy();
     expect(location.pathname).toBe('/admin');
     expect(screen.queryByText('You are not in any workspace yet. Ask an admin to invite you.')).toBeNull();
-    const ws = within(screen.getByRole('region', { name: 'Workspaces' }));
+    await userEvent.click(within(screen.getByRole('navigation', { name: 'Administration' })).getByRole('button', { name: 'Workspaces' }));
+    expect(location.hash).toBe('#/workspaces');
+    const ws = within(await screen.findByRole('region', { name: 'Workspaces' }));
     await userEvent.type(ws.getByLabelText('New workspace name'), 'Globex');
     await userEvent.click(ws.getByRole('button', { name: 'Create workspace' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'POST' && r.url === '/api/admin/workspaces')?.body).toEqual({ name: 'Globex' }));
     // The session is asked again: the new workspace is in the account's list.
     await waitFor(() => expect(seen.filter((r) => r.url === '/api/auth/me').length).toBeGreaterThan(1));
+  });
+
+  it('/admin: clicking Claude accounts in the nav opens #/claude', async () => {
+    history.replaceState(null, '', '/admin');
+    base(() => fresh(), { 'GET /api/admin/claude-accounts': () => reply(200, []) });
+    render(<App />);
+    const nav = within(await screen.findByRole('navigation', { name: 'Administration' }));
+    expect(nav.getByRole('button', { name: 'Users' }).getAttribute('aria-current')).toBe('page');
+    expect(nav.getByRole('link', { name: 'Audit log' }).getAttribute('href')).toBe('#/audit');
+    await userEvent.click(nav.getByRole('button', { name: 'Claude accounts' }));
+    expect(location.pathname).toBe('/admin');
+    expect(location.hash).toBe('#/claude');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Claude accounts' })).toBeTruthy();
+  });
+
+  it('/admin: the top bar has the mark, the Administration crumb and an account menu with My account and Sign out', async () => {
+    history.replaceState(null, '', '/admin');
+    base(() => fresh());
+    render(<App />);
+    const bar = within(await screen.findByRole('banner'));
+    expect(bar.getByText('Administration')).toBeTruthy();
+    await userEvent.click(bar.getByRole('button', { name: 'Account menu' }));
+    expect(screen.getByRole('button', { name: 'My account' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
+    // No workspace yet: no way back to one.
+    expect(screen.queryByRole('button', { name: 'Back to your workspaces' })).toBeNull();
+  });
+
+  it('/admin: with workspaces, the account menu leads back to them', async () => {
+    history.replaceState(null, '', '/admin');
+    base(() => fresh([{ id: WS1, name: 'Acme', role: 'server-admin', createdAt: 1, createdBy: 'u1' }]));
+    const assign = vi.spyOn(nav, 'assign').mockImplementation(() => {});
+    render(<App />);
+    await userEvent.click(within(await screen.findByRole('banner')).getByRole('button', { name: 'Account menu' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Back to your workspaces' }));
+    expect(assign).toHaveBeenCalledWith('/');
+    assign.mockRestore();
   });
 
   it('/admin#/audit shows the server audit log, with a way back to the administration', async () => {
@@ -566,8 +637,9 @@ describe('administration outside any workspace', () => {
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Audit log' })).toBeTruthy();
     await userEvent.click(screen.getByRole('link', { name: 'Administration' }));
-    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Server audit log' }).getAttribute('href')).toBe('#/audit');
+    expect(location.hash).toBe('#/users');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Users' })).toBeTruthy();
+    expect(within(screen.getByRole('navigation', { name: 'Administration' })).getByRole('link', { name: 'Audit log' }).getAttribute('href')).toBe('#/audit');
   });
 
   it('/admin is refused to a user who is not a server admin; with no workspace they are told to ask for an invite', async () => {
@@ -582,33 +654,33 @@ describe('administration outside any workspace', () => {
     expect(await screen.findByText('You are not in any workspace yet. Ask an admin to invite you.')).toBeTruthy();
   });
 
-  it('/admin has a top bar with the signed-in user and Sign out', async () => {
+  it('/admin has a top bar with the signed-in user\'s menu and Sign out', async () => {
     history.replaceState(null, '', '/admin');
     let signedIn = true;
     const seen = base(() => (signedIn ? fresh() : null), { 'POST /api/auth/logout': () => { signedIn = false; return reply(200, { ok: true }); } });
     render(<App />);
-    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
-    const bar = within(screen.getByRole('banner'));
-    expect(bar.getByText('Ada')).toBeTruthy();
-    await userEvent.click(bar.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Users' })).toBeTruthy();
+    const avatar = within(screen.getByRole('banner')).getByRole('button', { name: 'Account menu' });
+    expect(avatar.textContent).toBe('AD');
+    await userEvent.click(avatar);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     await waitFor(() => expect(seen.some((r) => r.method === 'POST' && r.url === '/api/auth/logout')).toBe(true));
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
   });
 
-  it('/admin has a My account link: a server admin with no workspace reaches the account screen (2FA) there', async () => {
+  it('/admin has a My account entry in its menu: a server admin with no workspace reaches the account screen (2FA) there', async () => {
     history.replaceState(null, '', '/admin');
     base(() => fresh());
     render(<App />);
-    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
-    const link = within(screen.getByRole('banner')).getByRole('link', { name: 'My account' });
-    expect(link.getAttribute('href')).toBe('#/account');
-    await userEvent.click(link);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Users' })).toBeTruthy();
+    await userEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: 'Account menu' }));
+    await userEvent.click(screen.getByRole('button', { name: 'My account' }));
     expect(await screen.findByRole('button', { name: 'Turn on two-step verification' })).toBeTruthy();
     expect(location.pathname).toBe('/admin');
     expect(location.hash).toBe('#/account');
     // And back to the administration from the bar.
     await userEvent.click(within(screen.getByRole('banner')).getByRole('link', { name: 'Administration' }));
-    expect(await screen.findByRole('heading', { name: 'Administration' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Users' })).toBeTruthy();
   });
 
   it('/admin#/account opens the account screen directly', async () => {
@@ -616,7 +688,7 @@ describe('administration outside any workspace', () => {
     base(() => fresh());
     render(<App />);
     expect(await screen.findByRole('button', { name: 'Turn on two-step verification' })).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'Administration' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Administration' })).toBeNull();
   });
 
   it('the Administration entry of the account menu opens /admin', async () => {

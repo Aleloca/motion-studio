@@ -57,7 +57,7 @@ function adminServer(accounts: Account[], extra: Record<string, (req: Req) => Re
 
 describe('Claude accounts, server admin', () => {
   it('adds an account (label, kind, token field type=password), sees it listed with status, assigns it to a workspace', async () => {
-    open('#/admin');
+    open('#/admin/claude');
     const accounts: Account[] = [account({ id: 'a0', label: 'Old', status: 'limited', limitedUntil: Date.UTC(2026, 11, 11, 15, 30) }), account({ id: 'a9', label: 'Broken', status: 'error', lastError: 'token revoked' })];
     const seen = adminServer(accounts, {
       'POST /api/admin/claude-accounts': (r) => {
@@ -101,7 +101,7 @@ describe('Claude accounts, server admin', () => {
   });
 
   it('a refused token says why and keeps nothing', async () => {
-    open('#/admin');
+    open('#/admin/claude');
     adminServer([], {
       'POST /api/admin/claude-accounts': () => reply(422, { code: 'claude-token-invalid', error: 'Claude did not accept this token: Failed to authenticate (401)' }),
     });
@@ -114,7 +114,7 @@ describe('Claude accounts, server admin', () => {
   });
 
   it('renames an account, replaces its token (the old one is never shown), and deletes it after a confirmation', async () => {
-    open('#/admin');
+    open('#/admin/claude');
     const accounts: Account[] = [account({ status: 'error', lastError: 'expired' })];
     const seen = adminServer(accounts, {
       'PATCH /api/admin/claude-accounts/a1': (r) => {

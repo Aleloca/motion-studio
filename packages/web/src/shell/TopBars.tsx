@@ -21,7 +21,7 @@ import { useTitleBarClass } from '../titleBar.ts';
 /** Bar tabs (spec §6.1). */
 const BAR_TABS: ProjectTab[] = ['creatives', 'brand', 'assets', 'references', 'settings'];
 
-function Logo() {
+export function Logo() {
   const t = useT();
   // Room decides which one shows (shell.css): the whole logo on a wide window, the mark alone on a narrow one.
   return (

@@ -1,9 +1,11 @@
 import type { DoctorCheck } from '@motion-studio/shared';
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { detectedLocale, I18nProvider, useT } from '../i18n.tsx';
-import { Button, Spinner } from '../ui/index.ts';
+import { Button, NavItem, Popover, Spinner, initials } from '../ui/index.ts';
 import { adminSectionOfStandaloneHash, parseRoute } from '../routes.ts';
 import { SystemChecks } from '../screens/SystemChecks.tsx';
+import { go } from '../shell/ShellContext.tsx';
+import { Logo } from '../shell/TopBars.tsx';
 import { ConnectClaude } from './ConnectClaude.tsx';
 import { AcceptInvite } from './AcceptInvite.tsx';
 import { AccountScreen } from './AccountScreen.tsx';
@@ -11,7 +13,7 @@ import { EnrollTotp } from './EnrollTotp.tsx';
 import { RoleProvider } from './role.tsx';
 import { ServerAdminScreen, ServerAuditScreen } from './ServerAdminScreen.tsx';
 import { SignIn } from './SignIn.tsx';
-import { inviteTokenOfPath, lastWorkspace, logout, rememberWorkspace, replacePath, useSession, usePathname, workspaceIdOfPath } from './session.ts';
+import { inviteTokenOfPath, lastWorkspace, logout, nav, rememberWorkspace, replacePath, useSession, usePathname, workspaceIdOfPath } from './session.ts';
 import './platform.css';
 
 /**
@@ -61,7 +63,7 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
     const screen = adminSectionOfStandaloneHash(hash);
     const account = screen === 'account';
     return frame(
-      <AdminPage name={me.user.name || me.user.email} hasWorkspaces={me.workspaces.length > 0} account={account}>
+      <AdminPage hasWorkspaces={me.workspaces.length > 0} account={account}>
         {account ? <AccountScreen /> : screen === 'audit' ? <ServerAuditScreen /> : <ServerAdminScreen section={screen} />}
       </AdminPage>,
     );
@@ -73,21 +75,42 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
 }
 
 /**
- * The standalone administration: a top bar with who is signed in, their account (or, there, the way back to the
- * administration) and Sign out (no workspace shell here), the screen, and a way to the workspaces once there are some.
+ * The standalone administration: the app's top bar (its mark, «Amministrazione» as the crumb, linking back to it from the
+ * account screen) with the account menu (My account, back to the workspaces once there are some, Sign out), then the screen.
  */
-function AdminPage({ name, hasWorkspaces, account, children }: { name: string; hasWorkspaces: boolean; account: boolean; children: ReactNode }) {
+function AdminPage({ hasWorkspaces, account, children }: { hasWorkspaces: boolean; account: boolean; children: ReactNode }) {
   const p = useT().web.platform;
   return (
-    <div className="ms-platform-admin">
-      <header className="ms-platform-adminbar" aria-label={p.adminBar}>
-        <span className="ms-platform-adminbar-name">{name}</span>
-        {account ? <a href="#/">{p.admin.title}</a> : <a href="#/account">{p.menu.account}</a>}
-        <Button variant="ghost" onClick={() => { void logout().catch(() => undefined); }}>{p.signOut}</Button>
+    <div className="ms-app">
+      <header className="ms-topbar">
+        <Logo />
+        <span className="ms-faint" aria-hidden="true">/</span>
+        {account ? <a className="ms-topbar-title ms-admin-crumb" href="#/users">{p.admin.title}</a> : <b className="ms-topbar-title">{p.admin.title}</b>}
+        <div className="ms-topbar-end"><AdminAccountMenu hasWorkspaces={hasWorkspaces} /></div>
       </header>
-      {hasWorkspaces ? <p className="ms-platform-note"><a href="/">{p.goBack}</a></p> : null}
-      {children}
+      <div className="ms-main">{children}</div>
     </div>
+  );
+}
+
+function AdminAccountMenu({ hasWorkspaces }: { hasWorkspaces: boolean }) {
+  const t = useT();
+  const p = t.web.platform;
+  const { me } = useSession();
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button ref={anchor} type="button" className="ms-avatar" aria-label={t.web.shell.account} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {initials(me?.user.name || me?.user.email || 'Motion Studio')}
+      </button>
+      <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-end" width={220}>
+        <NavItem data-row="" icon="user" onClick={() => { setOpen(false); go('#/account'); }}>{p.menu.account}</NavItem>
+        {hasWorkspaces ? <NavItem data-row="" icon="back" onClick={() => { setOpen(false); nav.assign('/'); }}>{p.goBack}</NavItem> : null}
+        <div className="ms-pop-sep" role="separator" />
+        <NavItem data-row="" icon="lock" onClick={() => { setOpen(false); void logout().catch(() => undefined); }}>{p.signOut}</NavItem>
+      </Popover>
+    </>
   );
 }
 
