@@ -12,7 +12,7 @@ import {
   messages, orderReviewNotes, resolveLocale, type Locale, type Messages, type ReviewPublicFile, type ReviewPublicNote, type ReviewPublicRound,
   type ReviewPublicState,
 } from '@motion-studio/shared';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { clientKey, NAME_KEY, NAME_MAX, seenKey, seenRound, storedName, writeStored } from './clientKey.ts';
 import './review.css';
 
@@ -186,7 +186,9 @@ function Review({ token, data, t, locale, read, gone, patchRound }: {
    */
   const [noting, setNoting] = useState(false);
 
-  useEffect(() => {
+  // A layout effect: the reset lands with the new file's commit, before its media element can fire anything. A passive
+  // effect could run after the media's first error (under load) and wipe the renewal it had just counted.
+  useLayoutEffect(() => {
     setPaused(true); setTime(0); setActive(null); setNoting(false);
     lastTime.current = 0; playingRef.current = false; restore.current = null; renewals.current = 0;
   }, [file?.key, round?.id]);
