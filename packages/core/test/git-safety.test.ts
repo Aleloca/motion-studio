@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { appendFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -121,6 +121,26 @@ describe('inspectGitSafety (decisions log 141)', () => {
     const d = await tmp();
     await mkdir(join(d, '.git', 'config'), { recursive: true });
     expect(await inspectGitSafety(d)).not.toBeNull();
+  });
+  it('lets through the sandbox mount points of a running agent: a commondir holding only "." and an empty config.worktree', async () => {
+    for (const body of ['.', '.\n']) {
+      const p = await repo();
+      await writeFile(join(p, '.git', 'commondir'), body);
+      await writeFile(join(p, '.git', 'config.worktree'), '');
+      expect(await inspectGitSafety(p), JSON.stringify(body)).toBeNull();
+      await writeFile(join(p, 'a.txt'), 'a');
+      expect(await new Git().commitAll(p, 'while the sandbox runs')).not.toBeNull();
+    }
+    // Anything else in them still blocks: another target, extra text, a config.worktree with content, a link to ".".
+    for (const [file, body] of [['commondir', '..\n'], ['commondir', '. \n'], ['commondir', ''], ['config.worktree', '\n']] as const) {
+      const p = await repo();
+      await writeFile(join(p, '.git', file), body);
+      expect(await inspectGitSafety(p), `${file} ${JSON.stringify(body)}`).toContain(`.git/${file}`);
+    }
+    const linked = await repo();
+    await writeFile(join(linked, 'dot'), '.');
+    await symlink(join(linked, 'dot'), join(linked, '.git', 'commondir'));
+    expect(await inspectGitSafety(linked)).toContain('.git/commondir');
   });
   it('checks every attributes file: a subfolder one, an ignored one, info/attributes, and a mid-line #', async () => {
     const sub = await repo();

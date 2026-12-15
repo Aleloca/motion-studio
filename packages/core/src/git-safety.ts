@@ -1,4 +1,5 @@
-import { lstat, realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { execCommand, type CommandExec } from './exec.ts';
 import { t } from './i18n.ts';
@@ -137,6 +138,31 @@ export function dangerousAttributeLines(text: string, configKeys: ReadonlySet<st
 }
 
 type Lstat = Awaited<ReturnType<typeof lstat>>;
+/** A `commondir` naming the `.git` folder itself. */
+const SELF_COMMONDIR = new Set(['.', '.\n']);
+
+/**
+ * Whether `p` is a regular file holding exactly `.` (or `.` and a newline): a `commondir` naming the `.git` folder itself,
+ * which for git means exactly what its absence means. Claude Code's Linux sandbox writes one at the start of every run
+ * (agent/sandbox-leftovers.ts). Opened without following a link and without blocking (a FIFO swapped in never hangs the
+ * check), checked with fstat (a regular file of at most 16 bytes), read bounded. Anything else, or any error, answers false.
+ */
+export async function isSelfCommondir(p: string): Promise<boolean> {
+  let fh;
+  try {
+    fh = await open(p, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > 16) return false;
+    const buf = Buffer.alloc(16);
+    const { bytesRead } = await fh.read(buf, 0, 16, 0);
+    return SELF_COMMONDIR.has(buf.subarray(0, bytesRead).toString('utf8'));
+  } catch {
+    return false;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
 /** lstat that returns null only for a missing entry; any other error (EACCES, ENOTDIR, ELOOP…) throws. */
 async function lstatMissing(p: string): Promise<Lstat | null> {
   try { return await lstat(p); } catch (e) {
@@ -157,8 +183,16 @@ export async function inspectGitSafety(projectDir: string, exec: CommandExec = e
     if (st === null) return null;
     // A `gitdir:` file (or a link) would point git at a config and objects anywhere on disk.
     if (!st.isDirectory()) return e.gitDirNotFolder;
-    for (const name of ['commondir', 'config.worktree']) {
-      if ((await lstatMissing(join(gitDir, name))) !== null) return e.gitLayoutFile({ file: `.git/${name}` });
+    // While an agent runs, the Linux sandbox's mount points sit here: a `commondir` naming `.git` itself and an empty
+    // `config.worktree` (removed when the run ends). Both change nothing for git, so they are let through; any other
+    // content, a link or another kind of file blocks the repository.
+    const commondir = await lstatMissing(join(gitDir, 'commondir'));
+    if (commondir !== null && !(commondir.isFile() && await isSelfCommondir(join(gitDir, 'commondir')))) {
+      return e.gitLayoutFile({ file: '.git/commondir' });
+    }
+    const worktreeCfg = await lstatMissing(join(gitDir, 'config.worktree'));
+    if (worktreeCfg !== null && !(worktreeCfg.isFile() && worktreeCfg.size === 0)) {
+      return e.gitLayoutFile({ file: '.git/config.worktree' });
     }
     const cfg = await lstatMissing(join(gitDir, 'config'));
     if (cfg !== null && !cfg.isFile()) return unsafe('.git/config is not a regular file');
