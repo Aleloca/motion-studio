@@ -28,7 +28,10 @@ import { DEFAULT_ALLOWED_DOMAINS, sensitiveHomeEntries, sensitiveHomePaths } fro
  */
 export type AgentJobKind = 'creative' | 'brand-analysis' | 'describe' | 'console' | 'localize' | 'variant-directions' | 'creative-group' | 'brief' | 'video-analysis' | 'subtitles-translate';
 export interface PolicyInput {
-  kind: AgentJobKind; sandbox: boolean; projectDir?: string; home: string; configDir: string;
+  kind: AgentJobKind; sandbox: boolean; projectDir?: string;
+  /** The project folder's real path, when it differs (a link): edits are granted under both spellings. */
+  projectRealDir?: string;
+  home: string; configDir: string;
   codebases: string[]; protectedFiles: string[];
   /** Folders the agent must never write, whatever the job (e.g. `<project>/.studio`, where its permissions live). */
   protectedDirs: string[];
@@ -180,9 +183,17 @@ export function buildAgentPolicy(i: PolicyInput): AgentPolicy {
     : i.kind === 'video-analysis' ? (i.readDirs ?? []).map((d) => `Read(/${ruleGlob(d)}/**)`)
       // Task 23: a subtitle translation reads nothing.
       : i.kind === 'subtitles-translate' ? [] : null;
+  // Edits inside the project, granted by rule rather than by `--permission-mode acceptEdits`: with
+  // CLAUDE_CODE_SUBPROCESS_ENV_SCRUB set (the server's runs, so the Claude token never reaches the agent's commands) Claude
+  // Code 2.1.341 runs in the default mode whatever the flag says, and every Write/Edit in the project reached an approval
+  // card (verified live on the server, 2026-12-15). Deny rules win over this allow: protected files and folders, earlier
+  // versions and the kinds that may not edit at all stay refused.
+  // Only the kinds that write in the project: the others deny the editing tools outright and get no allow to read past.
+  const writes = i.kind === 'creative' || i.kind === 'console' || i.kind === 'brand-analysis' || i.kind === 'describe';
+  const projectEdits = writes ? unique([i.projectDir, i.projectRealDir].filter((d): d is string => !!d).map((d) => `Edit(/${ruleGlob(d)}/**)`)) : [];
   const kindTools = (list: readonly string[]) => (coordinatorReads ?? (brandCodebases ? (i.brandWebsite ? list.filter((t) => t === 'WebFetch') : []) : list));
   if (!i.sandbox) {
-    return { settings: null, allowedTools: unique([...kindTools(LEGACY_TOOLS[i.kind]), ...extra]), disallowedTools, addDirs: unique([...i.codebases, ...(i.readDirs ?? [])]), env: {} };
+    return { settings: null, allowedTools: unique([...kindTools(LEGACY_TOOLS[i.kind]), ...extra, ...projectEdits]), disallowedTools, addDirs: unique([...i.codebases, ...(i.readDirs ?? [])]), env: {} };
   }
   // Only creative/console jobs get sandbox network. Brand analysis reads pages with WebFetch (a tool, not Bash)
   // and downloads files through the Motion Studio `download_file` MCP tool.
@@ -208,5 +219,5 @@ export function buildAgentPolicy(i: PolicyInput): AgentPolicy {
       ...(network ? { network } : {}),
     },
   };
-  return { settings, allowedTools: unique([...kindTools(SANDBOXED_TOOLS[i.kind]), ...extra]), disallowedTools, addDirs: unique([...i.codebases, ...(i.readDirs ?? [])]), env: i.projectDir ? sandboxCacheEnv(i.projectDir) : {} };
+  return { settings, allowedTools: unique([...kindTools(SANDBOXED_TOOLS[i.kind]), ...extra, ...projectEdits]), disallowedTools, addDirs: unique([...i.codebases, ...(i.readDirs ?? [])]), env: i.projectDir ? sandboxCacheEnv(i.projectDir) : {} };
 }

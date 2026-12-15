@@ -35,6 +35,23 @@ describe('buildAgentPolicy with sandbox', () => {
   });
 });
 
+describe('buildAgentPolicy: edits inside the project are granted by rule (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)', () => {
+  // With the env scrub on (server runs), Claude Code 2.1.341 runs in the default mode whatever --permission-mode says
+  // (verified live on the server, 2026-12-15): acceptEdits no longer covers the project, so an explicit Edit rule does.
+  it('every kind gets Edit on the project, both spellings, with and without sandbox; the deny rules still win', () => {
+    for (const sandbox of [true, false]) {
+      const p = buildAgentPolicy({ ...base, sandbox, projectDir: '/data/ws/projects/p [x]', projectRealDir: '/srv/ws/projects/p [x]', protectedDirs: ['/data/ws/projects/p [x]/creatives/c/outputs/v1'] });
+      expect(p.allowedTools).toEqual(expect.arrayContaining(['Edit(//data/ws/projects/p \\[x\\]/**)', 'Edit(//srv/ws/projects/p \\[x\\]/**)']));
+      expect(p.disallowedTools).toEqual(expect.arrayContaining(['Edit(//data/ws/projects/p \\[x\\]/creatives/c/outputs/v1/**)']));
+    }
+  });
+  it('no project folder, no rule; one spelling when the real path is the same', () => {
+    expect(buildAgentPolicy(base).allowedTools.some((r) => r.startsWith('Edit('))).toBe(false);
+    const p = buildAgentPolicy({ ...base, projectDir: '/data/p', projectRealDir: '/data/p' });
+    expect(p.allowedTools.filter((r) => r.startsWith('Edit('))).toEqual(['Edit(//data/p/**)']);
+  });
+});
+
 describe('buildAgentPolicy cache env', () => {
   const input = { ...base, projectDir: '/w/acme', protectedDirs: ['/w/acme/.git', '/w/acme/.claude', '/w/acme/.studio'] };
   it('sets every cache and download variable inside <project>/.cache, only when sandboxed', () => {

@@ -406,7 +406,7 @@ export class AgentLauncher {
     const shortTmp = runTmp ? await makeShortRunTmp(tmpParent).catch(async (err) => { await removeRunTmp(runTmp, i.projectDir, realDir).catch(() => {}); throw err; }) : null;
     const studioTools = agentToolsFor(i.kind, { reviewTools: this.deps.reviewTools === true, helper: i.appScope?.helper === true });
     const policyFor = (deny: typeof serverDeny) => buildAgentPolicy({
-      kind: i.kind, sandbox, projectDir: i.projectDir, home, configDir,
+      kind: i.kind, sandbox, projectDir: i.projectDir, ...(realDir !== i.projectDir ? { projectRealDir: realDir } : {}), home, configDir,
       codebases, protectedFiles, protectedDirs, protectedGlobs: logGlobs, sandboxGlobs,
       ...(secretsScan ? { codebaseSecrets: { files: secretsScan.files, dirs: secretsScan.dirs } } : {}),
       brandWebsite: i.brandWebsite === true,

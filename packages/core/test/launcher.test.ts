@@ -234,7 +234,14 @@ describe('AgentLauncher', () => {
         for (const d of [linked, realDir]) for (const g of globs(d)) expect(args).toEqual(expect.arrayContaining(tools.map((t) => `${t}(/${g})`)));
         // The agent's own folders stay writable.
         const globToRe = (g: string) => new RegExp(`^${g.replace(/\\(.)/g, '\u0000$1').split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*').replace(/\u0000(.)/g, (_m, c: string) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))}$`);
-        const rules = args.filter((a) => /^(Edit|Write|MultiEdit|NotebookEdit)\(/.test(a));
+        // The deny rules only (the allow list now grants Edit on the project itself, which the agent's folders are inside).
+        const denyStart = args.indexOf('--disallowedTools') + 1;
+        const denyEnd = args.findIndex((a, k) => k >= denyStart && a.startsWith('--'));
+        const rules = args.slice(denyStart, denyEnd === -1 ? undefined : denyEnd).filter((a) => /^(Edit|Write|MultiEdit|NotebookEdit)\(/.test(a));
+        // Edits in the project are granted by rule under both spellings (the env scrub turns acceptEdits off on the server).
+        const allowStart = args.indexOf('--allowedTools') + 1;
+        const allowEnd = args.findIndex((a, k) => k >= allowStart && a.startsWith('--'));
+        expect(args.slice(allowStart, allowEnd === -1 ? undefined : allowEnd)).toEqual(expect.arrayContaining([`Edit(/${escapeGlob(linked)}/**)`, `Edit(/${escapeGlob(realDir)}/**)`]));
         const sbDeny: string[] = available ? JSON.parse(args[args.indexOf('--settings') + 1]!).sandbox.filesystem.denyWrite : [];
         for (const f of [join(linked, 'creatives', 'x', 'outputs', 'v1', 'a.png'), join(linked, 'creatives', 'x', 'work', 'a')]) {
           for (const r of rules) { const g = /^\w+\(\/(.*)\)$/.exec(r)![1]!; expect(globToRe(g.replace(/\/\*\*$/, '/**')).test(f) && !g.endsWith('/**') ? r : null, r).toBeNull(); expect(g.endsWith('/**') && f.startsWith(g.slice(0, -2).replace(/\\(.)/g, '$1')) ? r : null, r).toBeNull(); }
