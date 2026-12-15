@@ -118,9 +118,12 @@ describe('Git hardening', () => {
   it('with gc.auto=1 a commit\'s auto maintenance has finished when commitAll resolves (git >= 2.47 would detach it)', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ms-gc-'));
     // The repo config may not carry gc.* (the safety check refuses it): the test adds it on the command line instead.
+    // Git >= 2.54 runs the "geometric" maintenance strategy by default, which ignores gc.auto (it repacks from 6700
+    // loose objects): `maintenance.strategy=gc` keeps the gc task, the one gc.auto=1 triggers, on every git (older ones
+    // ignore the unknown key and run gc anyway).
     const exec: CommandExec = (cmd, args, opts) => {
       const i = args.indexOf('commit');
-      return execCommand(cmd, i < 0 ? args : [...args.slice(0, i), '-c', 'gc.auto=1', ...args.slice(i)], opts);
+      return execCommand(cmd, i < 0 ? args : [...args.slice(0, i), '-c', 'maintenance.strategy=gc', '-c', 'gc.auto=1', ...args.slice(i)], opts);
     };
     const git = new Git(exec);
     await git.init(dir);
