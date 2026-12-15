@@ -122,7 +122,7 @@ docker network connect ms_proxy stubwise-caddy-1       # live: Caddy keeps runni
 docker inspect stubwise-caddy-1 -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}'   # stubwise_default ms_proxy
 ```
 
-A live connection is lost when Compose recreates the Caddy container. To keep it, save [`examples/stubwise-compose.override.yaml`](examples/stubwise-compose.override.yaml) as `/opt/stubwise/compose.override.yaml` (check that the service is called `caddy`, keep every network it already has, and merge by hand if that file exists already). Compose reads an override next to `compose.yaml` (`docker-compose.override.yml` next to `docker-compose.yml`), unless the stack is started with `-f`. It applies at Caddy's next recreate; nothing restarts now. Check it without starting anything: `cd /opt/stubwise && docker compose config | grep -A3 'networks:'`.
+A live connection is lost when Compose recreates the Caddy container. To keep it, save [`examples/stubwise-compose.override.yaml`](examples/stubwise-compose.override.yaml) as `/opt/stubwise/docker-compose.override.yml` (that stack's file is `docker-compose.yml`) (check that the service is called `caddy`, keep every network it already has, and merge by hand if that file exists already). Compose reads an override next to `compose.yaml` (`docker-compose.override.yml` next to `docker-compose.yml`), unless the stack is started with `-f`. It applies at Caddy's next recreate; nothing restarts now. Check it without starting anything: `cd /opt/stubwise && docker compose config | grep -A3 'networks:'`.
 
 `.env` as above, with `PROXY_NETWORK=ms_proxy` and `PLATFORM_TRUST_PROXY` set to `ms_proxy`'s subnet.
 

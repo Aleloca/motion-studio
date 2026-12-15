@@ -1,5 +1,5 @@
 # Example: the persistent half of connecting an existing Caddy to Motion Studio's network. Saved as
-# `compose.override.yaml` next to the compose file that runs that Caddy (on the shared host: /opt/stubwise/), Compose
+# `docker-compose.override.yml` (or `compose.override.yaml` beside a `compose.yaml`) next to the compose file that runs that Caddy (on the shared host: /opt/stubwise/), Compose
 # merges it into that project, so Caddy stays on `ms_proxy` whenever its container is recreated.
 #
 # It takes effect at Caddy's next recreate (`docker compose up -d` after an image or config change in that project):
