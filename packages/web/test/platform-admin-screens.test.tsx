@@ -293,6 +293,7 @@ describe('access', () => {
       'PUT /api/admin/users/u3': () => reply(200, {}),
     });
     render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Actions for Cy' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Remove Cy as server admin' }));
     expect(seen.some((r) => r.method === 'PUT')).toBe(false);
     await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
@@ -522,16 +523,38 @@ describe('admin', () => {
     });
     render(<App />);
     const confirm = async () => userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
-    await userEvent.click(await screen.findByRole('button', { name: 'Disable Cy' }));
+    const menu = async (name: string) => {
+      const trigger = await screen.findByRole('button', { name: `Actions for ${name}` });
+      await userEvent.click(trigger);
+      return trigger;
+    };
+    // Each user is a row: the name, the email and the pills; Cy has 2FA on, Ada does not.
+    expect(await screen.findByText('cy@example.test')).toBeTruthy();
+    expect(screen.getAllByText('2FA')).toHaveLength(1);
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+    // Esc closes the menu and gives the focus back to its button.
+    const cy = await menu('Cy');
+    expect(screen.getByRole('button', { name: 'Disable Cy' })).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Disable Cy' })).toBeNull());
+    expect(document.activeElement).toBe(cy);
+    // Ada has no 2FA: no reset in her menu.
+    await menu('Ada');
+    expect(screen.queryByRole('button', { name: 'Reset 2FA of Ada' })).toBeNull();
+    await userEvent.keyboard('{Escape}');
+    await menu('Cy');
+    await userEvent.click(screen.getByRole('button', { name: 'Disable Cy' }));
     await screen.findByRole('button', { name: 'Confirm' });
     expect(seen.some((r) => r.method === 'PUT')).toBe(false);
     await confirm();
     await waitFor(() => expect(seen.find((r) => r.url === '/api/admin/users/u3')?.body).toEqual({ disabled: true }));
+    await menu('Cy');
     await userEvent.click(screen.getByRole('button', { name: 'Reset 2FA of Cy' }));
     await screen.findByRole('button', { name: 'Confirm' });
     expect(seen.some((r) => r.url.endsWith('/reset-totp'))).toBe(false);
     await confirm();
     await waitFor(() => expect(seen.some((r) => r.url === '/api/admin/users/u3/reset-totp')).toBe(true));
+    await menu('Ada');
     await userEvent.click(await screen.findByRole('button', { name: 'Disable Ada' }));
     await confirm();
     expect((await screen.findByRole('alert')).textContent).toBe('You cannot change your own account here.');
@@ -545,21 +568,33 @@ describe('admin', () => {
       [`PUT /api/admin/workspaces/${WS1}`]: () => reply(200, { id: WS1, name: 'Acme 2', createdAt: 1, createdBy: 'u1' }),
     });
     render(<App />);
-    const invite = within(await screen.findByRole('region', { name: 'Users' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Invite' }));
+    const invite = within(await screen.findByRole('dialog', { name: 'Invite a user' }));
     await userEvent.type(invite.getByLabelText('Email'), 'dee@example.test');
     await userEvent.click(invite.getByRole('button', { name: 'Create invitation' }));
-    expect(((await screen.findByLabelText('Invitation link')) as HTMLInputElement).value).toBe('https://ms.test/invite/abc');
+    expect(((await invite.findByLabelText('Invitation link')) as HTMLInputElement).value).toBe('https://ms.test/invite/abc');
     expect(seen.find((r) => r.url === '/api/admin/invites')?.body).toEqual({ email: 'dee@example.test' });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Invite a user' })).toBeNull());
     await userEvent.click(within(screen.getByRole('navigation', { name: 'Administration' })).getByRole('button', { name: 'Workspaces' }));
-    const ws = within(await screen.findByRole('region', { name: 'Workspaces' }));
-    await userEvent.type(ws.getByLabelText('New workspace name'), 'Globex');
-    await userEvent.click(ws.getByRole('button', { name: 'Create workspace' }));
+    // Each workspace is a row with its members link.
+    expect((await screen.findByRole('button', { name: 'Members of Acme' })).textContent).toBe('Open members');
+    await userEvent.click(screen.getByRole('button', { name: 'New workspace' }));
+    const create = within(await screen.findByRole('dialog', { name: 'New workspace' }));
+    await userEvent.type(create.getByLabelText('New workspace name'), 'Globex');
+    await userEvent.click(create.getByRole('button', { name: 'Create workspace' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'POST' && r.url === '/api/admin/workspaces')?.body).toEqual({ name: 'Globex' }));
-    const rename = await ws.findByLabelText('Name of Acme');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New workspace' })).toBeNull());
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for Acme' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Rename Acme…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Rename Acme' }));
+    const rename = dialog.getByLabelText('Name of Acme');
     await userEvent.clear(rename);
     await userEvent.type(rename, 'Acme 2');
-    await userEvent.click(ws.getByRole('button', { name: 'Rename Acme' }));
+    expect(dialog.getByRole('button', { name: 'Rename Acme' }).textContent).toBe('Save');
+    await userEvent.click(dialog.getByRole('button', { name: 'Rename Acme' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT' && r.url === `/api/admin/workspaces/${WS1}`)?.body).toEqual({ name: 'Acme 2' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Rename Acme' })).toBeNull());
   });
 });
 
@@ -586,7 +621,12 @@ describe('administration outside any workspace', () => {
     expect(screen.queryByText('You are not in any workspace yet. Ask an admin to invite you.')).toBeNull();
     await userEvent.click(within(screen.getByRole('navigation', { name: 'Administration' })).getByRole('button', { name: 'Workspaces' }));
     expect(location.hash).toBe('#/workspaces');
-    const ws = within(await screen.findByRole('region', { name: 'Workspaces' }));
+    // No workspace yet: the card says so, with the same button as the head.
+    expect(await screen.findByText('No workspaces yet')).toBeTruthy();
+    const buttons = screen.getAllByRole('button', { name: 'New workspace' });
+    expect(buttons).toHaveLength(2);
+    await userEvent.click(buttons[1]!);
+    const ws = within(await screen.findByRole('dialog', { name: 'New workspace' }));
     await userEvent.type(ws.getByLabelText('New workspace name'), 'Globex');
     await userEvent.click(ws.getByRole('button', { name: 'Create workspace' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'POST' && r.url === '/api/admin/workspaces')?.body).toEqual({ name: 'Globex' }));

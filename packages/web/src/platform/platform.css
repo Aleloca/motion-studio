@@ -55,3 +55,11 @@
 .ms-lock-prompt { position: fixed; right: 16px; bottom: 16px; z-index: 70; width: min(340px, calc(100vw - 32px)); padding: 16px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 .ms-lock-countdown { color: var(--muted); font-variant-numeric: tabular-nums; }
 .ms-lock-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* The administration's rows, "⋯" menus and dialogs (users, workspaces, Claude accounts). */
+.ms-admin-sub { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ms-admin-danger { color: var(--warn); }
+.ms-admin-dialog { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.ms-admin-dialog h2 { margin: 0; font-size: 16px; }
+.ms-admin-dialog .ms-pf-form { max-width: none; }
+.ms-admin-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
