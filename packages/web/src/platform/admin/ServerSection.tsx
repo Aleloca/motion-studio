@@ -1,22 +1,51 @@
-import type { AgentServerStatus, StorageStatus, WhisperAdminView } from '@motion-studio/shared';
-import { useCallback, useEffect, useState } from 'react';
+import type { WhisperAdminView } from '@motion-studio/shared';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { formatNumber, useLocale, useT } from '../../i18n.tsx';
 import { formatBytes } from '../../screens/assets/model.ts';
-import { Head } from '../../screens/common.tsx';
-import { Button, Pill, ProgressBar, Spinner } from '../../ui/index.ts';
-import { Section, useConfirm, useErrorText } from '../common.tsx';
+import { Head, Row } from '../../screens/common.tsx';
+import { Button, Card, Pill, ProgressBar, Spinner } from '../../ui/index.ts';
+import { useConfirm, useErrorText } from '../common.tsx';
 import { call } from '../session.ts';
+import { useServerStatus } from './serverStatus.tsx';
 
-/** «Stato del server»: the agents, the storage with its backups and Whisper, stacked. */
+/**
+ * «Stato del server»: Agenti and Archivio e backup in the main column, Trascrizione beside them (one column below
+ * 1180 px, as every `.ms-set-cols`). The agents' and storage's status are the ones the nav's dot reads.
+ */
 export function ServerSection() {
   const a = useT().web.platform.admin;
+  const { reloadAgents, reloadStorage } = useServerStatus();
+  // Opening the section reads the status again; the storage is read again every 30 s while it is open.
+  useEffect(() => {
+    void reloadAgents();
+    void reloadStorage();
+    const timer = setInterval(() => { void reloadStorage(); }, 30_000);
+    return () => clearInterval(timer);
+  }, [reloadAgents, reloadStorage]);
   return (
     <>
       <Head title={a.nav.server} sub={a.subs.server} />
-      <AgentsSection />
-      <StorageSection />
-      <WhisperSection />
+      <div className="ms-set-cols">
+        <div className="ms-set-col">
+          <AgentsCard />
+          <StorageCard />
+        </div>
+        <div className="ms-set-col">
+          <WhisperCard />
+        </div>
+      </div>
     </>
+  );
+}
+
+/** A card named by its head (a region, so its content is found by its title). */
+function StatusCard({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <Card className="ms-set-card" data-enter role="region" aria-labelledby={id}>
+      <div className="ms-set-cardhead"><b id={id}>{title}</b></div>
+      {children}
+    </Card>
   );
 }
 
@@ -24,74 +53,90 @@ export function ServerSection() {
 const STALE_AFTER_MS = 10 * 60_000;
 
 /** Server phase 4, Task 6: the installed Claude Code and whether agent runs can be isolated (no run starts without it). */
-function AgentsSection() {
+function AgentsCard() {
   const p = useT().web.platform.admin.agents;
   const errorText = useErrorText();
-  const [status, setStatus] = useState<AgentServerStatus | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  useEffect(() => {
-    call<AgentServerStatus>('GET', '/api/admin/agents').then((s) => { setStatus(s); setLoadError(null); }).catch((err) => setLoadError(errorText(err)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const { agents } = useServerStatus();
+  const status = agents.value;
   return (
-    <Section title={p.title}>
-      {status === null ? (loadError ? null : <Spinner size={16} />) : (
+    <StatusCard title={p.title}>
+      {status === null ? (agents.error ? null : <div className="ms-set-pad"><Spinner size={16} /></div>) : (
         <>
-          <p>{status.claudeVersion ? p.claudeVersion({ version: status.claudeVersion }) : p.noClaude}</p>
-          {status.isolation.available
-            ? <p role="status">{p.isolationOn}</p>
-            : <p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.isolationOff({ reason: status.isolation.reason })}</p>}
+          <Row title={p.claudeRow} sub={status.claudeVersion ?? p.noClaude} />
+          <Row title={p.isolationRow} sub={status.isolation.available ? <span role="status">{p.isolationOn}</span> : undefined}>
+            <Pill tone={status.isolation.available ? 'ok' : 'warn'} dot>{status.isolation.available ? p.isolationActive : p.isolationUnavailable}</Pill>
+          </Row>
+          {status.isolation.available ? null : (
+            <div className="ms-set-pad"><p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.isolationOff({ reason: status.isolation.reason })}</p></div>
+          )}
         </>
       )}
-      {loadError ? <p role="alert" className="ms-platform-error">{loadError}</p> : null}
-    </Section>
+      {agents.error ? <div className="ms-set-pad"><p role="alert" className="ms-platform-error">{errorText(agents.error)}</p></div> : null}
+    </StatusCard>
   );
 }
 
 /** The bucket mirror and the database backups: is everything reaching the bucket, and what fails. */
-function StorageSection() {
+function StorageCard() {
   const p = useT().web.platform.admin.storage;
   const locale = useLocale();
   const errorText = useErrorText();
-  const [status, setStatus] = useState<StorageStatus | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const { storage, reloadStorage } = useServerStatus();
+  const status = storage.value;
   const [backupError, setBackupError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  const load = useCallback(() => call<StorageStatus>('GET', '/api/admin/storage').then((s) => { setStatus(s); setLoadError(null); }).catch((err) => setLoadError(errorText(err))),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []);
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => { void load(); }, 30_000);
-    return () => clearInterval(timer);
-  }, [load]);
+  const failingId = useId();
   const backup = async () => {
     setBusy(true); setDone(false); setBackupError(null);
     try { await call('POST', '/api/admin/storage/backup'); setDone(true); }
     catch (err) { setBackupError(errorText(err, { 'storage-held': p.held, 'storage-off': p.off })); }
     finally { setBusy(false); }
-    await load();
+    await reloadStorage(true);
   };
   const time = (at: number) => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(at);
   const codeText = (code: string) => (p.codes as Record<string, string>)[code] ?? p.unknownCode;
   const stale = status !== null && status.oldestUnsyncedAt !== null && Date.now() - status.oldestUnsyncedAt > STALE_AFTER_MS;
+  const failure = storage.error ? errorText(storage.error) : backupError;
   return (
-    <Section title={p.title}>
-      {status === null ? (loadError ? null : <Spinner size={16} />) : !status.configured ? (
-        <p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.off}</p>
+    <StatusCard title={p.title}>
+      {status === null ? (storage.error ? null : <div className="ms-set-pad"><Spinner size={16} /></div>) : !status.configured ? (
+        <div className="ms-set-pad"><p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.off}</p></div>
       ) : (
         <>
-          {status.held ? <p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.held}</p> : null}
-          {stale ? <p role="status" className="ms-pf-notice ms-pf-notice-amber">{p.stale({ time: time(status.oldestUnsyncedAt!) })}</p> : null}
-          <p>{p.endpoint({ value: status.endpoint ?? '' })}<br />{p.bucket({ value: status.bucket ?? '' })}</p>
-          <p>{p.counts({ synced: status.synced, pending: status.pending, failing: status.failing })}</p>
-          <p>{status.lastSyncAt === null ? p.neverSynced : p.lastSync({ time: time(status.lastSyncAt) })}</p>
-          {status.lastError ? <p className="ms-pf-detail">{p.lastError({ text: status.lastError })}</p> : null}
+          {status.held || stale ? (
+            <div className="ms-set-pad ms-set-stack">
+              {status.held ? <p role="alert" className="ms-pf-notice ms-pf-notice-red">{p.held}</p> : null}
+              {stale ? <p role="status" className="ms-pf-notice ms-pf-notice-amber">{p.stale({ time: time(status.oldestUnsyncedAt!) })}</p> : null}
+            </div>
+          ) : null}
+          <Row title={p.endpoint} sub={status.endpoint ?? ''} />
+          <Row title={p.bucket} sub={status.bucket ?? ''} />
+          <Row title={p.units} sub={p.counts({ synced: status.synced, pending: status.pending, failing: status.failing })} />
+          <Row
+            title={p.lastSync}
+            sub={(
+              <>
+                {status.lastSyncAt === null ? p.never : time(status.lastSyncAt)}
+                {status.lastError ? <span className="ms-set-status ms-pf-detail">{p.lastError({ text: status.lastError })}</span> : null}
+              </>
+            )}
+          />
+          <Row
+            title={p.lastBackup}
+            sub={(
+              <>
+                {status.lastBackup ? p.backupWhen({ time: time(status.lastBackup.at), size: formatBytes(status.lastBackup.size, (n) => formatNumber(locale, n)) }) : p.noBackup}
+                {status.backupError ? <span className="ms-set-status ms-pf-detail">{p.backupError({ text: status.backupError })}</span> : null}
+              </>
+            )}
+          >
+            <Button size="sm" disabled={busy || status.held} onClick={() => void backup()}>{busy ? p.backingUp : p.backupNow}</Button>
+          </Row>
           {status.failingUnits.length > 0 ? (
-            <>
-              <h3>{p.failingTitle}</h3>
-              <ul className="ms-pf-list ms-pf-storage-units">
+            <div className="ms-set-pad ms-set-stack">
+              <b id={failingId}>{p.failingTitle}</b>
+              <ul className="ms-pf-list ms-pf-storage-units" aria-labelledby={failingId}>
                 {status.failingUnits.map((f) => (
                   <li key={f.unit}>
                     <span><strong>{f.unit}</strong>: {codeText(f.code)}</span>
@@ -99,23 +144,21 @@ function StorageSection() {
                   </li>
                 ))}
               </ul>
-            </>
+            </div>
           ) : null}
-          <p>{status.lastBackup ? p.lastBackup({ time: time(status.lastBackup.at), size: formatBytes(status.lastBackup.size, (n) => formatNumber(locale, n)) }) : p.noBackup}</p>
-          {status.backupError ? <p className="ms-pf-detail">{p.backupError({ text: status.backupError })}</p> : null}
-          <div className="ms-pf-actions">
-            <Button disabled={busy || status.held} onClick={() => void backup()}>{busy ? p.backingUp : p.backupNow}</Button>
-          </div>
-          {done ? <p role="status">{p.backupDone}</p> : null}
         </>
       )}
-      {loadError ?? backupError ? <p role="alert" className="ms-platform-error">{loadError ?? backupError}</p> : null}
-    </Section>
+      {failure || done ? (
+        <div className="ms-set-pad">
+          {failure ? <p role="alert" className="ms-platform-error">{failure}</p> : <p role="status" className="ms-set-saved">{p.backupDone}</p>}
+        </div>
+      ) : null}
+    </StatusCard>
   );
 }
 
 /** Whisper on the server: the program found on its PATH and the models shared by every workspace (install runs in the background). */
-function WhisperSection() {
+function WhisperCard() {
   const p = useT().web.platform.admin.whisper;
   const locale = useLocale();
   const errorText = useErrorText();
@@ -139,34 +182,45 @@ function WhisperSection() {
   };
   const size = (bytes: number) => formatBytes(bytes, (n) => formatNumber(locale, n));
   return (
-    <Section title={p.title}>
-      {view === null ? (error ? null : <Spinner size={16} />) : (
+    <StatusCard title={p.title}>
+      {view === null ? (error ? null : <div className="ms-set-pad"><Spinner size={16} /></div>) : (
         <>
-          <p>{view.program ? p.program({ path: view.program.path, version: view.program.version ?? '' }) : p.noProgram}</p>
-          <ul className="ms-pf-list">
-            {view.models.map((m) => {
-              const name = p.modelNames[m.id];
-              const install = view.install?.model === m.id ? view.install : null;
-              return (
-                <li key={m.id}>
-                  <span>{name} ({size(m.sizeBytes)})</span>
-                  <Pill>{m.installed ? p.installed : p.notInstalled}</Pill>
-                  {install?.state === 'running' ? (
-                    <span role="status">{p.installing({ name, done: size(install.bytes), total: size(install.total) })}<ProgressBar value={install.total ? (install.bytes / install.total) * 100 : 0} /></span>
-                  ) : m.installed ? (
-                    <Button variant="danger" aria-label={p.remove({ name })} onClick={() => confirm.ask(p.removeConfirm({ name }), () => { void act('DELETE', m.id); })}>{p.remove({ name })}</Button>
-                  ) : (
-                    <Button aria-label={p.install({ name })} onClick={() => { void act('POST', m.id); }}>{p.install({ name })}</Button>
-                  )}
-                  {install?.state === 'failed' && !m.installed ? <span role="alert" className="ms-platform-error">{p.installFailed({ name })}</span> : null}
-                </li>
-              );
-            })}
-          </ul>
+          <Row title={p.programRow} sub={view.program ? p.program({ path: view.program.path, version: view.program.version ?? '' }) : p.noProgram} />
+          {view.models.map((m) => {
+            const name = p.modelNames[m.id];
+            const install = view.install?.model === m.id ? view.install : null;
+            return (
+              <Row
+                key={m.id}
+                title={name}
+                sub={(
+                  <>
+                    <span className="ms-admin-sub">
+                      <span>{size(m.sizeBytes)}</span>
+                      <Pill tone={m.installed ? 'ok' : 'neutral'}>{m.installed ? p.installed : p.notInstalled}</Pill>
+                    </span>
+                    {install?.state === 'running' ? (
+                      <span role="status" className="ms-admin-install">
+                        {p.installing({ name, done: size(install.bytes), total: size(install.total) })}
+                        <ProgressBar value={install.total ? (install.bytes / install.total) * 100 : 0} />
+                      </span>
+                    ) : null}
+                    {install?.state === 'failed' && !m.installed ? <span role="alert" className="ms-set-status ms-platform-error">{p.installFailed({ name })}</span> : null}
+                  </>
+                )}
+              >
+                {install?.state === 'running' ? null : m.installed ? (
+                  <Button size="sm" variant="danger" aria-label={p.remove({ name })} onClick={() => confirm.ask(p.removeConfirm({ name }), () => { void act('DELETE', m.id); })}>{p.removeShort}</Button>
+                ) : (
+                  <Button size="sm" aria-label={p.install({ name })} onClick={() => { void act('POST', m.id); }}>{p.installShort}</Button>
+                )}
+              </Row>
+            );
+          })}
         </>
       )}
-      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
+      {error ? <div className="ms-set-pad"><p role="alert" className="ms-platform-error">{error}</p></div> : null}
       {confirm.node}
-    </Section>
+    </StatusCard>
   );
 }

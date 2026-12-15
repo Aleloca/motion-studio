@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { QUEUE_LIMIT_MAX } from '@motion-studio/shared';
 import { App } from '../src/App.tsx';
 import { nav, resetSessionForTests } from '../src/platform/session.ts';
 import { browserLanguages } from './setup-locale.ts';
@@ -339,32 +340,86 @@ describe('admin', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Security' })).toBeTruthy();
   });
 
-  it('the Server status entry has a green dot, amber when isolation is off', async () => {
+  /** The Server status entry of the nav and its dot. */
+  const serverEntry = async () => within(await screen.findByRole('navigation', { name: 'Administration' })).getByRole('button', { name: /^Server status/ });
+
+  it('the Server status entry has a green dot when all is well, and no hidden warning', async () => {
     open('#/admin/users');
     adminServer();
-    const { unmount } = render(<App />);
-    const dot = async () => {
-      const entry = within(await screen.findByRole('navigation', { name: 'Administration' })).getByRole('button', { name: 'Server status' });
-      return entry.querySelector('.ms-set-dot')!;
-    };
-    await waitFor(async () => expect((await dot()).className).toBe('ms-set-dot'));
-    unmount();
-    adminServer({ 'GET /api/admin/agents': () => reply(200, { claudeVersion: null, isolation: { available: false, reason: 'no bubblewrap' } }) });
     render(<App />);
-    await waitFor(async () => expect((await dot()).classList.contains('ms-warn')).toBe(true));
+    await waitFor(async () => expect((await serverEntry()).querySelector('.ms-set-dot')!.className).toBe('ms-set-dot'));
+    expect((await serverEntry()).textContent).toBe('Server status');
+  });
+
+  it.each([
+    ['isolation is off', { 'GET /api/admin/agents': () => reply(200, { claudeVersion: null, isolation: { available: false, reason: 'no bubblewrap' } }) }],
+    ['storage is not configured', { 'GET /api/admin/storage': () => reply(200, storageOf({ configured: false, endpoint: null, bucket: null })) }],
+    ['storage is held', { 'GET /api/admin/storage': () => reply(200, storageOf({ held: true })) }],
+    ['units are failing', { 'GET /api/admin/storage': () => reply(200, storageOf({ failing: 1 })) }],
+    ['the status cannot be read', { 'GET /api/admin/storage': () => reply(500, { error: 'boom' }) }],
+  ])('the Server status dot is amber, with a hidden "needs attention" for screen readers, when %s', async (_, routes) => {
+    open('#/admin/users');
+    adminServer(routes);
+    render(<App />);
+    await waitFor(async () => expect((await serverEntry()).querySelector('.ms-set-dot')!.classList.contains('ms-warn')).toBe(true));
+    expect((await serverEntry()).querySelector('.ms-set-dot')!.classList.contains('ms-busy')).toBe(false);
+    expect((await serverEntry()).textContent).toBe('Server status — needs attention');
+  });
+
+  it('the nav dot follows the Server section: a refresh that finds the bucket held turns it amber', async () => {
+    open('#/admin/server');
+    let held = false;
+    adminServer({
+      'GET /api/admin/storage': () => reply(200, storageOf({ held })),
+      'POST /api/admin/storage/backup': () => { held = true; return reply(200, { at: 1, size: 1 }); },
+    });
+    render(<App />);
+    await waitFor(async () => expect((await serverEntry()).querySelector('.ms-set-dot')!.className).toBe('ms-set-dot'));
+    const card = within(await screen.findByRole('region', { name: 'Storage and backups' }));
+    await userEvent.click(await card.findByRole('button', { name: 'Back up now' }));
+    await waitFor(async () => expect((await serverEntry()).querySelector('.ms-set-dot')!.classList.contains('ms-warn')).toBe(true));
   });
 
   it('server phase 4: saves the queue limits of the server and of the workspaces', async () => {
     open('#/admin/queue');
     const seen = adminServer({ 'PUT /api/admin/queue-limits': (r) => reply(200, r.body) });
     render(<App />);
-    const agent = (await screen.findAllByLabelText('Agent runs'))[0]!;
-    await userEvent.clear(agent);
-    await userEvent.type(agent, '6');
+    const server = within(await screen.findByRole('region', { name: 'On the whole server' }));
+    expect(within(screen.getByRole('region', { name: 'In each workspace (unless it sets its own)' })).getByText('Agent runs')).toBeTruthy();
+    await userEvent.click(await server.findByRole('button', { name: 'More agent runs across the server' }));
+    await userEvent.click(server.getByRole('button', { name: 'More agent runs across the server' }));
+    expect(server.getByText('6')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Save limits' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT' && r.url === '/api/admin/queue-limits')?.body)
       .toEqual({ server: { agent: 6, render: 2 }, workspaceDefault: { agent: 2, render: 1 } }));
-    expect(await screen.findByText('Saved.')).toBeTruthy();
+    expect((await screen.findByText('Saved.')).getAttribute('role')).toBe('status');
+    expect((screen.getByRole('button', { name: 'Save limits' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("the queue's + button stops at QUEUE_LIMIT_MAX and Salva is off until a change", async () => {
+    open('#/admin/queue');
+    const seen = adminServer({ 'GET /api/admin/queue-limits': () => reply(200, { server: { agent: QUEUE_LIMIT_MAX - 1, render: 2 }, workspaceDefault: { agent: 1, render: 1 } }) });
+    render(<App />);
+    const server = within(await screen.findByRole('region', { name: 'On the whole server' }));
+    const save = () => screen.getByRole('button', { name: 'Save limits' }) as HTMLButtonElement;
+    const more = await server.findByRole('button', { name: 'More agent runs across the server' }) as HTMLButtonElement;
+    expect(save().disabled).toBe(true);
+    await userEvent.click(more);
+    expect(server.getByText(String(QUEUE_LIMIT_MAX))).toBeTruthy();
+    expect(more.disabled).toBe(true);
+    expect(save().disabled).toBe(false);
+    await userEvent.click(server.getByRole('button', { name: 'Fewer agent runs across the server' }));
+    expect(save().disabled).toBe(true);
+    // The lower bound: a workspace default of 1 cannot go below.
+    const def = within(screen.getByRole('region', { name: 'In each workspace (unless it sets its own)' }));
+    expect((def.getByRole('button', { name: 'Fewer agent runs in every workspace' }) as HTMLButtonElement).disabled).toBe(true);
+    // The default above the server's is refused when saving, as before.
+    await userEvent.click(server.getByRole('button', { name: 'Fewer renders across the server' }));
+    await userEvent.click(def.getByRole('button', { name: 'More renders in every workspace' }));
+    await userEvent.click(def.getByRole('button', { name: 'More renders in every workspace' }));
+    await userEvent.click(save());
+    expect((await screen.findByRole('alert')).textContent).toBe(`Enter whole numbers from 1 to ${QUEUE_LIMIT_MAX}; a workspace's limit cannot be above the server's.`);
+    expect(seen.some((r) => r.method === 'PUT')).toBe(false);
   });
 
   it('require-2FA toggle saves', async () => {
@@ -380,9 +435,16 @@ describe('admin', () => {
     const seen = adminServer({ 'PUT /api/admin/settings': (r) => reply(200, r.body) });
     render(<App />);
     const days = await screen.findByLabelText('Keep the audit log for (days)');
+    expect(screen.getByText('Keep the audit log for')).toBeTruthy();
+    expect(screen.getByText('days')).toBeTruthy();
     await userEvent.clear(days);
-    await userEvent.type(days, '90');
-    await userEvent.click(screen.getByRole('button', { name: 'Save retention' }));
+    await userEvent.type(days, '20');
+    const save = screen.getByRole('button', { name: 'Save retention' });
+    expect(save.textContent).toBe('Save');
+    await userEvent.click(save);
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter a number of days between 30 and 36500.');
+    await userEvent.clear(days);
+    await userEvent.type(days, '90{Enter}');
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ requireTotp: false, auditRetentionDays: 90 }));
   });
 
@@ -400,11 +462,15 @@ describe('admin', () => {
       'DELETE /api/admin/whisper/models/small': () => { installed = false; return reply(200, view()); },
     });
     render(<App />);
-    const block = within(await screen.findByRole('region', { name: 'Transcription (Whisper)' }));
-    expect(await block.findByText(/\/usr\/local\/bin\/whisper-cli/)).toBeTruthy();
-    expect(block.getByText(/^Small \(/)).toBeTruthy();
-    expect(block.getByText(/^Large v3 Turbo \(/)).toBeTruthy();
+    const block = within(await screen.findByRole('region', { name: 'Transcription' }));
+    expect(await block.findByText('/usr/local/bin/whisper-cli (1.7.2)')).toBeTruthy();
+    expect(block.getByText('Whisper program')).toBeTruthy();
+    expect(block.getByText('Small')).toBeTruthy();
+    expect(block.getByText('Large v3 Turbo')).toBeTruthy();
+    expect(block.getAllByText('Not installed')).toHaveLength(2);
+    expect(block.getByRole('button', { name: 'Install Small' }).textContent).toBe('Install');
     await userEvent.click(block.getByRole('button', { name: 'Install Small' }));
+    expect(await block.findByRole('progressbar')).toBeTruthy();
     await waitFor(() => expect(seen.some((r) => r.method === 'POST' && r.url === '/api/admin/whisper/models/small')).toBe(true));
     await userEvent.click(await block.findByRole('button', { name: 'Remove Small' }));
     await screen.findByRole('button', { name: 'Confirm' });
@@ -418,7 +484,10 @@ describe('admin', () => {
     adminServer();
     const { unmount } = render(<App />);
     const card = within(await screen.findByRole('region', { name: 'Agents' }));
-    expect(await card.findByText('Claude Code on the server: 2.1.301')).toBeTruthy();
+    expect(await card.findByText('2.1.301')).toBeTruthy();
+    expect(card.getByText('Claude Code version')).toBeTruthy();
+    expect(card.getByText('Isolation')).toBeTruthy();
+    expect(card.getByText('Active')).toBeTruthy();
     expect(card.getByRole('status').textContent).toBe('Isolation active: every agent run is kept away from the server data and from the other projects.');
     expect(card.queryByRole('alert')).toBeNull();
     unmount();
@@ -427,13 +496,14 @@ describe('admin', () => {
     const off = within(await screen.findByRole('region', { name: 'Agents' }));
     expect((await off.findByRole('alert')).textContent).toBe('Isolation not available: agents do not start. Reason: bubblewrap and socat are missing');
     expect(off.getByText('Claude Code was not found on the server.')).toBeTruthy();
+    expect(off.getByText('Not available')).toBeTruthy();
   });
 
   it('storage card, off: a red notice that files stay on the server disk', async () => {
     open('#/admin/server');
     adminServer({ 'GET /api/admin/storage': () => reply(200, storageOf({ configured: false, endpoint: null, bucket: null, units: 0, synced: 0, lastSyncAt: null, lastBackup: null })) });
     render(<App />);
-    const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
+    const card = within(await screen.findByRole('region', { name: 'Storage and backups' }));
     expect((await card.findByRole('alert')).textContent).toBe("S3 is not configured: files stay only on the server's disk");
     expect(card.queryByRole('button', { name: 'Back up now' })).toBeNull();
   });
@@ -446,19 +516,20 @@ describe('admin', () => {
       'POST /api/admin/storage/backup': () => { backups += 1; return reply(200, { at: Date.UTC(2026, 11, 10, 11, 0), size: 4096 }); },
     });
     render(<App />);
-    const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
-    expect(await card.findByText(/Endpoint: https:\/\/s3\.example\.test/)).toBeTruthy();
-    expect(card.getByText(/Bucket: ms-bucket/)).toBeTruthy();
-    expect(card.getByText('Units in sync: 4 · pending: 0 · in error: 0')).toBeTruthy();
-    expect(card.getByText(/Last sync:/)).toBeTruthy();
-    expect(card.getByText(/Last backup: .*\(2 KB\)/)).toBeTruthy();
+    const card = within(await screen.findByRole('region', { name: 'Storage and backups' }));
+    expect(await card.findByText('https://s3.example.test')).toBeTruthy();
+    for (const title of ['Endpoint', 'Bucket', 'Units', 'Last sync', 'Last backup']) expect(card.getByText(title)).toBeTruthy();
+    expect(card.getByText('ms-bucket')).toBeTruthy();
+    expect(card.getByText('4 in sync · 0 pending · 0 in error')).toBeTruthy();
+    expect(card.getByText(/ \(2 KB\)$/)).toBeTruthy();
     expect(card.queryByRole('alert')).toBeNull();
     const gets = () => seen.filter((r) => r.method === 'GET' && r.url === '/api/admin/storage').length;
     const before = gets();
     await userEvent.click(card.getByRole('button', { name: 'Back up now' }));
     await waitFor(() => expect(seen.some((r) => r.method === 'POST' && r.url === '/api/admin/storage/backup')).toBe(true));
     await waitFor(() => expect(gets()).toBe(before + 1));
-    expect(await card.findByText(/Last backup: .*\(4\.1 KB\)/)).toBeTruthy();
+    expect(await card.findByText(/ \(4\.1 KB\)$/)).toBeTruthy();
+    expect(card.getByRole('status').textContent).toBe('The backup is in the bucket.');
   });
 
   it('storage card, failing: lists the units with a localized reason (diverged: manual intervention), the raw message as detail', async () => {
@@ -474,13 +545,14 @@ describe('admin', () => {
       })),
     });
     render(<App />);
-    const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
+    const card = within(await screen.findByRole('region', { name: 'Storage and backups' }));
     expect(await card.findByText(/Acme \/ spring/)).toBeTruthy();
     expect(card.getByText(/The copy of this project in the bucket differs from the one on the server: it is not overwritten\. A manual intervention is needed\./)).toBeTruthy();
     expect(card.getByText(/The bucket cannot be reached\. It is retried automatically\./)).toBeTruthy();
     expect(card.getByText('Detail: unreachable: connect ETIMEDOUT')).toBeTruthy();
     expect(card.getByText(/Last error: workspaces\/x\/projects\/acme/)).toBeTruthy();
-    expect(card.getByText(/Units in sync: 2 · pending: 1 · in error: 2/)).toBeTruthy();
+    expect(card.getByText('2 in sync · 1 pending · 2 in error')).toBeTruthy();
+    expect(within(card.getByRole('list', { name: 'Units that do not sync' })).getAllByRole('listitem')).toHaveLength(2);
     // Pending for more than 10 minutes: the amber notice.
     expect(card.getByRole('status').textContent).toMatch(/Some changes have not reached the bucket since /);
     expect(card.queryByRole('button', { name: /resolve/i })).toBeNull();
@@ -490,7 +562,7 @@ describe('admin', () => {
     open('#/admin/server');
     adminServer({ 'GET /api/admin/storage': () => reply(200, storageOf({ held: true, failing: 1, lastError: 'the bucket could not be checked: unreachable' })) });
     render(<App />);
-    const card = within(await screen.findByRole('region', { name: 'S3 storage and backups' }));
+    const card = within(await screen.findByRole('region', { name: 'Storage and backups' }));
     expect((await card.findByRole('alert')).textContent).toBe('The bucket has not been verified: nothing is saved until it is reachable again.');
     expect(card.getByText(/Last error: the bucket could not be checked/)).toBeTruthy();
     expect((card.getByRole('button', { name: 'Back up now' }) as HTMLButtonElement).disabled).toBe(true);
@@ -501,7 +573,7 @@ describe('admin', () => {
     browserLanguages(['it-IT']);
     adminServer({ 'POST /api/admin/storage/backup': () => reply(409, { code: 'storage-held', error: 'x' }) });
     render(<App />);
-    const card = within(await screen.findByRole('region', { name: 'Archivio S3 e backup' }));
+    const card = within(await screen.findByRole('region', { name: 'Archivio e backup' }));
     await userEvent.click(await card.findByRole('button', { name: 'Fai un backup ora' }));
     expect((await card.findByRole('alert')).textContent).toBe('Il bucket non è stato verificato: nulla viene salvato finché non torna raggiungibile.');
   });
@@ -510,7 +582,7 @@ describe('admin', () => {
     open('#/admin/server');
     adminServer({ 'GET /api/admin/whisper': () => reply(200, { program: null, models: [], install: null }) });
     render(<App />);
-    const block = within(await screen.findByRole('region', { name: 'Transcription (Whisper)' }));
+    const block = within(await screen.findByRole('region', { name: 'Transcription' }));
     expect(await block.findByText('No Whisper program was found on the server.')).toBeTruthy();
   });
 

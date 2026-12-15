@@ -1,19 +1,18 @@
 import type { ServerSettings } from '@motion-studio/shared';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useT } from '../../i18n.tsx';
-import { Head } from '../../screens/common.tsx';
-import { Button, Input, Spinner, Toggle } from '../../ui/index.ts';
-import { Section, useErrorText } from '../common.tsx';
+import { Head, Row } from '../../screens/common.tsx';
+import { Button, Card, Input, Spinner, Toggle } from '../../ui/index.ts';
+import { useErrorText } from '../common.tsx';
 import { call } from '../session.ts';
 
-/** «Sicurezza»: the section's head over today's content. */
+/**
+ * «Sicurezza»: one card. Requiring 2FA of everyone saves at once; the audit log's retention is a number of days (30 to
+ * 36500) saved by the «Salva» next to it.
+ */
 export function SecuritySection() {
-  const a = useT().web.platform.admin;
-  return <><Head title={a.nav.security} sub={a.subs.security} /><SettingsBody /></>;
-}
-
-function SettingsBody() {
-  const p = useT().web.platform;
+  const t = useT();
+  const a = t.web.platform.admin;
   const errorText = useErrorText();
   const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [days, setDays] = useState('');
@@ -30,24 +29,27 @@ function SettingsBody() {
     e.preventDefault();
     const n = Number(days);
     if (!settings) return;
-    if (!Number.isInteger(n) || n < 30 || n > 36500) { setError(p.admin.retentionInvalid); return; }
+    if (!Number.isInteger(n) || n < 30 || n > 36500) { setError(a.retentionInvalid); return; }
     void save({ ...settings, auditRetentionDays: n });
   };
   return (
-    <Section title={p.admin.settings}>
+    <>
+      <Head title={a.nav.security} sub={a.subs.security} />
       {settings === null ? (error ? null : <Spinner size={16} />) : (
-        <>
-          <div className="ms-pf-check">
-            <Toggle on={settings.requireTotp} label={p.admin.requireTotp} onChange={(on) => void save({ ...settings, requireTotp: on })} />
-            <span>{p.admin.requireTotp}</span>
-          </div>
-          <form className="ms-pf-form" onSubmit={saveDays}>
-            <label>{p.admin.retention}<Input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} /></label>
-            <Button type="submit" variant="ink">{p.admin.saveRetention}</Button>
-          </form>
-        </>
+        <Card className="ms-set-card" data-enter>
+          <Row title={a.requireTotp}>
+            <Toggle on={settings.requireTotp} label={a.requireTotp} onChange={(on) => void save({ ...settings, requireTotp: on })} />
+          </Row>
+          <Row title={a.retentionRow}>
+            <form className="ms-set-inline" onSubmit={saveDays}>
+              <Input className="ms-admin-days" inputMode="numeric" aria-label={a.retention} value={days} onChange={(e) => setDays(e.target.value)} />
+              <span>{a.days}</span>
+              <Button type="submit" size="sm" aria-label={a.saveRetention}>{t.common.save}</Button>
+            </form>
+          </Row>
+        </Card>
       )}
       {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
-    </Section>
+    </>
   );
 }

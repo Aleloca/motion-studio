@@ -9,6 +9,7 @@ import { ClaudeSection } from './admin/ClaudeSection.tsx';
 import { QueueSection } from './admin/QueueSection.tsx';
 import { SecuritySection } from './admin/SecuritySection.tsx';
 import { ServerSection } from './admin/ServerSection.tsx';
+import { ServerStatusProvider } from './admin/serverStatus.tsx';
 import { useAdminHref, useList } from './admin/shared.ts';
 import { UsersSection } from './admin/UsersSection.tsx';
 import { WorkspacesSection } from './admin/WorkspacesSection.tsx';
@@ -35,10 +36,12 @@ export function ServerAdminScreen({ section }: { section: AdminSection }) {
 
 function ServerAdmin({ section }: { section: AdminSection }) {
   return (
-    <div className="ms-settings">
-      <AdminNav section={section} />
-      <SectionMain section={section}>{SECTIONS[section]()}</SectionMain>
-    </div>
+    <ServerStatusProvider>
+      <div className="ms-settings">
+        <AdminNav section={section} />
+        <SectionMain section={section}>{SECTIONS[section]()}</SectionMain>
+      </div>
+    </ServerStatusProvider>
   );
 }
 

@@ -1,64 +1,92 @@
 import { QUEUE_LIMIT_MAX } from '@motion-studio/shared';
 import type { QueueLimits } from '@motion-studio/shared';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useT } from '../../i18n.tsx';
-import { Head } from '../../screens/common.tsx';
-import { Button, Input, Spinner } from '../../ui/index.ts';
-import { Section, useErrorText } from '../common.tsx';
+import { Head, Row } from '../../screens/common.tsx';
+import { Button, Card, Icon, Spinner } from '../../ui/index.ts';
+import { useErrorText } from '../common.tsx';
 import { call } from '../session.ts';
 
-/** «Coda»: the section's head over today's content. */
+type Scope = 'server' | 'workspaceDefault';
+type Kind = 'agent' | 'render';
+
+const same = (a: QueueLimits, b: QueueLimits) =>
+  a.server.agent === b.server.agent && a.server.render === b.server.render
+  && a.workspaceDefault.agent === b.workspaceDefault.agent && a.workspaceDefault.render === b.workspaceDefault.render;
+
+/**
+ * «Coda» (server phase 4, Task 7, spec §17): how many agent runs and renders the server, and each workspace by default,
+ * run at once. Two cards of two rows, each with a − / + stepper from 1 to QUEUE_LIMIT_MAX; «Salva i limiti» in the head,
+ * on only when something changed. A workspace's default above the server's is refused when saving, as before.
+ */
 export function QueueSection() {
   const a = useT().web.platform.admin;
-  return <><Head title={a.nav.queue} sub={a.subs.queue} /><QueueLimitsBody /></>;
-}
-
-/** A limit typed in a field: a whole number from 1 to the maximum, else null. */
-const limitOf = (text: string): number | null => {
-  const n = Number(text.trim());
-  return text.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= QUEUE_LIMIT_MAX ? n : null;
-};
-
-/** Server phase 4, Task 7 (spec §17): how many agent runs and renders the server, and each workspace by default, run at once. */
-function QueueLimitsBody() {
-  const q = useT().web.platform.admin.queue;
+  const q = a.queue;
   const errorText = useErrorText();
-  const [fields, setFields] = useState<Record<string, string> | null>(null);
+  const [saved, setSaved] = useState<QueueLimits | null>(null);
+  const [limits, setLimits] = useState<QueueLimits | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const show = (l: QueueLimits) => setFields({
-    serverAgent: String(l.server.agent), serverRender: String(l.server.render),
-    defaultAgent: String(l.workspaceDefault.agent), defaultRender: String(l.workspaceDefault.render),
-  });
+  const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const show = (l: QueueLimits) => { setSaved(l); setLimits(l); };
   useEffect(() => {
     call<QueueLimits>('GET', '/api/admin/queue-limits').then(show).catch((err) => setError(errorText(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const save = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!fields) return;
-    const [sa, sr, da, dr] = [fields.serverAgent, fields.serverRender, fields.defaultAgent, fields.defaultRender].map((v) => limitOf(v ?? ''));
-    if (sa == null || sr == null || da == null || dr == null || da > sa || dr > sr) { setError(q.invalid({ max: QUEUE_LIMIT_MAX })); setSaved(false); return; }
-    try {
-      show(await call<QueueLimits>('PUT', '/api/admin/queue-limits', { server: { agent: sa, render: sr }, workspaceDefault: { agent: da, render: dr } }));
-      setError(null); setSaved(true);
-    } catch (err) { setError(errorText(err)); setSaved(false); }
+  const changed = limits !== null && saved !== null && !same(limits, saved);
+  const step = (scope: Scope, kind: Kind, by: number) => {
+    if (!limits) return;
+    setLimits({ ...limits, [scope]: { ...limits[scope], [kind]: limits[scope][kind] + by } });
+    setDone(false);
   };
-  const field = (key: string, label: string) => (
-    <label>{label}<Input inputMode="numeric" value={fields?.[key] ?? ''} onChange={(e) => { setFields({ ...fields, [key]: e.target.value }); setSaved(false); }} /></label>
-  );
+  const save = async () => {
+    if (!limits) return;
+    const { server: s, workspaceDefault: d } = limits;
+    if (d.agent > s.agent || d.render > s.render) { setError(q.invalid({ max: QUEUE_LIMIT_MAX })); setDone(false); return; }
+    setBusy(true);
+    try {
+      show(await call<QueueLimits>('PUT', '/api/admin/queue-limits', { server: s, workspaceDefault: d }));
+      setError(null); setDone(true);
+    } catch (err) { setError(errorText(err)); setDone(false); }
+    finally { setBusy(false); }
+  };
   return (
-    <Section title={q.title}>
-      <p className="ms-platform-note">{q.intro}</p>
-      {fields === null ? (error ? null : <Spinner size={16} />) : (
-        <form className="ms-pf-form" onSubmit={(e) => void save(e)}>
-          <fieldset><legend>{q.server}</legend>{field('serverAgent', q.agent)}{field('serverRender', q.render)}</fieldset>
-          <fieldset><legend>{q.workspaceDefault}</legend>{field('defaultAgent', q.agent)}{field('defaultRender', q.render)}</fieldset>
-          <Button type="submit" variant="ink">{q.save}</Button>
-        </form>
+    <>
+      <Head title={a.nav.queue} sub={a.subs.queue}>
+        {limits ? <Button variant="ink" disabled={!changed} loading={busy} onClick={() => void save()}>{q.save}</Button> : null}
+      </Head>
+      {limits === null ? (error ? null : <Spinner size={16} />) : (
+        <>
+          <LimitsCard title={q.server} where={q.whereServer} value={limits.server} step={(kind, by) => step('server', kind, by)} />
+          <LimitsCard title={q.workspaceDefault} where={q.whereDefault} value={limits.workspaceDefault} step={(kind, by) => step('workspaceDefault', kind, by)} />
+        </>
       )}
-      {saved ? <p className="ms-platform-note" role="status">{q.saved}</p> : null}
       {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
-    </Section>
+      {done && !error ? <p role="status" className="ms-set-saved">{q.saved}</p> : null}
+    </>
+  );
+}
+
+/** One scope's limits: agent runs and renders, each a stepper whose buttons name what they change and where. */
+function LimitsCard({ title, where, value, step }: { title: string; where: string; value: { agent: number; render: number }; step(kind: Kind, by: number): void }) {
+  const q = useT().web.platform.admin.queue;
+  const id = useId();
+  const stepper = (kind: Kind) => {
+    const what = kind === 'agent' ? q.agentWhat : q.renderWhat;
+    const n = value[kind];
+    return (
+      <div className="ms-stepper">
+        <button type="button" aria-label={q.fewer({ what, where })} disabled={n <= 1} onClick={() => step(kind, -1)}><Icon name="minus" size={12} /></button>
+        <span aria-live="polite">{n}</span>
+        <button type="button" aria-label={q.more({ what, where })} disabled={n >= QUEUE_LIMIT_MAX} onClick={() => step(kind, 1)}><Icon name="plus" size={12} /></button>
+      </div>
+    );
+  };
+  return (
+    <Card className="ms-set-card" data-enter role="region" aria-labelledby={id}>
+      <div className="ms-set-cardhead"><b id={id}>{title}</b></div>
+      <Row title={q.agent}>{stepper('agent')}</Row>
+      <Row title={q.render}>{stepper('render')}</Row>
+    </Card>
   );
 }
