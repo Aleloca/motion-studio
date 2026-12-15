@@ -143,6 +143,26 @@ describe('Claude accounts, server admin', () => {
     expect(page.queryByRole('status')).toBeNull();
   });
 
+  it('the add dialog cannot be dismissed while its request is in flight, and the accounts are read again after a refusal', async () => {
+    open('#/admin/claude');
+    let answer: (r: Response) => void = () => {};
+    const seen = adminServer([], { 'POST /api/admin/claude-accounts': () => new Promise<Response>((resolve) => { answer = resolve; }) as unknown as Response });
+    render(<App />);
+    const page = await main();
+    await userEvent.click(await page.findByRole('button', { name: 'Add account' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add account' }));
+    await userEvent.type(dialog.getByLabelText('Account name'), 'X');
+    await userEvent.type(dialog.getByLabelText('Token or API key'), TOKEN);
+    await userEvent.click(dialog.getByRole('button', { name: 'Add account' }));
+    await waitFor(() => expect(seen.some((r) => r.method === 'POST')).toBe(true));
+    const reads = seen.filter((r) => r.method === 'GET' && r.url === '/api/admin/claude-accounts').length;
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Add account' })).toBeTruthy();
+    answer(reply(422, { code: 'claude-token-invalid', error: 'Claude did not accept this token' }));
+    expect((await dialog.findByRole('alert')).textContent).toContain('Claude did not accept this token');
+    await waitFor(() => expect(seen.filter((r) => r.method === 'GET' && r.url === '/api/admin/claude-accounts').length).toBe(reads + 1));
+  });
+
   it('renames an account and replaces its token in dialogs (the old one is never shown), and deletes it after a confirmation', async () => {
     open('#/admin/claude');
     const accounts: Account[] = [account({ status: 'error', lastError: 'expired' })];

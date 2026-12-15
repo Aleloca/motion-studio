@@ -1882,7 +1882,6 @@ export const en = {
         title: 'Administration',
         users: 'Users',
         workspaces: 'Workspaces',
-        settings: 'Settings',
         makeAdmin: 'Server admin',
         inviteWorkspace: 'Workspace (optional)',
         noWorkspace: 'No workspace',
@@ -1929,7 +1928,6 @@ export const en = {
         },
         agents: {
           title: 'Agents',
-          claudeVersion: (p: { version: string }) => `Claude Code on the server: ${p.version}`,
           noClaude: 'Claude Code was not found on the server.',
           isolationOn: 'Isolation active: every agent run is kept away from the server data and from the other projects.',
           isolationOff: (p: { reason: string }) => `Isolation not available: agents do not start. Reason: ${p.reason}`,
@@ -1995,7 +1993,6 @@ export const en = {
         },
         claude: {
           title: 'Claude accounts',
-          intro: 'The agent of every workspace runs on these accounts. Only a server administrator adds, changes or removes them.',
           empty: 'No Claude account yet: without one, the workspaces cannot use the agent.',
           name: 'Account name',
           kind: 'Type',
@@ -2036,7 +2033,6 @@ export const en = {
         /** Server phase 4, Task 7 (spec §17): how many agent runs and renders run at once. */
         queue: {
           title: 'Queue',
-          intro: 'How many agent runs and renders may run at the same time. The others wait in line and start by themselves.',
           server: 'On the whole server',
           workspaceDefault: 'In each workspace (unless it sets its own)',
           agent: 'Agent runs',
@@ -2044,6 +2040,7 @@ export const en = {
           save: 'Save limits',
           saved: 'Saved.',
           invalid: (p: { max: number }) => `Enter whole numbers from 1 to ${p.max}; a workspace's limit cannot be above the server's.`,
+          aboveServer: "The workspaces' default cannot be above the server's limit.",
           workspaceIntro: (p: { agent: number; render: number }) => `How many agent runs and renders this workspace may run at the same time: at most ${p.agent} agent runs and ${p.render} renders (the server's limits). Leave a field empty to use the server's default.`,
           defaultValue: (p: { value: number }) => `Default: ${p.value}`,
           agentWhat: 'agent runs',

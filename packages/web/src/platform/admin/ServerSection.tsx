@@ -200,10 +200,10 @@ function WhisperCard() {
                       <Pill tone={m.installed ? 'ok' : 'neutral'}>{m.installed ? p.installed : p.notInstalled}</Pill>
                     </span>
                     {install?.state === 'running' ? (
-                      <span role="status" className="ms-admin-install">
-                        {p.installing({ name, done: size(install.bytes), total: size(install.total) })}
+                      <div role="status" className="ms-admin-install">
+                        <span>{p.installing({ name, done: size(install.bytes), total: size(install.total) })}</span>
                         <ProgressBar value={install.total ? (install.bytes / install.total) * 100 : 0} />
-                      </span>
+                      </div>
                     ) : null}
                     {install?.state === 'failed' && !m.installed ? <span role="alert" className="ms-set-status ms-platform-error">{p.installFailed({ name })}</span> : null}
                   </>

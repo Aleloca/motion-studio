@@ -418,7 +418,7 @@ describe('admin', () => {
     await userEvent.click(def.getByRole('button', { name: 'More renders in every workspace' }));
     await userEvent.click(def.getByRole('button', { name: 'More renders in every workspace' }));
     await userEvent.click(save());
-    expect((await screen.findByRole('alert')).textContent).toBe(`Enter whole numbers from 1 to ${QUEUE_LIMIT_MAX}; a workspace's limit cannot be above the server's.`);
+    expect((await screen.findByRole('alert')).textContent).toBe("The workspaces' default cannot be above the server's limit.");
     expect(seen.some((r) => r.method === 'PUT')).toBe(false);
   });
 
@@ -470,7 +470,8 @@ describe('admin', () => {
     expect(block.getAllByText('Not installed')).toHaveLength(2);
     expect(block.getByRole('button', { name: 'Install Small' }).textContent).toBe('Install');
     await userEvent.click(block.getByRole('button', { name: 'Install Small' }));
-    expect(await block.findByRole('progressbar')).toBeTruthy();
+    // A block inside block containers only: no <span> around the bar.
+    expect((await block.findByRole('progressbar')).closest('span')).toBeNull();
     await waitFor(() => expect(seen.some((r) => r.method === 'POST' && r.url === '/api/admin/whisper/models/small')).toBe(true));
     await userEvent.click(await block.findByRole('button', { name: 'Remove Small' }));
     await screen.findByRole('button', { name: 'Confirm' });
@@ -667,6 +668,30 @@ describe('admin', () => {
     await userEvent.click(dialog.getByRole('button', { name: 'Rename Acme' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT' && r.url === `/api/admin/workspaces/${WS1}`)?.body).toEqual({ name: 'Acme 2' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Rename Acme' })).toBeNull());
+  });
+
+  it('a refused new workspace is explained in its dialog, which stays open, and the session is not asked again', async () => {
+    open('#/admin/workspaces');
+    const seen = adminServer({ 'POST /api/admin/workspaces': () => reply(400, { code: 'name-invalid', error: 'x' }) });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'New workspace' }));
+    const create = within(await screen.findByRole('dialog', { name: 'New workspace' }));
+    await userEvent.type(create.getByLabelText('New workspace name'), 'Globex');
+    const sessions = seen.filter((r) => r.url === '/api/auth/me').length;
+    await userEvent.click(create.getByRole('button', { name: 'Create workspace' }));
+    expect((await create.findByRole('alert')).textContent).not.toBe('');
+    expect(screen.getByRole('dialog', { name: 'New workspace' })).toBeTruthy();
+    expect((create.getByLabelText('New workspace name') as HTMLInputElement).value).toBe('Globex');
+    expect(seen.filter((r) => r.url === '/api/auth/me').length).toBe(sessions);
+    expect(seen.filter((r) => r.method === 'GET' && r.url === '/api/admin/workspaces').length).toBe(1);
+  });
+
+  it('a row\'s "⋯" button says it opens a menu', async () => {
+    open('#/admin/workspaces');
+    adminServer();
+    render(<App />);
+    const more = await screen.findByRole('button', { name: 'Actions for Acme' });
+    expect(more.getAttribute('aria-haspopup')).toBe('true');
   });
 });
 

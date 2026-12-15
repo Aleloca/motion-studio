@@ -5,17 +5,29 @@ import { call } from '../session.ts';
 /** One status read from the server: the last answer (kept when a later read fails) and the last read's error. */
 interface Read<T> { value: T | null; error: unknown }
 
-/** Reads `url` on demand. A read already under way is shared, unless `fresh` asks for one that starts after now. */
+/**
+ * Reads `url` on demand. A read already under way is shared, unless `fresh` asks for one that starts after now; an
+ * answer older than the one shown is dropped.
+ */
 function useRead<T>(url: string): [Read<T>, (fresh?: boolean) => Promise<void>] {
   const [read, setRead] = useState<Read<T>>({ value: null, error: null });
   const flight = useRef<Promise<void> | null>(null);
   const alive = useRef(true);
+  // Each read's number, and the number of the newest read shown: an older read answering later is dropped.
+  const started = useRef(0);
+  const shown = useRef(0);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const reload = useCallback((fresh = false) => {
     if (flight.current && !fresh) return flight.current;
+    const seq = ++started.current;
+    const newest = () => {
+      if (!alive.current || seq < shown.current) return false;
+      shown.current = seq;
+      return true;
+    };
     const p: Promise<void> = call<T>('GET', url).then(
-      (value) => { if (alive.current) setRead({ value, error: null }); },
-      (error: unknown) => { if (alive.current) setRead((r) => ({ value: r.value, error })); },
+      (value) => { if (newest()) setRead({ value, error: null }); },
+      (error: unknown) => { if (newest()) setRead((r) => ({ value: r.value, error })); },
     ).finally(() => { if (flight.current === p) flight.current = null; });
     flight.current = p;
     return p;

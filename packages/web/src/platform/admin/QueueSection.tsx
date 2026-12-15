@@ -36,13 +36,14 @@ export function QueueSection() {
   const changed = limits !== null && saved !== null && !same(limits, saved);
   const step = (scope: Scope, kind: Kind, by: number) => {
     if (!limits) return;
-    setLimits({ ...limits, [scope]: { ...limits[scope], [kind]: limits[scope][kind] + by } });
+    const n = Math.min(QUEUE_LIMIT_MAX, Math.max(1, limits[scope][kind] + by));
+    setLimits({ ...limits, [scope]: { ...limits[scope], [kind]: n } });
     setDone(false);
   };
   const save = async () => {
     if (!limits) return;
     const { server: s, workspaceDefault: d } = limits;
-    if (d.agent > s.agent || d.render > s.render) { setError(q.invalid({ max: QUEUE_LIMIT_MAX })); setDone(false); return; }
+    if (d.agent > s.agent || d.render > s.render) { setError(q.aboveServer); setDone(false); return; }
     setBusy(true);
     try {
       show(await call<QueueLimits>('PUT', '/api/admin/queue-limits', { server: s, workspaceDefault: d }));

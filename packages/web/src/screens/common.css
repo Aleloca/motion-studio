@@ -14,6 +14,6 @@
 .ms-set-card > .ms-set-row:last-child { border-bottom: 0; }
 .ms-set-row-text { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
 .ms-set-row-text b { font-weight: 600; }
-.ms-set-row-text > span { color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.ms-set-row-text > span, .ms-set-row-sub { color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
 .ms-set-row-ctl { margin-top: 2px; flex: none; max-width: 60%; display: flex; align-items: center; gap: 8px; }
 @media (max-width: 760px) { .ms-set-main { padding: 20px 16px 48px; } }

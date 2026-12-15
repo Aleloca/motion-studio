@@ -25,7 +25,7 @@ export function Alert({ children, action }: { children: ReactNode; action?: Reac
 export function Row({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) {
   return (
     <div className="ms-set-row">
-      <div className="ms-set-row-text"><b>{title}</b>{sub ? <span>{sub}</span> : null}</div>
+      <div className="ms-set-row-text"><b>{title}</b>{sub ? <div className="ms-set-row-sub">{sub}</div> : null}</div>
       {children !== undefined ? <div className="ms-set-row-ctl">{children}</div> : null}
     </div>
   );

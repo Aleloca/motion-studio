@@ -1859,7 +1859,6 @@ export const it: Messages = {
         title: 'Amministrazione',
         users: 'Utenti',
         workspaces: 'Workspace',
-        settings: 'Impostazioni',
         makeAdmin: 'Amministratore del server',
         inviteWorkspace: 'Workspace (facoltativo)',
         noWorkspace: 'Nessun workspace',
@@ -1906,7 +1905,6 @@ export const it: Messages = {
         },
         agents: {
           title: 'Agenti',
-          claudeVersion: (p) => `Claude Code sul server: ${p.version}`,
           noClaude: 'Claude Code non è stato trovato sul server.',
           isolationOn: "Isolamento attivo: ogni lavoro dell'agente resta lontano dai dati del server e dagli altri progetti.",
           isolationOff: (p) => `Isolamento non disponibile: gli agenti non partono. Motivo: ${p.reason}`,
@@ -1972,7 +1970,6 @@ export const it: Messages = {
         },
         claude: {
           title: 'Account Claude',
-          intro: "L'agente di ogni spazio di lavoro usa questi account. Solo un amministratore del server li aggiunge, li cambia o li toglie.",
           empty: "Ancora nessun account Claude: senza, gli spazi di lavoro non possono usare l'agente.",
           name: "Nome dell'account",
           kind: 'Tipo',
@@ -2012,7 +2009,6 @@ export const it: Messages = {
         },
         queue: {
           title: 'Coda',
-          intro: 'Quante esecuzioni dell\'agente e quanti render possono andare nello stesso momento. Gli altri aspettano in coda e partono da soli.',
           server: 'Su tutto il server',
           workspaceDefault: 'In ogni spazio di lavoro (se non ne sceglie uno suo)',
           agent: 'Esecuzioni dell\'agente',
@@ -2020,6 +2016,7 @@ export const it: Messages = {
           save: 'Salva i limiti',
           saved: 'Salvato.',
           invalid: (p) => `Inserisci numeri interi da 1 a ${p.max}; il limite di uno spazio di lavoro non può superare quello del server.`,
+          aboveServer: 'Il limite predefinito degli spazi di lavoro non può superare quello del server.',
           workspaceIntro: (p) => `Quante esecuzioni dell'agente e quanti render può avere insieme questo spazio di lavoro: al massimo ${p.agent} esecuzioni e ${p.render} render (i limiti del server). Lascia un campo vuoto per usare il valore predefinito del server.`,
           defaultValue: (p) => `Predefinito: ${p.value}`,
           agentWhat: "esecuzioni dell'agente",

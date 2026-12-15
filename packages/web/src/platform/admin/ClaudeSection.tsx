@@ -37,6 +37,8 @@ export function ClaudeSection() {
   const [picks, setPicks] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // A token being verified: its dialog cannot be dismissed, so the answer is not lost.
+  const [busy, setBusy] = useState(false);
   const explain = useExplain();
   const wsList = workspaces.list;
   const loadAssigned = useCallback(() => {
@@ -54,12 +56,14 @@ export function ClaudeSection() {
   };
   /** A change made in a dialog: a refusal is thrown back to the dialog, which shows it and stays open. */
   const done = () => { setError(null); setSaved(true); accounts.reload(); };
-  const add = async (label: string, kind: ClaudeAccountKind, secret: string) => {
-    setSaved(false);
-    await call('POST', '/api/admin/claude-accounts', { label, kind, secret });
-    setAdding(false);
-    done();
+  /** Sends a token (a new account or a replacement); the accounts are read again whatever the answer. */
+  const verify = async (run: () => Promise<unknown>, close: () => void) => {
+    setSaved(false); setBusy(true);
+    try { await run(); close(); setError(null); setSaved(true); }
+    finally { setBusy(false); accounts.reload(); }
   };
+  const add = (label: string, kind: ClaudeAccountKind, secret: string) =>
+    verify(() => call('POST', '/api/admin/claude-accounts', { label, kind, secret }), () => setAdding(false));
   const rename = async (acc: ClaudeAccountView, label: string) => {
     setSaved(false);
     await call('PATCH', `/api/admin/claude-accounts/${encodeURIComponent(acc.id)}`, { label });
@@ -67,12 +71,8 @@ export function ClaudeSection() {
     done();
     loadAssigned();
   };
-  const replace = async (acc: ClaudeAccountView, secret: string) => {
-    setSaved(false);
-    await call('PATCH', `/api/admin/claude-accounts/${encodeURIComponent(acc.id)}`, { secret });
-    setTargetOpen(false);
-    done();
-  };
+  const replace = (acc: ClaudeAccountView, secret: string) =>
+    verify(() => call('PATCH', `/api/admin/claude-accounts/${encodeURIComponent(acc.id)}`, { secret }), () => setTargetOpen(false));
   const remove = (acc: ClaudeAccountView) => confirm.ask(p.removeConfirm({ name: acc.label }), () => void act(async () => {
     await call('DELETE', `/api/admin/claude-accounts/${encodeURIComponent(acc.id)}`);
     loadAssigned();
@@ -167,7 +167,7 @@ export function ClaudeSection() {
       ) : null}
       {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
       {saved && !error ? <p role="status" className="ms-set-saved">{p.saved}</p> : null}
-      <Modal open={adding} onClose={() => setAdding(false)} label={p.add} width={460}>
+      <Modal open={adding} onClose={() => setAdding(false)} label={p.add} width={460} dismissible={!busy}>
         <AddDialog onSubmit={add} onCancel={() => setAdding(false)} />
       </Modal>
       <Modal
@@ -175,6 +175,7 @@ export function ClaudeSection() {
         onClose={() => setTargetOpen(false)}
         label={target ? (target.what === 'rename' ? p.rename({ name: target.account.label }) : p.replaceToken({ name: target.account.label })) : p.title}
         width={420}
+        dismissible={!busy}
       >
         {target?.what === 'rename' ? (
           <NameDialog
