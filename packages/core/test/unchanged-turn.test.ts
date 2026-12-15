@@ -116,9 +116,12 @@ describe('a turn that changes no output (decision 1060)', () => {
     run.finish({ write: false });
     await waitIdle();
     await vi.waitFor(async () => expect((await detail(slug)).creative.brief.durationSec).toBe(60));
-    // The re-check follows the brief's write when the turn settles.
-    await vi.waitFor(async () => expect((await detail(slug)).versions.map((v) => [v.n, v.status])).toEqual([[1, 'complete']]));
+    // The re-check follows the brief's write when the turn settles. It writes the version, then the creative's status, then
+    // its chat line: the chat line is its end (waiting for the version alone could read the status in between).
+    const rechecked = t().agentActions.recheckComplete({ n: 1, target: t().agentActions.seconds({ n: 60 }) });
+    await vi.waitFor(async () => expect(await systemTexts(slug)).toContain(rechecked));
     const d = await detail(slug);
+    expect(d.versions.map((v) => [v.n, v.status])).toEqual([[1, 'complete']]);
     expect(d.creative.status).toBe('ready');
     expect(runner.runs).toHaveLength(4);
     expect((await versionEntries(slug)).length).toBe(1);
