@@ -17,6 +17,7 @@ import { messages, type FormatPreset, type JobSummary, type VersionEntry } from 
 import { AppConfigStore } from '../src/app-config.ts';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AgentBridge } from '../src/bridge/bridge.ts';
+import { readCompositionFolder } from '../src/compositions/composition-files.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { CreativeTurnService } from '../src/creatives/creative-turns.ts';
 import { CodedError } from '../src/workspace-store.ts';
@@ -295,7 +296,15 @@ describe('refusals change nothing', { timeout: 120_000 }, () => {
       const r = await sync({ ...pushed, message: 'busy' });
       expect(r.statusCode, r.body).toBe(409);
       expect(r.json()).toEqual({ code: 'sync-busy', error: s().busy });
-      expect(existsSync(join(store().dir(slug), 'outputs', 'v2'))).toBe(false);
+      // Nothing of the sync was written: v2 holds at most the turn's own drafts, exact copies of v1's compositions.
+      const v2Dir = join(store().dir(slug), 'outputs', 'v2');
+      if (existsSync(v2Dir)) {
+        const v1 = (await store().readVersions(slug))[0]!;
+        expect(readdirSync(v2Dir)).toEqual(['compositions']);
+        for (const name of readdirSync(join(v2Dir, 'compositions'))) {
+          expect((await readCompositionFolder(join(v2Dir, 'compositions', name))).hash).toBe(v1.compositions!.find((c) => c.format === name)!.hash);
+        }
+      }
     } finally {
       await app.inject({ method: 'POST', url: `/api/jobs/${job.id}/cancel`, headers: H });
       await waitJob(job.id);

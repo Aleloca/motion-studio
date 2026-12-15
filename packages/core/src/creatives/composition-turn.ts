@@ -251,14 +251,16 @@ export async function assembleCompositions(o: {
  * files yet): every file with `copyVerified` against the sha256 read when `cc` was taken (never the source's bytes now),
  * then the copied folder must hash to the recorded hash. Anything short of that removes the copy: `changed` (a source file
  * is no longer the one read), `changedAfter` (the copy does not hash to the recorded hash), `failed`. Shared by carried
- * primaries and by a direct edit's base folder (`DirectEditService.save`).
+ * primaries, by a direct edit's base folder (`DirectEditService.save`) and by a turn's seeded drafts (`seedTargets`).
+ * `sourceRel` (under `creativeDir`) reads the files from another folder holding the same composition (default: the base's).
  */
-export async function copyComposition(creativeDir: string, baseN: number, cc: CarriedComposition, destRel: string): Promise<'ok' | 'changed' | 'changedAfter' | 'failed'> {
+export async function copyComposition(creativeDir: string, baseN: number, cc: CarriedComposition, destRel: string, sourceRel?: string): Promise<'ok' | 'changed' | 'changedAfter' | 'failed'> {
   const dest = join(creativeDir, ...destRel.split('/'));
+  const from = sourceRel ?? `outputs/v${baseN}/${cc.entry.dir}`;
   let result: 'ok' | 'changed' | 'changedAfter' | 'failed' = 'ok';
   await mkdir(dest, { recursive: true });
   for (const f of cc.files) {
-    const fromRel = `outputs/v${baseN}/${cc.entry.dir}/${f.path}`;
+    const fromRel = `${from}/${f.path}`;
     await mkdir(dirname(join(dest, ...f.path.split('/'))), { recursive: true });
     const sha = await copyVerified(creativeDir, fromRel, `${destRel}/${f.path}`, f.sha256);
     if (sha === null) {
@@ -320,4 +322,47 @@ export async function alignEditorCopies(creativeDir: string, version: VersionEnt
   }
   await noteCoreChange(root).catch(() => {});
   return copied;
+}
+
+/**
+ * The draft of a composition turn (the server's 2026-12-15 report): before the agent starts, `outputs/v<n>/compositions/<t>/`
+ * of each target `t` the base delivers as its own composition already holds an exact copy of it, so the agent edits in place
+ * instead of copying (a Bash `cp` out of an earlier version is refused: those folders are denied) or rebuilding it from
+ * memory (which drops layers and makes a version of a turn that changes nothing). The source is the user's direct-edit copy
+ * `work/editor/<t>/` when there is one (`alignEditorCopies` made it, the current source), else the base's own folder; either
+ * must hash, now, to the composition hash the base recorded, and every file is copied with `copyComposition` (byte copies,
+ * sha-verified, the copied folder hashed again). A target the base lacks, a legacy base or a folder that no longer matches
+ * gets no draft: the agent builds it as before. Returns target → the hash of its draft (the base's recorded hash), which
+ * tells after the run whether the agent left it as it was (`slotUntouched` in creative-turns.ts). Runs before the agent,
+ * on a version folder the turn just cleared.
+ */
+export async function seedTargets(o: { creativeDir: string; n: number; base: VersionEntry | undefined; targets: readonly string[]; editorCopies: readonly string[] }): Promise<Map<string, string>> {
+  const seeded = new Map<string, string>();
+  const { creativeDir, n, base } = o;
+  if (!base?.compositions?.length || o.targets.length === 0) return seeded;
+  await versionDirReady(creativeDir, n);
+  for (const t of o.targets) {
+    const entry = base.compositions.find((c) => c.format === t && c.followsFormat === undefined);
+    if (!entry) continue;
+    let cc: CarriedComposition | null = null;
+    let sourceRel: string | undefined;
+    if (o.editorCopies.includes(t) && (await isRealDirChain(creativeDir, [...EDITOR_WORK_DIR, t])) === 'ok') {
+      const folder = await readCompositionFolder(join(creativeDir, ...EDITOR_WORK_DIR, t)).catch(() => null);
+      if (folder && folder.hash === entry.hash) {
+        cc = { entry, files: folder.files, duration: null };
+        sourceRel = `${EDITOR_WORK_DIR.join('/')}/${t}`;
+      }
+    }
+    cc ??= await carriableComposition(creativeDir, base, t);
+    if (!cc) continue;
+    const compsRel = `outputs/v${n}/compositions`;
+    if ((await isRealDirChain(creativeDir, ['outputs', `v${n}`, 'compositions'])) === 'missing') await mkdir(join(creativeDir, ...compsRel.split('/')));
+    if ((await isRealDirChain(creativeDir, ['outputs', `v${n}`, 'compositions'])) !== 'ok') break;
+    const dest = join(creativeDir, ...compsRel.split('/'), t);
+    // Whatever is there (nothing, after the turn cleared the folder) is removed as an entry, never followed.
+    const st = await lstat(dest).catch(() => null);
+    if (st) await rm(dest, st.isDirectory() ? { recursive: true, force: true } : { force: true });
+    if ((await copyComposition(creativeDir, base.n, cc, `${compsRel}/${t}`, sourceRel)) === 'ok') seeded.set(t, entry.hash);
+  }
+  return seeded;
 }

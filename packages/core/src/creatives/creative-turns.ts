@@ -38,7 +38,8 @@ import { AnswerCache, checkLiveMessage, liveMessageText, LiveSession, newLiveMes
 import { buildCreativePrompt, interruptedRedirectText, pinLine, REDIRECT_PARTIAL_NOTE, type AgentContract, type CreativeContext, type PromptKind, type PromptVariant, type DirectEditStep, type PromptInput } from './prompt.ts';
 import { checkComposition, checkTargets, type TargetsCheck } from './composition-contract.ts';
 import { isRealDirChain, realDirChain, writeThroughTemp } from './core-files.ts';
-import { acceptedDurationsOf, alignEditorCopies, assembleCompositions, carriableComposition, type CarriedComposition } from './composition-turn.ts';
+import { readCompositionFolder } from '../compositions/composition-files.ts';
+import { acceptedDurationsOf, alignEditorCopies, assembleCompositions, carriableComposition, seedTargets, type CarriedComposition } from './composition-turn.ts';
 import { checkedPreviewTimes, type PreviewService } from './previews.ts';
 import { sumUsage } from '../usage/usage-tracker.ts';
 import { carryLocalizations } from '../localization/carry.ts';
@@ -210,15 +211,29 @@ function durationOffOf(r: TargetsCheck): { duration: number; target: number } | 
 
 /**
  * Report 33: whether the agent left the version folder `dir` as the turn found it: nothing in it but folders (it may have
- * made `compositions/`). Any file or link counts as written. A folder that cannot be read counts as written too.
+ * made `compositions/`) and the drafts the core seeded (`seeded`: target → hash, `seedTargets`), each still present and
+ * hashing to what the core put there (same files, same bytes; a link or a hard link fails `readCompositionFolder`). Any
+ * other file or link counts as written, and so does a draft changed or removed. A folder that cannot be read counts as
+ * written too.
  */
-async function slotUntouched(dir: string): Promise<boolean> {
-  const entries = await readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? [] : null));
-  if (entries === null) return false;
-  for (const e of entries) {
-    if (!e.isDirectory() || !(await slotUntouched(join(dir, e.name)))) return false;
+async function slotUntouched(dir: string, seeded: ReadonlyMap<string, string> = new Map()): Promise<boolean> {
+  for (const [format, hash] of seeded) {
+    const folder = await readCompositionFolder(join(dir, 'compositions', format)).catch(() => null);
+    if (folder?.hash !== hash) return false;
   }
-  return true;
+  const walk = async (abs: string, rel: string): Promise<boolean> => {
+    const entries = await readdir(abs, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? [] : null));
+    if (entries === null) return false;
+    for (const e of entries) {
+      const child = rel ? `${rel}/${e.name}` : e.name;
+      if (!e.isDirectory()) return false;
+      // A draft was hashed above (its empty folders do not count: the hash has files only).
+      if (rel === 'compositions' && seeded.has(e.name)) continue;
+      if (!(await walk(join(abs, e.name), child))) return false;
+    }
+    return true;
+  };
+  return walk(dir, '');
 }
 
 /** What a turn delivers (spec §2.3–2.5): the agent's targets, the primaries carried from the base, the links to materialize. */
@@ -1298,10 +1313,18 @@ export class CreativeTurnService {
         // A base made in the editor (decisions log 263): `work/editor/` holds an exact copy of its compositions, and the prompt
         // says so; any other base leaves no stale copy there.
         let directEdit: PromptInput['directEdit'];
+        /** Target → the hash of the draft the core put in its delivery folder before the agent ran (`seedTargets`). */
+        let seeded: ReadonlyMap<string, string> = new Map();
         if (turnContract === 'compositions') {
           const copies = await alignEditorCopies(creativeDir, base);
           if (base && madeOutsideAgent(base)) directEdit = { version: base.n, summary: editorLineSummary(versions, base), copies, steps: directEditSteps(versions, base) };
+          // The server's 2026-12-15 report: the agent's draft of each target is an exact copy of the base's composition (the
+          // direct-edit copy when there is one), already in the delivery folder, so it edits in place (see `seedTargets`).
+          if (versions.length > 0) {
+            try { seeded = await seedTargets({ creativeDir, n, base, targets, editorCopies: copies }); } catch { throw new Error(j.versionFolderUnsafe({ n })); }
+          }
         }
+        const seededFrom = base && seeded.size > 0 ? { version: base.n, formats: targets.filter((f) => seeded.has(f)), editor: (directEdit?.copies ?? []).filter((f) => seeded.has(f)) } : undefined;
         const keptDurations = [...accepted].map(([format, durationSec]) => ({ format, durationSec }));
         const earlier = await earlierOutputDirs(creativeDir, n);
         // A hard link made while a version folder was still writable (during its own turn) would stay a writable second
@@ -1400,6 +1423,7 @@ export class CreativeTurnService {
             problems, context, locale, sandboxed, contract: turnContract,
             conversion: kind === 'iteration' ? conversion : undefined,
             directEdit: kind === 'iteration' ? directEdit : undefined,
+            seeded: kind === 'iteration' ? seededFrom : undefined,
             keptDurations: kind === 'iteration' ? keptDurations : undefined,
             ...(variant ? { variant } : {}),
             // Phase 3 of the single agent: a helper works on its variant for the coordinator, with the user's message quoted.
@@ -1541,7 +1565,7 @@ export class CreativeTurnService {
           // Phase 13: a redirect that arrived while the outputs were checked is the next attempt.
           if (live.redirect && !signal.aborted) continue;
           // Report 33: nothing written is no change: asking for a fix would only make the agent say so again.
-          if (keepable && await slotUntouched(store.outputsDir(slug, n))) { untouched = true; break; }
+          if (keepable && await slotUntouched(store.outputsDir(slug, n), seeded)) { untouched = true; break; }
           // A preset missing from the catalog cannot be fixed by the agent: retrying would only waste turns.
           if (problems.length === unknown || attempt >= this.maxAttempts) break;
           await store.appendConversation(slug, { type: 'system', at: now(), level: 'info', text: t().jobs.checkingOutputs({ count: problems.length, attempt: attempt + 1, max: this.maxAttempts }) });

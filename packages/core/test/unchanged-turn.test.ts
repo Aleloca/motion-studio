@@ -3,7 +3,7 @@
  * Decision 1060 (user call 972, notes 29–30): a turn that changes no video or image makes no version. The same harness as
  * agent-actions.test.ts: the controlled runner (no `claude`), the `studio` bridge, the run's compositions written by the test.
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -242,10 +242,11 @@ describe('a turn that changes no output (decision 1060)', () => {
     await waitIdle();
     expect((await app.inject({ method: 'POST', url: `${P}/${slug}/turns`, payload: { text: 'Solo il verticale' } })).statusCode).toBe(202);
     const run = await runOf(slug, 1);
-    // Only one of the two targets is written: the other is missing.
+    // Only one of the two targets is written: the other is missing (the agent removed the draft the core put there).
     const block = parseStudioBlock(run.req.prompt)!;
     const f = block.formats.find((x) => x.id === 'tiktok-9x16')!;
     const dir = join(run.req.cwd, f.compositionDir!);
+    rmSync(join(run.req.cwd, block.formats.find((x) => x.id === 'youtube-16x9')!.compositionDir!), { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'composition.json'), JSON.stringify({ $schema: 'motion-studio/composition@1', width: f.width, height: f.height, fps: 30, duration: 5.5, background: '#000000', fonts: [], scenes: [], tracks: [] }));
     run.finish({ write: false });

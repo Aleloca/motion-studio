@@ -107,7 +107,7 @@ let ws: string;
 let app: FastifyInstance;
 let fake: Fake;
 let prompts: string;
-const ENV = ['FAKE_CLAUDE_DURATION', 'FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_PROMPT_FILE', 'FAKE_CLAUDE_FONT', 'FAKE_CLAUDE_TEXT', 'FAKE_CLAUDE_IMAGE', 'FAKE_CLAUDE_COMP_TAG'];
+const ENV = ['FAKE_CLAUDE_DURATION', 'FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_PROMPT_FILE', 'FAKE_CLAUDE_FONT', 'FAKE_CLAUDE_TEXT', 'FAKE_CLAUDE_IMAGE', 'FAKE_CLAUDE_COMP_TAG', 'FAKE_CLAUDE_SEED_SNAPSHOT'];
 
 beforeEach(async () => {
   base = mkdtempSync(join(tmpdir(), 'ms-test-direct-edit-'));
@@ -517,13 +517,21 @@ describe('saving a draft as a new version', { timeout: 120_000 }, () => {
     const tree = execFileSync('git', ['ls-tree', '-r', '--name-only', v2.commit!], { cwd: projectDir(), encoding: 'utf8' });
     expect(tree).toContain(`creatives/${slug}/work/editor/test-wide/composition.json`);
     const runs = agentRuns();
+    // The server report of 2026-12-15: the agent finds its drafts in the delivery folder, copied from work/editor/.
+    const seen = join(base, 'seed-seen');
+    process.env.FAKE_CLAUDE_SEED_SNAPSHOT = seen;
     await turn(slug, { text: 'Make the music louder' });
     expect(agentRuns()).toBe(runs + 1);
+    for (const f of ['test-wide', 'test-tall']) {
+      expect(filesOf(join(seen, f))).toEqual(filesOf(join(work, f)));
+      for (const rel of filesOf(join(work, f))) expect(readFileSync(join(seen, f, rel)).equals(readFileSync(join(work, f, rel)))).toBe(true);
+    }
+    expect(JSON.parse(readFileSync(join(seen, 'test-wide', 'composition.json'), 'utf8')).tracks.flatMap((t: { clips: Array<{ id: string; props?: { text?: string } }> }) => t.clips).find((k: { id: string }) => k.id === 'title').props.text).toBe('Goodbye');
     const last = JSON.parse(readFileSync(prompts, 'utf8').trim().split('\n').at(-1)!) as { prompt: string; args: string[] };
     expect(last.prompt).toContain(`v2 contains direct edits by the user: ${v2.request}. Build on v2; keep those edits unless the user asks to change them.`);
-    // The folder the turn starts from is named as the current source (the byte-for-byte check above is on that folder).
-    expect(last.prompt).toContain(`creatives/${slug}/work/editor/<format-id>/\` is the current source of those formats (test-wide, test-tall)`);
-    expect(last.prompt).toContain(`creatives/${slug}/outputs/v2/compositions/<format-id>/`);
+    // The drafts are named as holding the edits, copied from work/editor/ (the byte-for-byte checks above).
+    expect(last.prompt).toContain(`- The delivery folder of this version already holds those compositions with the user's edits (test-wide, test-tall; see Where to work): edit them there.`);
+    expect(last.prompt).toContain(`creatives/${slug}/outputs/v3/compositions/<format-id>/ already holds a draft for these formats (test-wide, test-tall): Motion Studio put there an exact copy of v2's composition (for test-wide, test-tall: of \`creatives/${slug}/work/editor/<format-id>/\`, with the user's direct edits)`);
     expect(last.prompt).toContain('assets/lib/');
     // Resumed: the session of the agent's last version, now told explicitly what changed.
     expect(last.args.slice(last.args.indexOf('--resume'), last.args.indexOf('--resume') + 2)).toEqual(['--resume', v1.sessionId]);
@@ -710,7 +718,14 @@ describe('refusals', { timeout: 120_000 }, () => {
     release();
     await waitJob(rjob.id);
     expect((await store().readVersions(slug)).map((v) => v.n)).toEqual([1]);
-    expect(existsSync(join(store().dir(slug), 'outputs', 'v2'))).toBe(false);
+    // The stopped turn left at most the core's draft of v2 (an exact copy of v1's composition), never a version; the save
+    // clears it.
+    const v2Dir = join(store().dir(slug), 'outputs', 'v2');
+    if (existsSync(v2Dir)) {
+      expect(readdirSync(v2Dir)).toEqual(['compositions']);
+      expect(readdirSync(join(v2Dir, 'compositions'))).toEqual(['test-wide']);
+      expect((await readCompositionFolder(join(v2Dir, 'compositions', 'test-wide'))).hash).toBe((await versionOf(slug, 1))!.compositions![0]!.hash);
+    }
     // Once both are over, the same draft saves.
     expect((await save(slug, body)).statusCode).toBe(200);
   });

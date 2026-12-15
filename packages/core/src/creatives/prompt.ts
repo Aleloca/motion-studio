@@ -89,6 +89,11 @@ export interface PromptInput {
    * `work/editor/<format>/`.
    */
   directEdit?: { version: number; summary: string; copies: string[]; steps?: DirectEditStep[] };
+  /**
+   * The drafts the core put in the delivery folder before the turn (`seedTargets`): an exact copy of version `version`'s
+   * composition for each of `formats`, taken from the user's direct-edit copy (`work/editor/<format>/`) for those in `editor`.
+   */
+  seeded?: { version: number; formats: string[]; editor: string[] };
   /** Durations far from the brief that the base keeps by the user's choice (decisions log 262), per format. */
   keptDurations?: Array<{ format: string; durationSec: number }>;
   /**
@@ -278,20 +283,41 @@ function directEditLines(d: NonNullable<PromptInput['directEdit']>): string[] {
   return out;
 }
 
+/**
+ * The server's 2026-12-15 report: the delivery folder of a change already holds the base's compositions (`seedTargets`), and
+ * the agent edits them in place. Empty when nothing was seeded (a first generation, a format the base lacks).
+ */
+function seededLines(i: Pick<PromptInput, 'seeded'>, outputDir: string, base: string): string[] {
+  const s = i.seeded;
+  if (!s || s.formats.length === 0) return [];
+  const one = s.formats.length === 1;
+  const editor = s.editor.filter((f) => s.formats.includes(f));
+  return [
+    `- ${outputDir}/compositions/<format-id>/ already holds a draft for ${one ? 'this format' : 'these formats'} (${s.formats.join(', ')}): Motion Studio put there an exact copy of v${s.version}'s composition${editor.length > 0 ? ` (for ${editor.join(', ')}: of \`${base}/work/editor/<format-id>/\`, with the user's direct edits)` : ''}, every file and asset included. Edit it in place: change only what the request needs and keep everything else as it is. Never rebuild it from scratch, and never copy from \`${base}/outputs/v*\` (the copy is already there, and those folders are read-only).`,
+    '- A turn that leaves these drafts exactly as they are (e.g. one that only calls a tool) makes no new version.',
+  ];
+}
+
 /** The section on the user's direct edits and kept durations (decisions log 262 and 263); empty when there is none. */
-export function directEditSection(i: Pick<PromptInput, 'slug' | 'directEdit' | 'keptDurations' | 'creative'>): string[] {
+export function directEditSection(i: Pick<PromptInput, 'slug' | 'directEdit' | 'keptDurations' | 'creative' | 'seeded'>): string[] {
   const base = `creatives/${i.slug}`;
   const out: string[] = [];
   const d = i.directEdit;
   if (d) {
     const n = d.version;
+    // The drafts in the delivery folder already hold the edits (`seedTargets`): the agent edits them there.
+    const seeded = i.seeded && i.seeded.version === n && i.seeded.formats.length > 0 ? i.seeded : undefined;
     out.push('## Direct edits by the user', ...directEditLines(d));
     out.push(
-      ...(d.copies.length > 0
-        ? [`- \`${base}/work/editor/<format-id>/\` is the current source of ${d.copies.length === 1 ? 'that format' : 'those formats'} (${d.copies.join(', ')}): an exact copy of \`${base}/outputs/v${n}/compositions/<format-id>/\` with the user's edits. Build on it; any other copy of ${d.copies.length === 1 ? 'its composition' : 'their compositions'} elsewhere in \`${base}/work/\` is superseded.`]
-        : [`- Start from its compositions: \`${base}/outputs/v${n}/compositions/<format-id>/\` (read-only).`]),
+      ...(seeded
+        ? [`- The delivery folder of this version already holds ${seeded.formats.length === 1 ? 'that composition' : 'those compositions'} with the user's edits (${seeded.formats.join(', ')}; see Where to work): edit ${seeded.formats.length === 1 ? 'it' : 'them'} there. Any other copy elsewhere in \`${base}/work/\` is superseded.`]
+        : d.copies.length > 0
+          ? [`- \`${base}/work/editor/<format-id>/\` is the current source of ${d.copies.length === 1 ? 'that format' : 'those formats'} (${d.copies.join(', ')}): an exact copy of \`${base}/outputs/v${n}/compositions/<format-id>/\` with the user's edits. Build on it; any other copy of ${d.copies.length === 1 ? 'its composition' : 'their compositions'} elsewhere in \`${base}/work/\` is superseded.`]
+          : [`- Start from its compositions: \`${base}/outputs/v${n}/compositions/<format-id>/\` (read-only).`]),
       `- Your generators and scripts in \`${base}/work/\` predate these edits: if you run one again, reapply the edits to what it produces; otherwise edit the composition directly.`,
-      `- Keep the values the user set (texts, colours, fonts, positions, timing, durations) and keep the files under \`assets/lib/\` of those compositions: copy them with the composition.`);
+      seeded
+        ? `- Keep the values the user set (texts, colours, fonts, positions, timing, durations) and keep the files under \`assets/lib/\` of those compositions: they are already in the drafts.`
+        : `- Keep the values the user set (texts, colours, fonts, positions, timing, durations) and keep the files under \`assets/lib/\` of those compositions: copy them with the composition.`);
   }
   if (i.keptDurations?.length) {
     const list = i.keptDurations.map((k) => `${k.format}: ${Math.round(k.durationSec * 10) / 10}s`).join(', ');
@@ -815,6 +841,7 @@ export function buildCreativePrompt(i: PromptInput): string {
       '', '## Where to work',
       `- Workspace: ${base}/work/ (sources, scripts, drafts)`,
       `- Delivery: ${outputDir}/compositions/<format-id>/ for each format above, as per the contract in .studio/context.md`,
+      ...seededLines(i, outputDir, base),
       `- Never write into the other \`${base}/outputs/v*\` folders: they hold earlier versions.`,
       '- Each format is a dedicated recomposition (layout, text sizes and safe zones adapted), not a crop.',
       ...(othersKept ? ['- Deliver only the formats listed above. Motion Studio keeps the other formats of this creative unchanged and puts their compositions in the delivery folder itself: do not create, edit or delete compositions for them.'] : []),

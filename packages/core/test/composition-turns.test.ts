@@ -27,6 +27,7 @@ import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { storyboardDir, storyboardPlan, sweepStoryboardTemps } from '../src/creatives/previews.ts';
 import { noteCoreTemp } from '../src/core-temps.ts';
 import { Git } from '../src/git.ts';
+import { t } from '../src/i18n.ts';
 import { compositionSchemaFile, CONTEXT_MD } from '../src/project-template.ts';
 import { frameTime, type RenderFramesOptions, type RenderFramesResult } from '../src/render/frames.ts';
 import { PreviewLane, PreviewLaneBusyError } from '../src/render/preview-lane.ts';
@@ -36,6 +37,7 @@ import { buildTestCore, type TestCoreDeps } from './helpers/core-app.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { testDownloads } from './helpers/downloads.ts';
+import { FONT } from './helpers/render-env.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const UI_ORIGIN = 'http://127.0.0.1:5999';
@@ -109,7 +111,7 @@ let ws: string;
 let promptFile: string;
 let bridge: AgentBridge;
 
-const ENV = ['FAKE_CLAUDE_VECTOR', 'FAKE_CLAUDE_VECTOR_DARK', 'FAKE_CLAUDE_NO_SCENES', 'FAKE_CLAUDE_SYMLINKS', 'FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_PROMPT_FILE', 'FAKE_CLAUDE_COMP_TAG', 'FAKE_CLAUDE_STRAY', 'FAKE_CLAUDE_DIRS', 'FAKE_CLAUDE_ALWAYS_INVALID', 'FAKE_CLAUDE_BRIDGE_CALLS', 'FAKE_CLAUDE_BRIDGE_LOG'];
+const ENV = ['FAKE_CLAUDE_VECTOR', 'FAKE_CLAUDE_VECTOR_DARK', 'FAKE_CLAUDE_NO_SCENES', 'FAKE_CLAUDE_SYMLINKS', 'FAKE_CLAUDE_SCENARIO', 'FAKE_CLAUDE_PROMPT_FILE', 'FAKE_CLAUDE_COMP_TAG', 'FAKE_CLAUDE_STRAY', 'FAKE_CLAUDE_DIRS', 'FAKE_CLAUDE_ALWAYS_INVALID', 'FAKE_CLAUDE_BRIDGE_CALLS', 'FAKE_CLAUDE_BRIDGE_LOG', 'FAKE_CLAUDE_TEXT', 'FAKE_CLAUDE_FONT', 'FAKE_CLAUDE_SEED_SNAPSHOT', 'FAKE_CLAUDE_EDIT_BG', 'FAKE_CLAUDE_EDIT_FORMAT'];
 
 /** The server under test; `extra` adds deps (the final-wave wiring tests). */
 async function boot(extra: Partial<TestCoreDeps> = {}) {
@@ -357,6 +359,88 @@ describe('a composition turn', { timeout: 120_000 }, () => {
     expect(prompts()).toHaveLength(1);
     expect(await versionOf(slug, 1)).toMatchObject({ status: 'complete', problems: [] });
     expect((await systemTexts(slug)).some((x) => x.includes('layers/fx.html') && x.includes('fetch'))).toBe(true);
+  });
+});
+
+describe('the draft of a change (server report of 2026-12-15)', { timeout: 120_000 }, () => {
+  const seedDir = () => join(base, 'seed-seen');
+  const clipsOf = (dir: string) => (JSON.parse(readFileSync(join(dir, 'composition.json'), 'utf8')) as { tracks: Array<{ clips: Array<{ id: string; props?: { text?: string } }> }> }).tracks.flatMap((t) => t.clips);
+
+  it('a change starts with each target\'s delivery folder an exact copy of the base\'s composition, and the prompt says to edit it in place', async () => {
+    process.env.FAKE_CLAUDE_TEXT = '1';
+    process.env.FAKE_CLAUDE_FONT = FONT;
+    const slug = await create(['test-wide', 'test-tall']);
+    delete process.env.FAKE_CLAUDE_TEXT;
+    delete process.env.FAKE_CLAUDE_FONT;
+    const v1 = await versionOf(slug, 1);
+    process.env.FAKE_CLAUDE_SEED_SNAPSHOT = seedDir();
+    process.env.FAKE_CLAUDE_SCENARIO = 'composition_edit';
+    process.env.FAKE_CLAUDE_EDIT_FORMAT = 'test-wide';
+    await turn(slug, { text: 'A red background on the wide one' });
+    // What the agent found when it started: the base's folders, byte for byte (the same composition hash).
+    for (const f of ['test-wide', 'test-tall']) {
+      expect((await readCompositionFolder(join(seedDir(), f))).hash).toBe(v1.compositions!.find((c) => c.format === f)!.hash);
+    }
+    const prompt = prompts().at(-1)!.prompt;
+    expect(prompt).toContain(`- creatives/${slug}/outputs/v2/compositions/<format-id>/ already holds a draft for these formats (test-wide, test-tall): Motion Studio put there an exact copy of v1's composition`);
+    expect(prompt).toContain('Edit it in place');
+    expect(prompt).toContain(`never copy from \`creatives/${slug}/outputs/v*\``);
+    expect(prompt).toContain(`- Never write into the other \`creatives/${slug}/outputs/v*\` folders: they hold earlier versions.`);
+  });
+
+  it('the agent editing one file of the draft makes a version with only that change: the other layers and the other format stay as they were', async () => {
+    process.env.FAKE_CLAUDE_TEXT = '1';
+    process.env.FAKE_CLAUDE_FONT = FONT;
+    const slug = await create(['test-wide', 'test-tall']);
+    delete process.env.FAKE_CLAUDE_TEXT;
+    delete process.env.FAKE_CLAUDE_FONT;
+    const v1 = await versionOf(slug, 1);
+    process.env.FAKE_CLAUDE_SCENARIO = 'composition_edit';
+    process.env.FAKE_CLAUDE_EDIT_FORMAT = 'test-wide';
+    await turn(slug, { text: 'A red background on the wide one' });
+    const v2 = await versionOf(slug, 2);
+    expect(v2).toMatchObject({ status: 'complete', problems: [] });
+    const hash = (v: VersionEntry, f: string) => v.compositions!.find((c) => c.format === f)!.hash;
+    expect(hash(v2, 'test-wide')).not.toBe(hash(v1, 'test-wide'));
+    expect(hash(v2, 'test-tall')).toBe(hash(v1, 'test-tall'));
+    // The text layer v1 had is still there, with its text: the agent did not rebuild the composition. Only the background changed.
+    expect(clipsOf(compDir(slug, 2, 'test-wide')).find((c) => c.id === 'title')!.props!.text).toBe('Hello');
+    const v1Wide = JSON.parse(readFileSync(join(compDir(slug, 1, 'test-wide'), 'composition.json'), 'utf8')) as Record<string, unknown>;
+    expect(JSON.parse(readFileSync(join(compDir(slug, 2, 'test-wide'), 'composition.json'), 'utf8'))).toEqual({ ...v1Wide, background: '#ff0000' });
+  });
+
+  it('an agent that leaves the drafts as they are (e.g. a subtitles-only turn) makes no new version and no repair attempt', async () => {
+    const slug = await create(['test-wide', 'test-tall']);
+    const before = prompts().length;
+    process.env.FAKE_CLAUDE_SCENARIO = 'ok';
+    await turn(slug, { text: 'Add subtitles' });
+    expect(prompts().length).toBe(before + 1);
+    expect(prompts().at(-1)!.prompt).toContain('already holds a draft');
+    expect((await store().readVersions(slug)).map((v) => v.n)).toEqual([1]);
+    expect(await systemTexts(slug)).toContain(t().jobs.noOutputChanged({ n: 1, brief: false }));
+    // The unsaved folder (the drafts) is gone: the next turn takes v2 again.
+    expect(existsSync(join(store().dir(slug), 'outputs', 'v2'))).toBe(false);
+  });
+
+  it('a base with problems whose drafts the agent leaves as they are: no repair attempt either (the drafts are not the agent\'s writes)', async () => {
+    // A text clip with no font: v1 is incomplete after its repairs.
+    process.env.FAKE_CLAUDE_TEXT = '1';
+    const slug = await create(['test-wide']);
+    delete process.env.FAKE_CLAUDE_TEXT;
+    expect((await versionOf(slug, 1)).status).toBe('incomplete');
+    const before = prompts().length;
+    process.env.FAKE_CLAUDE_SCENARIO = 'ok';
+    await turn(slug, { text: 'Add subtitles' });
+    expect(prompts().length).toBe(before + 1);
+    expect((await store().readVersions(slug)).map((v) => v.n)).toEqual([1]);
+    expect(await systemTexts(slug)).toContain(t().jobs.noOutputChanged({ n: 1, brief: false }));
+  });
+
+  it('a first generation has no draft', async () => {
+    process.env.FAKE_CLAUDE_SEED_SNAPSHOT = seedDir();
+    await create(['test-wide']);
+    expect(existsSync(seedDir())).toBe(false);
+    expect(prompts()[0]!.prompt).not.toContain('already holds a draft');
   });
 });
 

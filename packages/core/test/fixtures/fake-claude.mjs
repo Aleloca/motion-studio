@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Test double for the `claude` CLI. Scenario via FAKE_CLAUDE_SCENARIO: ok | tool | usage_stream | crash | hang | hang_ignore_term | garbage | error_result | leak_fd | render | render_missing_once | render_never | render_then_crash | render_touch | brand | brand_invalid | brand_many_dropped | brand_big_guidelines | brand_symlink_summary | brand_outside_assets | brand_mixed | composition | composition_invalid | composition_layer
+// Test double for the `claude` CLI. Scenario via FAKE_CLAUDE_SCENARIO: ok | tool | usage_stream | crash | hang | hang_ignore_term | garbage | error_result | leak_fd | render | render_missing_once | render_never | render_then_crash | render_touch | brand | brand_invalid | brand_many_dropped | brand_big_guidelines | brand_symlink_summary | brand_outside_assets | brand_mixed | composition | composition_invalid | composition_layer | composition_edit
 // Output contract v2 (Task 5b): `composition` writes a valid composition folder per format of the block (shapes only, two
 // scenes; a still for image formats), tagged with FAKE_CLAUDE_COMP_TAG (default: the version folder, so every turn differs);
 // `composition_invalid` writes an invalid one (fps 7) on the first attempt and a valid one in the fix attempt
@@ -29,7 +29,7 @@
 // FAKE_CLAUDE_USAGE_FILE=<path> the fake counts its runs there and reports run count × the per-run values.
 // usage_stream: two assistant events sharing one message id (with usage), like the real stream-json.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -173,6 +173,22 @@ rl.once('line', async (line) => {
       symlinkSync(target, join(block.outputDir, name));
     }
   };
+  // FAKE_CLAUDE_SEED_SNAPSHOT=<dir>: before doing anything, copies the version folder's `compositions/` as the run finds it
+  // (the drafts the core seeded) to <dir> (nothing when there is none; a repair attempt copies nothing).
+  if (block && !isFix && process.env.FAKE_CLAUDE_SEED_SNAPSHOT && existsSync(join(block.outputDir, 'compositions'))) {
+    cpSync(join(block.outputDir, 'compositions'), process.env.FAKE_CLAUDE_SEED_SNAPSHOT, { recursive: true, force: true });
+  }
+  // `composition_edit`: edits the drafts in place, like a real change: only `background` of composition.json becomes
+  // FAKE_CLAUDE_EDIT_BG (default #ff0000), in FAKE_CLAUDE_EDIT_FORMAT only when set; everything else is left as found.
+  if (block && scenario === 'composition_edit') {
+    for (const f of block.formats) {
+      if (process.env.FAKE_CLAUDE_EDIT_FORMAT && f.id !== process.env.FAKE_CLAUDE_EDIT_FORMAT) continue;
+      const file = join(f.compositionDir ?? join(block.outputDir, 'compositions', f.id), 'composition.json');
+      const c = JSON.parse(readFileSync(file, 'utf8'));
+      c.background = process.env.FAKE_CLAUDE_EDIT_BG ?? '#ff0000';
+      writeFileSync(file, JSON.stringify(c, null, 2));
+    }
+  }
   if (block && scenario === 'composition') writeCompositions('valid');
   if (block && scenario === 'composition_layer') writeCompositions('layer');
   if (block && scenario === 'composition_invalid') writeCompositions(!isFix || process.env.FAKE_CLAUDE_ALWAYS_INVALID ? 'invalid' : 'valid');
