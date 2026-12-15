@@ -291,7 +291,7 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'audit': return <WorkspaceAuditScreen />;
       case 'budget': return <BudgetScreen />;
       case 'codebases': return <CodebasesScreen />;
-      case 'admin': return <ServerAdminScreen />;
+      case 'admin': return <ServerAdminScreen section={r.section} />;
       case 'admin-audit': return <ServerAuditScreen />;
       // The consent screen is shown by the platform's front door (it needs no workspace).
       case 'connect': return null;

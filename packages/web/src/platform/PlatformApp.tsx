@@ -2,7 +2,7 @@ import type { DoctorCheck } from '@motion-studio/shared';
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { detectedLocale, I18nProvider, useT } from '../i18n.tsx';
 import { Button, Spinner } from '../ui/index.ts';
-import { parseRoute } from '../routes.ts';
+import { adminSectionOfStandaloneHash, parseRoute } from '../routes.ts';
 import { SystemChecks } from '../screens/SystemChecks.tsx';
 import { ConnectClaude } from './ConnectClaude.tsx';
 import { AcceptInvite } from './AcceptInvite.tsx';
@@ -58,10 +58,11 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
   // The screens refuse a user who is not a server admin themselves (nothing is fetched then).
   // `#/account` there: the account screen (2FA, connected computers), for a server admin who has no workspace to open it in.
   if (admin) {
-    const account = hash === '#/account';
+    const screen = adminSectionOfStandaloneHash(hash);
+    const account = screen === 'account';
     return frame(
       <AdminPage name={me.user.name || me.user.email} hasWorkspaces={me.workspaces.length > 0} account={account}>
-        {account ? <AccountScreen /> : hash === '#/audit' ? <ServerAuditScreen /> : <ServerAdminScreen />}
+        {account ? <AccountScreen /> : screen === 'audit' ? <ServerAuditScreen /> : <ServerAdminScreen section={screen} />}
       </AdminPage>,
     );
   }

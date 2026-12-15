@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { depthOf, href, parseRoute, projectOf, redirectOf, routeKey, type Route } from '../src/routes.ts';
+import { adminSectionOfStandaloneHash, depthOf, href, parseRoute, projectOf, redirectOf, routeKey, type Route } from '../src/routes.ts';
 
 describe('parseRoute', () => {
   it.each([
@@ -122,5 +122,27 @@ describe('the subtitle editor route (Task 9)', () => {
     expect(depthOf(r)).toBe(4);
     expect(routeKey(r)).toBe('subtitles:acme/promo');
     expect(projectOf(r)).toBe('acme');
+  });
+});
+
+describe('the administration sections', () => {
+  it.each([
+    ['#/admin', { name: 'admin', section: 'users' }],
+    ['#/admin/claude', { name: 'admin', section: 'claude' }],
+    ['#/admin/nope', { name: 'admin', section: 'users' }],
+    ['#/admin/audit', { name: 'admin-audit' }],
+  ])('parses %s', (hash, route) => {
+    expect(parseRoute(hash)).toEqual(route);
+  });
+
+  it.each([
+    ['#/queue', 'queue'],
+    ['#/', 'users'],
+    ['', 'users'],
+    ['#/nope', 'users'],
+    ['#/audit', 'audit'],
+    ['#/account', 'account'],
+  ])('maps the standalone hash %s to %s', (hash, section) => {
+    expect(adminSectionOfStandaloneHash(hash)).toBe(section);
   });
 });

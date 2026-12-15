@@ -9,6 +9,7 @@ import { formatBytes } from '../screens/assets/model.ts';
 import { Button, Input, Pill, ProgressBar, Select, Spinner, Toggle, type SelectOption } from '../ui/index.ts';
 import { AuditTable } from './AuditTable.tsx';
 import { ClaudeStatus, Denied, InviteForm, Page, Section, useConfirm, useErrorText, useRoleOptions, WithCode } from './common.tsx';
+import type { AdminSection } from '../routes.ts';
 import { call, nav, PlatformError, usePathname, useSession, workspaceIdOfPath } from './session.ts';
 
 /** Reloads a list from `url`; `null` until the first answer. */
@@ -20,19 +21,20 @@ function useList<T>(url: string) {
   return { list, error, reload, setError };
 }
 
-/** Outside a workspace (`/admin`) the audit log is `#/audit` and the administration `#/`; inside one, `#/admin/audit` and `#/admin`. */
-function useAdminLinks(): { admin: string; audit: string } {
-  return workspaceIdOfPath(usePathname()) === null ? { admin: '#/', audit: '#/audit' } : { admin: '#/admin', audit: '#/admin/audit' };
+/** Outside a workspace (`/admin`) a section is `#/<section>` (the audit log `#/audit`); inside one, `#/admin/<section>`. */
+export function useAdminHref(): (s: AdminSection | 'audit') => string {
+  const standalone = workspaceIdOfPath(usePathname()) === null;
+  return (s) => (standalone ? `#/${s}` : `#/admin/${s}`);
 }
 
 /** `/admin` or `#/admin` (server admins): users, workspaces and server settings. */
-export function ServerAdminScreen() {
+export function ServerAdminScreen({ section: _section }: { section?: AdminSection } = {}) {
   return useSession().me?.user.isAdmin ? <ServerAdmin /> : <Denied />;
 }
 
 function ServerAdmin() {
   const p = useT().web.platform;
-  const links = useAdminLinks();
+  const adminHref = useAdminHref();
   return (
     <Page title={p.admin.title}>
       <UsersSection />
@@ -43,7 +45,7 @@ function ServerAdmin() {
       <AgentsSection />
       <StorageSection />
       <WhisperSection />
-      <p><a href={links.audit}>{p.admin.auditLink}</a></p>
+      <p><a href={adminHref('audit')}>{p.admin.auditLink}</a></p>
     </Page>
   );
 }
@@ -539,10 +541,11 @@ function ServerAudit() {
   const p = useT().web.platform;
   const users = useList<UserView>('/api/admin/users');
   const workspaces = useList<WorkspaceView>('/api/admin/workspaces');
-  const links = useAdminLinks();
+  const adminHref = useAdminHref();
+  const back = adminHref('users');
   return (
     <Page title={p.audit.title}>
-      <p><a href={links.admin} onClick={(e) => { e.preventDefault(); go(links.admin); }}>{p.admin.title}</a></p>
+      <p><a href={back} onClick={(e) => { e.preventDefault(); go(back); }}>{p.admin.title}</a></p>
       <AuditTable path="/api/admin/audit" people={(users.list ?? []).map((u) => ({ id: u.id, label: u.name }))} workspaces={(workspaces.list ?? []).map((w) => ({ id: w.id, label: w.name }))} />
     </Page>
   );

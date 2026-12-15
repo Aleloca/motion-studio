@@ -5,6 +5,18 @@ const TABS: ProjectTab[] = ['brand', 'assets', 'references', 'settings'];
 export type SettingsSection = 'general' | 'system' | 'paid' | 'transcription' | 'usage' | 'notifications' | 'updates';
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'system', 'paid', 'transcription', 'usage', 'notifications', 'updates'];
 
+/** The server administration's sections, one per address (`#/admin/<section>`; standalone `#/<section>`). */
+export type AdminSection = 'users' | 'workspaces' | 'claude' | 'queue' | 'security' | 'server';
+export const ADMIN_SECTIONS: readonly AdminSection[] = ['users', 'workspaces', 'claude', 'queue', 'security', 'server'];
+
+/** The standalone administration's (`/admin`) screen for a hash: a section, the audit log or the account. Unknown values open the users. */
+export function adminSectionOfStandaloneHash(hash: string): AdminSection | 'audit' | 'account' {
+  const m = /^#\/([a-z]+)$/.exec(hash);
+  const s = m?.[1];
+  if (s === 'audit' || s === 'account') return s;
+  return ADMIN_SECTIONS.find((x) => x === s) ?? 'users';
+}
+
 export type Route =
   /** The "server not ready" notice (App shows it on every route while the server is not ready; otherwise the projects). */
   | { name: 'welcome' }
@@ -16,7 +28,7 @@ export type Route =
   /** Server phase 2: the workspace's budget and codebases. */
   | { name: 'budget' }
   | { name: 'codebases' }
-  | { name: 'admin' }
+  | { name: 'admin'; section: AdminSection }
   | { name: 'admin-audit' }
   /** Phase 7: the consent screen a local Claude Code opens (`#/connect?redirect_uri=…`); `query` is what follows the `?`. */
   | { name: 'connect'; query: string }
@@ -58,8 +70,9 @@ export function parseRoute(hash: string): Route {
   if (hash === '#/settings/audit') return { name: 'audit' };
   if (hash === '#/settings/budget') return { name: 'budget' };
   if (hash === '#/settings/codebases') return { name: 'codebases' };
-  if (hash === '#/admin') return { name: 'admin' };
   if (hash === '#/admin/audit') return { name: 'admin-audit' };
+  const admin = /^#\/admin(?:\/([a-z]+))?$/.exec(hash);
+  if (admin) return { name: 'admin', section: ADMIN_SECTIONS.find((x) => x === admin[1]) ?? 'users' };
   if (hash === '#/settings') return { name: 'settings', section: 'general' };
   let m = hash.match(/^#\/settings\/([a-z]+)$/);
   if (m) {
