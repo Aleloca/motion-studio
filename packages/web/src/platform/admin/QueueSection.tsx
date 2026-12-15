@@ -56,14 +56,14 @@ export function QueueSection() {
       <Head title={a.nav.queue} sub={a.subs.queue}>
         {limits ? <Button variant="ink" disabled={!changed} loading={busy} onClick={() => void save()}>{q.save}</Button> : null}
       </Head>
+      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
+      {done && !error ? <p role="status" className="ms-set-saved">{q.saved}</p> : null}
       {limits === null ? (error ? null : <Spinner size={16} />) : (
         <>
           <LimitsCard title={q.server} where={q.whereServer} value={limits.server} step={(kind, by) => step('server', kind, by)} />
           <LimitsCard title={q.workspaceDefault} where={q.whereDefault} value={limits.workspaceDefault} step={(kind, by) => step('workspaceDefault', kind, by)} />
         </>
       )}
-      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
-      {done && !error ? <p role="status" className="ms-set-saved">{q.saved}</p> : null}
     </>
   );
 }

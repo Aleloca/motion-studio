@@ -20,8 +20,8 @@ export function RowMenu({ name, items }: { name: string; items: RowMenuItem[] })
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button ref={anchor} variant="ghost" size="sm" icon aria-label={a.actionsFor({ name })} aria-haspopup="true" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <Icon name="more" size={14} />
+      <Button ref={anchor} variant="ghost" size="sm" icon className="ms-admin-more" aria-label={a.actionsFor({ name })} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <Icon name="more" size={16} strokeWidth={2.2} />
       </Button>
       <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} placement="bottom-end" width={260}>
         {items.map((item) => (

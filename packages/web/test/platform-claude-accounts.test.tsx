@@ -101,6 +101,8 @@ describe('Claude accounts, server admin', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add account' })).toBeNull());
     expect(await page.findByText('Team Max')).toBeTruthy();
     expect(page.getByRole('status').textContent).toBe('Saved.');
+    // The confirmation right under the head, above the accounts, as in every section.
+    expect(page.getByRole('status').compareDocumentPosition(page.getByText('Team Max')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.body.textContent).not.toContain(TOKEN);
     expect(page.getAllByText('Active').length).toBeGreaterThan(0);
     // Opened again, the dialog starts empty.
@@ -244,12 +246,15 @@ describe('Claude accounts, server admin', () => {
     render(<App />);
     const page = await main();
     expect(await page.findByText('Used by: Farmakom, Wilco')).toBeTruthy();
-    expect(page.getByText('Used by: Wilco')).toBeTruthy();
+    // «Usato da» on its own line under the pills.
+    expect(page.getByText('Used by: Wilco').classList.contains('ms-admin-usedby')).toBe(true);
     // The order per workspace: Wilco's second account can move up, its first cannot.
     const order = within(page.getByRole('region', { name: 'Accounts of each workspace' }));
     expect(order.getByRole('button', { name: 'Move Team Max up in Wilco' }).textContent).toBe('Move up');
     expect(order.queryByRole('button', { name: 'Move Spare up in Wilco' })).toBeNull();
     expect(order.getByRole('button', { name: 'Remove Spare from Wilco' }).textContent).toBe('Remove');
+    // A chip's name is cut with an ellipsis when long: the whole name stays in its tooltip.
+    expect(within(order.getByRole('button', { name: 'Remove Spare from Wilco' }).closest('li')!).getByText('Spare').getAttribute('title')).toBe('Spare');
   });
 });
 

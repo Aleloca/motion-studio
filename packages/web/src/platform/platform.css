@@ -61,14 +61,21 @@
 
 /* The administration's rows, "⋯" menus and dialogs (users, workspaces, Claude accounts). */
 .ms-admin-sub { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ms-admin-usedby { flex-basis: 100%; }
+/* The "⋯" of a row: the text colour, not the ghost button's muted one, so it reads in light and dark. */
+.ms-btn.ms-admin-more { color: var(--text); }
 .ms-admin-danger { color: var(--warn); }
 .ms-admin-dialog { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .ms-admin-dialog h2 { margin: 0; font-size: 16px; }
 .ms-admin-dialog .ms-pf-form { max-width: none; }
+/* The invitation's «Crea invito» on the right, as the other dialogs' buttons (only inside the dialog). */
+.ms-admin-dialog .ms-pf-form > .ms-btn[type="submit"] { align-self: flex-end; }
 .ms-admin-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .ms-admin-order { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
-.ms-admin-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; counter-reset: ms-admin-chip; }
-.ms-admin-chip { counter-increment: ms-admin-chip; display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 10px; min-height: 28px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; }
+.ms-admin-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; counter-reset: ms-admin-chip; min-width: 0; max-width: 100%; }
+.ms-admin-chip { counter-increment: ms-admin-chip; max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 10px; min-height: 28px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; }
+.ms-admin-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-admin-chip > .ms-btn { flex: none; }
 .ms-admin-chip > span::before { content: counter(ms-admin-chip) ". "; color: var(--faint); }
 .ms-admin-none { color: var(--warn); font-size: 12px; }
 

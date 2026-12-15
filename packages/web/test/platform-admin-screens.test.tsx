@@ -418,7 +418,10 @@ describe('admin', () => {
     await userEvent.click(def.getByRole('button', { name: 'More renders in every workspace' }));
     await userEvent.click(def.getByRole('button', { name: 'More renders in every workspace' }));
     await userEvent.click(save());
-    expect((await screen.findByRole('alert')).textContent).toBe("The workspaces' default cannot be above the server's limit.");
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe("The workspaces' default cannot be above the server's limit.");
+    // Under the head, above the cards, as in every section.
+    expect(alert.compareDocumentPosition(server.getByText('Agent runs')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(seen.some((r) => r.method === 'PUT')).toBe(false);
   });
 
@@ -428,6 +431,7 @@ describe('admin', () => {
     render(<App />);
     await userEvent.click(await screen.findByRole('switch', { name: 'Require two-step verification for everyone' }));
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT' && r.url === '/api/admin/settings')?.body).toEqual({ requireTotp: true, auditRetentionDays: 365 }));
+    expect((await screen.findByText('Saved.')).getAttribute('role')).toBe('status');
   });
 
   it('saves the audit retention', async () => {
@@ -442,10 +446,17 @@ describe('admin', () => {
     const save = screen.getByRole('button', { name: 'Save retention' });
     expect(save.textContent).toBe('Save');
     await userEvent.click(save);
-    expect((await screen.findByRole('alert')).textContent).toBe('Enter a number of days between 30 and 36500.');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Enter a number of days between 30 and 36500.');
+    // Under the head, above the card, as in every section.
+    expect(alert.compareDocumentPosition(days) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.clear(days);
     await userEvent.type(days, '90{Enter}');
     await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ requireTotp: false, auditRetentionDays: 90 }));
+    expect((await screen.findByText('Saved.')).getAttribute('role')).toBe('status');
+    // Typing again takes the confirmation away.
+    await userEvent.type(days, '0');
+    expect(screen.queryByText('Saved.')).toBeNull();
   });
 
   it('shows the Whisper block: the program, the models, install and (confirmed) remove', async () => {
@@ -607,7 +618,10 @@ describe('admin', () => {
     expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
     // Esc closes the menu and gives the focus back to its button.
     const cy = await menu('Cy');
-    expect(screen.getByRole('button', { name: 'Disable Cy' })).toBeTruthy();
+    // Short labels in the menu; the accessible names say whom they act on.
+    expect(screen.getByRole('button', { name: 'Disable Cy' }).textContent).toBe('Disable');
+    expect(screen.getByRole('button', { name: 'Make Cy a server admin' }).textContent).toBe('Make admin');
+    expect(screen.getByRole('button', { name: 'Reset 2FA of Cy' }).textContent).toBe('Reset 2FA');
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Disable Cy' })).toBeNull());
     expect(document.activeElement).toBe(cy);
@@ -647,7 +661,7 @@ describe('admin', () => {
     await userEvent.click(invite.getByRole('button', { name: 'Create invitation' }));
     expect(((await invite.findByLabelText('Invitation link')) as HTMLInputElement).value).toBe('https://ms.test/invite/abc');
     expect(seen.find((r) => r.url === '/api/admin/invites')?.body).toEqual({ email: 'dee@example.test' });
-    await userEvent.keyboard('{Escape}');
+    await userEvent.click(invite.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Invite a user' })).toBeNull());
     await userEvent.click(within(screen.getByRole('navigation', { name: 'Administration' })).getByRole('button', { name: 'Workspaces' }));
     // Each workspace is a row with its members link.
@@ -691,7 +705,22 @@ describe('admin', () => {
     adminServer();
     render(<App />);
     const more = await screen.findByRole('button', { name: 'Actions for Acme' });
-    expect(more.getAttribute('aria-haspopup')).toBe('true');
+    expect(more.getAttribute('aria-haspopup')).toBe('dialog');
+    // The text colour and a 16 px glyph, so it reads in light and dark.
+    expect(more.classList.contains('ms-admin-more')).toBe(true);
+    expect(more.querySelector('svg')!.getAttribute('width')).toBe('16');
+    expect(more.querySelector('svg')!.getAttribute('stroke-width')).toBe('2.2');
+  });
+
+  it('a row with a title only is a centred ("bare") row; a row with a subtitle is not', async () => {
+    open('#/admin/workspaces');
+    adminServer();
+    render(<App />);
+    const acme = (await screen.findByRole('button', { name: 'Actions for Acme' })).closest('.ms-set-row')!;
+    expect(acme.classList.contains('ms-set-row-bare')).toBe(true);
+    await userEvent.click(within(screen.getByRole('navigation', { name: 'Administration' })).getByRole('button', { name: 'Users' }));
+    const cy = (await screen.findByRole('button', { name: 'Actions for Cy' })).closest('.ms-set-row')!;
+    expect(cy.classList.contains('ms-set-row-bare')).toBe(false);
   });
 });
 
@@ -750,6 +779,8 @@ describe('administration outside any workspace', () => {
     render(<App />);
     const bar = within(await screen.findByRole('banner'));
     expect(bar.getByText('Administration')).toBeTruthy();
+    // In a section the crumb is the current place, not a link.
+    expect(bar.queryByRole('link', { name: 'Administration' })).toBeNull();
     await userEvent.click(bar.getByRole('button', { name: 'Account menu' }));
     expect(screen.getByRole('button', { name: 'My account' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
@@ -773,7 +804,9 @@ describe('administration outside any workspace', () => {
     base(() => fresh());
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Audit log' })).toBeTruthy();
-    await userEvent.click(screen.getByRole('link', { name: 'Administration' }));
+    // The bar's crumb leads back too (the audit log is not one of the sections).
+    expect(within(screen.getByRole('banner')).getByRole('link', { name: 'Administration' }).getAttribute('href')).toBe('#/users');
+    await userEvent.click(screen.getAllByRole('link', { name: 'Administration' }).find((l) => !l.closest('header'))!);
     expect(location.hash).toBe('#/users');
     expect(await screen.findByRole('heading', { level: 1, name: 'Users' })).toBeTruthy();
     expect(within(screen.getByRole('navigation', { name: 'Administration' })).getByRole('link', { name: 'Audit log' }).getAttribute('href')).toBe('#/audit');

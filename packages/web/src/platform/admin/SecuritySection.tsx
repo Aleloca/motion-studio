@@ -17,24 +17,28 @@ export function SecuritySection() {
   const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [days, setDays] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
   useEffect(() => {
     call<ServerSettings>('GET', '/api/admin/settings').then((s) => { setSettings(s); setDays(String(s.auditRetentionDays)); }).catch((err) => setError(errorText(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const save = async (next: ServerSettings) => {
-    try { setSettings(await call<ServerSettings>('PUT', '/api/admin/settings', next)); setError(null); }
+    setSaved(false);
+    try { setSettings(await call<ServerSettings>('PUT', '/api/admin/settings', next)); setError(null); setSaved(true); }
     catch (err) { setError(errorText(err)); }
   };
   const saveDays = (e: FormEvent) => {
     e.preventDefault();
     const n = Number(days);
     if (!settings) return;
-    if (!Number.isInteger(n) || n < 30 || n > 36500) { setError(a.retentionInvalid); return; }
+    if (!Number.isInteger(n) || n < 30 || n > 36500) { setError(a.retentionInvalid); setSaved(false); return; }
     void save({ ...settings, auditRetentionDays: n });
   };
   return (
     <>
       <Head title={a.nav.security} sub={a.subs.security} />
+      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
+      {saved && !error ? <p role="status" className="ms-set-saved">{a.saved}</p> : null}
       {settings === null ? (error ? null : <Spinner size={16} />) : (
         <Card className="ms-set-card" data-enter>
           <Row title={a.requireTotp}>
@@ -42,14 +46,13 @@ export function SecuritySection() {
           </Row>
           <Row title={a.retentionRow}>
             <form className="ms-set-inline" onSubmit={saveDays}>
-              <Input className="ms-admin-days" inputMode="numeric" aria-label={a.retention} value={days} onChange={(e) => setDays(e.target.value)} />
+              <Input className="ms-admin-days" inputMode="numeric" aria-label={a.retention} value={days} onChange={(e) => { setDays(e.target.value); setSaved(false); }} />
               <span>{a.days}</span>
               <Button type="submit" size="sm" aria-label={a.saveRetention}>{t.common.save}</Button>
             </form>
           </Row>
         </Card>
       )}
-      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
     </>
   );
 }

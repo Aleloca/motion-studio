@@ -91,6 +91,8 @@ export function ClaudeSection() {
       <Head title={a.nav.claude} sub={a.subs.claude}>
         <Button variant="ink" onClick={() => setAdding(true)}><Icon name="plus" size={14} />{p.add}</Button>
       </Head>
+      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
+      {saved && !error ? <p role="status" className="ms-set-saved">{p.saved}</p> : null}
       {confirm.node}
       {accounts.list === null ? (accounts.error ? <p role="alert" className="ms-platform-error">{errorText(accounts.error)}</p> : <Spinner size={16} />) : (
         <Card className="ms-set-card" data-enter>
@@ -105,7 +107,7 @@ export function ClaudeSection() {
                     <Pill>{p.kinds[acc.kind]}</Pill>
                     <ClaudeStatus status={acc.status} limitedUntil={acc.limitedUntil} lastError={acc.lastError} />
                     {acc.running > 0 ? <span>{p.running({ count: acc.running })}</span> : null}
-                    {users.length > 0 ? <span>{p.usedBy({ names: users.join(', ') })}</span> : null}
+                    {users.length > 0 ? <span className="ms-admin-usedby">{p.usedBy({ names: users.join(', ') })}</span> : null}
                   </span>
                 )}
               >
@@ -140,7 +142,7 @@ export function ClaudeSection() {
                     <ol className="ms-admin-chips">
                       {mine.map((x, i) => (
                         <li key={x.id} className="ms-admin-chip">
-                          <span>{x.label}</span>
+                          <span title={x.label}>{x.label}</span>
                           {i > 0 ? (
                             <Button variant="ghost" size="sm" aria-label={p.moveUp({ account: x.label, workspace: w.name })} onClick={() => assign(w, [...ids.slice(0, i - 1), x.id, ids[i - 1]!, ...ids.slice(i + 1)])}>
                               {p.moveUpShort}
@@ -165,8 +167,6 @@ export function ClaudeSection() {
           })}
         </Card>
       ) : null}
-      {error ? <p role="alert" className="ms-platform-error">{error}</p> : null}
-      {saved && !error ? <p role="status" className="ms-set-saved">{p.saved}</p> : null}
       <Modal open={adding} onClose={() => setAdding(false)} label={p.add} width={460} dismissible={!busy}>
         <AddDialog onSubmit={add} onCancel={() => setAdding(false)} />
       </Modal>

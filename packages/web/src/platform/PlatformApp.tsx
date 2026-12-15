@@ -63,7 +63,7 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
     const screen = adminSectionOfStandaloneHash(hash);
     const account = screen === 'account';
     return frame(
-      <AdminPage hasWorkspaces={me.workspaces.length > 0} account={account}>
+      <AdminPage hasWorkspaces={me.workspaces.length > 0} inSection={!account && screen !== 'audit'}>
         {account ? <AccountScreen /> : screen === 'audit' ? <ServerAuditScreen /> : <ServerAdminScreen section={screen} />}
       </AdminPage>,
     );
@@ -75,17 +75,17 @@ export function PlatformApp({ workspace }: { workspace: (id: string) => ReactNod
 }
 
 /**
- * The standalone administration: the app's top bar (its mark, «Amministrazione» as the crumb, linking back to it from the
- * account screen) with the account menu (My account, back to the workspaces once there are some, Sign out), then the screen.
+ * The standalone administration: the app's top bar (its mark, «Amministrazione» as the crumb, a link back to its users
+ * section from any screen that is not one of its sections: the account and the audit log) with the account menu (My account, back to the workspaces once there are some, Sign out), then the screen.
  */
-function AdminPage({ hasWorkspaces, account, children }: { hasWorkspaces: boolean; account: boolean; children: ReactNode }) {
+function AdminPage({ hasWorkspaces, inSection, children }: { hasWorkspaces: boolean; inSection: boolean; children: ReactNode }) {
   const p = useT().web.platform;
   return (
     <div className="ms-app">
       <header className="ms-topbar">
         <Logo />
         <span className="ms-faint" aria-hidden="true">/</span>
-        {account ? <a className="ms-topbar-title ms-admin-crumb" href="#/users">{p.admin.title}</a> : <b className="ms-topbar-title">{p.admin.title}</b>}
+        {inSection ? <b className="ms-topbar-title">{p.admin.title}</b> : <a className="ms-topbar-title ms-admin-crumb" href="#/users">{p.admin.title}</a>}
         <div className="ms-topbar-end"><AdminAccountMenu hasWorkspaces={hasWorkspaces} /></div>
       </header>
       <div className="ms-main">{children}</div>

@@ -1,7 +1,7 @@
 // Small pieces shared by the library and settings screens (Assets, References, Project settings, App settings).
 import type { ReactNode } from 'react';
 import { useEnter } from '../motion/index.ts';
-import { Icon } from '../ui/index.ts';
+import { cx, Icon } from '../ui/index.ts';
 import './common.css';
 
 /** Time the Undo of a delete, removal or revoke stays offered before it is sent (brief: 5 s). */
@@ -24,7 +24,7 @@ export function Alert({ children, action }: { children: ReactNode; action?: Reac
 /** A settings row of the prototype: title and explanation on the left, the control on the right. */
 export function Row({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="ms-set-row">
+    <div className={cx('ms-set-row', !sub && 'ms-set-row-bare')}>
       <div className="ms-set-row-text"><b>{title}</b>{sub ? <div className="ms-set-row-sub">{sub}</div> : null}</div>
       {children !== undefined ? <div className="ms-set-row-ctl">{children}</div> : null}
     </div>

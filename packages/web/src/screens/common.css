@@ -16,4 +16,7 @@
 .ms-set-row-text b { font-weight: 600; }
 .ms-set-row-text > span, .ms-set-row-sub { color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
 .ms-set-row-ctl { margin-top: 2px; flex: none; max-width: 60%; display: flex; align-items: center; gap: 8px; }
+/* A row with a title only: the title and the control on one centre line. */
+.ms-set-row-bare { align-items: center; }
+.ms-set-row-bare .ms-set-row-ctl { margin-top: 0; }
 @media (max-width: 760px) { .ms-set-main { padding: 20px 16px 48px; } }

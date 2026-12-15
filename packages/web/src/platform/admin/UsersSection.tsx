@@ -26,13 +26,13 @@ export function UsersSection() {
   const update = (u: UserView, patch: { disabled?: boolean; isAdmin?: boolean }) => act(() => call('PUT', `/api/admin/users/${encodeURIComponent(u.id)}`, patch));
   const itemsOf = (u: UserView): RowMenuItem[] => [
     u.disabled
-      ? { label: a.enable({ name: u.name }), onSelect: () => void update(u, { disabled: false }) }
-      : { label: a.disable({ name: u.name }), danger: true, onSelect: () => confirm.ask(p.confirm.disableUser({ name: u.name }), () => void update(u, { disabled: true })) },
+      ? { label: a.enableItem, ariaLabel: a.enable({ name: u.name }), onSelect: () => void update(u, { disabled: false }) }
+      : { label: a.disableItem, ariaLabel: a.disable({ name: u.name }), danger: true, onSelect: () => confirm.ask(p.confirm.disableUser({ name: u.name }), () => void update(u, { disabled: true })) },
     u.isAdmin
-      ? { label: a.revokeAdmin({ name: u.name }), danger: true, onSelect: () => confirm.ask(p.confirm.revokeAdmin({ name: u.name }), () => void update(u, { isAdmin: false })) }
-      : { label: a.grantAdmin({ name: u.name }), onSelect: () => void update(u, { isAdmin: true }) },
+      ? { label: a.revokeAdminItem, ariaLabel: a.revokeAdmin({ name: u.name }), danger: true, onSelect: () => confirm.ask(p.confirm.revokeAdmin({ name: u.name }), () => void update(u, { isAdmin: false })) }
+      : { label: a.grantAdminItem, ariaLabel: a.grantAdmin({ name: u.name }), onSelect: () => void update(u, { isAdmin: true }) },
     ...(u.totpEnabled
-      ? [{ label: a.resetTotp({ name: u.name }), danger: true, onSelect: () => confirm.ask(p.confirm.resetTotp({ name: u.name }), () => void act(() => call('POST', `/api/admin/users/${encodeURIComponent(u.id)}/reset-totp`))) }]
+      ? [{ label: a.resetTotpItem, ariaLabel: a.resetTotp({ name: u.name }), danger: true, onSelect: () => confirm.ask(p.confirm.resetTotp({ name: u.name }), () => void act(() => call('POST', `/api/admin/users/${encodeURIComponent(u.id)}/reset-totp`))) }]
       : []),
   ];
   return (
@@ -63,15 +63,19 @@ export function UsersSection() {
         </Card>
       )}
       <Modal open={inviting} onClose={() => setInviting(false)} label={a.inviteTitle} width={460}>
-        <InviteDialog />
+        <InviteDialog onClose={() => setInviting(false)} />
       </Modal>
     </>
   );
 }
 
-/** The invitation, with the server's extras: make admin, and a workspace with a role. Mounted only while open. */
-function InviteDialog() {
-  const p = useT().web.platform;
+/**
+ * The invitation, with the server's extras: make admin, and a workspace with a role. Mounted only while open. «Chiudi»
+ * at the bottom right, as in the other dialogs (the link stays to copy until then).
+ */
+function InviteDialog({ onClose }: { onClose(): void }) {
+  const t = useT();
+  const p = t.web.platform;
   const roles = useRoleOptions();
   const workspaces = useList<WorkspaceView>('/api/admin/workspaces');
   const [makeAdmin, setMakeAdmin] = useState(false);
@@ -94,6 +98,9 @@ function InviteDialog() {
           ),
         }}
       />
+      <div className="ms-admin-dialog-actions">
+        <Button variant="ghost" onClick={onClose}>{t.common.close}</Button>
+      </div>
     </div>
   );
 }
