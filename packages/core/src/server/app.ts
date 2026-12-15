@@ -114,7 +114,7 @@ export interface ServerDeps {
    */
   doctor: (extra: {
     sandbox: () => Promise<SandboxSupport>; workspacePath?: string | null; agentOptIn?: CapabilityOptIn;
-    claudeAccounts?: () => Promise<'none' | 'available' | { limitedUntil: number }>;
+    claudeAccounts?: () => Promise<'none' | 'available' | 'error' | { limitedUntil: number }>;
   }) => Promise<DoctorCheck[]>;
   /**
    * Phase 13: the installed Claude Code version (`claude --version`), null when it does not answer. Cached by the server
