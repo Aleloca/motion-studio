@@ -120,6 +120,9 @@ describe('route policy', () => {
     for (const role of ['viewer', 'member', 'admin', 'server-admin'] as const) expect(allows(role, 'blocked')).toBe(false);
     // HEAD follows GET; the table is keyed on the pattern as registered, never on a concrete URL.
     expect(needFor('HEAD', '/api/projects/:slug')).toBe('viewer');
+    expect(needFor('POST', '/api/projects/:slug/archive')).toBe('workspace-admin');
+    expect(needFor('POST', '/api/projects/:slug/unarchive')).toBe('workspace-admin');
+    expect(needFor('DELETE', '/api/projects/:slug')).toBe('workspace-admin');
     expect(needFor('GET', '/api/projects/acme')).toBeUndefined();
   });
 

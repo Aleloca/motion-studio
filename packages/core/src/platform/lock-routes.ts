@@ -10,9 +10,14 @@ import { actingRole, PlatformError, pluginVia, requireTotpIfNeeded } from './gua
 /**
  * Server phase 4, Task 8 (spec §11): the creative and project locks of a workspace, for members, workspace admins and
  * server admins. Viewers may only read them (GET, Task 9) and get 403 `role` on the rest (they never take a lock), strangers 404. A lock held by someone else answers 423
- * `locked` with the holder's view (`lock`), so the page can say who edits and since when.
+ * `locked` with the holder's view (`lock`), so the page can say who edits and since when. A take, heartbeat or takeover on a
+ * project that does not exist (deleted meanwhile) answers 404 `not-found`.
  */
-export function registerLockRoutes(scope: FastifyInstance, ctx: PlatformContext, locks: CreativeLocks): void {
+export function registerLockRoutes(
+  scope: FastifyInstance, ctx: PlatformContext, locks: CreativeLocks,
+  /** 404 unless the project exists: a take, heartbeat or takeover never creates a lock row for a deleted project. */
+  assertProject: (ws: string, project: string) => Promise<void>,
+): void {
   const reader = (req: FastifyRequest, id: string) => {
     const s = requireTotpIfNeeded(req);
     const role = ctx.workspaces.roleOf(s.user, id);
@@ -44,12 +49,14 @@ export function registerLockRoutes(scope: FastifyInstance, ctx: PlatformContext,
   scope.post<Req>('/:id/locks', async (req, reply) => {
     const user = editor(req, req.params.id);
     const { project, scope: s } = parseBody(lockTargetSchema, req.body);
+    await assertProject(req.params.id, project);
     return answer(reply, () => locks.acquire(req.params.id, project, s, user));
   });
 
   scope.post<Req>('/:id/locks/heartbeat', async (req, reply) => {
     const user = editor(req, req.params.id);
     const { project, scope: s, active } = parseBody(lockHeartbeatSchema, req.body);
+    await assertProject(req.params.id, project);
     return answer(reply, () => locks.heartbeat(req.params.id, project, s, user, active));
   });
 
@@ -63,6 +70,7 @@ export function registerLockRoutes(scope: FastifyInstance, ctx: PlatformContext,
   scope.post<Req>('/:id/locks/takeover', async (req) => {
     const user = editor(req, req.params.id);
     const { project, scope: s } = parseBody(lockTargetSchema, req.body);
+    await assertProject(req.params.id, project);
     return locks.requestTakeover(req.params.id, project, s, user);
   });
 

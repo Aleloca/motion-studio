@@ -28,6 +28,7 @@ import type { PlatformDb } from './db.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
 import { GitGateway } from './git-gateway.ts';
 import { PlatformError } from './guards.ts';
+import { ProjectTrash } from './project-trash.ts';
 import { allows, needFor } from './route-policy.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import { WorkspaceVault } from './workspace-vault.ts';
@@ -63,7 +64,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'pluginSync'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'pluginSync' | 'projectRemoval'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -80,7 +81,8 @@ export interface WorkspaceHostOptions {
    * that may change them marks them dirty once answered; a review write (phase 5) asks it for a database backup soon.
    * Absent: nothing mirrored.
    */
-  storage?: Pick<StorageService, 'hydrateWorkspace' | 'markDirty'> & Partial<Pick<StorageService, 'scheduleBackup'>>;
+  storage?: Pick<StorageService, 'hydrateWorkspace' | 'markDirty' | 'forgetProject' | 'rememberProject' | 'releaseProject'>
+    & Partial<Pick<StorageService, 'scheduleBackup'>>;
   /**
    * Server phase 4, Task 5: the server's Claude accounts. Given: every agent run of a workspace leases one of the accounts
    * assigned to it (PlatformAgentRuns, one for the server). Absent: the server's own Claude login.
@@ -172,6 +174,11 @@ export class WorkspaceHost {
   private readonly listeners = new Map<string, Set<(m: ServerMessage) => void>>();
   private readonly sweepTimer: NodeJS.Timeout;
   /**
+   * The projects' Cestino: every core's project deletion and the server admin's Cestino routes go through this one
+   * instance (a restore or purge running is refused a second time by it).
+   */
+  readonly projectTrash: ProjectTrash;
+  /**
    * Phase 7: the plugin's quarantine repositories (a sync reads the pushed commit there, then deletes its ref). The git
    * routes serve pushes through this same instance (one lock per repository, one log).
    */
@@ -211,6 +218,9 @@ export class WorkspaceHost {
     this.jobGate = opts.jobGate ?? null;
     this.reviews = new ReviewStore(opts.store, opts.secretKey, opts.now);
     this.gitGateway = new GitGateway(opts.dataDir, (line) => console.log(line));
+    this.projectTrash = new ProjectTrash({
+      db: opts.store, dataDir: opts.dataDir, storage: opts.storage ?? null, git: opts.baseDeps.git, integrity: this.integrity,
+    });
   }
 
   /**
@@ -317,6 +327,15 @@ export class WorkspaceHost {
     return dir;
   }
 
+  /**
+   * 404 unless project `slug` of the workspace exists (its `project.json`), its core built first: a lock is never taken
+   * on a deleted project (the heartbeat of a screen still open on it).
+   */
+  async assertProject(ws: string, slug: string): Promise<void> {
+    const dir = await this.projectDirOf(ws, slug);
+    if (!(await stat(join(dir, 'project.json')).catch(() => null))?.isFile()) throw new PlatformError(404, 'not-found', t().errors.notFound);
+  }
+
   /** Hears the workspace's platform events (lock changes); returns the unsubscribe. */
   subscribe(workspaceId: string, fn: (m: ServerMessage) => void): () => void {
     const set = this.listeners.get(workspaceId) ?? new Set();
@@ -382,6 +401,17 @@ export class WorkspaceHost {
           action: 'export.created', target: `${project}/${creative}`,
           details: { project, creative, download: download.id, files: download.files, bytes },
         });
+      },
+      // Deleting a project: its folder goes to the Cestino (recorded with who deleted it), `project.deleted` is audited.
+      projectRemoval: {
+        remove: async ({ slug, name, projectDir, actor, underLock }) => {
+          const recordId = await this.projectTrash.remove(id, slug, name, projectDir, actor?.label ?? null, underLock);
+          this.audit.append({
+            ...(actor ? auditActorOf(actor) : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }), workspaceId: id,
+            action: 'project.deleted', target: slug, details: { recordId, name },
+          });
+          return { recordId };
+        },
       },
       language: this.language, integrity: this.integrity,
       appConfig, configDir, bridge, vault: this.vaultFor(id),

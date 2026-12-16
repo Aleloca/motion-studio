@@ -188,6 +188,17 @@ describe('where the plugin token is refused', () => {
     }
   });
 
+  it('403 plugin-not-allowed on a project\'s archive, unarchive and delete, even for a workspace admin', async () => {
+    const { w, owner } = await setup();
+    expect((await call(owner.token, 'POST', `${w}/projects`, { name: 'Acme' })).statusCode).toBeLessThan(300);
+    for (const [method, url] of [['POST', `${w}/projects/acme/archive`], ['POST', `${w}/projects/acme/unarchive`], ['DELETE', `${w}/projects/acme`]] as const) {
+      const res = await call(owner.token, method, url);
+      expect(res.statusCode, url).toBe(403);
+      expect(res.json(), url).toEqual({ code: 'plugin-not-allowed', error: t().platform.pluginNotAllowed });
+    }
+    expect((await call(owner.token, 'GET', `${w}/projects/acme`)).statusCode).toBe(200);
+  });
+
   it('GET /api/auth/me answers with the workspaces and no cookie', async () => {
     const { ws, member } = await setup();
     const res = await call(member.token, 'GET', '/api/auth/me');

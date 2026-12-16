@@ -37,6 +37,7 @@ import {
   pluginWorkspaceActor, readBearer, readSessionCookie, requestActor, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
 import type { StorageService } from './storage/storage-service.ts';
+import { registerTrashRoutes } from './trash-routes.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
 import { DOWNLOAD_ROUTES } from '../server/download-routes.ts';
 import { WorkspaceAccessError, Workspaces } from './workspaces.ts';
@@ -404,7 +405,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.
     if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
     // The creative and project locks (Task 8) live with the cores' route policy, which enforces them.
-    if (host) registerLockRoutes(scope, ctx, host.locks);
+    if (host) registerLockRoutes(scope, ctx, host.locks, (ws, project) => host.assertProject(ws, project));
     // Phase 5: the team's side of the client review links (the platform's review store; the cores only publish).
     if (host) registerReviewRoutes(scope, ctx, { host, dataDir: deps.dataDir, origin: deps.origin, logError, onChanged: backupSoon });
     await deps.routes?.workspace?.(scope, ctx);
@@ -455,6 +456,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerWhisperRoutes(scope, whisper);
     registerClaudeAccountAdminRoutes(scope, claudeAccounts);
     if (jobGate) registerQueueLimitAdminRoutes(scope, jobGate);
+    // The projects' Cestino: the deleted projects live with the cores' host, which deletes them.
+    if (host) registerTrashRoutes(scope, ctx, host);
     await deps.routes?.admin?.(scope, ctx);
     scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));
   }, { prefix: '/api/admin' });

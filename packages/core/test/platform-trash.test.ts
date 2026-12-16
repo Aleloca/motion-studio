@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -16,7 +16,7 @@ import { NoMediaTools } from '../src/media/media-tools.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
-import { purgeTrash, serverTrash } from '../src/platform/server-trash.ts';
+import { purgeTrash, serverTrash, serverTrashMove } from '../src/platform/server-trash.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 
@@ -93,6 +93,16 @@ describe('server trash', () => {
     expect(await purgeTrash(join(dir, 'nothing'), () => now)).toBe(0);
   });
 
+  it('serverTrashMove returns the dated folder it moved the entry into', async () => {
+    mkdirSync(join(dir, 'src', 'promo'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'promo', 'f.txt'), 'body');
+    const folder = await serverTrashMove(dir, 'ws1', join(dir, 'src', 'promo'), () => new Date('2026-12-12T10:00:00Z'));
+    expect(dirname(folder)).toBe(join(dir, 'trash', 'ws1'));
+    expect(basename(folder)).toMatch(/^2026-12-12-[0-9a-f]{8}$/);
+    expect(await readFile(join(folder, 'promo', 'f.txt'), 'utf8')).toBe('body');
+    expect(existsSync(join(dir, 'src', 'promo'))).toBe(false);
+  });
+
   it("a name already in today's trash folder gets its own dated folder", async () => {
     const now = () => new Date('2026-12-12T23:59:59Z');
     const trash = serverTrash(dir, 'ws1', now);
@@ -111,8 +121,8 @@ describe('server trash', () => {
   it('the trash folder is outside every mirrored unit', async () => {
     const { ws } = await boot();
     const { StorageService } = await import('../src/platform/storage/storage-service.ts');
-    const svc = Object.create(StorageService.prototype) as { dataDir: string; units: Map<string, unknown>; state(w: string, s: string | null): unknown; unitOf(path: string): unknown };
-    svc.dataDir = dir; svc.units = new Map();
+    const svc = Object.create(StorageService.prototype) as { dataDir: string; units: Map<string, unknown>; forgotten: Set<string>; state(w: string, s: string | null): unknown; unitOf(path: string): unknown };
+    svc.dataDir = dir; svc.units = new Map(); svc.forgotten = new Set();
     const trashed = join(dir, 'trash', ws.id, '2026-12-12-aaaaaaaa', 'promo');
     expect(svc.unitOf(trashed)).toBeNull();
     expect(svc.unitOf(join(dir, 'workspaces', ws.id, 'projects', 'acme', 'x'))).not.toBeNull();

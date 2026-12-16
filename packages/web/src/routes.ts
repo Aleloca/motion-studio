@@ -6,8 +6,8 @@ export type SettingsSection = 'general' | 'system' | 'paid' | 'transcription' | 
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'system', 'paid', 'transcription', 'usage', 'notifications', 'updates'];
 
 /** The server administration's sections, one per address (`#/admin/<section>`; standalone `#/<section>`). */
-export type AdminSection = 'users' | 'workspaces' | 'claude' | 'queue' | 'security' | 'server';
-export const ADMIN_SECTIONS: readonly AdminSection[] = ['users', 'workspaces', 'claude', 'queue', 'security', 'server'];
+export type AdminSection = 'users' | 'workspaces' | 'claude' | 'queue' | 'security' | 'server' | 'trash';
+export const ADMIN_SECTIONS: readonly AdminSection[] = ['users', 'workspaces', 'claude', 'queue', 'security', 'server', 'trash'];
 
 /** The standalone administration's (`/admin`) screen for a hash: a section, the audit log or the account. Unknown values open the users. */
 export function adminSectionOfStandaloneHash(hash: string): AdminSection | 'audit' | 'account' {

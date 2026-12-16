@@ -11,6 +11,7 @@ import { SecuritySection } from './admin/SecuritySection.tsx';
 import { ServerSection } from './admin/ServerSection.tsx';
 import { ServerStatusProvider } from './admin/serverStatus.tsx';
 import { useAdminHref, useList } from './admin/shared.ts';
+import { TrashSection } from './admin/TrashSection.tsx';
 import { UsersSection } from './admin/UsersSection.tsx';
 import { WorkspacesSection } from './admin/WorkspacesSection.tsx';
 import { AuditTable } from './AuditTable.tsx';
@@ -27,6 +28,7 @@ const SECTIONS: Record<AdminSection, () => ReactNode> = {
   queue: () => <QueueSection />,
   security: () => <SecuritySection />,
   server: () => <ServerSection />,
+  trash: () => <TrashSection />,
 };
 
 /** `/admin` or `#/admin` (server admins): the settings shell, its section nav on the left and one section at a time. */

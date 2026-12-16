@@ -338,8 +338,8 @@ describe('export downloads on the platform', () => {
     const { ws, member, exportUrl } = await boot();
     const { download } = (await member('POST', exportUrl, {})).json() as Answer;
     const { StorageService } = await import('../src/platform/storage/storage-service.ts');
-    const svc = Object.create(StorageService.prototype) as { dataDir: string; units: Map<string, unknown>; unitOf(path: string): unknown };
-    svc.dataDir = dir; svc.units = new Map();
+    const svc = Object.create(StorageService.prototype) as { dataDir: string; units: Map<string, unknown>; forgotten: Set<string>; unitOf(path: string): unknown };
+    svc.dataDir = dir; svc.units = new Map(); svc.forgotten = new Set();
     const staged = join(dir, 'downloads', ws.id, download.id);
     expect(existsSync(staged)).toBe(true);
     expect(svc.unitOf(staged)).toBeNull();

@@ -20,6 +20,7 @@ import { ProjectSettings } from './screens/ProjectSettings.tsx';
 import { References } from './screens/References.tsx';
 import { SubtitlesScreen } from './screens/subtitles/SubtitlesScreen.tsx';
 import { useCatalog } from './shell/catalog.ts';
+import { useProjectGone } from './shell/useProjectGone.ts';
 import { CommandPalette } from './shell/CommandPalette.tsx';
 import { DragStrip } from './shell/DragStrip.tsx';
 import { go, ShellContext, type ActivityTab, type Shell } from './shell/ShellContext.tsx';
@@ -228,6 +229,8 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
   const current = projectOf(route);
   const tick = current ? (live.projectTicks[current] ?? 0) + Object.entries(live.creativeTicks).filter(([k]) => k.startsWith(`${current}/`)).reduce((a, [, v]) => a + v, 0) : 0;
   const catalog = useCatalog(current, tick);
+  // A deleted project: its open screens go back to the projects list.
+  useProjectGone(current, current ? live.projectTicks[current] ?? 0 : 0);
   const [palette, setPalette] = useState(false);
   const bare = route.name === 'welcome';
   const bareRef = useRef(bare);

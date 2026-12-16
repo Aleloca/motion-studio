@@ -148,6 +148,7 @@ In **Administration**, as the server admin:
 - **Agents.** It should read "Isolation active". "Isolation not available" means the [container security options](#container-security-options) are missing.
 - **Queue.** The limits of [Sizing](#sizing).
 - **S3 storage and backups.** The bucket, the units in sync and the last database backup.
+- **Trash.** In a workspace, an admin can archive a project (it leaves the projects list but stays on disk) or delete it. A deleted project is not removed at once: it goes to the server's trash for 30 days, its review links stop working, and it is listed here. Restore it into its workspace (under a free name if the original is taken; not possible once the workspace is gone), or delete it permanently by typing its name. After 30 days it is deleted for good.
 
 ## Backups and restore
 

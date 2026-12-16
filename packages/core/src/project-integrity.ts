@@ -247,6 +247,22 @@ export class IntegrityStore {
     });
   }
 
+  /**
+   * Forgets the project's record (memory and file): its folder is gone (the project was deleted), so a new project at the
+   * same path starts with none. The folder no longer resolves: the key is taken from its parent's real path, and from the
+   * path as given when they differ.
+   */
+  async forget(projectDir: string): Promise<void> {
+    const viaParent = await realpath(dirname(resolve(projectDir))).then((d) => join(d, basename(projectDir)), () => null);
+    for (const key of new Set([viaParent ?? resolve(projectDir), resolve(projectDir)])) {
+      await this.lock.run(key, async () => {
+        this.memory.delete(key);
+        const file = this.file(key);
+        if (file !== null) await unlink(file).catch((e: unknown) => { if (!isMissing(e)) throw e; });
+      });
+    }
+  }
+
   /** The snapshot the last clean run ended with, or null when none is known yet (a new project, or before this feature). */
   async lastGood(projectDir: string): Promise<IntegritySnapshot | null> {
     const key = await this.key(projectDir);

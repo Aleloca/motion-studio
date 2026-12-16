@@ -72,6 +72,7 @@ import { EventHub } from './event-hub.ts';
 import { registerLibraryRoutes } from './library-routes.ts';
 import { registerStockRoutes } from './stock-routes.ts';
 import { registerCompositionsZipRoute } from './compositions-zip-route.ts';
+import type { ProjectRemovalHook } from '../project-removal.ts';
 import { registerProjectRoutes } from './project-routes.ts';
 import { registerUsageRoutes } from './usage-routes.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
@@ -105,6 +106,8 @@ import { z } from 'zod';
 import { jobRootTag, LIVE_LIMITS, pinSchema, renderJobKey, SESSION_ID_RE, type RedirectOutcome } from '@motion-studio/shared';
 
 export interface ServerDeps {
+  /** Deleting a whole project: the platform's hook moves its folder to the server's Trash. Absent: the route answers 409 `trash-unavailable`. */
+  projectRemoval?: ProjectRemovalHook;
   appConfig: AppConfigStore;
   git: Git;
   runner: AgentRunner;
@@ -1107,10 +1110,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   registerCompositionsZipRoute(app, { requireWorkspace });
   registerStockRoutes(app, { requireWorkspace, vault, keyChecks, media, git: deps.git, broadcast: (m) => hub.broadcast(m), http: deps.stockHttp ?? {} });
   registerGenerateRoutes(app, { requireWorkspace, vault, approvals, media, queue, keyChecks, http: deps.generateHttp ?? { fetch: globalThis.fetch }, broadcast: (m) => hub.broadcast(m), ledger: usageLedger, git: deps.git, ...(paidGate ? { paidGate } : {}) });
+  let localSync: LocalSyncService | undefined;
   registerProjectRoutes(app, {
     requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m),
     // Behind the platform a viewer is shown the linked folders by name, never the server's absolute paths.
     namesOnly: (req) => front.actor(req)?.role === 'viewer',
+    actor: (req) => front.actor(req) ?? null,
+    removal: { hook: deps.projectRemoval, jobs: () => queue.list(), git: deps.git,
+      isSyncing: (dir) => localSync?.isSyncing(dir) ?? false, forgetCreative: (dir, slug) => turns.side.forget(dir, slug) },
   });
 
   // Decision 917: the agent's actions on the app (creative turns only), through the same services as the routes above.
@@ -1144,7 +1151,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
   registerBriefRoutes(app, { requireWorkspace, briefs, configDir });
   if (deps.pluginSync) {
-    const sync = new LocalSyncService({
+    const sync = localSync = new LocalSyncService({
       turns, queue, git: deps.git, plugin: deps.pluginSync,
       presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
     });

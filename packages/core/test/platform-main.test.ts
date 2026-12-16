@@ -5,7 +5,7 @@
  * origin, admin email), `trustProxy`, and the web build's SPA fallback.
  */
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -172,6 +172,31 @@ describe('startPlatformServer', () => {
     const cookie2 = String(login.headers.get('set-cookie')).split(';')[0]!;
     const list = await fetch(`${again.url}/api/w/${workspaceId}/projects`, { headers: { cookie: cookie2 } });
     expect(((await list.json()) as Array<{ slug: string }>).map((p) => p.slug)).toEqual(['acme']);
+  });
+
+  it('the daily trash sweep purges the deleted projects past 30 days (record and folder) as it starts', async () => {
+    const store = openPlatformDb(dir);
+    const folder = join(dir, 'trash', 'ws', '2000-01-01-0000abcd');
+    try {
+      const acc = new Accounts(store, Buffer.from(secretKey, 'hex'));
+      const { token } = acc.createInvite({ email: 'boss@example.test', isAdmin: true, createdBy: null });
+      const { user } = await acc.acceptInvite(token, { name: 'Boss', password: PW });
+      const ws = new Workspaces(store, dir).create('A', user.id);
+      mkdirSync(join(folder, 'acme'), { recursive: true });
+      store.db.prepare('INSERT INTO project_trash (id, workspace_id, slug, name, folder, size_bytes, deleted_by, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run('rec-old', ws.id, 'acme', 'Acme', folder, null, user.email, Date.now() - 40 * 86_400_000);
+    } finally {
+      store.close();
+    }
+    await start();
+    const left = async () => {
+      const db = openPlatformDb(dir);
+      try { return (db.db.prepare('SELECT COUNT(*) AS n FROM project_trash').get() as { n: number }).n; } finally { db.close(); }
+    };
+    const until = Date.now() + 5_000;
+    while ((await left() > 0 || existsSync(folder)) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    expect(await left()).toBe(0);
+    expect(existsSync(folder)).toBe(false);
   });
 
   it('ADMIN_INVITE_REISSUE does nothing once an admin exists', async () => {

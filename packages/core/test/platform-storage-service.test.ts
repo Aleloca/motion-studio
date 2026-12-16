@@ -351,6 +351,126 @@ describe('storage service', () => {
     expect(await readdir(projectDir('beta'))).toContain('project.json');
   });
 
+  describe('forgetProject', () => {
+    const basisFile = (slug = 'acme') => join(dataDir, 'storage', 'basis', ws, 'projects', slug);
+
+    it('removes the manifest and the basis', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      expect(store.keys()).toContain(manifestKey());
+      await expect(stat(basisFile())).resolves.toBeTruthy();
+      await s.forgetProject(ws, 'acme');
+      expect(store.keys()).not.toContain(manifestKey());
+      await expect(stat(basisFile())).rejects.toThrow();
+      expect(s.status().units).toBe(1); // only the root is left
+    });
+
+    it('hydrateWorkspace does not restore a forgotten project', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      await s.forgetProject(ws, 'acme');
+      await rm(projectDir(), { recursive: true, force: true });
+      await s.hydrateWorkspace(ws);
+      await s.idle();
+      await expect(stat(projectDir())).rejects.toThrow();
+    });
+
+    it('a pending change of the forgotten unit is not snapshotted', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const s = service({ debounceMs: 2_000 });
+      await newProject();
+      s.markDirty(projectDir());
+      await s.forgetProject(ws, 'acme');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await s.idle();
+      expect(store.keys()).not.toContain(manifestKey());
+      expect(s.status().pending).toBe(0);
+    });
+
+    it('a snapshot in flight finishes before the delete, so it cannot write the manifest back', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      await writeFile(join(projectDir(), 'more.txt'), 'x');
+      const syncing = s.syncUnitNow(projectDir());
+      s.markDirty(projectDir()); // a second run is asked for meanwhile
+      await s.forgetProject(ws, 'acme');
+      await syncing;
+      await s.idle();
+      expect(store.keys()).not.toContain(manifestKey());
+    });
+
+    it('a markDirty during and after forgetProject writes no manifest', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const s = service({ debounceMs: 100 });
+      await newProject();
+      await s.syncWorkspace(ws);
+      const forgetting = s.forgetProject(ws, 'acme');
+      s.markDirty(projectDir()); // while the delete awaits
+      await forgetting;
+      s.markDirty(join(projectDir(), 'x.txt')); // the folder is still there
+      await vi.advanceTimersByTimeAsync(10_000);
+      await s.syncWorkspace(ws);
+      await s.idle();
+      expect(store.keys()).not.toContain(manifestKey());
+      expect(s.status().pending).toBe(0);
+    });
+
+    it('rememberProject snapshots the project again', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      await s.forgetProject(ws, 'acme');
+      s.rememberProject(ws, 'acme');
+      await vi.waitFor(() => expect(store.keys()).toContain(manifestKey()), { timeout: 5_000, interval: 10 });
+    });
+
+    it('after releaseProject a new folder with the same slug is mirrored, and the old one is not restored', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      await s.forgetProject(ws, 'acme');
+      await rm(projectDir(), { recursive: true, force: true });
+      s.releaseProject(ws, 'acme');
+      await s.hydrateWorkspace(ws);
+      await s.idle();
+      await expect(stat(projectDir())).rejects.toThrow();
+      await newProject();
+      await writeFile(join(projectDir(), 'fresh.txt'), 'f');
+      await s.syncUnitNow(projectDir());
+      expect(await manifestFiles(manifestKey())).toContain('fresh.txt');
+    });
+
+    it('a failed delete lifts the tombstone: the project is still mirrored', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      store.failWith('unreachable');
+      await expect(s.forgetProject(ws, 'acme')).rejects.toThrow();
+      store.failWith(null);
+      await writeFile(join(projectDir(), 'n.txt'), 'n');
+      await s.syncUnitNow(projectDir());
+      expect(await manifestFiles(manifestKey())).toContain('n.txt');
+    });
+
+    it('the store delete failing rejects', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      store.failWith('unreachable');
+      await expect(s.forgetProject(ws, 'acme')).rejects.toThrow(/unreachable/);
+      store.failWith(null);
+      expect(store.keys()).toContain(manifestKey());
+    });
+
+    it('storage off: a no-op', async () => {
+      const s = service({ store: null });
+      await expect(s.forgetProject(ws, 'acme')).resolves.toBeUndefined();
+    });
+  });
+
   it('hydrateWorkspace fails (and writes nothing) when the bucket is unreachable', async () => {
     const s = service();
     store.failWith('unreachable');

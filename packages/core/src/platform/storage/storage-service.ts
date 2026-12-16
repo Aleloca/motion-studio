@@ -16,7 +16,7 @@ import { SLUG_RE } from '../../workspace-store.ts';
 import { makeReadOnly } from '../codebases.ts';
 import { sanitizeProjectFolder } from '../project-sanitize.ts';
 import {
-  hydrateMissing, hydrateUnit, MirrorError, projectExclude, remoteManifestSha, rootExclude, snapshotUnit, type MirrorUnit,
+  forgetRemoteState, hydrateMissing, hydrateUnit, MirrorError, projectExclude, remoteManifestSha, rootExclude, snapshotUnit, type MirrorUnit,
 } from './folder-mirror.ts';
 import { gcBlobs } from './blob-gc.ts';
 import { StorageMarkerError, type DbBackups } from './db-backups.ts';
@@ -99,6 +99,8 @@ export class StorageService {
   private readonly debounceMs: number;
   private readonly maxConcurrent: number;
   private readonly units = new Map<string, UnitState>();
+  /** Units of deleted projects (`forgetProject`): never created, marked dirty or snapshotted until `rememberProject`. */
+  private readonly forgotten = new Set<string>();
   /** Workspaces whose folders were hydrated (their core is built or being built): the periodic scan covers them. */
   private readonly tracked = new Set<string>();
   /** Tracked workspaces whose projects in the bucket could not be listed (bucket down): retried by the scan. */
@@ -170,6 +172,7 @@ export class StorageService {
     const ws = parts[0]!;
     if (!UUID.test(ws)) return null;
     const slug = parts[1] === 'projects' && parts[2] !== undefined && SLUG_RE.test(parts[2]) ? parts[2] : null;
+    if (slug !== null && this.forgotten.has(`workspaces/${ws}/projects/${slug}`)) return null;
     return this.state(ws, slug);
   }
 
@@ -186,7 +189,7 @@ export class StorageService {
       throw err;
     });
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-      if (e.isDirectory() && SLUG_RE.test(e.name)) out.push(this.state(ws, e.name));
+      if (e.isDirectory() && SLUG_RE.test(e.name) && !this.forgotten.has(`workspaces/${ws}/projects/${e.name}`)) out.push(this.state(ws, e.name));
     }
     return out;
   }
@@ -201,6 +204,54 @@ export class StorageService {
     if (u.debounce || u.retry) return;
     u.debounce = setTimeout(() => { u.debounce = null; void this.run(u); }, this.debounceMs);
     u.debounce.unref?.();
+  }
+
+  /**
+   * The bucket forgets a deleted project: waits for any snapshot of it running, cancels its debounce and retry, deletes its
+   * manifest (so `hydrateWorkspace` no longer restores it), removes its basis and drops the unit. Its blobs are left to
+   * `gcAll`. Throws when the store delete fails (the unit stays known; the caller retries). Storage off: a no-op; writes held: refused, like every other write.
+   */
+  async forgetProject(ws: string, slug: string): Promise<void> {
+    if (!this.store) return;
+    if (!UUID.test(ws) || !SLUG_RE.test(slug)) throw new Error(`not a project of a workspace: ${ws}/${slug}`);
+    if (this.hold) throw new StorageUnavailableError('storage-held');
+    const u = this.state(ws, slug);
+    this.forgotten.add(u.key);
+    try {
+      await this.withTurn(u, async () => {
+        if (u.debounce) { clearTimeout(u.debounce); u.debounce = null; }
+        if (u.retry) { clearTimeout(u.retry); u.retry = null; }
+        // A snapshot asked for while the last one ran would write the manifest back: it has nothing left to do.
+        const again = u.again;
+        u.again = null;
+        again?.resolve();
+        await this.store!.delete(`${u.key}/manifest.json`);
+        forgetRemoteState(u.key);
+        await rm(u.basisFile, { force: true });
+        await rm(`${u.basisFile}.pending`, { force: true });
+        u.dirtySince = null;
+        u.error = null;
+        u.failure = null;
+        u.failures = 0;
+        this.units.delete(u.key);
+      });
+    } catch (err) {
+      this.forgotten.delete(u.key);
+      throw err;
+    }
+  }
+
+  /** The forgotten project's folder is gone (moved to the trash): a new project of the same slug is mirrored like any other. */
+  releaseProject(ws: string, slug: string): void {
+    if (!UUID.test(ws) || !SLUG_RE.test(slug)) return;
+    this.forgotten.delete(`workspaces/${ws}/projects/${slug}`);
+  }
+
+  /** The project is back (restored from the trash, or its folder could not be moved away): mirrored again, from now. */
+  rememberProject(ws: string, slug: string): void {
+    if (!this.store || !UUID.test(ws) || !SLUG_RE.test(slug)) return;
+    this.forgotten.delete(`workspaces/${ws}/projects/${slug}`);
+    this.markDirty(join(this.workspaceDir(ws), 'projects', slug));
   }
 
   /** Snapshots every unit of the workspace now. Never throws: failures are in `status()` and retried. */
@@ -643,6 +694,7 @@ export class StorageService {
   private run(u: UnitState): Promise<void> {
     if (!this.store) return Promise.resolve();
     // Held: the change stays pending (resume() runs it once the marker verifies).
+    if (this.forgotten.has(u.key)) return Promise.resolve();
     if (this.hold) { u.dirtySince ??= this.now(); return Promise.resolve(); }
     if (u.running) {
       if (!u.again) {

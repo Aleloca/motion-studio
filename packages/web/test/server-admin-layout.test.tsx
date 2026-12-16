@@ -35,6 +35,7 @@ const routes: Record<string, unknown> = {
   '/api/admin/users': users,
   '/api/admin/workspaces': [{ id: WS1, name: WORKSPACE, createdAt: 1, createdBy: 'u1' }, { id: 'w2', name: 'Globex', createdAt: 2, createdBy: 'u1' }],
   '/api/admin/claude-accounts': accounts,
+  '/api/admin/trash': [{ id: 'r1', workspaceId: WS1, workspaceName: WORKSPACE, slug: 'campagna', name: 'Campagna video autunno 2027 · versione lunga per tutti i canali', deletedBy: 'Margherita Bianchi Santangelo', deletedAt: Date.UTC(2026, 11, 10), expiresAt: Date.UTC(2027, 0, 9), sizeBytes: 1_288_490_188 }],
   [`/api/w/${WS1}/claude-accounts`]: [{ id: 'a1', label: ACCOUNT, status: 'limited', limitedUntil: Date.UTC(2026, 11, 16, 15, 30) }],
   '/api/admin/settings': { requireTotp: true, auditRetentionDays: 36500 },
   '/api/admin/queue-limits': { server: { agent: 16, render: 12 }, workspaceDefault: { agent: 4, render: 2 } },
@@ -64,6 +65,7 @@ const ready: Record<AdminSection, () => Promise<unknown>> = {
   claude: () => screen.findByText(new RegExp(`${WORKSPACE.slice(0, 20)}`, 'u'), { selector: '.ms-admin-sub span' }),
   queue: () => screen.findAllByText('16'),
   security: () => screen.findByDisplayValue('36500'),
+  trash: () => screen.findByText(/Campagna video autunno 2027/),
   server: async () => { await screen.findByRole('progressbar'); await screen.findByText(/bubblewrap and socat/); await screen.findByText(/database/); },
 };
 

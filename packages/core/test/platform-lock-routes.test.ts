@@ -207,6 +207,26 @@ describe('locks behind the platform', () => {
     expect(host.locks.list(ws.id)).toEqual([]);
   });
 
+  it('a take, heartbeat or takeover on a project that does not exist (deleted) answers 404 and creates no lock', async () => {
+    const { w, slug, ws, callAnn } = await setup();
+    const target = { project: 'acme', scope: slug };
+    expect((await callAnn('POST', `${w}/locks`, target)).statusCode).toBe(200);
+    // The project goes (as a delete moves its folder to the trash, which also drops its locks).
+    rmSync(join(dir, 'workspaces', ws.id, 'projects', 'acme'), { recursive: true, force: true });
+    p.db.prepare('DELETE FROM creative_locks WHERE workspace_id = ?').run(ws.id);
+    for (const [url, body] of [
+      [`${w}/locks/heartbeat`, { ...target, active: true }],
+      [`${w}/locks`, target],
+      [`${w}/locks/takeover`, target],
+      [`${w}/locks`, { project: 'never', scope: slug }],
+    ] as const) {
+      const res = await callAnn('POST', url, body);
+      expect(res.statusCode, url).toBe(404);
+      expect(res.json().code, url).toBe('not-found');
+    }
+    expect(host.locks.list(ws.id)).toEqual([]);
+  });
+
   it('every change broadcasts a lock message on the workspace sockets and writes its audit entry', async () => {
     const { w, slug, ws, ann, vic, callAnn, callBob } = await setup();
     const address = await app.listen({ port: 0, host: '127.0.0.1' });
