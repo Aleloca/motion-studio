@@ -1,13 +1,17 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
-import { linkedCodebaseSchema, projectIconSchema, type ProjectIntegrity, type ServerMessage } from '@motion-studio/shared';
+import { linkedCodebaseSchema, projectIconSchema, type JobSummary, type PlatformActor, type ProjectIntegrity, type ServerMessage } from '@motion-studio/shared';
 import { z } from 'zod';
 import { checkCodebases } from '../codebases.ts';
 import { inspectGitSafety } from '../git-safety.ts';
 import { activeIntegrityStore, type IntegrityChange, type IntegritySnapshot } from '../project-integrity.ts';
 import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
+import { CreativeStore } from '../creatives/creative-store.ts';
+import type { Git } from '../git.ts';
+import { projectBusy, type ProjectRemovalHook } from '../project-removal.ts';
+import { noTrash } from '../trash.ts';
 import { checkProjectIcon, resolveProjectIcon } from '../project-icon.ts';
 
 const body = z.object({ name: z.string().optional(), description: z.string().max(2000).optional(), linkedCodebases: z.array(linkedCodebaseSchema).max(20).optional(),
@@ -23,6 +27,9 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
   requireWorkspace: () => WorkspaceStore; jobKeyOf: (root: string, slug: string) => string; broadcast: (m: ServerMessage) => void;
   /** True when the request's actor may see the linked folders' names only (their last segment), not the absolute paths. */
   namesOnly?: (req: FastifyRequest) => boolean;
+  /** Deleting a project: the platform's hook (absent: refused), the job queue now, the git locks and the request's actor. */
+  removal?: { hook: ProjectRemovalHook | undefined; jobs: () => JobSummary[]; git: Git; actor: (req: FastifyRequest) => PlatformActor | null;
+    isSyncing: (projectDir: string) => boolean; forgetCreative: (projectDir: string, slug: string) => Promise<void> };
 }) {
   const integrityOf = async (slug: string) => {
     const ws = ctx.requireWorkspace();
@@ -76,6 +83,33 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
       return { slug, project, jobKey: ctx.jobKeyOf(ws.root, slug), icon: await resolveProjectIcon(ws.projectDir(slug), project) };
     });
   }
+  /**
+   * Deletes the project: its folder goes to the server's Trash through the platform's hook, which answers the record's id.
+   * Refused (409) without the hook, and while a job of the project or a sync of it is queued or running (checked again
+   * under the project's git lock, where the hook moves the folder).
+   */
+  app.delete<{ Params: { slug: string } }>('/api/projects/:slug', async (req) => {
+    const removal = ctx.removal;
+    const ws = ctx.requireWorkspace();
+    const { slug } = req.params;
+    const project = await ws.getProject(slug);
+    if (!removal?.hook) await noTrash('');
+    const errors = t().errors;
+    const dir = ws.projectDir(slug);
+    const check = () => {
+      if (projectBusy(removal!.jobs(), ws.root, slug)) throw new CodedError(409, errors.projectBusy, 'project-busy');
+      if (removal!.isSyncing(dir)) throw new CodedError(409, errors.projectSyncing, 'project-busy');
+    };
+    check();
+    const creatives = await new CreativeStore(dir).list().catch(() => []);
+    const { recordId } = await removal!.git.exclusive(dir, async () => {
+      check();
+      return removal!.hook!.remove({ slug, name: project.name, projectDir: dir, actor: removal!.actor(req) });
+    });
+    for (const c of creatives) await removal!.forgetCreative(dir, c.slug).catch(() => {});
+    ctx.broadcast({ type: 'project', project: slug });
+    return { recordId };
+  });
   app.get<{ Params: { slug: string } }>('/api/projects/:slug/codebases', async (req) => {
     const project = await ctx.requireWorkspace().getProject(req.params.slug);
     const checks = await checkCodebases(project.linkedCodebases);

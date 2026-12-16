@@ -82,6 +82,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`PUT ${P}`]: 'member', // name, description, icon, `linkedCodebases` (only the workspace store's: codebase-not-allowed)
   [`POST ${P}/archive`]: 'workspace-admin',
   [`POST ${P}/unarchive`]: 'workspace-admin',
+  [`DELETE ${P}`]: 'workspace-admin',
   [`GET ${P}/codebases`]: 'viewer',
   [`POST ${P}/turns`]: 'member',
   [`POST ${P}/sync`]: 'member', // phase 7: a push from the person's own Claude Code becomes a version

@@ -190,17 +190,28 @@ export class LocalSyncService {
   private readonly projects = new KeyedMutex();
   constructor(private readonly deps: LocalSyncDeps) {}
 
+  /** Projects whose sync is running now (from its start to its end, dry runs included). */
+  private readonly syncing = new Map<string, number>();
+
+  isSyncing(projectDir: string): boolean { return (this.syncing.get(projectDir) ?? 0) > 0; }
+
   /** See the module comment. Throws translated `CodedError`s. */
   sync(project: ProjectRef, body: SyncBody, locale: Locale): Promise<SyncResult> {
     const parsed = syncBodySchema.safeParse(body);
     if (!parsed.success) throw new CodedError(400, messages(locale).errors.invalidRequestDetail({ detail: parsed.error.issues[0]?.message ?? '' }), 'invalid-request');
-    return this.projects.run(project.projectDir, async () => {
+    // Counted from the call, not from the lock: a sync waiting for the lock is already one the project is busy with.
+    const dir = project.projectDir;
+    this.syncing.set(dir, (this.syncing.get(dir) ?? 0) + 1);
+    return this.projects.run(dir, async () => {
       try {
         return await this.syncLocked(project, parsed.data, locale);
       } finally {
         // The pushed ref is used once, whatever the answer (a dry run's too): the plugin pushes a new one each time.
         await this.deps.plugin.done(project.projectSlug, parsed.data.ref).catch(() => {});
       }
+    }).finally(() => {
+      const left = (this.syncing.get(dir) ?? 1) - 1;
+      if (left > 0) this.syncing.set(dir, left); else this.syncing.delete(dir);
     });
   }
 

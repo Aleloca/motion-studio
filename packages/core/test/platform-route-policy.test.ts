@@ -122,6 +122,7 @@ describe('route policy', () => {
     expect(needFor('HEAD', '/api/projects/:slug')).toBe('viewer');
     expect(needFor('POST', '/api/projects/:slug/archive')).toBe('workspace-admin');
     expect(needFor('POST', '/api/projects/:slug/unarchive')).toBe('workspace-admin');
+    expect(needFor('DELETE', '/api/projects/:slug')).toBe('workspace-admin');
     expect(needFor('GET', '/api/projects/acme')).toBeUndefined();
   });
 
