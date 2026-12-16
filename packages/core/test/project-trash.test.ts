@@ -8,10 +8,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
+import { IntegrityStore } from '../src/project-integrity.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { ProjectTrash } from '../src/platform/project-trash.ts';
 import type { TrashOps } from '../src/platform/server-trash.ts';
-import { StorageUnavailableError } from '../src/platform/storage/storage-service.ts';
+import { StorageService, StorageUnavailableError } from '../src/platform/storage/storage-service.ts';
+import { MemoryObjectStore } from './helpers/memory-object-store.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 
 const TABLES = ['review_links', 'creative_locks', 'agent_runs', 'workspace_usage'] as const;
@@ -32,6 +34,7 @@ function fakeStorage() {
     forgetProject: async (w: string, s: string) => { calls.push(`forget ${w === ws ? 'ws' : w}/${s}`); if (forgetFails) throw forgetFails; },
     rememberProject: (w: string, s: string) => { calls.push(`remember ${w === ws ? 'ws' : w}/${s}`); },
     releaseProject: (w: string, s: string) => { calls.push(`release ${w === ws ? 'ws' : w}/${s}`); },
+    scheduleBackup: () => { calls.push('backup'); },
   };
 }
 
@@ -71,8 +74,8 @@ const linkStatus = (id: string) => (p.db.prepare('SELECT status FROM review_link
 const folderOf = (id: string) => (p.db.prepare('SELECT folder FROM project_trash WHERE id = ?').get(id) as { folder: string }).folder;
 const records = () => (p.db.prepare('SELECT COUNT(*) AS n FROM project_trash').get() as { n: number }).n;
 
-function trashOf(storage: ReturnType<typeof fakeStorage> | null = fakeStorage(), ops?: TrashOps) {
-  return new ProjectTrash({ db: p, dataDir: dir, storage, git, now: () => clock, ops });
+function trashOf(storage: ConstructorParameters<typeof ProjectTrash>[0]['storage'] = fakeStorage(), ops?: TrashOps, integrity?: IntegrityStore) {
+  return new ProjectTrash({ db: p, dataDir: dir, storage, git, now: () => clock, ops, ...(integrity ? { integrity } : {}) });
 }
 
 beforeEach(() => {
@@ -93,7 +96,7 @@ describe('ProjectTrash', () => {
     const trash = trashOf();
     const id = await trash.remove(ws, 'acme', 'Acme Promo', pd, 'Ada');
     expect(existsSync(pd)).toBe(false);
-    expect(calls).toEqual(['forget ws/acme', 'release ws/acme']);
+    expect(calls).toEqual(['forget ws/acme', 'release ws/acme', 'backup']);
     const row = p.db.prepare('SELECT * FROM project_trash WHERE id = ?').get(id) as { folder: string; slug: string; size_bytes: number; deleted_by: string };
     expect(row.slug).toBe('acme');
     expect(row.deleted_by).toBe('Ada');
@@ -157,7 +160,7 @@ describe('ProjectTrash', () => {
     expect(linkStatus('link-acme')).toBe('disabled');
     expect(records()).toBe(0);
     expect(existsSync(folder)).toBe(false);
-    expect(calls).toEqual(['remember ws/acme']);
+    expect(calls).toEqual(['remember ws/acme', 'backup']);
   });
 
   it('restore when the slug is taken uses slug-2 and re-keys the rows to it', async () => {
@@ -172,7 +175,7 @@ describe('ProjectTrash', () => {
     expect((JSON.parse(readFileSync(join(projectsDir(), 'acme', 'project.json'), 'utf8')) as { name: string }).name).toBe('New Acme');
     for (const table of KEYED) { expect(count(table, 'acme-2')).toBe(1); expect(count(table, 'acme')).toBe(0); }
     expect(count('creative_locks', 'acme-2')).toBe(0);
-    expect(calls.at(-1)).toBe('remember ws/acme-2');
+    expect(calls.slice(-2)).toEqual(['remember ws/acme-2', 'backup']);
   });
 
   it('restore of an unknown record is 404', async () => {
@@ -203,7 +206,9 @@ describe('ProjectTrash', () => {
     const trash = trashOf();
     const id = await trash.remove(ws, 'acme', 'Acme Promo', pd, null);
     const folder = (p.db.prepare('SELECT folder FROM project_trash WHERE id = ?').get(id) as { folder: string }).folder;
+    calls = [];
     await trash.purge(id, 'Acme Promo');
+    expect(calls).toEqual(['backup']);
     expect(existsSync(folder)).toBe(false);
     expect(records()).toBe(0);
     const key = `~trash:${id}`;
@@ -309,5 +314,57 @@ describe('ProjectTrash', () => {
     expect(await trashOf(fakeStorage(), exdev).restore(id)).toEqual({ ws, slug: 'acme' });
     expect(readFileSync(join(pd, 'notes.txt'), 'utf8')).toBe('hello');
     expect(records()).toBe(0);
+  });
+
+  it('a snapshot of the project in flight does not deadlock the delete under the project\'s git lock', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    const storage = new StorageService({ store: new MemoryObjectStore(), dataDir: dir, git, log: () => {}, debounceMs: 1, scanIntervalMs: 3_600_000 });
+    try {
+      // A snapshot asked for (after a commit): it holds the unit, and takes the project's git lock only later.
+      const snapshot = storage.syncUnitNow(pd);
+      const removing = trashOf(storage).remove(ws, 'acme', 'Acme Promo', pd, null, (fn) => git.exclusive(pd, fn));
+      const outcome = await Promise.race([removing.then(() => 'done'), new Promise((r) => setTimeout(() => r('hung'), 5_000))]);
+      expect(outcome).toBe('done');
+      await snapshot;
+      expect(existsSync(pd)).toBe(false);
+      expect(records()).toBe(1);
+    } finally {
+      storage.close();
+      await storage.idle();
+    }
+  });
+
+  it('the check under the lock failing leaves the folder in place and mirrors the project again', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    const busy = new Error('busy');
+    await expect(trashOf().remove(ws, 'acme', 'Acme Promo', pd, null, () => Promise.reject(busy))).rejects.toBe(busy);
+    expect(calls).toEqual(['forget ws/acme', 'remember ws/acme']);
+    expect(readFileSync(join(pd, 'notes.txt'), 'utf8')).toBe('hello');
+    expect(records()).toBe(0);
+  });
+
+  it('a new project with the same slug inherits no integrity record (quarantine or last good)', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    const integrity = new IntegrityStore(join(dir, 'config'));
+    await integrity.setLastGood(pd, { '.studio/permissions.json': 'f:abc' });
+    await integrity.quarantine(pd, 'between-runs', ['.studio/permissions.json'], { '.studio/permissions.json': 'f:abc' });
+    expect(readdirSync(join(dir, 'config', 'integrity'))).toHaveLength(1);
+    expect(await integrity.isQuarantined(pd)).toBe(true);
+    await trashOf(fakeStorage(), undefined, integrity).remove(ws, 'acme', 'Acme Promo', pd, null);
+    expect(readdirSync(join(dir, 'config', 'integrity'))).toEqual([]);
+    await makeProject('acme', 'New Acme', false);
+    expect(await integrity.isQuarantined(pd)).toBe(false);
+    expect(await integrity.lastGood(pd)).toBeNull();
+    // A fresh store (after a restart) reads nothing either.
+    expect(await new IntegrityStore(join(dir, 'config')).lastGood(pd)).toBeNull();
+  });
+
+  it('a delete that fails keeps the integrity record', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    const integrity = new IntegrityStore(join(dir, 'config'));
+    await integrity.quarantine(pd, 'between-runs', ['.studio/permissions.json'], {});
+    p.db.exec('DROP TABLE project_trash');
+    await expect(trashOf(fakeStorage(), undefined, integrity).remove(ws, 'acme', 'Acme Promo', pd, null)).rejects.toThrow();
+    expect(await integrity.isQuarantined(pd)).toBe(true);
   });
 });

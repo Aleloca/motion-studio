@@ -6,6 +6,7 @@ import { projectFileSchema } from '@motion-studio/shared';
 import type { Git } from '../git.ts';
 import { t } from '../i18n.ts';
 import { writeJsonFileAtomic } from '../json-file.ts';
+import type { IntegrityStore } from '../project-integrity.ts';
 import { SLUG_RE } from '../workspace-store.ts';
 import { sizeOf } from './codebases.ts';
 import type { PlatformDb } from './db.ts';
@@ -47,7 +48,9 @@ export interface ProjectTrashDeps {
   db: PlatformDb;
   dataDir: string;
   /** The bucket mirror; null: storage off. */
-  storage: Pick<StorageService, 'forgetProject' | 'rememberProject' | 'releaseProject'> | null;
+  storage: (Pick<StorageService, 'forgetProject' | 'rememberProject' | 'releaseProject'> & Partial<Pick<StorageService, 'scheduleBackup'>>) | null;
+  /** The integrity records (keyed by the project's folder): a deleted project's goes, so a new one of the same slug starts clean. */
+  integrity?: Pick<IntegrityStore, 'forget'>;
   git: Git;
   now?: () => Date;
   /** The folder moves (tests). */
@@ -72,22 +75,34 @@ export class ProjectTrash {
   private get db() { return this.deps.db.db; }
 
   /**
-   * Deletes project `slug` of workspace `ws` (its folder `projectDir`) and returns the record's id. The bucket first: if
-   * forgetting it there fails, nothing has moved and this throws. If the folder cannot be moved, the project is mirrored
-   * again and this throws; no record is left either way.
+   * Deletes project `slug` of workspace `ws` (its folder `projectDir`) and returns the record's id. The bucket first,
+   * outside `underLock`: a snapshot of the project that is running is awaited there, and it needs the project's git lock
+   * to end. If forgetting it fails, nothing has moved and this throws. Then, under `underLock` (the project's git lock,
+   * where the caller checks again that nothing runs on it), the folder moves and the record is written. If anything after
+   * the bucket fails, the project is mirrored again and this throws; no record is left either way. Once moved, the
+   * project's integrity record goes too (a new project with the same slug starts with none), and a database backup is
+   * asked for soon.
    */
-  async remove(ws: string, slug: string, name: string, projectDir: string, deletedBy: string | null): Promise<string> {
+  async remove(ws: string, slug: string, name: string, projectDir: string, deletedBy: string | null,
+    underLock: <T>(fn: () => Promise<T>) => Promise<T> = (fn) => fn()): Promise<string> {
     const storage = this.deps.storage;
     await storage?.forgetProject(ws, slug);
-    let folder: string;
-    let size: number | null;
+    let id: string;
     try {
-      size = await sizeOf(projectDir).catch(() => null);
-      folder = await serverTrashMove(this.deps.dataDir, ws, projectDir, this.now);
+      id = await underLock(() => this.moveToTrash(ws, slug, name, projectDir, deletedBy));
     } catch (err) {
       storage?.rememberProject(ws, slug);
       throw err;
     }
+    storage?.releaseProject(ws, slug);
+    storage?.scheduleBackup?.();
+    return id;
+  }
+
+  /** `remove`'s move and record: on a failure after the move, the folder goes back where it was. */
+  private async moveToTrash(ws: string, slug: string, name: string, projectDir: string, deletedBy: string | null): Promise<string> {
+    const size = await sizeOf(projectDir).catch(() => null);
+    const folder = await serverTrashMove(this.deps.dataDir, ws, projectDir, this.now);
     const id = randomUUID();
     try {
       this.inTransaction(() => {
@@ -99,13 +114,13 @@ export class ProjectTrash {
         this.db.prepare("UPDATE review_links SET status = 'disabled' WHERE workspace_id = ? AND project = ?").run(ws, trashKey(id));
       });
     } catch (err) {
-      // No record: the folder goes back where it was, and the project is mirrored again.
+      // No record: the folder goes back where it was.
       await moveFolder(join(folder, basename(projectDir)), projectDir).then(() => rm(folder, { recursive: true, force: true }))
         .catch((e: Error) => console.error(`Motion Studio: the deleted project ${slug} stays in ${folder}, with no record (the trash purge removes it in 30 days): ${e.message}`));
-      storage?.rememberProject(ws, slug);
       throw err;
     }
-    storage?.releaseProject(ws, slug);
+    await this.deps.integrity?.forget(projectDir)
+      .catch((e: Error) => console.error(`Motion Studio: the integrity record of the deleted project ${slug} was not removed: ${e.message}`));
     return id;
   }
 
@@ -176,6 +191,7 @@ export class ProjectTrash {
       }
       await rm(rec.folder, { recursive: true, force: true });
       this.deps.storage?.rememberProject(ws, slug);
+      this.deps.storage?.scheduleBackup?.();
       return { ws, slug };
     });
   }
@@ -210,6 +226,7 @@ export class ProjectTrash {
       this.db.prepare('DELETE FROM review_links WHERE workspace_id = ? AND project = ?').run(rec.workspace_id, key);
       this.db.prepare('DELETE FROM project_trash WHERE id = ?').run(rec.id);
     });
+    this.deps.storage?.scheduleBackup?.();
     await rm(rec.folder, { recursive: true, force: true });
   }
 

@@ -1115,7 +1115,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m),
     // Behind the platform a viewer is shown the linked folders by name, never the server's absolute paths.
     namesOnly: (req) => front.actor(req)?.role === 'viewer',
-    removal: { hook: deps.projectRemoval, jobs: () => queue.list(), git: deps.git, actor: (req) => front.actor(req) ?? null,
+    actor: (req) => front.actor(req) ?? null,
+    removal: { hook: deps.projectRemoval, jobs: () => queue.list(), git: deps.git,
       isSyncing: (dir) => localSync?.isSyncing(dir) ?? false, forgetCreative: (dir, slug) => turns.side.forget(dir, slug) },
   });
 

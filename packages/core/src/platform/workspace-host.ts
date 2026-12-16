@@ -218,7 +218,9 @@ export class WorkspaceHost {
     this.jobGate = opts.jobGate ?? null;
     this.reviews = new ReviewStore(opts.store, opts.secretKey, opts.now);
     this.gitGateway = new GitGateway(opts.dataDir, (line) => console.log(line));
-    this.projectTrash = new ProjectTrash({ db: opts.store, dataDir: opts.dataDir, storage: opts.storage ?? null, git: opts.baseDeps.git });
+    this.projectTrash = new ProjectTrash({
+      db: opts.store, dataDir: opts.dataDir, storage: opts.storage ?? null, git: opts.baseDeps.git, integrity: this.integrity,
+    });
   }
 
   /**
@@ -393,8 +395,8 @@ export class WorkspaceHost {
       },
       // Deleting a project: its folder goes to the Cestino (recorded with who deleted it), `project.deleted` is audited.
       projectRemoval: {
-        remove: async ({ slug, name, projectDir, actor }) => {
-          const recordId = await this.projectTrash.remove(id, slug, name, projectDir, actor?.label ?? null);
+        remove: async ({ slug, name, projectDir, actor, underLock }) => {
+          const recordId = await this.projectTrash.remove(id, slug, name, projectDir, actor?.label ?? null, underLock);
           this.audit.append({
             ...(actor ? auditActorOf(actor) : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }), workspaceId: id,
             action: 'project.deleted', target: slug, details: { recordId, name },
