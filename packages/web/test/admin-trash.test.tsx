@@ -44,9 +44,23 @@ describe('Cestino', () => {
     expect(await screen.findByText('Alfa')).toBeTruthy();
     expect(screen.getByText('Workspace Acme')).toBeTruthy();
     expect(screen.getByText(/eliminato da Bo/)).toBeTruthy();
-    expect(screen.getAllByText('28 giorni rimasti')).toHaveLength(2);
+    expect(screen.getAllByText('27 giorni rimasti')).toHaveLength(2);
     expect(screen.getByText(/2[,.]\d MB|2[,.]\d+ MB|MB/)).toBeTruthy();
     expect(screen.getByText('Workspace eliminato')).toBeTruthy();
+  });
+
+  it('counts the whole days left: a project deleted today shows 30, not 31', async () => {
+    // The purge keeps it through the 30th day after the deletion, so it expires at the end of day 31 (UTC).
+    server([record({ deletedAt: Date.now(), expiresAt: Date.now() + 30.6 * DAY })]);
+    render(<App />);
+    expect(await screen.findByText('30 giorni rimasti')).toBeTruthy();
+  });
+
+  it('separates the parts of a row with a dot', async () => {
+    server([record({})]);
+    render(<App />);
+    await screen.findByText('Alfa');
+    expect(screen.getByText('Workspace Acme').parentElement?.classList.contains('ms-admin-meta')).toBe(true);
   });
 
   it('shows the empty state', async () => {

@@ -62,6 +62,8 @@
 /* The administration's rows, "⋯" menus and dialogs (users, workspaces, Claude accounts). */
 .ms-admin-sub { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ms-admin-usedby { flex-basis: 100%; }
+/* Plain-text parts of a row (the Cestino's workspace, who, days, size), separated by a dot. */
+.ms-admin-meta > span + span::before { content: '·'; margin-right: 6px; color: var(--muted); }
 /* The "⋯" of a row: the text colour, not the ghost button's muted one, so it reads in light and dark. */
 .ms-btn.ms-admin-more { color: var(--text); }
 .ms-admin-danger { color: var(--warn); }

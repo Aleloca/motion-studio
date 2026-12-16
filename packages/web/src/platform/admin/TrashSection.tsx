@@ -53,13 +53,15 @@ export function TrashSection() {
       {list === null ? (error ? null : <Spinner size={16} />) : (
         <Card className="ms-set-card" data-enter>
           {list.length === 0 ? <Empty icon="folder" title={x.empty} sub={x.emptySub} /> : list.map((p) => {
-            const left = Math.max(0, Math.ceil((p.expiresAt - Date.now()) / DAY_MS));
+            // Whole days still ahead: kept through the 30th day after deletion, so a project deleted today shows 30, and on its
+            // last day «scade oggi».
+            const left = Math.max(0, Math.floor((p.expiresAt - Date.now()) / DAY_MS));
             return (
               <Row
                 key={p.id}
                 title={p.name}
                 sub={(
-                  <span className="ms-admin-sub">
+                  <span className="ms-admin-sub ms-admin-meta">
                     <span>{p.workspaceName === null ? x.workspaceGone : x.workspace({ name: p.workspaceName })}</span>
                     <span>{p.deletedBy ? x.deletedBy({ name: p.deletedBy }) : x.deletedByUnknown} {x.deletedOn({ when: date(p.deletedAt) })}</span>
                     <span>{x.daysLeft({ n: left })}</span>
