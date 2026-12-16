@@ -4402,6 +4402,7 @@ export const it: Messages = {
         deleteBody: 'Il progetto sparisce per tutti e i link di revisione smettono di funzionare. Il superadmin può recuperarlo per 30 giorni.',
         cancel: 'Annulla',
         deleteConfirm: 'Elimina',
+        gone: 'Il progetto che avevi aperto è stato eliminato.',
       },
       jumpBackIn: 'Riprendi da qui',
       recentCreatives: 'Creatività recenti',

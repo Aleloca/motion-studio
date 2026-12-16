@@ -4455,6 +4455,7 @@ export const en = {
         deleteBody: 'The project disappears for everyone and its review links stop working. The server admin can recover it for 30 days.',
         cancel: 'Cancel',
         deleteConfirm: 'Delete',
+        gone: 'The project you had open was deleted.',
       },
       jumpBackIn: 'Jump back in',
       recentCreatives: 'Recent creatives',
