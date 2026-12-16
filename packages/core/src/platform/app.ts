@@ -37,6 +37,7 @@ import {
   pluginWorkspaceActor, readBearer, readSessionCookie, requestActor, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
 import type { StorageService } from './storage/storage-service.ts';
+import { registerTrashRoutes } from './trash-routes.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
 import { DOWNLOAD_ROUTES } from '../server/download-routes.ts';
 import { WorkspaceAccessError, Workspaces } from './workspaces.ts';
@@ -455,6 +456,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerWhisperRoutes(scope, whisper);
     registerClaudeAccountAdminRoutes(scope, claudeAccounts);
     if (jobGate) registerQueueLimitAdminRoutes(scope, jobGate);
+    // The projects' Cestino: the deleted projects live with the cores' host, which deletes them.
+    if (host) registerTrashRoutes(scope, ctx, host);
     await deps.routes?.admin?.(scope, ctx);
     scope.setNotFoundHandler((_req, reply) => reply.status(404).send({ code: 'not-found', error: t().errors.notFound }));
   }, { prefix: '/api/admin' });

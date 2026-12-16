@@ -313,11 +313,6 @@ export async function startPlatformServer(
     purge();
     purgeTimer = setInterval(purge, DAY);
     purgeTimer.unref();
-    // Server trash: folders older than 30 days go, once now, then daily.
-    const sweepTrash = () => { void purgeTrash(opts.dataDir).catch((err) => console.error(err)); };
-    sweepTrash();
-    trashTimer = setInterval(sweepTrash, DAY);
-    trashTimer.unref();
     // Export downloads: removed 24 h after their export, once now, then hourly.
     const sweepDl = () => { void sweepDownloads(opts.dataDir).catch((err) => console.error(err)); };
     sweepDl();
@@ -372,6 +367,16 @@ export async function startPlatformServer(
       },
       ...(opts.buildCore ? { build: opts.buildCore } : {}),
     });
+    // Server trash, once now, then daily: the deleted projects past 30 days first (their records and rows with their
+    // folders), then every folder older than 30 days.
+    const projectTrash = host.projectTrash;
+    const sweepTrash = () => {
+      void projectTrash.purgeExpired().catch((err) => console.error(err))
+        .then(() => purgeTrash(opts.dataDir)).catch((err) => console.error(err));
+    };
+    sweepTrash();
+    trashTimer = setInterval(sweepTrash, DAY);
+    trashTimer.unref();
     app = await buildPlatformApp({
       dataDir: opts.dataDir, secretKey, store, workspaceHost: host, storage, log, claudeAccounts,
       ...(origin ? { origin } : {}),
