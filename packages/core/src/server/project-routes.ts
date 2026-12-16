@@ -11,7 +11,6 @@ import { t } from '../i18n.ts';
 import { CreativeStore } from '../creatives/creative-store.ts';
 import type { Git } from '../git.ts';
 import { projectBusy, type ProjectRemovalHook } from '../project-removal.ts';
-import { noTrash } from '../trash.ts';
 import { checkProjectIcon, resolveProjectIcon } from '../project-icon.ts';
 
 const body = z.object({ name: z.string().optional(), description: z.string().max(2000).optional(), linkedCodebases: z.array(linkedCodebaseSchema).max(20).optional(),
@@ -93,8 +92,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
     const ws = ctx.requireWorkspace();
     const { slug } = req.params;
     const project = await ws.getProject(slug);
-    if (!removal?.hook) await noTrash('');
     const errors = t().errors;
+    if (!removal?.hook) throw new CodedError(409, errors.projectTrashUnavailable({ detail: errors.trashUnsupported }), 'trash-unavailable');
     const dir = ws.projectDir(slug);
     const check = () => {
       if (projectBusy(removal!.jobs(), ws.root, slug)) throw new CodedError(409, errors.projectBusy, 'project-busy');

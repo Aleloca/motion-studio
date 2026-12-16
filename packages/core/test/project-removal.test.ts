@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import fastify, { type FastifyInstance } from 'fastify';
 import { jobRootTag, type JobSummary, type ServerMessage } from '@motion-studio/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { t } from '../src/i18n.ts';
+import { LocalSyncService, type LocalSyncDeps } from '../src/creatives/local-sync.ts';
 import { Git } from '../src/git.ts';
 import { projectBusy, type ProjectRemovalHook } from '../src/project-removal.ts';
 import { registerProjectRoutes } from '../src/server/project-routes.ts';
@@ -24,6 +26,22 @@ describe('projectBusy', () => {
     expect(projectBusy([job(`creative:${tag}:foo-2:bar`, 'running')], ROOT, 'foo')).toBe(false);
     expect(projectBusy([job(`creative:${jobRootTag('/other')}:foo:bar`, 'running')], ROOT, 'foo')).toBe(false);
     expect(projectBusy([job(`creative:${tag}:foo:bar`, 'succeeded')], ROOT, 'foo')).toBe(false);
+  });
+});
+
+describe('LocalSyncService.isSyncing', () => {
+  it('is true from the call to the end of a sync, and false after', async () => {
+    let release!: () => void;
+    const held = new Promise<string | null>((res) => { release = () => res(null); });
+    const done = vi.fn(async () => {});
+    const svc = new LocalSyncService({ git: { headOf: () => held }, plugin: { done } } as unknown as LocalSyncDeps);
+    const sha = 'a'.repeat(40);
+    const p = svc.sync({ root: '/r', projectSlug: 's', projectDir: '/r/s' }, { base: sha, commit: sha, ref: 'refs/incoming/x', message: 'm', dryRun: true }, 'en').catch(() => {});
+    expect(svc.isSyncing('/r/s')).toBe(true);
+    expect(svc.isSyncing('/r/other')).toBe(false);
+    release();
+    await p;
+    expect(svc.isSyncing('/r/s')).toBe(false);
   });
 });
 
@@ -56,6 +74,8 @@ describe('DELETE /api/projects/:slug', () => {
     const r = await del();
     expect(r.statusCode).toBe(409);
     expect(r.json().code).toBe('trash-unavailable');
+    expect(r.json().error).toBe(t().errors.projectTrashUnavailable({ detail: t().errors.trashUnsupported }));
+    expect(r.json().error).not.toMatch(/creativ/i);
   });
   it('calls the hook, answers its record id and broadcasts the project', async () => {
     await build({ remove });

@@ -139,6 +139,7 @@ export const en = {
     creativeGroupAll: (p: { count: number }) => `This is variant A of a group of ${p.count} variants: archive or delete the whole group`,
     trashUnavailable: (p: { detail: string }) => `Can't delete the creative: ${p.detail}`,
     trashUnsupported: 'this server has no trash for deleted folders',
+    projectTrashUnavailable: (p: { detail: string }) => `Can't delete the project: ${p.detail}`,
     projectBusy: 'A job of this project is running or queued: wait for it to end, or stop it',
     projectSyncing: 'A sync of this project is in progress: wait for it to end',
     variantUnknown: (p: { letter: string }) => `This creative has no variant ${p.letter}`,

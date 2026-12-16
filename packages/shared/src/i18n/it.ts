@@ -137,6 +137,7 @@ export const it: Messages = {
     creativeGroupAll: (p) => `È la variante A di un gruppo di ${p.count} varianti: archivia o elimina tutto il gruppo`,
     trashUnavailable: (p) => `Impossibile eliminare la creatività: ${p.detail}`,
     trashUnsupported: 'questo server non ha un cestino per le cartelle eliminate',
+    projectTrashUnavailable: (p) => `Non posso eliminare il progetto: ${p.detail}`,
     projectBusy: 'Un lavoro di questo progetto è in corso o in coda: aspetta che finisca, o fermalo',
     projectSyncing: 'Una sincronizzazione di questo progetto è in corso: aspetta che finisca',
     variantUnknown: (p) => `Questa creatività non ha la variante ${p.letter}`,
