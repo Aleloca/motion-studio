@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { SITE } from './helpers.mjs';
 import { webpSize } from '../lib/webp.mjs';
+import { SHOT_NAMES } from '../scripts/guide/shots.mjs';
 
 const SRC = join(SITE, 'src');
 const html = readFileSync(join(SRC, 'guide.html'), 'utf8');
@@ -76,12 +77,56 @@ test('no external URLs other than the repo, its pages and the Claude Code docs',
 
 test('covers every feature the brief lists', () => {
   const text = html.replace(/<[^>]+>/g, ' ');
-  for (const words of ['Claude Code', 'Language', 'Paid services', 'Projects', 'From a codebase', 'Assets', 'Video analysis', 'With the agent',
-    'Services', 'live preview', 'Open editor', 'Comment a spot', '⌘↵', 'Stop and redirect', 'Queue for after', 'Activity details', 'Compare',
-    'Inspector', 'Save as vN', 'Subtitles', 'Duplicate format', 'Translate', 'Store pack', '+ Variant', 'Final selection', 'Logo',
-    'Website favicon', 'App icon', 'Social preview', 'Export', 'git', 'Archive', 'Delete', 'Usage', 'tokens', 'Sandbox', 'limits']) {
+  for (const words of [
+    // Install
+    'Docker', 'AppArmor 4', 'Ubuntu 24.04', 'PLATFORM_ORIGIN', 'PREVIEW_ORIGIN', 'compose.standalone.yaml', 'S3_ENDPOINT', 'SECRET_KEY',
+    'ADMIN_EMAIL', 'First admin invite', 'Two-step verification', 'New workspace', 'Add account', 'claude setup-token',
+    // Daily use
+    'Sign in', 'Workspace', 'Members', 'Viewer', 'Language', 'Paid services', 'Projects', 'Import a project', 'Archive', 'Delete',
+    'From a codebase', 'Codebases', 'Assets', 'Video analysis', 'With the agent', 'Services', 'live preview', 'Open editor',
+    'Comment a spot', '⌘↵', 'Stop and redirect', 'Queue for after', 'Activity details', 'Ask to take over', 'Compare', 'Inspector',
+    'Save as vN', 'Subtitles', 'Duplicate format', 'Translate', 'Store pack', '+ Variant', 'Final selection', 'Logo', 'Website favicon',
+    'App icon', 'Social preview', 'Export', 'Save to a folder…', 'Create the link for the client', 'Publish for the client', 'Approve',
+    'Ask for changes', 'Server address', 'Change Server…', '/plugin marketplace add Aleloca/motion-studio', '/plugin install motion-studio',
+    'Usage', 'tokens', 'Budget',
+    // Administration
+    'Administration', 'Users', 'Claude accounts', 'Queue', 'Security', 'Server status', 'Trash', '30 days', 'Delete permanently',
+    'Audit log', 'Export CSV', 'limits']) {
     assert.ok(text.includes(words), words);
   }
+});
+
+test('the guide says nothing about the local app', () => {
+  const text = html.replace(/<[^>]+>/g, ' ');
+  for (const gone of ['--print-url', 'configuration folder', 'Choose a workspace', 'system Trash', 'Show in Finder', '127.0.0.1:4317',
+    'npx @motion-studio/cli', 'pnpm motion-studio', 'keychain', 'runs on your computer', 'on this computer']) {
+    assert.ok(!text.includes(gone), gone);
+  }
+});
+
+test('the install chapter comes first, and links its steps to the self-hosting guide', () => {
+  const sections = [...html.matchAll(/<section class="guide-section" id="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(sections[0], 'install');
+  assert.equal(/<h2 id="([^"]+)"/.exec(html)[1], 'install-title');
+  // The chapter: the install section and the first admin's, up to daily use (the sign-in).
+  const install = html.slice(html.indexOf('<section class="guide-section" id="install"'), html.indexOf('<section class="guide-section" id="sign-in"'));
+  assert.ok(install.includes('id="first-admin"'), 'the first admin belongs to the install chapter');
+  const doc = 'https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#';
+  const anchors = [...install.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => h.startsWith(doc)).map((h) => h.slice(doc.length));
+  for (const a of ['requirements', 'dns', 'container-security-options', 'env', 'first-start-and-the-admin-invite', 'administration']) {
+    assert.ok(anchors.includes(a), `#${a}`);
+  }
+});
+
+test('every guide image in assets/guide is used, and every used one exists', () => {
+  const used = new Set(guideImgs.map((t) => attr(t, 'src').slice('assets/guide/'.length).replace(/\.webp$/, '')));
+  const files = new Set(readdirSync(SHOTS).filter((f) => f.endsWith('.webp')).map((f) => f.replace(/\.webp$/, '')));
+  for (const name of SHOT_NAMES) {
+    assert.ok(used.has(name), `${name} is not in the guide`);
+    assert.ok(files.has(name), `${name}.webp is missing`);
+  }
+  for (const name of used) assert.ok(SHOT_NAMES.includes(name) && files.has(name), `${name} is not a screenshot of the demo`);
+  for (const name of files) assert.ok(used.has(name), `${name}.webp is not used`);
 });
 
 test('no local paths or personal data in the page', () => {
