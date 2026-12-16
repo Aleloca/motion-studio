@@ -9,6 +9,10 @@ on:
       - 'site/**'
       - 'packages/composition-runtime/**'
       - 'packages/shared/**'
+      - 'README.md'
+      - 'README.it.md'
+      - 'deploy/**'
+      - 'docs/self-hosting*.md'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 

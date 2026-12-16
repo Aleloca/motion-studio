@@ -125,6 +125,7 @@ aa-status | grep motion-studio-bwrap</code></pre>
         <p>For the standalone file, copy it and its Caddyfile instead of <code>compose.yaml</code>:</p>
         <pre class="code" tabindex="0"><code>cp &lt;repo&gt;/deploy/compose.standalone.yaml .
 mkdir -p caddy &amp;&amp; cp &lt;repo&gt;/deploy/caddy/Caddyfile.standalone caddy/</code></pre>
+        <p>With a proxy already in Docker (<code>compose.yaml</code>), once:</p>
         <pre class="code" tabindex="0"><code>docker network create ms_proxy                      # once
 docker network connect ms_proxy &lt;proxy container&gt;   # live, the proxy keeps running
 docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'   # PLATFORM_TRUST_PROXY</code></pre>
