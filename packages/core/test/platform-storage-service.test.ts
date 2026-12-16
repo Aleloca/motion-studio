@@ -427,6 +427,22 @@ describe('storage service', () => {
       await vi.waitFor(() => expect(store.keys()).toContain(manifestKey()), { timeout: 5_000, interval: 10 });
     });
 
+    it('after releaseProject a new folder with the same slug is mirrored, and the old one is not restored', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      await s.forgetProject(ws, 'acme');
+      await rm(projectDir(), { recursive: true, force: true });
+      s.releaseProject(ws, 'acme');
+      await s.hydrateWorkspace(ws);
+      await s.idle();
+      await expect(stat(projectDir())).rejects.toThrow();
+      await newProject();
+      await writeFile(join(projectDir(), 'fresh.txt'), 'f');
+      await s.syncUnitNow(projectDir());
+      expect(await manifestFiles(manifestKey())).toContain('fresh.txt');
+    });
+
     it('a failed delete lifts the tombstone: the project is still mirrored', async () => {
       const s = service();
       await newProject();

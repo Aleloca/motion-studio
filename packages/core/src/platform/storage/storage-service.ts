@@ -241,6 +241,12 @@ export class StorageService {
     }
   }
 
+  /** The forgotten project's folder is gone (moved to the trash): a new project of the same slug is mirrored like any other. */
+  releaseProject(ws: string, slug: string): void {
+    if (!UUID.test(ws) || !SLUG_RE.test(slug)) return;
+    this.forgotten.delete(`workspaces/${ws}/projects/${slug}`);
+  }
+
   /** The project is back (restored from the trash, or its folder could not be moved away): mirrored again, from now. */
   rememberProject(ws: string, slug: string): void {
     if (!this.store || !UUID.test(ws) || !SLUG_RE.test(slug)) return;
