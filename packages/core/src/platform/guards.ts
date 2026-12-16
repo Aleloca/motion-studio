@@ -14,7 +14,7 @@ export type PlatformErrorCode =
   | 'review-not-found' | 'review-link-exists' | 'review-read-only' | 'review-round-closed' | 'review-not-yours'
   | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'totp-required' | 'bad-totp'
   | 'plugin-signed-out' | 'plugin-not-allowed' | 'plugin-viewer' | 'git-unavailable' | 'git-unsafe'
-  | 'workspace-gone' | 'name-mismatch';
+  | 'workspace-gone' | 'name-mismatch' | 'trash-busy';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {

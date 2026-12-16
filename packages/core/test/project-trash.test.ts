@@ -2,6 +2,7 @@
 /** The projects' Cestino: a deleted project's record, its rows re-keyed to the record, restore and permanent delete. */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cp as realCp, rename as realRename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +10,7 @@ import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { ProjectTrash } from '../src/platform/project-trash.ts';
+import type { TrashOps } from '../src/platform/server-trash.ts';
 import { StorageUnavailableError } from '../src/platform/storage/storage-service.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 
@@ -66,10 +68,11 @@ function addRows(slug: string): void {
 const count = (table: string, project: string) =>
   (p.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace_id = ? AND project = ?`).get(ws, project) as { n: number }).n;
 const linkStatus = (id: string) => (p.db.prepare('SELECT status FROM review_links WHERE id = ?').get(id) as { status: string } | undefined)?.status;
+const folderOf = (id: string) => (p.db.prepare('SELECT folder FROM project_trash WHERE id = ?').get(id) as { folder: string }).folder;
 const records = () => (p.db.prepare('SELECT COUNT(*) AS n FROM project_trash').get() as { n: number }).n;
 
-function trashOf(storage: ReturnType<typeof fakeStorage> | null = fakeStorage()) {
-  return new ProjectTrash({ db: p, dataDir: dir, storage, git, now: () => clock });
+function trashOf(storage: ReturnType<typeof fakeStorage> | null = fakeStorage(), ops?: TrashOps) {
+  return new ProjectTrash({ db: p, dataDir: dir, storage, git, now: () => clock, ops });
 }
 
 beforeEach(() => {
@@ -224,5 +227,87 @@ describe('ProjectTrash', () => {
     expect(trash.list().map((r) => r.id)).toEqual([kept]);
     expect(trash.list().some((r) => r.id === old)).toBe(false);
     expect(readdirSync(join(dir, 'trash', ws))).toHaveLength(1);
+  });
+
+  it('a failing record transaction puts the folder back and mirrors the project again', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    addRows('acme');
+    p.db.exec('DROP TABLE project_trash');
+    await expect(trashOf().remove(ws, 'acme', 'Acme Promo', pd, null)).rejects.toThrow();
+    expect(readFileSync(join(pd, 'notes.txt'), 'utf8')).toBe('hello');
+    expect(calls).toEqual(['forget ws/acme', 'remember ws/acme']);
+    expect(readdirSync(join(dir, 'trash', ws))).toEqual([]);
+    for (const table of TABLES) expect(count(table, 'acme')).toBe(1);
+    expect(linkStatus('link-acme')).toBe('open');
+  });
+
+  it('a restore failing after the move puts the folder back in the trash and keeps the record', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    addRows('acme');
+    const trash = trashOf();
+    const id = await trash.remove(ws, 'acme', 'Acme Promo', pd, null);
+    writeFileSync(join(folderOf(id), 'acme', 'project.json'), '{ not json');
+    calls = [];
+    await expect(trash.restore(id)).rejects.toThrow();
+    expect(existsSync(pd)).toBe(false);
+    expect(readFileSync(join(folderOf(id), 'acme', 'notes.txt'), 'utf8')).toBe('hello');
+    for (const table of KEYED) expect(count(table, `~trash:${id}`)).toBe(1);
+    expect(calls).toEqual([]);
+  });
+
+  it('two concurrent restores of one record: one succeeds, the other is 409, the project is intact', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    const trash = trashOf();
+    const id = await trash.remove(ws, 'acme', 'Acme Promo', pd, null);
+    const [a, b] = await Promise.allSettled([trash.restore(id), trash.restore(id)]);
+    expect(a).toEqual({ status: 'fulfilled', value: { ws, slug: 'acme' } });
+    expect(b.status).toBe('rejected');
+    expect((b as PromiseRejectedResult).reason).toMatchObject({ status: 409, platformCode: 'trash-busy' });
+    expect(readFileSync(join(pd, 'notes.txt'), 'utf8')).toBe('hello');
+    expect(records()).toBe(0);
+    // A purge racing a restore of the same record is refused the same way.
+    const id2 = await trash.remove(ws, 'acme', 'Acme Promo', pd, null);
+    const [r, q] = await Promise.allSettled([trash.restore(id2), trash.purge(id2, 'Acme Promo')]);
+    expect(r.status).toBe('fulfilled');
+    expect((q as PromiseRejectedResult).reason).toMatchObject({ status: 409, platformCode: 'trash-busy' });
+    expect(readFileSync(join(pd, 'notes.txt'), 'utf8')).toBe('hello');
+  });
+
+  it('a restore whose destination appears meanwhile never deletes it', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    const id = await trashOf().remove(ws, 'acme', 'Acme Promo', pd, null);
+    // Someone writes into the destination between the claim and the move: the rename is refused.
+    const intruding: TrashOps = {
+      rename: (async (from: string, to: string) => { writeFileSync(join(String(to), 'theirs.txt'), 'keep me'); await realRename(from, to); }) as typeof realRename,
+      cp: realCp,
+    };
+    await expect(trashOf(fakeStorage(), intruding).restore(id)).rejects.toThrow();
+    expect(readFileSync(join(pd, 'theirs.txt'), 'utf8')).toBe('keep me');
+    expect(readFileSync(join(folderOf(id), 'acme', 'notes.txt'), 'utf8')).toBe('hello');
+    expect(records()).toBe(1);
+  });
+
+  it('a failed cross-device copy on restore removes only its own partial copy', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    const id = await trashOf().remove(ws, 'acme', 'Acme Promo', pd, null);
+    const exdev: TrashOps = {
+      rename: (async () => { throw Object.assign(new Error('cross-device'), { code: 'EXDEV' }); }) as unknown as typeof realRename,
+      cp: (async (from: string, to: string, o: object) => { await realCp(from, to, o); throw new Error('disk full'); }) as unknown as typeof realCp,
+    };
+    await expect(trashOf(fakeStorage(), exdev).restore(id)).rejects.toThrow('disk full');
+    expect(existsSync(pd)).toBe(false);
+    expect(readFileSync(join(folderOf(id), 'acme', 'notes.txt'), 'utf8')).toBe('hello');
+  });
+
+  it('a cross-device restore copies onto the claimed slug', async () => {
+    const pd = await makeProject('acme', 'Acme Promo');
+    const id = await trashOf().remove(ws, 'acme', 'Acme Promo', pd, null);
+    const exdev: TrashOps = {
+      rename: (async () => { throw Object.assign(new Error('cross-device'), { code: 'EXDEV' }); }) as unknown as typeof realRename,
+      cp: realCp,
+    };
+    expect(await trashOf(fakeStorage(), exdev).restore(id)).toEqual({ ws, slug: 'acme' });
+    expect(readFileSync(join(pd, 'notes.txt'), 'utf8')).toBe('hello');
+    expect(records()).toBe(0);
   });
 });

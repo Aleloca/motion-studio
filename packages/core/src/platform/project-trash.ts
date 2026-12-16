@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { projectFileSchema } from '@motion-studio/shared';
 import type { Git } from '../git.ts';
@@ -10,7 +10,7 @@ import { SLUG_RE } from '../workspace-store.ts';
 import { sizeOf } from './codebases.ts';
 import type { PlatformDb } from './db.ts';
 import { PlatformError } from './guards.ts';
-import { moveFolder, serverTrashMove, trashExpiresAt } from './server-trash.ts';
+import { moveFolder, serverTrashMove, TRASH_OPS, trashExpiresAt, type TrashOps } from './server-trash.ts';
 import type { StorageService } from './storage/storage-service.ts';
 
 /** A deleted project in the Cestino, as the superadmin sees it. */
@@ -46,6 +46,8 @@ export interface ProjectTrashDeps {
   storage: Pick<StorageService, 'forgetProject' | 'rememberProject' | 'releaseProject'> | null;
   git: Git;
   now?: () => Date;
+  /** The folder moves (tests). */
+  ops?: TrashOps;
 }
 
 /**
@@ -56,6 +58,8 @@ export interface ProjectTrashDeps {
  */
 export class ProjectTrash {
   private readonly now: () => Date;
+  /** Records with a restore or a purge running: a second one of the same record is refused (409 `trash-busy`). */
+  private readonly busy = new Set<string>();
 
   constructor(private readonly deps: ProjectTrashDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -93,7 +97,7 @@ export class ProjectTrash {
     } catch (err) {
       // No record: the folder goes back where it was, and the project is mirrored again.
       await moveFolder(join(folder, basename(projectDir)), projectDir).then(() => rm(folder, { recursive: true, force: true }))
-        .catch((e: Error) => console.error(`Motion Studio: the deleted project ${slug} stays in ${folder}: ${e.message}`));
+        .catch((e: Error) => console.error(`Motion Studio: the deleted project ${slug} stays in ${folder}, with no record (the trash purge removes it in 30 days): ${e.message}`));
       storage?.rememberProject(ws, slug);
       throw err;
     }
@@ -118,45 +122,60 @@ export class ProjectTrash {
    * rows re-attached (review links stay disabled). 404: no such record; 409 `workspace-gone`: its workspace is no more.
    */
   async restore(id: string): Promise<{ ws: string; slug: string }> {
-    const rec = this.record(id);
-    const ws = rec.workspace_id;
-    const wsDir = join(this.deps.dataDir, 'workspaces', ws);
-    if (!this.db.prepare('SELECT 1 FROM workspaces WHERE id = ?').get(ws) || !existsSync(wsDir)) {
-      throw new PlatformError(409, 'workspace-gone', t().platform.trashWorkspaceGone);
-    }
-    const projectsDir = join(wsDir, 'projects');
-    await mkdir(projectsDir, { recursive: true });
-    const slug = this.freeSlug(ws, projectsDir, rec.slug);
-    const from = join(rec.folder, rec.slug);
-    const to = join(projectsDir, slug);
-    try {
-      await moveFolder(from, to);
-    } catch (err) {
-      await rm(to, { recursive: true, force: true }).catch(() => {});
-      throw err;
-    }
-    try {
-      await this.unarchive(to, rec.name);
-      this.inTransaction(() => {
-        this.rekey(ws, trashKey(id), slug);
-        this.db.prepare('DELETE FROM project_trash WHERE id = ?').run(id);
-      });
-    } catch (err) {
-      // Still in the Cestino: the folder goes back to the trash (after a copy, the trash copy is still there).
-      if (existsSync(from)) await rm(to, { recursive: true, force: true }).catch(() => {});
-      else await moveFolder(to, from).catch((e: Error) => console.error(`Motion Studio: the restored project ${slug} could not go back to the trash: ${e.message}`));
-      throw err;
-    }
-    await rm(rec.folder, { recursive: true, force: true });
-    this.deps.storage?.rememberProject(ws, slug);
-    return { ws, slug };
+    return this.exclusive(id, async () => {
+      const rec = this.record(id);
+      const ws = rec.workspace_id;
+      const wsDir = join(this.deps.dataDir, 'workspaces', ws);
+      if (!this.db.prepare('SELECT 1 FROM workspaces WHERE id = ?').get(ws) || !existsSync(wsDir)) {
+        throw new PlatformError(409, 'workspace-gone', t().platform.trashWorkspaceGone);
+      }
+      const projectsDir = join(wsDir, 'projects');
+      await mkdir(projectsDir, { recursive: true });
+      const slug = await this.claimSlug(ws, projectsDir, rec.slug);
+      const from = join(rec.folder, rec.slug);
+      const to = join(projectsDir, slug);
+      const ops = this.deps.ops ?? TRASH_OPS;
+      let copying = false;
+      const copy = async (...args: Parameters<TrashOps['cp']>) => {
+        // A copy refuses an existing destination: the claimed folder goes first, only while still empty.
+        await rmdir(to);
+        copying = true;
+        return ops.cp(...args);
+      };
+      try {
+        // Onto the empty folder claimed above: a rename fails if anything was put in it meanwhile.
+        await moveFolder(from, to, { rename: ops.rename, cp: copy as TrashOps['cp'] });
+      } catch (err) {
+        // A failed copy (EXDEV) left this restore's own partial copy, unless the destination was someone else's before
+        // it started (`ERR_FS_CP_EEXIST`); otherwise only the claimed folder is removed, while still empty: never what
+        // someone else put there.
+        if (copying && (err as NodeJS.ErrnoException).code !== 'ERR_FS_CP_EEXIST') await rm(to, { recursive: true, force: true }).catch(() => {});
+        else await rmdir(to).catch(() => {});
+        throw err;
+      }
+      try {
+        await this.unarchive(to, rec.name);
+        this.inTransaction(() => {
+          this.rekey(ws, trashKey(id), slug);
+          this.db.prepare('DELETE FROM project_trash WHERE id = ?').run(id);
+        });
+      } catch (err) {
+        // Still in the Cestino: the folder goes back to the trash (after a copy, the trash copy is still there).
+        if (existsSync(from)) await rm(to, { recursive: true, force: true }).catch(() => {});
+        else await moveFolder(to, from, this.deps.ops).catch((e: Error) => console.error(`Motion Studio: the restored project ${slug} could not go back to the trash: ${e.message}`));
+        throw err;
+      }
+      await rm(rec.folder, { recursive: true, force: true });
+      this.deps.storage?.rememberProject(ws, slug);
+      return { ws, slug };
+    });
   }
 
   /** Deletes the project for good. 400 `name-mismatch` unless `name` is the project's name exactly; 404: no such record. */
   async purge(id: string, name: string): Promise<void> {
     const rec = this.record(id);
     if (name !== rec.name) throw new PlatformError(400, 'name-mismatch', t().platform.trashNameMismatch);
-    await this.purgeRecord(rec);
+    await this.exclusive(id, () => this.purgeRecord(this.record(id)));
   }
 
   /** Deletes for good every record past its expiry; returns how many. */
@@ -164,8 +183,9 @@ export class ProjectTrash {
     const now = this.now().getTime();
     let purged = 0;
     for (const r of this.db.prepare('SELECT * FROM project_trash').all() as unknown as RecordRow[]) {
-      if (trashExpiresAt(r.deleted_at) > now) continue;
-      try { await this.purgeRecord(r); purged++; } catch (err) { console.error(`Motion Studio: deleted project ${r.slug} was not purged: ${(err as Error).message}`); }
+      // Gone or busy meanwhile (a restore or a purge took it while earlier ones were purged): left alone.
+      if (trashExpiresAt(r.deleted_at) > now || this.busy.has(r.id) || !this.db.prepare('SELECT 1 FROM project_trash WHERE id = ?').get(r.id)) continue;
+      try { await this.exclusive(r.id, () => this.purgeRecord(this.record(r.id))); purged++; } catch (err) { console.error(`Motion Studio: deleted project ${r.slug} was not purged: ${(err as Error).message}`); }
     }
     return purged;
   }
@@ -175,12 +195,20 @@ export class ProjectTrash {
    * replies and views cascade) go; agent runs and usage stay, as cost history, under the record's key.
    */
   private async purgeRecord(rec: RecordRow): Promise<void> {
-    await rm(rec.folder, { recursive: true, force: true });
+    // The rows first: a folder left behind by a failed removal has no record and goes with the trash purge.
     const key = trashKey(rec.id);
     this.inTransaction(() => {
       this.db.prepare('DELETE FROM review_links WHERE workspace_id = ? AND project = ?').run(rec.workspace_id, key);
       this.db.prepare('DELETE FROM project_trash WHERE id = ?').run(rec.id);
     });
+    await rm(rec.folder, { recursive: true, force: true });
+  }
+
+  /** Runs `fn` as the only restore or purge of record `id`; one already running: 409 `trash-busy`. */
+  private async exclusive<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    if (this.busy.has(id)) throw new PlatformError(409, 'trash-busy', t().platform.trashBusy);
+    this.busy.add(id);
+    try { return await fn(); } finally { this.busy.delete(id); }
   }
 
   private record(id: string): RecordRow {
@@ -189,16 +217,22 @@ export class ProjectTrash {
     return rec;
   }
 
-  /** `slug`, else the first `<slug>-<n>` (n from 2) with no folder and no review link or lock rows. */
-  private freeSlug(ws: string, projectsDir: string, slug: string): string {
-    const free = (s: string) => SLUG_RE.test(s) && !existsSync(join(projectsDir, s))
-      && !this.db.prepare('SELECT 1 FROM review_links WHERE workspace_id = ? AND project = ?').get(ws, s)
-      && !this.db.prepare('SELECT 1 FROM creative_locks WHERE workspace_id = ? AND project = ?').get(ws, s);
-    if (free(slug)) return slug;
-    for (let n = 2; ; n++) {
-      const suffix = `-${n}`;
+  /**
+   * Claims `slug`, else the first `<slug>-<n>` (n from 2), by creating its folder (an existing folder is never taken) and
+   * returns it. A slug with review link rows is skipped, so re-keying cannot clash with them.
+   */
+  private async claimSlug(ws: string, projectsDir: string, slug: string): Promise<string> {
+    for (let n = 1; ; n++) {
+      const suffix = n === 1 ? '' : `-${n}`;
       const candidate = `${slug.slice(0, 63 - suffix.length)}${suffix}`;
-      if (free(candidate)) return candidate;
+      if (!SLUG_RE.test(candidate)) continue;
+      if (this.db.prepare('SELECT 1 FROM review_links WHERE workspace_id = ? AND project = ?').get(ws, candidate)) continue;
+      try {
+        await mkdir(join(projectsDir, candidate));
+        return candidate;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
     }
   }
 

@@ -5017,5 +5017,6 @@ export const en = {
     trashRecordNotFound: 'This project is no longer in the Trash.',
     trashWorkspaceGone: 'The workspace of this project no longer exists: it cannot be restored.',
     trashNameMismatch: 'Type the project\'s name exactly to delete it for good.',
+    trashBusy: 'This project is already being restored or deleted. Wait a moment and try again.',
   },
 } as const satisfies Catalog;

@@ -4955,5 +4955,6 @@ export const it: Messages = {
     trashRecordNotFound: 'Questo progetto non è più nel Cestino.',
     trashWorkspaceGone: 'Lo spazio di lavoro di questo progetto non esiste più: non si può ripristinare.',
     trashNameMismatch: 'Scrivi esattamente il nome del progetto per eliminarlo definitivamente.',
+    trashBusy: 'Questo progetto è già in corso di ripristino o di eliminazione. Attendi un momento e riprova.',
   },
 };

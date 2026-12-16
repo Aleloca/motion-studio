@@ -15,7 +15,8 @@ const dayOf = (d: Date) => d.toISOString().slice(0, 10);
  * `rename`; on `EXDEV` a recursive copy, then the removal.
  */
 export interface TrashOps { rename: typeof rename; cp: typeof cp }
-const REAL_OPS: TrashOps = { rename, cp };
+export const TRASH_OPS: TrashOps = { rename, cp };
+const REAL_OPS = TRASH_OPS;
 
 /**
  * Moves `absPath` into a new dated trash folder of the workspace and returns that folder (the moved entry is
