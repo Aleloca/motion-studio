@@ -327,6 +327,15 @@ export class WorkspaceHost {
     return dir;
   }
 
+  /**
+   * 404 unless project `slug` of the workspace exists (its `project.json`), its core built first: a lock is never taken
+   * on a deleted project (the heartbeat of a screen still open on it).
+   */
+  async assertProject(ws: string, slug: string): Promise<void> {
+    const dir = await this.projectDirOf(ws, slug);
+    if (!(await stat(join(dir, 'project.json')).catch(() => null))?.isFile()) throw new PlatformError(404, 'not-found', t().errors.notFound);
+  }
+
   /** Hears the workspace's platform events (lock changes); returns the unsubscribe. */
   subscribe(workspaceId: string, fn: (m: ServerMessage) => void): () => void {
     const set = this.listeners.get(workspaceId) ?? new Set();
