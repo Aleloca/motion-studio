@@ -121,6 +121,8 @@ a.ms-pcard:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px
 /* Archive and delete of a project: the card's "…" menu, and the archived list. */
 .ms-pcard-menu { position: absolute; top: 8px; right: 8px; z-index: 2; opacity: 0; transition: opacity var(--d-s) var(--e-std); }
 .ms-pcard:hover .ms-pcard-menu, .ms-pcard:focus-within .ms-pcard-menu, .ms-pcard-menu[data-open] { opacity: 1; }
+/* Touch screens have no hover: the menu always shows. */
+@media (hover: none) { .ms-pcard-menu { opacity: 1; } }
 .ms-parchived-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .ms-parchived-row { display: flex; align-items: center; gap: 10px; padding: 12px 14px; }
 .ms-parchived-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }

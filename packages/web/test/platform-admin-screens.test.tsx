@@ -324,7 +324,7 @@ describe('admin', () => {
     ...extra,
   });
 
-  it('the nav lists the six sections, the open one marked as the current page, and the audit log at the bottom', async () => {
+  it('the nav lists the seven sections, the open one marked as the current page, and the audit log at the bottom', async () => {
     open('#/admin/queue');
     adminServer();
     render(<App />);
