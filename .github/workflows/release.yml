@@ -81,6 +81,9 @@ jobs:
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/cert.p12"
           security find-identity -v -p codesigning "$kc" | grep -c "Developer ID Application" >/dev/null
+      - name: Test the release asset check
+        shell: bash
+        run: node --test scripts/check-release-assets.test.mjs
       - name: Package and publish draft release
         shell: bash
         run: pnpm --filter motion-studio-desktop dist --publish always "-c.mac.notarize=$MAC_NOTARIZE"

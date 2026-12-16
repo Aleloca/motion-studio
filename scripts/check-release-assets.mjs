@@ -19,7 +19,7 @@ try {
 
 const latest = names.filter((n) => /^latest.*\.yml$/.test(n));
 if (latest.length > 0) {
-  console.error(`${dir} contains ${latest.join(', ')}: a release must not carry latest*.yml (updates use the server channel)`);
+  console.error(`${dir} contains ${latest.join(', ')}: a release must not carry latest*.yml (updates use the server channel). The file may already be attached to the draft GitHub release: delete it from the draft before the release is published.`);
   process.exit(1);
 }
 if (!names.some((n) => /^server.*\.yml$/.test(n))) {
