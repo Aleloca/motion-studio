@@ -122,6 +122,9 @@ aa-status | grep motion-studio-bwrap</code></pre>
           <li><b>A reverse proxy already runs in Docker</b> (it owns ports 80 and 443): use <code>compose.yaml</code>. The server joins a network of its own, <code>ms_proxy</code>, that only it and the proxy are on, and publishes no port. Point the proxy at <code>motion-studio:4400</code> with <code>deploy/caddy/motion-studio.caddy</code> or <code>deploy/nginx/motion-studio.conf</code>, and set <code>PLATFORM_TRUST_PROXY</code> to the network's subnet. See <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#the-proxy-network">The proxy network</a>.</li>
           <li><b>Nothing listens on 80 and 443</b>: use <code>compose.standalone.yaml</code> instead, with <code>deploy/caddy/Caddyfile.standalone</code> copied into a <code>caddy/</code> folder next to it, and <code>MS_PANEL_HOST</code> and <code>MS_PREVIEW_HOST</code> set in <code>.env</code>. Its Caddy gets the certificates. Add <code>-f compose.standalone.yaml</code> to every <code>docker compose</code> command.</li>
         </ul>
+        <p>For the standalone file, copy it and its Caddyfile instead of <code>compose.yaml</code>:</p>
+        <pre class="code" tabindex="0"><code>cp &lt;repo&gt;/deploy/compose.standalone.yaml .
+mkdir -p caddy &amp;&amp; cp &lt;repo&gt;/deploy/caddy/Caddyfile.standalone caddy/</code></pre>
         <pre class="code" tabindex="0"><code>docker network create ms_proxy                      # once
 docker network connect ms_proxy &lt;proxy container&gt;   # live, the proxy keeps running
 docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'   # PLATFORM_TRUST_PROXY</code></pre>
@@ -329,7 +332,7 @@ docker compose logs motion-studio | grep 'First admin invite'</code></pre>
           <figure class="shot shot--panel"><a class="shot__open" href="assets/guide/brief-tab.webp"><img src="assets/guide/brief-tab.webp" alt="The Brief tab: goal, key message, length, formats, assets, notes, services, tokens and Edit the brief." width="368" height="848" loading="lazy" decoding="async"></a><figcaption>Brief.</figcaption></figure>
         </div>
         <h3 id="together">One person edits at a time</h3>
-        <p>Whoever opens a creative takes it; the others see "Leo Marin is editing this · for 3 min", follow the changes live and can <b>Ask to take over</b>. The person editing answers <b>Hand over</b> or <b>Keep it</b>; with no answer, it passes after a countdown. While the agent works on a creative nobody can take it over. The brand kit works the same way.</p>
+        <p>Whoever opens a creative takes it; the others see "Leo Marin is editing this · for 3 min", follow the changes live and can <b>Ask to take over</b>. The person editing answers <b>Hand over</b> or <b>Keep it</b>; with no answer, it passes after 2 minutes. While the agent works on a creative nobody can take it over. The brand kit works the same way.</p>
       </section>
 
       <!-- source: README "Talking to the agent while it works", "The agent acts on the app" -->
@@ -486,10 +489,10 @@ docker compose logs motion-studio | grep 'First admin invite'</code></pre>
           <p>A translated identity render makes only the main image, never the set.</p>
         </div>
         <h3 id="store-pack">App store pack</h3>
-        <p>The <b>Store pack</b> tile (first in the App Store and Play Store groups) opens an assistant: the app, the stores (App Store, Google Play or both), the devices, the screenshots with a caption each, an optional preview video and your real app screens. It adds one format per screenshot and device. <b>Export pack</b> prepares the files in the layout each store wants, checks sizes, formats and the preview video, and adds a <code>README.txt</code> with the upload order.</p>
+        <p>The <b>Store pack</b> tile (first in the App Store and Play Store groups) opens an assistant: the app, the stores (App Store, Google Play or both), the devices, the screenshots with a caption each, an optional preview video and your real app screens. It adds one format per screenshot and device. <b>Export store pack</b> prepares the files in the layout each store wants, checks sizes, formats and the preview video, and adds a <code>README.txt</code> with the upload order.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/store-pack.webp"><img src="assets/guide/store-pack.webp" alt="The App store pack assistant, step 1 of 5 (App): the app name and one line about it; the next steps are stores and devices, screenshots, preview video and review." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/store-pack-canvas.webp"><img src="assets/guide/store-pack-canvas.webp" alt="The KOVA app store pack: a Store pack group with App Store and Play Store, three screenshots each, every one labelled with its caption." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
-        <figure class="shot"><a class="shot__open" href="assets/guide/store-pack-export.webp"><img src="assets/guide/store-pack-export.webp" alt="Export the store pack: App Store iPhone 6.9 inch and Google Play Phone, 3 of 3 screenshots each, the three iPhone screenshots with their captions, and Export 6 files." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Export pack: one folder per store, language and device.</figcaption></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/store-pack-export.webp"><img src="assets/guide/store-pack-export.webp" alt="Export the store pack: App Store iPhone 6.9 inch and Google Play Phone, 3 of 3 screenshots each, the three iPhone screenshots with their captions, and Export 6 files." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Export store pack: one folder per store, language and device.</figcaption></figure>
       </section>
 
       <!-- source: README "Export" -->
