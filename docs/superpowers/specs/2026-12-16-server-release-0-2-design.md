@@ -1,4 +1,4 @@
-# Server release 1.0 (phase 8b) — design
+# Server release 0.2 (phase 8b) — design
 
 Date: 2026-12-16. Status: draft for approval.
 
@@ -7,7 +7,7 @@ Date: 2026-12-16. Status: draft for approval.
 Motion Studio is open source and now runs as a server (phases 1–8a; live at motionstudio.thecove.it). The public
 material still describes the old single-computer app: the guide's text and its 62 screenshots, the README's
 installation and requirements, the npm CLI. The latest release on GitHub is still 0.1.5, the local app. Phase 8b ships
-the server line as **1.0.0** and makes the public material true for it.
+the server line as **0.2.0** (the user's choice: too early for 1.0; in 0.x a minor bump is the breaking one) and makes the public material true for it.
 
 **Who it is for (user's decision):** people who find the project on GitHub and want to run it themselves. The user's
 colleagues and clients are onboarded by the user in person, so the guide is not written for them.
@@ -25,10 +25,10 @@ colleagues and clients are onboarded by the user in person, so the guide is not 
 
 ## Goals
 
-1. **Desktop app 1.0.0** for macOS (signed and notarized), Windows (unsigned, as today) and Linux, built by the
-   existing release workflow on a `v1.0.0` tag, published on the existing `server` update channel. A 0.1.x app never
+1. **Desktop app 0.2.0** for macOS (signed and notarized), Windows (unsigned, as today) and Linux, built by the
+   existing release workflow on a `v0.2.0` tag, published on the existing `server` update channel. A 0.1.x app never
    offers it as an update.
-2. **Plugin 1.0.0:** version bumped, installation from GitHub checked in a clean Claude Code, documented.
+2. **Plugin 0.2.0:** version bumped, installation from GitHub checked in a clean Claude Code, documented.
 3. **README (EN and IT)** rewritten for the server: what it is, the film, what it does, a three-step start (install the
    server, create the admin, add a Claude account), the desktop app and the plugin, links to the guide and the technical
    pages. Out-of-date sections (requirements listing Node/FFmpeg/Chrome on the server, "comes with phase 8") go or move.
@@ -42,9 +42,9 @@ colleagues and clients are onboarded by the user in person, so the guide is not 
      workspace folder".
 5. **Screenshots regenerated** by `site/scripts/guide-shots.mjs`, adapted to the platform server: sign-in, workspaces,
    the admin pages and the client review page join the existing feature screens.
-6. **Old npm CLI:** one last version of `@motion-studio/cli` (1.0.0) that only says Motion Studio now runs on a server
+6. **Old npm CLI:** one last version of `@motion-studio/cli` (0.2.0) that only says Motion Studio now runs on a server
    and links the guide. After it, the release workflow stops publishing the CLI.
-7. **Release:** tag `v1.0.0` (versions in `package.json`, `apps/desktop`, `apps/cli`, `plugin`). The workflow builds a
+7. **Release:** tag `v0.2.0` (versions in `package.json`, `apps/desktop`, `apps/cli`, `plugin`). The workflow builds a
    **draft** GitHub release; making it public is the user's step, or mine after an explicit yes.
 
 ## Non-goals
@@ -57,7 +57,7 @@ colleagues and clients are onboarded by the user in person, so the guide is not 
 
 ## Anti-goals
 
-- **A 0.1.x app updating itself to 1.0.0.** It would lose its local projects' app; the channel split must hold.
+- **A 0.1.x app updating itself to 0.2.0.** It would lose its local projects' app; the channel split must hold.
 - **Screenshots with real data:** real names, e-mails, workspace names, Claude account names, server addresses or
   tokens. Only the demo brands and demo people.
 - **A guide that contradicts `docs/self-hosting.md`** or the running interface (wrong menu names, old screens).
@@ -76,7 +76,7 @@ colleagues and clients are onboarded by the user in person, so the guide is not 
 
 - The update channel already exists (phase 6): `apps/desktop/electron-builder.yml` publishes `channel: server`
   (`server-mac.yml`, `server.yml`) and the updater reads the same channel. The 0.1.x apps read `latest*.yml`. The
-  release must keep `latest*.yml` from being uploaded for 1.0.0, or keep them pointing to 0.1.5.
+  release must keep `latest*.yml` from being uploaded for 0.2.0, or keep them pointing to 0.1.5.
 - The release workflow (`.github/workflows/release.yml`) checks that the tag matches the package versions; the npm job
   checks `apps/cli` too.
 - Demo screenshots run headless Chrome with a throwaway profile, an in-memory keychain and no provider keys, as today.
@@ -87,23 +87,23 @@ colleagues and clients are onboarded by the user in person, so the guide is not 
 ## Calls made after the builder check (author's calls, open to correction)
 
 1. **One yes before the tag.** Everything (README, guide, screenshots, plugin, CLI stub, versions) is merged on `main`
-   first. Then I ask the user once: that yes covers pushing `v1.0.0`, which builds the **draft** desktop release and
+   first. Then I ask the user once: that yes covers pushing `v0.2.0`, which builds the **draft** desktop release and
    publishes the CLI stub on npm (the existing `npm` job). Making the draft release public is a second, separate yes.
    The commit that removes the `npm` job comes after the tag, so the stub is published by the workflow as before.
-2. **0.1.x apps after 1.0.0 is public.** The 1.0.0 release carries only `server*.yml`. A 0.1.x app asks GitHub's latest
+2. **0.1.x apps after 0.2.0 is public.** The 0.2.0 release carries only `server*.yml`. A 0.1.x app asks GitHub's latest
    release for `latest*.yml`, finds none, and its updater only writes a log line (0.1.5 never shows an update error):
    it stays on 0.1.5, silently. A release check asserts that no `latest*.yml` is attached to the draft.
 3. **Signing:** the five macOS signing and notarization secrets are set in the repository; Windows stays unsigned.
 4. **Plugin check:** I run it myself on this Mac after `main` is pushed: a clean Claude Code configuration folder, the
    marketplace added from GitHub, the plugin installed, sign-in to motionstudio.thecove.it, one project cloned.
-5. **Desktop app and server address:** the app already asks for the server's address at first start (phase 6); a 1.0.0
+5. **Desktop app and server address:** the app already asks for the server's address at first start (phase 6); a 0.2.0
    build is checked against motionstudio.thecove.it before the tag (sign-in, a project opens).
 6. **`docs/self-hosting.md` (EN and IT)** may be corrected when it is wrong; the deploy files and the running server are
    the authority when they disagree.
 7. **Demo server dependencies:** the platform server needs no database service (SQLite) and runs without a bucket, so
    the demo stays one command. The demo agent is extended for whatever the new screens need.
-8. **Versions:** 1.0.0 in the root `package.json`, `apps/desktop`, `apps/cli` and `plugin/.claude-plugin/plugin.json`;
-   other workspace packages keep their versions. The README's release badge picks 1.0.0 up by itself.
+8. **Versions:** 0.2.0 in the root `package.json`, `apps/desktop`, `apps/cli` and `plugin/.claude-plugin/plugin.json`;
+   other workspace packages keep their versions. The README's release badge picks 0.2.0 up by itself.
 9. **"Small" bug found while taking screenshots:** fixed in this phase if it is a few lines in one place and does not
    change an API; otherwise noted in the final report.
 
