@@ -32,6 +32,15 @@ const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const resumeAt = args.indexOf('--resume');
 const sessionId = resumeAt >= 0 ? `${args[resumeAt + 1]}${args.includes('--fork-session') ? '-fork' : ''}` : `demo-${process.pid}`;
+// Like Claude Code, the session's transcript lives in the account's config folder (`projects/<cwd>/<id>.jsonl`): the server
+// resumes a conversation only when the account holds that file.
+if (process.env.CLAUDE_CONFIG_DIR) {
+  try {
+    const dir = join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, `${sessionId}.jsonl`), `${JSON.stringify({ type: 'demo', sessionId })}\n`);
+  } catch { /* no transcript: the server starts a new session next time */ }
+}
 const mcpAt = args.indexOf('--mcp-config');
 const bridgeEnv = (() => { try { return JSON.parse(readFileSync(args[mcpAt + 1], 'utf8')).mcpServers.studio.env; } catch { return null; } })();
 

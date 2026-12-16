@@ -2,7 +2,7 @@
 // names no user, and seeds it through the HTTP API as the UI would: the server admin from the first admin invite (password,
 // then TOTP), the workspace, a member from a workspace invite, and the Claude account the demo agent answers for. Only demo
 // people (`@example.test`) and no real token. Only the process started here is ever stopped; nothing is ever deleted.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -106,24 +106,44 @@ export async function startDemo({ root }) {
     const cookie = accepted.cookie;
     if (!cookie) throw new Error('accepting the admin invite gave no session cookie');
     const { secret } = (await send(cookie, 'POST', '/api/account/totp/begin', { password })).data;
-    await send(cookie, 'POST', '/api/account/totp/confirm', { code: totpCode(secret) });
+    // The server refuses a code whose 30 s step is not newer than the last one used: remember the step enrolment used.
+    let lastStep = Math.floor(Date.now() / 30_000);
+    await send(cookie, 'POST', '/api/account/totp/confirm', { code: totpCode(secret, lastStep * 30_000) });
+    /** A code of a step newer than the last one used (waits up to 30 s for it), so any caller may sign in with it. */
+    const totp = async () => {
+      const step = Math.max(lastStep + 1, Math.floor(Date.now() / 30_000));
+      const wait = step * 30_000 - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait + 200));
+      lastStep = step;
+      return totpCode(secret, step * 30_000 + 1000);
+    };
 
     const api = async (method, path, body) => (await send(cookie, method, path, body)).data;
 
     const ws = await api('POST', '/api/admin/workspaces', { name: DEMO.workspace });
     // The member, as the workspace's Members screen invites them; the link is opened signed out.
     const { link } = await api('POST', `/api/w/${ws.id}/invites`, { email: DEMO.member.email, role: 'member' });
-    await send(null, 'POST', `/api/auth/invite/${tokenOf(link)}`, { name: DEMO.member.name, password: `demo-${randomBytes(9).toString('base64url')}` });
+    const memberPassword = `demo-${randomBytes(9).toString('base64url')}`;
+    await send(null, 'POST', `/api/auth/invite/${tokenOf(link)}`, { name: DEMO.member.name, password: memberPassword });
     // The Claude account: the server checks the token by running its `claude` command, the demo agent, which accepts it.
     const account = await api('POST', '/api/admin/claude-accounts', { label: DEMO.account, kind: 'oauth-token', secret: 'demo-token-not-a-real-one' });
     await api('PUT', `/api/admin/workspaces/${ws.id}/claude-accounts`, { accountIds: [account.id] });
 
     return {
       url,
-      admin: { email: DEMO.admin.email, password, totp: () => totpCode(secret) },
+      admin: { email: DEMO.admin.email, password, totp },
+      member: { email: DEMO.member.email, password: memberPassword },
       // The workspace's pages live at `/w/<id>/`: its id is its path segment.
       workspace: { id: ws.id, slug: ws.id },
       api, stop,
+      /** A project's folder on disk (the platform keeps each workspace's projects under its data folder). */
+      projectDir: (slug) => join(dirs.data, 'workspaces', ws.id, 'projects', slug),
+      /** Runs a seeding script of this folder under tsx (it uses the app's own writers), with the server's own environment. */
+      seed(script, ...args) {
+        const r = spawnSync(TSX, [join(HERE, script), ...args], { env, encoding: 'utf8' });
+        if (r.status !== 0) throw new Error(`${script} failed: ${r.stderr.slice(-1500)}`);
+        return r.stdout.trim();
+      },
       dirs, hold, approve, log: () => log,
     };
   } catch (err) {

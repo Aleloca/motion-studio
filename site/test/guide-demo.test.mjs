@@ -17,7 +17,16 @@ test('starts a seeded demo', { skip, timeout: 180_000 }, async () => {
   try {
     assert.match(demo.url, /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.equal(demo.admin.email, 'ada@example.test');
-    assert.match(demo.admin.totp(), /^\d{6}$/);
+    const t0 = Date.now();
+    const code = await demo.admin.totp();
+    assert.match(code, /^\d{6}$/);
+    // The code is of a step newer than enrolment's: a sign-in with it right away is accepted.
+    const login = await fetch(`${demo.url}/api/auth/login`, { method: 'POST', headers: { origin: demo.url, 'content-type': 'application/json' }, body: JSON.stringify({ email: demo.admin.email, password: demo.admin.password }) });
+    assert.equal(login.status, 200, await login.clone().text());
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const verified = await fetch(`${demo.url}/api/auth/totp`, { method: 'POST', headers: { origin: demo.url, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+    assert.equal(verified.status, 200, await verified.clone().text());
+    assert.ok(Date.now() - t0 < 31_000);
 
     const me = await demo.api('GET', '/api/auth/me');
     assert.equal(me.user.email, 'ada@example.test');
