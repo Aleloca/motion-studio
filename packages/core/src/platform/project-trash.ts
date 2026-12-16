@@ -36,6 +36,10 @@ interface RecordRow {
  * locks are released instead (deleted): `CreativeLocks` keeps no state outside the table.
  */
 const KEYED_TABLES = ['review_links', 'agent_runs', 'workspace_usage'] as const;
+const toTrashed = (r: RecordRow): TrashedProject => ({
+  id: r.id, workspaceId: r.workspace_id, workspaceName: r.workspace_name ?? null, slug: r.slug, name: r.name,
+  deletedBy: r.deleted_by, deletedAt: r.deleted_at, expiresAt: trashExpiresAt(r.deleted_at), sizeBytes: r.size_bytes,
+});
 /** Never a valid slug (`SLUG_RE`), so no project ever sees these rows. */
 const trashKey = (id: string) => `~trash:${id}`;
 
@@ -111,10 +115,15 @@ export class ProjectTrash {
       `SELECT t.*, w.name AS workspace_name FROM project_trash t LEFT JOIN workspaces w ON w.id = t.workspace_id
        ORDER BY t.deleted_at DESC, t.id`,
     ).all() as unknown as RecordRow[];
-    return rows.map((r) => ({
-      id: r.id, workspaceId: r.workspace_id, workspaceName: r.workspace_name ?? null, slug: r.slug, name: r.name,
-      deletedBy: r.deleted_by, deletedAt: r.deleted_at, expiresAt: trashExpiresAt(r.deleted_at), sizeBytes: r.size_bytes,
-    }));
+    return rows.map(toTrashed);
+  }
+
+  /** One deleted project, or null when there is no such record. */
+  get(id: string): TrashedProject | null {
+    const row = this.db.prepare(
+      'SELECT t.*, w.name AS workspace_name FROM project_trash t LEFT JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ?',
+    ).get(id) as RecordRow | undefined;
+    return row ? toTrashed(row) : null;
   }
 
   /**

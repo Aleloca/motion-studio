@@ -4,12 +4,12 @@
  * and the server admin's Cestino: `GET /api/admin/trash`, `POST /api/admin/trash/:id/restore`, `DELETE /api/admin/trash/:id`.
  */
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerMessage } from '@motion-studio/shared';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { Git } from '../src/git.ts';
@@ -17,11 +17,14 @@ import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import type { TrashedProject } from '../src/platform/project-trash.ts';
+import { StorageService } from '../src/platform/storage/storage-service.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
+import { MemoryObjectStore } from './helpers/memory-object-store.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const PW = 'correct horse battery';
+const git = new Git();
 
 let dir: string;
 let app: FastifyInstance;
@@ -30,20 +33,27 @@ let p: PlatformDb;
 let acc: Accounts;
 let wss: Workspaces;
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'ms-trash-routes-'));
-  const key = randomBytes(32);
-  p = openPlatformDb(dir);
-  acc = new Accounts(p, key);
-  wss = new Workspaces(p, dir);
+let key: Buffer;
+
+/** A host and platform on `dir` (again, after a close: a restart); with `storage`, the workspaces are mirrored to its bucket. */
+async function boot(storage?: StorageService) {
   host = new WorkspaceHost({
-    dataDir: dir, store: p, secretKey: key,
+    dataDir: dir, store: p, secretKey: key, ...(storage ? { storage } : {}),
     baseDeps: {
-      git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
+      git, runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
       sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [],
     },
   });
-  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {} });
+  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: () => {}, ...(storage ? { storage } : {}) });
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'ms-trash-routes-'));
+  key = randomBytes(32);
+  p = openPlatformDb(dir);
+  acc = new Accounts(p, key);
+  wss = new Workspaces(p, dir);
+  await boot();
 });
 afterEach(async () => {
   await app?.close();
@@ -138,5 +148,47 @@ describe('deleting a project and the Cestino', () => {
       expect.objectContaining({ action: 'project.purged', target: 'acme', actor_label: boss.email, details: { recordId, name: 'Acme' } }),
     ]);
     expect(p.db.prepare("SELECT DISTINCT workspace_id FROM audit_log WHERE action LIKE 'project.%'").all()).toEqual([{ workspace_id: ws.id }]);
+  });
+
+  it('a restore whose workspace cannot be built (its folders not hydrated) answers 503 and touches nothing', async () => {
+    const { ws, w, callBoss, callWendy } = await setup();
+    const { recordId } = (await callWendy('DELETE', `${w}/projects/acme`)).json() as { recordId: string };
+    const folder = (p.db.prepare('SELECT folder FROM project_trash WHERE id = ?').get(recordId) as { folder: string }).folder;
+    const get = vi.spyOn(host, 'get').mockRejectedValueOnce(new Error('bucket down'));
+    const res = await callBoss('POST', `/api/admin/trash/${recordId}/restore`);
+    expect(res.statusCode, res.body).toBe(503);
+    expect(res.json()).toMatchObject({ code: 'workspaces-unavailable' });
+    expect(get).toHaveBeenCalledWith(ws.id);
+    expect((await callBoss('GET', '/api/admin/trash')).json()).toEqual([expect.objectContaining({ id: recordId })]);
+    expect(existsSync(join(folder, 'acme'))).toBe(true);
+    expect(existsSync(join(dir, 'workspaces', ws.id, 'projects', 'acme'))).toBe(false);
+    expect(audits().map((a) => a.action)).toEqual(['project.deleted']);
+  });
+
+  it('a restore into a workspace that is only in the bucket brings the workspace back first, then the project', { timeout: 60_000 }, async () => {
+    await app.close();
+    const bucket = new MemoryObjectStore();
+    const quiet = { log: () => {}, debounceMs: 3_600_000, scanIntervalMs: 3_600_000 };
+    const storage = new StorageService({ store: bucket, dataDir: dir, git, ...quiet });
+    await boot(storage);
+    const { ws, w, callWendy } = await setup();
+    expect((await callWendy('POST', `${w}/projects`, { name: 'Beta' })).statusCode).toBeLessThan(300);
+    const { recordId } = (await callWendy('DELETE', `${w}/projects/acme`)).json() as { recordId: string };
+    await storage.syncWorkspace(ws.id);
+    await app.close();
+    storage.close();
+
+    // The disk loses the workspace: only the bucket has it (and Beta).
+    rmSync(join(dir, 'workspaces', ws.id), { recursive: true, force: true });
+    const storage2 = new StorageService({ store: bucket, dataDir: dir, git, ...quiet });
+    await boot(storage2);
+    const boss = acc.listUsers().find((u) => u.isAdmin)!;
+    const callBoss = await as(boss.email);
+    const restored = await callBoss('POST', `/api/admin/trash/${recordId}/restore`);
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(restored.json()).toEqual({ workspaceId: ws.id, slug: 'acme' });
+    expect((await slugs(callBoss, w)).sort()).toEqual(['acme', 'beta']);
+    await app.close();
+    storage2.close();
   });
 });
