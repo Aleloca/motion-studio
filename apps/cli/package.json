@@ -1,6 +1,6 @@
 {
   "name": "@motion-studio/cli",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "Motion Studio now runs on a server: this package only points to it",
   "license": "MIT",
   "repository": {

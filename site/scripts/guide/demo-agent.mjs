@@ -20,12 +20,27 @@ import { createInterface } from 'node:readline';
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('2.1.301 (Claude Code)'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: true, subscriptionType: 'max' })); process.exit(0); }
+// The platform's check of a new Claude account (`claude -p "reply ok" --output-format json`, one plain JSON result): the
+// demo's token is always good.
+if (args[0] === '-p' && args[args.indexOf('--output-format') + 1] === 'json') {
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
+  process.exit(0);
+}
 
 const { GUIDE_COMPOSITIONS: COMPS, GUIDE_FONTS: FONTS, GUIDE_HOLD: HOLD, GUIDE_APPROVE: APPROVE } = process.env;
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const resumeAt = args.indexOf('--resume');
 const sessionId = resumeAt >= 0 ? `${args[resumeAt + 1]}${args.includes('--fork-session') ? '-fork' : ''}` : `demo-${process.pid}`;
+// Like Claude Code, the session's transcript lives in the account's config folder (`projects/<cwd>/<id>.jsonl`): the server
+// resumes a conversation only when the account holds that file.
+if (process.env.CLAUDE_CONFIG_DIR) {
+  try {
+    const dir = join(process.env.CLAUDE_CONFIG_DIR, 'projects', process.cwd().replace(/[^A-Za-z0-9]/g, '-'));
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, `${sessionId}.jsonl`), `${JSON.stringify({ type: 'demo', sessionId })}\n`);
+  } catch { /* no transcript: the server starts a new session next time */ }
+}
 const mcpAt = args.indexOf('--mcp-config');
 const bridgeEnv = (() => { try { return JSON.parse(readFileSync(args[mcpAt + 1], 'utf8')).mcpServers.studio.env; } catch { return null; } })();
 

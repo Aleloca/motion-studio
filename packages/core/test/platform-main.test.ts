@@ -340,6 +340,27 @@ describe('startPlatformServer', () => {
     const post = await fetch(`${s.url}/account`, { method: 'POST' });
     expect(post.status).toBe(404);
   });
+
+  it('whisperDetect replaces the Whisper search of the administration and of every workspace', async () => {
+    const found = { engine: 'whisper.cpp' as const, program: '/opt/whisper/bin/whisper-cli', version: '1.7.5', model: '', gpu: null, source: 'detected' as const };
+    let calls = 0;
+    const s = await start({ whisperDetect: async () => { calls++; return [found]; } });
+    const { cookie, workspaceId } = await adminWithWorkspace(s.url);
+    const get = async (path: string) => {
+      const res = await fetch(`${s.url}${path}`, { headers: { cookie, origin: s.url } });
+      expect(res.status, path).toBe(200);
+      return res.json();
+    };
+    expect((await get('/api/admin/whisper')).program).toEqual({ path: '/opt/whisper/bin/whisper-cli', version: '1.7.5' });
+    let status: { detected: unknown[]; detection: { state: string } } | undefined;
+    for (let i = 0; i < 50; i++) {
+      status = await get(`/api/w/${workspaceId}/transcription`);
+      if (status!.detection.state !== 'running' && status!.detected.length > 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(status!.detected).toEqual([expect.objectContaining({ program: '/opt/whisper/bin/whisper-cli' })]);
+    expect(calls).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('parseTrustProxy', () => {

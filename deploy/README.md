@@ -12,12 +12,12 @@ The operator's kit. The guide, with the reasons, is [docs/self-hosting.md](../do
 | `caddy/motion-studio.caddy` | The site block for an existing Caddy. |
 | `caddy/Caddyfile.standalone` | The Caddyfile of `compose.standalone.yaml`. |
 | `nginx/motion-studio.conf` | The same for nginx. |
-| `examples/stubwise-compose.override.yaml` | Keeps an existing Caddy on `ms_proxy` across its recreates (the shared-host example below). |
+| `examples/proxy-compose.override.yaml` | Keeps an existing Caddy on `ms_proxy` across its recreates (the shared-host example below). |
 
 ## Which compose file
 
 - **A reverse proxy already runs in Docker on the host** (it owns ports 80 and 443): `compose.yaml`. Create the `ms_proxy` network, connect the proxy to it, and point the proxy at `motion-studio:4400` (the Caddy snippet or the nginx file).
-- **Nothing listens on 80 and 443:** `compose.standalone.yaml`. Set `MS_PANEL_HOST` and `MS_PREVIEW_HOST` in `.env`; its Caddy gets the certificates. Add `-f compose.standalone.yaml` to every `docker compose` command below.
+- **Nothing listens on 80 and 443:** `compose.standalone.yaml`. Set `MS_PANEL_HOST` and `MS_PREVIEW_HOST` in `.env`; its Caddy gets the certificates. Copy it and its Caddyfile instead of `compose.yaml` (`cp <repo>/deploy/compose.standalone.yaml .`, then `mkdir -p caddy && cp <repo>/deploy/caddy/Caddyfile.standalone caddy/`), and add `-f compose.standalone.yaml` to every `docker compose` command below.
 
 The server needs both hostnames, the app's and the preview's, on the same container, with `Host` passed unchanged. A proxy outside Docker (nginx on the host) would need a published port: add `ports: ["127.0.0.1:4400:4400"]` to the service and proxy to `127.0.0.1:4400`.
 
@@ -108,21 +108,21 @@ apparmor_parser -r -W /etc/apparmor.d/motion-studio-bwrap
 docker compose pull && docker compose up -d
 ```
 
-## Example: the shared Hetzner host (Stubwise's Caddy)
+## Example: a shared host with a Caddy of its own
 
-The first server runs on a host whose Caddy belongs to the Stubwise compose (project `stubwise` in `/opt/stubwise`, container `stubwise-caddy-1`). That Caddyfile imports every `/opt/stubwise/caddy.d/*.caddy`. Other services run on that host: every step that touches Caddy is checked first, and Caddy is reloaded, never restarted.
+The first server runs on a host whose Caddy belongs to the proxy stack's compose (project `proxy` in `/opt/proxy`, container `proxy-caddy-1`). That Caddyfile imports every `/opt/proxy/caddy.d/*.caddy`. Other services run on that host: every step that touches Caddy is checked first, and Caddy is reloaded, never restarted.
 
 ### The network
 
-Motion Studio does not join `stubwise_default` (Stubwise's own services and databases are on it). It has `ms_proxy`, and Caddy joins that too:
+Motion Studio does not join `proxy_default` (the proxy stack's own services and databases are on it). It has `ms_proxy`, and Caddy joins that too:
 
 ```bash
 docker network create ms_proxy                         # once
-docker network connect ms_proxy stubwise-caddy-1       # live: Caddy keeps running
-docker inspect stubwise-caddy-1 -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}'   # stubwise_default ms_proxy
+docker network connect ms_proxy proxy-caddy-1       # live: Caddy keeps running
+docker inspect proxy-caddy-1 -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}'   # proxy_default ms_proxy
 ```
 
-A live connection is lost when Compose recreates the Caddy container. To keep it, save [`examples/stubwise-compose.override.yaml`](examples/stubwise-compose.override.yaml) as `/opt/stubwise/docker-compose.override.yml` (that stack's file is `docker-compose.yml`) (check that the service is called `caddy`, keep every network it already has, and merge by hand if that file exists already). Compose reads an override next to `compose.yaml` (`docker-compose.override.yml` next to `docker-compose.yml`), unless the stack is started with `-f`. It applies at Caddy's next recreate; nothing restarts now. Check it without starting anything: `cd /opt/stubwise && docker compose config | grep -A3 'networks:'`.
+A live connection is lost when Compose recreates the Caddy container. To keep it, save [`examples/proxy-compose.override.yaml`](examples/proxy-compose.override.yaml) as `/opt/proxy/docker-compose.override.yml` (that stack's file is `docker-compose.yml`) (check that the service is called `caddy`, keep every network it already has, and merge by hand if that file exists already). Compose reads an override next to `compose.yaml` (`docker-compose.override.yml` next to `docker-compose.yml`), unless the stack is started with `-f`. It applies at Caddy's next recreate; nothing restarts now. Check it without starting anything: `cd /opt/proxy && docker compose config | grep -A3 'networks:'`.
 
 `.env` as above, with `PROXY_NETWORK=ms_proxy` and `PLATFORM_TRUST_PROXY` set to `ms_proxy`'s subnet.
 
@@ -142,18 +142,18 @@ A live connection is lost when Compose recreates the Caddy container. To keep it
 ### The Caddy snippet
 
 ```bash
-# Both hostnames resolve to this host first (Caddy asks for their certificates as soon as it loads the snippet).
-dig +short motionstudio.thecove.it
-dig +short preview.motionstudio.thecove.it
-# The snippet folder is the one Caddy imports: /opt/stubwise/caddy.d mounted at /etc/caddy/conf.d.
-docker inspect stubwise-caddy-1 -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}' | grep conf.d
+# Both hostnames resolve to the host first (Caddy asks for their certificates as soon as it loads the snippet).
+dig +short studio.example.com
+dig +short preview.studio.example.com
+# The snippet folder is the one Caddy imports: /opt/proxy/caddy.d mounted at /etc/caddy/conf.d.
+docker inspect proxy-caddy-1 -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}' | grep conf.d
 
-cp <repo>/deploy/caddy/motion-studio.caddy /opt/stubwise/caddy.d/
-docker exec stubwise-caddy-1 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile \
-  && docker exec stubwise-caddy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+cp <repo>/deploy/caddy/motion-studio.caddy /opt/proxy/caddy.d/
+docker exec proxy-caddy-1 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+  && docker exec proxy-caddy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
-If the validation fails, remove the snippet again: nothing was reloaded. `caddy/motion-studio.caddy` names this host's two hostnames, `motionstudio.thecove.it` and `preview.motionstudio.thecove.it`. A copy for another server takes the hosts of its own `PLATFORM_ORIGIN` and `PREVIEW_ORIGIN`.
+If the validation fails, remove the snippet again: nothing was reloaded. `caddy/motion-studio.caddy` names two example hostnames, `studio.example.com` and `preview.studio.example.com`: put the hosts of your own `PLATFORM_ORIGIN` and `PREVIEW_ORIGIN`.
 
 ### After the snippet, once the admin exists
 

@@ -26,7 +26,7 @@ jobs:
         shell: bash
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          for f in apps/desktop/package.json package.json; do
+          for f in apps/desktop/package.json package.json plugin/.claude-plugin/plugin.json; do
             v="$(node -p "require('./$f').version")"
             if [ "$v" != "$tag" ]; then
               echo "::error::$f has version $v but the tag is $GITHUB_REF_NAME"
@@ -81,6 +81,9 @@ jobs:
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/cert.p12"
           security find-identity -v -p codesigning "$kc" | grep -c "Developer ID Application" >/dev/null
+      - name: Test the release asset check
+        shell: bash
+        run: node --test scripts/check-release-assets.test.mjs
       - name: Package and publish draft release
         shell: bash
         run: pnpm --filter motion-studio-desktop dist --publish always "-c.mac.notarize=$MAC_NOTARIZE"
@@ -91,6 +94,9 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           WIN_CSC_LINK: ${{ secrets.WIN_CERT_PFX_BASE64 }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+      - name: Check the release carries server*.yml and no latest*.yml
+        shell: bash
+        run: node scripts/check-release-assets.mjs apps/desktop/release
 
   # Independent of the desktop builds: a failed installer on one OS does not block the npm package.
   npm:
@@ -106,7 +112,7 @@ jobs:
         shell: bash
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          for f in apps/desktop/package.json apps/cli/package.json; do
+          for f in apps/desktop/package.json apps/cli/package.json plugin/.claude-plugin/plugin.json; do
             v="$(node -p "require('./$f').version")"
             if [ "$v" != "$tag" ]; then
               echo "::error::$f has version $v but the tag is $GITHUB_REF_NAME"

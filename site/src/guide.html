@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Motion Studio user guide</title>
-<meta name="description" content="How to use Motion Studio, step by step: install, brand, assets, briefs, the canvas, the chat, the editor, variants, languages, identity formats and export.">
+<meta name="description" content="How to run and use the Motion Studio server, step by step: install it with Docker, sign in, workspaces, brand, assets, briefs, the canvas, the chat, the editor, variants, languages, client review, export and the administration.">
 <link rel="icon" href="assets/favicon/favicon.ico" sizes="48x48">
 <link rel="icon" href="assets/favicon/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/favicon/apple-touch-icon.png">
@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#0f0f0f">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Motion Studio user guide">
-<meta property="og:description" content="Every feature of Motion Studio, step by step, with screenshots of the app.">
+<meta property="og:description" content="Install the Motion Studio server and use every feature, step by step, with screenshots of a demo server.">
 <meta property="og:image" content="https://aleloca.github.io/motion-studio/assets/og-image.png">
 <meta property="og:url" content="https://aleloca.github.io/motion-studio/guide.html">
 <link rel="preload" href="assets/fonts/BricolageGrotesque.woff2" as="font" type="font/woff2" crossorigin>
@@ -43,7 +43,7 @@
     <div class="wrap">
       <p class="eyebrow">{ user guide }</p>
       <h1>Using Motion Studio</h1>
-      <p>Everything the app does, in the order you meet it: install it, teach it your brand, write a brief, then iterate with the agent and the editor until every format is ready to export. The screenshots are of the real app, on three demo projects that use the brands of this site's hero: KOVA (noise-cancelling earbuds), TIDEFALL (a music festival) and Fernwise (a money app).</p>
+      <p>Motion Studio is a server your team shares: you install it once, then everyone signs in from a browser or the desktop app. This guide follows that order: <a href="#install">install the server</a> (for whoever runs it), <a href="#sign-in">daily use</a> (for everyone), and <a href="#admin-users">the administration</a> (for the server admin). The screenshots are of a demo server: Ada Park, its admin, and Leo Marin, a member, work in the workspace Studio North on three projects that use the brands of this site's hero: KOVA (noise-cancelling earbuds), TIDEFALL (a music festival) and Fernwise (a money app).</p>
     </div>
   </div>
 
@@ -52,9 +52,11 @@
       <details open>
         <summary>Contents</summary>
         <ol>
-          <li><a href="#install">Install and requirements</a></li>
-          <li><a href="#first-launch">First launch</a></li>
-          <li><a href="#settings">Settings</a></li>
+          <li><a href="#install">Install the server</a></li>
+          <li><a href="#first-admin">The first admin</a></li>
+          <li><a href="#sign-in">Sign in</a></li>
+          <li><a href="#workspaces">Workspaces, members and roles</a></li>
+          <li><a href="#settings">Workspace settings</a></li>
           <li><a href="#projects">Projects</a></li>
           <li><a href="#brand">Brand</a></li>
           <li><a href="#assets">Assets and references</a></li>
@@ -68,9 +70,17 @@
           <li><a href="#variants">Creative variants</a></li>
           <li><a href="#identity">Identity formats and store pack</a></li>
           <li><a href="#export">Export</a></li>
-          <li><a href="#git">Git and your files</a></li>
-          <li><a href="#archive">Archive and delete</a></li>
-          <li><a href="#usage">Usage and tokens</a></li>
+          <li><a href="#client-review">Client review links</a></li>
+          <li><a href="#archive">Archive and delete a creative</a></li>
+          <li><a href="#usage">Usage and budget</a></li>
+          <li><a href="#desktop">The desktop app</a></li>
+          <li><a href="#plugin">Claude Code on your computer</a></li>
+          <li><a href="#admin-users">Administration: users</a></li>
+          <li><a href="#admin-workspaces">Administration: workspaces</a></li>
+          <li><a href="#admin-claude">Administration: Claude accounts</a></li>
+          <li><a href="#admin-server">Administration: queue, security, server status</a></li>
+          <li><a href="#admin-trash">Administration: Trash</a></li>
+          <li><a href="#admin-audit">Administration: audit log</a></li>
           <li><a href="#security">Security</a></li>
           <li><a href="#troubleshooting">Troubleshooting and limits</a></li>
         </ol>
@@ -79,85 +89,158 @@
 
     <div class="guide-body">
 
-      <!-- source: README "Installation", "Requirements" -->
+      <!-- source: docs/self-hosting.md, deploy/README.md, deploy/.env.example -->
       <section class="guide-section" id="install" aria-labelledby="install-title">
-        <h2 id="install-title">Install and requirements</h2>
-        <p class="lede">Motion Studio runs on your computer and opens in your browser, or in its own desktop window. The agent is Claude Code, so it needs to be installed and signed in first.</p>
-        <h3 id="requirements">Requirements</h3>
+        <h2 id="install-title">Install the server</h2>
+        <p class="lede">The server is one Docker image, <code>ghcr.io/aleloca/motion-studio</code>, with everything it runs inside: git, FFmpeg, Chrome, Whisper and Claude Code. Each step below links its section of the <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md">self-hosting guide</a>, which gives the reasons and every detail; <a href="https://github.com/Aleloca/motion-studio/blob/main/deploy/README.md">deploy/README.md</a> has the commands in order.</p>
+        <h3 id="requirements">What you need</h3>
         <ul>
-          <li><a href="https://docs.claude.com/claude-code">Claude Code</a>, installed and signed in (<code>claude auth login</code>).</li>
-          <li>Git.</li>
-          <li>FFmpeg, to render compositions into videos (stills need none; without it, outputs show as "unverified").</li>
-          <li>Node.js 22 or newer, for the sources and <code>npx</code> (not for the desktop app).</li>
-          <li>For the npm version only: Google Chrome or Chromium, which renders the compositions. Without it, <b>Settings → System check</b> offers to download Chrome for Testing, after showing its size and with your consent. The desktop app renders with its own Chromium.</li>
+          <li><b>A Linux host with Docker Engine and Compose v2</b>, <code>amd64</code> or <code>arm64</code>. One render and two agent runs at once need about 4 vCPU and 8 GB of memory.</li>
+          <li><b>AppArmor 4, so Ubuntu 24.04 or later.</b> The agents' sandbox needs a host AppArmor profile written for AppArmor 4.</li>
+          <li><b>Two hostnames</b> pointing to the host: one for the app, one for the live preview.</li>
+          <li><b>HTTPS</b>: a reverse proxy already running in Docker on the host (Caddy, nginx, Traefik), or the standalone compose file, whose own Caddy takes ports 80 and 443.</li>
+          <li><b>An S3-compatible bucket</b> (optional, recommended): it holds the backups. Without one the data lives only on the host's disk, which is not for production.</li>
+          <li><b>A Claude account</b> for the agents: a token from <code>claude setup-token</code>, or an API key. You add it later in the app, never in a file.</li>
         </ul>
-        <h3 id="install-ways">Three ways to install</h3>
+        <p>Details: <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#requirements">Requirements</a> and <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#sizing">Sizing</a>.</p>
+        <h3 id="dns">Two hostnames</h3>
+        <p>Point both to the host (<code>A</code>, and <code>AAAA</code> with IPv6): the app, for example <code>studio.example.com</code> (<code>PLATFORM_ORIGIN</code>), and the live preview of compositions, <code>preview.studio.example.com</code> (<code>PREVIEW_ORIGIN</code>). The preview needs a host of its own, not just another port, and the proxy must pass <code>Host</code> unchanged. See <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#dns">DNS</a>.</p>
+        <h3 id="host-files">The files and the AppArmor profile</h3>
+        <p>On the host, as root, from a checkout of the repository (<code>&lt;repo&gt;</code>):</p>
+        <pre class="code" tabindex="0"><code>mkdir -p /opt/motion-studio &amp;&amp; cd /opt/motion-studio
+cp &lt;repo&gt;/deploy/compose.yaml .
+cp &lt;repo&gt;/deploy/docker/seccomp-bwrap.json .
+cp &lt;repo&gt;/deploy/.env.example .env &amp;&amp; chmod 600 .env
+
+# The AppArmor profile, once (kept in /etc/apparmor.d/, so it loads again at boot)
+install -m 644 &lt;repo&gt;/deploy/docker/apparmor-motion-studio-bwrap /etc/apparmor.d/motion-studio-bwrap
+apparmor_parser -r -W /etc/apparmor.d/motion-studio-bwrap
+aa-status | grep motion-studio-bwrap</code></pre>
+        <p>The compose files start the container with a seccomp profile, this AppArmor profile and two more options: without the loaded profile Docker refuses to start it, and without the options agents and renders do not work. It changes nothing for the other containers on the host. See <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#container-security-options">Container security options</a>.</p>
+        <h3 id="https">HTTPS: your proxy, or the standalone file</h3>
+        <ul>
+          <li><b>A reverse proxy already runs in Docker</b> (it owns ports 80 and 443): use <code>compose.yaml</code>. The server joins a network of its own, <code>ms_proxy</code>, that only it and the proxy are on, and publishes no port. Point the proxy at <code>motion-studio:4400</code> with <code>deploy/caddy/motion-studio.caddy</code> or <code>deploy/nginx/motion-studio.conf</code>, and set <code>PLATFORM_TRUST_PROXY</code> to the network's subnet. See <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#the-proxy-network">The proxy network</a>.</li>
+          <li><b>Nothing listens on 80 and 443</b>: use <code>compose.standalone.yaml</code> instead, with <code>deploy/caddy/Caddyfile.standalone</code> copied into a <code>caddy/</code> folder next to it, and <code>MS_PANEL_HOST</code> and <code>MS_PREVIEW_HOST</code> set in <code>.env</code>. Its Caddy gets the certificates. Add <code>-f compose.standalone.yaml</code> to every <code>docker compose</code> command.</li>
+        </ul>
+        <p>For the standalone file, copy it and its Caddyfile instead of <code>compose.yaml</code>:</p>
+        <pre class="code" tabindex="0"><code>cp &lt;repo&gt;/deploy/compose.standalone.yaml .
+mkdir -p caddy &amp;&amp; cp &lt;repo&gt;/deploy/caddy/Caddyfile.standalone caddy/</code></pre>
+        <p>With a proxy already in Docker (<code>compose.yaml</code>), once:</p>
+        <pre class="code" tabindex="0"><code>docker network create ms_proxy                      # once
+docker network connect ms_proxy &lt;proxy container&gt;   # live, the proxy keeps running
+docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'   # PLATFORM_TRUST_PROXY</code></pre>
+        <h3 id="env">The <code>.env</code></h3>
+        <p>Fill in <code>.env</code> next to the compose file. <code>DATA_DIR</code> (<code>/data</code>) and <code>PORT</code> (<code>4400</code>) stay as they are.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th scope="col">Variable</th><th scope="col">Value</th></tr></thead>
+          <tbody>
+            <tr><td><code>PLATFORM_ORIGIN</code></td><td>The app's address, <code>https://</code> only, e.g. <code>https://studio.example.com</code>.</td></tr>
+            <tr><td><code>PREVIEW_ORIGIN</code></td><td>The preview's address, on the other host.</td></tr>
+            <tr><td><code>SECRET_KEY</code></td><td>Secret: 64 hex characters, generated on the host straight into <code>.env</code> (below). It encrypts the stored secrets and the backups.</td></tr>
+            <tr><td><code>ADMIN_EMAIL</code></td><td>The first server admin's address. Without it a server with no admin does not start.</td></tr>
+            <tr><td><code>PLATFORM_TRUST_PROXY</code></td><td>The subnet of the network shared with the proxy, so rate limits and the audit log see the client's real address.</td></tr>
+            <tr><td><code>S3_ENDPOINT</code>, <code>S3_BUCKET</code>, <code>S3_ACCESS_KEY</code>, <code>S3_SECRET_KEY</code>, <code>S3_REGION</code></td><td>The bucket: all five or none. The two keys are secret.</td></tr>
+            <tr><td><code>TZ</code></td><td>The server's time zone, e.g. <code>Europe/Rome</code>.</td></tr>
+            <tr><td><code>MS_TAG</code></td><td>The image tag: pin a version, e.g. <code>0.2.0</code> (unset: <code>latest</code>).</td></tr>
+          </tbody>
+        </table></div>
+        <pre class="code" tabindex="0"><code>if grep -q '^SECRET_KEY=.' .env; then echo "SECRET_KEY already set: not replacing it" &gt;&amp;2; false
+else (umask 077; { grep -v '^SECRET_KEY=' .env; printf 'SECRET_KEY=%s\n' "$(openssl rand -hex 32)"; } &gt; .env.new) &amp;&amp; mv .env.new .env
+fi</code></pre>
+        <div class="callout callout--safe"><span class="callout__label">Keep the key</span>
+          <p>Keep a copy of <code>SECRET_KEY</code> outside the host, and never change it on a server that has run: the backups and the stored secrets open only with the key that sealed them. Claude accounts never go in <code>.env</code>. Every value is checked at start: a missing or wrong one stops the container with one line naming the variable. See <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#env"><code>.env</code></a>.</p>
+        </div>
+        <h3 id="first-start">First start</h3>
+        <pre class="code" tabindex="0"><code>docker compose up -d
+docker compose ps                                  # wait for "healthy"
+docker compose logs motion-studio | grep 'First admin invite'</code></pre>
+        <p>While the server has no admin, it creates an invite for <code>ADMIN_EMAIL</code> and prints its link once in the logs. With a proxy already on the host, add its site block now, and reload the proxy only after it validates. The self-hosting guide lists the checks to run before the proxy sends anything to the server (the profile loaded, the image pulled, the container under the profile, a clean stop): <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#first-start-and-the-admin-invite">First start and the admin invite</a>. To update later: <code>docker compose pull &amp;&amp; docker compose up -d</code> (<a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#updating">Updating</a>).</p>
+      </section>
+
+      <!-- source: docs/self-hosting.md "First start and the admin invite", "Administration"; packages/web/src/platform -->
+      <section class="guide-section" id="first-admin" aria-labelledby="first-admin-title">
+        <h2 id="first-admin-title">The first admin</h2>
+        <p class="lede">From the invite in the logs to the first agent run takes four steps, all in the browser.</p>
         <ol class="steps">
-          <li><b>From source</b>, available today: clone the repository, then run <code>pnpm install</code> and <code>pnpm motion-studio</code>. It builds and starts on <code>http://127.0.0.1:4317</code> and opens the browser.</li>
-          <li><b>Desktop app</b>: download the installer from the project's GitHub Releases, once published (macOS Apple Silicon and Intel, Windows, Linux). An unsigned macOS build opens the first time with right-click → <b>Open</b>.</li>
-          <li><b>From npm</b>: <code>npx @motion-studio/cli</code>, once published. The installed command is <code>motion-studio</code>.</li>
+          <li><b>Accept the invite.</b> Open the link: <b>Accept your invitation</b> asks your name and a password, twice. Press <b>Create account</b>, then <b>Sign in</b>.</li>
+          <li><b>Turn on two-step verification.</b> In the round badge's menu, <b>My account</b> → <b>Turn on two-step verification</b>: enter your password, scan the QR code with an authenticator app and type its code.</li>
+          <li><b>Create the first workspace.</b> You land in <b>Administration</b>: open <a href="#admin-workspaces">Workspaces</a> → <b>New workspace</b>, then invite the others from <a href="#admin-users">Users</a> → <b>Invite</b>.</li>
+          <li><b>Add the Claude account.</b> In <a href="#admin-claude">Claude accounts</a> → <b>Add account</b>, paste the token of <code>claude setup-token</code> (run in Claude Code on your own computer) or an API key, then add the account to the workspace under <b>Accounts of each workspace</b>.</li>
         </ol>
-        <pre class="code" tabindex="0"><code>git clone https://github.com/Aleloca/motion-studio
-cd motion-studio
-pnpm install
-pnpm motion-studio</code></pre>
-        <p>Launcher options go after the script name, for example <code>pnpm motion-studio --port 5000 --no-open</code>: <code>--port &lt;n&gt;</code> (default 4317), <code>--no-open</code> (do not open the browser) and <code>--print-url</code> (print the address of the Motion Studio already running).</p>
-        <div class="callout callout--tip"><span class="callout__label">Tip</span>
-          <p>The address printed at startup carries an access code (<code>#t=…</code>). Open Motion Studio from that link; if the interface ever asks you to reopen it from the terminal, run <code>motion-studio --print-url</code>. Only one Motion Studio runs per configuration folder: a second launch opens the one already running.</p>
+        <p>Then check <a href="#admin-server">Server status</a>: it should read "Isolation active". On a host shared with other services, start with low <b>Queue</b> limits on the whole server: 2 agent runs and 1 render. The admin's tasks are in <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#administration">Administration</a>.</p>
+        <div class="callout callout--tip"><span class="callout__label">A lost link</span>
+          <p>Add <code>ADMIN_INVITE_REISSUE=1</code> to <code>.env</code>, run <code>docker compose up -d</code>, read the new link in the logs, then remove the line.</p>
         </div>
       </section>
 
-      <!-- source: packages/web/src/screens/Welcome.tsx -->
-      <section class="guide-section" id="first-launch" aria-labelledby="first-launch-title">
-        <h2 id="first-launch-title">First launch</h2>
-        <p class="lede">The first time, a three-step setup checks your computer, asks where to keep projects and creates the first one.</p>
-        <ol class="steps">
-          <li><b>Check your setup.</b> Motion Studio looks for Node.js, Git, FFmpeg, Claude Code and its sign-in, whether live messages and interrupt work with your Claude Code version, and whether the agent sandbox is available. A missing required tool says how to fix it; <b>Continue</b> once everything needed passes.</li>
-          <li><b>Choose a workspace.</b> The folder where every project is saved (each project is a folder of JSON and Markdown files under git).</li>
-          <li><b>Create your first project.</b> Give it a name; you can then add its website in Brand.</li>
-        </ol>
-        <figure class="shot"><a class="shot__open" href="assets/guide/welcome-check.webp"><img src="assets/guide/welcome-check.webp" alt="The first-run setup, step 1 of 3: eight checks passed, from Node.js and Git to Claude Code sign-in, live messages, interrupt and the agent sandbox." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Step 1 of the setup: every check passed. The language menu is at the top right.</figcaption></figure>
+      <!-- source: packages/web/src/platform/SignIn.tsx, EnrollTotp.tsx, AccountScreen.tsx -->
+      <section class="guide-section" id="sign-in" aria-labelledby="sign-in-title">
+        <h2 id="sign-in-title">Sign in</h2>
+        <p class="lede">Everyone opens the server's address (the app's, never the preview's) in a browser or in the desktop app, and signs in with the email and password of their account.</p>
+        <ul>
+          <li>An account starts from an invitation link an admin sends you: <b>Accept your invitation</b>, then <b>Sign in</b>. Motion Studio sends no email: the admin copies the link and sends it.</li>
+          <li>With two-step verification on, the next screen, <b>Two-step verification</b>, asks for the 6-digit code of your authenticator app (<b>Verify</b>). When the server requires it for everyone, an account without it is asked to set it up at its next sign-in: scan the QR code (or enter the key by hand), type the code and <b>Confirm</b>.</li>
+          <li>The round badge at the top right opens your menu: <b>My account</b> (your name, password, two-step verification and the <b>Computers connected with Claude Code</b>) and <b>Sign out</b>.</li>
+        </ul>
+        <figure class="shot"><a class="shot__open" href="assets/guide/sign-in.webp"><img src="assets/guide/sign-in.webp" alt="Sign in to Motion Studio: the Email field with ada@example.test, the Password field and the Sign in button." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Ada Park, the demo server's admin, signs in.</figcaption></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/totp-enrol.webp"><img src="assets/guide/totp-enrol.webp" alt="Set up two-step verification: Your account needs a second step, a QR code, the key to enter by hand, Open in your authenticator app, the Code field and Confirm." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Leo Marin signs in after the server started requiring two-step verification for everyone.</figcaption></figure>
       </section>
 
-      <!-- source: README "Language", "Providers", "Video analysis"; packages/web/src/screens/AppSettings.tsx -->
+      <!-- source: packages/web/src/platform/WorkspaceSwitcher.tsx, WorkspaceAdminScreen.tsx, BudgetScreen.tsx, CodebasesScreen.tsx -->
+      <section class="guide-section" id="workspaces" aria-labelledby="workspaces-title">
+        <h2 id="workspaces-title">Workspaces, members and roles</h2>
+        <p class="lede">A workspace is a team's place on the server: its projects, members, settings, keys and Claude accounts. One person can be in several.</p>
+        <ul>
+          <li>The workspace's name in the top bar opens the <b>Workspace</b> menu, which switches to another one.</li>
+          <li>Each member has a role in each workspace: <b>Admin</b> (members, settings, keys, codebases, and archiving or deleting projects), <b>Member</b> (works on projects and creatives) or <b>Viewer</b> (looks, never changes). The <b>Server admin</b> runs the whole server from <a href="#admin-users">Administration</a>.</li>
+          <li><b>Members</b>, in the round badge's menu of a workspace admin: change a role, remove someone, or <b>Invite someone</b> with an email and a role. <b>Create invitation</b> shows the link once: copy it and send it. The page also shows the workspace's Claude accounts and its <b>Queue</b>: how many agent runs and renders it may run at once, within the server's limits.</li>
+          <li><b>Codebases</b>: the workspace's code the agents may read, never write. A workspace admin adds them with <b>Add from git</b> (with <b>Git credentials</b> for private repositories) or <b>Upload a zip</b> of up to 2 GB.</li>
+          <li><b>Budget</b> and <b>Audit log</b> are in the same menu: see <a href="#usage">Usage and budget</a> and <a href="#admin-audit">the audit log</a>.</li>
+        </ul>
+        <figure class="shot"><a class="shot__open" href="assets/guide/workspaces.webp"><img src="assets/guide/workspaces.webp" alt="Projects in Studio North, with the workspace menu open at the top right: Studio North and Studio South." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The workspace menu. The demo has a second workspace, Studio South.</figcaption></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/workspace-members.webp"><img src="assets/guide/workspace-members.webp" alt="Members of Studio North: Leo Marin, leo@example.test, as Member, with Remove Leo Marin; Invite someone with Email, Role and Create invitation; Claude accounts with Demo account, Active; and the start of the workspace's Queue." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Members, as a workspace admin sees it.</figcaption></figure>
+      </section>
+
+      <!-- source: README "Language", "Providers"; packages/web/src/screens/AppSettings.tsx -->
       <section class="guide-section" id="settings" aria-labelledby="settings-title">
-        <h2 id="settings-title">Settings</h2>
-        <p class="lede">Open <b>Settings</b> from the account menu (the round badge at the top right). They apply to every project on this computer.</p>
+        <h2 id="settings-title">Workspace settings</h2>
+        <p class="lede">Open <b>Settings</b> from the round badge's menu. They apply to the workspace you are in: to every project in it, for every member, and workspace admins change them. Notifications are your own.</p>
         <h3 id="settings-general">General: language and theme</h3>
-        <p><b>Language</b> is System, English or Italiano. System uses the first of your preferred languages that Motion Studio supports. The interface, the desktop menus and the terminal messages switch at once, and the agent replies, and writes the texts meant for you, in the chosen language. Texts saved earlier are not translated. <b>Theme</b> follows the system, or stays light or dark.</p>
+        <p><b>Language</b> is System, English or Italiano, one setting for the whole server, changed by a server admin. The interface follows it, and the agent replies, and writes the texts meant for you, in that language. <b>Theme</b> follows the system, or stays light or dark, for everyone in the workspace.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/settings-general.webp"><img src="assets/guide/settings-general.webp" alt="Settings, General: the Language menu set to System (English) and the theme picker with System, Light and Dark; on the right a card says Everything works." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>General settings. The card on the right sums up the system check.</figcaption></figure>
         <h3 id="settings-system">System check</h3>
-        <p>The same checks as the first launch, with <b>Check again</b>, plus the render engine (the Chrome or Chromium that renders compositions).</p>
-        <figure class="shot"><a class="shot__open" href="assets/guide/settings-system.webp"><img src="assets/guide/settings-system.webp" alt="Settings, System check: Node.js, Git, FFmpeg, Claude Code, sign-in, live messages, interrupt and agent sandbox, all passed, and the render engine." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
-        <h3 id="settings-agent">The agent backend</h3>
-        <p>The agent is Claude Code, the one you installed and signed in to. The <b>model</b> is set in a project's Settings → Agent and approvals (empty: Claude Code's default). Live messages and interrupt are on for Claude Code 2.1.301 and newer; to switch either off, set <code>agentLiveInput</code> or <code>agentInterrupt</code> to <code>false</code> in the workspace's <code>.studio/settings.json</code> (there is no switch in the interface).</p>
+        <p>What the agents of this workspace need on the server, with <b>Check again</b>: Node.js, Git, FFmpeg, Claude Code, a Claude account assigned to the workspace, live messages, interrupt, the agent sandbox and the render engine.</p>
+        <figure class="shot"><a class="shot__open" href="assets/guide/settings-system.webp"><img src="assets/guide/settings-system.webp" alt="Settings, System check: Node.js, Git, FFmpeg, Claude Code, Claude sign-in (a Claude account is assigned to this workspace), live messages, interrupt and agent sandbox, all passed, and the render engine." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <h3 id="settings-paid">Paid services and keys</h3>
-        <p>Paid services are optional. Add a key per provider: OpenAI (images and voice-over), ElevenLabs (voices, music, sound effects), Pexels and Unsplash (stock footage and photos). Saving a key, or its <b>Test</b> button, tries it with free, read-only requests and shows what it can do. Keys live in the system keychain (or in the <code>OPENAI_API_KEY</code>, <code>ELEVENLABS_API_KEY</code>, <code>PEXELS_API_KEY</code>, <code>UNSPLASH_ACCESS_KEY</code> environment variables) and the agent never sees them.</p>
+        <p>Paid services are optional. A workspace admin adds a key per provider: OpenAI (images and voice-over), ElevenLabs (voices, music, sound effects), Pexels and Unsplash (stock footage and photos). Saving a key, or its <b>Test</b> button, tries it with free, read-only requests and shows what it can do. Keys are stored in the workspace, encrypted on the server, and never shown to the agent.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/settings-paid.webp"><img src="assets/guide/settings-paid.webp" alt="Settings, Paid services: OpenAI, ElevenLabs, Pexels and Unsplash, each Not connected with an Add key button." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Paid services with no key set (the demo has none).</figcaption></figure>
         <div class="callout callout--safe"><span class="callout__label">Costs</span>
-          <p>Every image, voice-over, sound effect or music generation asks for confirmation before the paid call, from the agent and from Generate in Assets alike. You can turn that off in a project's Settings with <b>Confirm before using paid services</b>.</p>
+          <p>Every image, voice-over, sound effect or music generation asks for confirmation before the paid call, from the agent and from Generate in Assets alike. You can turn that off in a project's Settings with <b>Confirm before using paid services</b>. The workspace's <a href="#usage">Budget</a> caps what they may spend each month.</p>
         </div>
         <h3 id="settings-transcription">Video transcription</h3>
-        <p>When a video with speech enters a brief, Motion Studio can transcribe it: <b>Ask every time</b>, <b>Whisper on the Mac</b> (free, local; install the Small model, about 490 MB, or Large v3 Turbo, about 1.6 GB), <b>OpenAI</b> or <b>ElevenLabs</b> (paid, with a key) or <b>Never</b>. You can also point to a Whisper already installed (whisper.cpp, openai-whisper or faster-whisper); it is test-run on one second of audio before it is saved.</p>
-        <figure class="shot"><a class="shot__open" href="assets/guide/settings-transcription.webp"><img src="assets/guide/settings-transcription.webp" alt="Settings, Video transcription: the method (Ask every time selected), the Whisper models with Install buttons, and Use an installed Whisper." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+        <p>When a video with speech enters a brief, Motion Studio can transcribe it: <b>Ask every time</b>, <b>Whisper on the server</b> (free: the audio stays on the server), <b>OpenAI</b> or <b>ElevenLabs</b> (paid, with a key) or <b>Never</b>. The Whisper models, Small and Large v3 Turbo, are installed by a server admin and serve every workspace.</p>
+        <figure class="shot"><a class="shot__open" href="assets/guide/settings-transcription.webp"><img src="assets/guide/settings-transcription.webp" alt="Settings, Video transcription: the method (Ask every time selected), the Whisper models with Small installed and Large v3 Turbo not installed, and Use an installed Whisper, with the whisper.cpp found on the server." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>As a server admin sees it: models and programs are theirs to manage.</figcaption></figure>
         <h3 id="settings-notifications">Notifications and updates</h3>
-        <p><b>Notifications</b>: when the agent needs your OK (a banner, the Dock badge and a notification), when a creative is ready (only while Motion Studio is in the background), with or without a sound; <b>Send a test notification</b> checks that you see them. <b>Updates</b> shows the version; the desktop app checks for updates at launch when the build is signed.</p>
-        <figure class="shot"><a class="shot__open" href="assets/guide/settings-notifications.webp"><img src="assets/guide/settings-notifications.webp" alt="Settings, Notifications: When the agent needs your OK, When a creative is ready and Play a sound, all on, and Send a test notification." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+        <p><b>Notifications</b> are for this browser or this desktop app: when the agent needs your OK, when a creative is ready (only while Motion Studio is not in front), with or without a sound; <b>Send a test notification</b> checks that you see them. <b>Updates</b> shows the server's version.</p>
+        <figure class="shot"><a class="shot__open" href="assets/guide/settings-notifications.webp"><img src="assets/guide/settings-notifications.webp" alt="Settings, Notifications: When the agent needs your OK, When a creative is ready and Play a sound, all on, Send a test notification, and The browser has not been asked yet with Allow notifications." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
       </section>
 
       <!-- source: packages/web/src/screens/Projects.tsx, ProjectSettings.tsx -->
       <section class="guide-section" id="projects" aria-labelledby="projects-title">
         <h2 id="projects-title">Projects</h2>
-        <p class="lede">A project holds one brand: its brand kit, its Assets and references, and its creatives.</p>
+        <p class="lede">A project holds one brand: its brand kit, its Assets and References, and its creatives. Everyone in the workspace sees the same projects.</p>
         <ol class="steps">
-          <li>On <b>Projects</b>, type a name in <b>Start a new project</b> and press <b>Create</b> (or <b>+ New project</b>).</li>
+          <li>On <b>Projects</b>, type a name in <b>Start a new project</b> and press <b>Create</b> (or <b>+ New project</b>). <b>Import a project</b> takes the zip of a project folder (with its <code>project.json</code> and <code>.git</code>).</li>
           <li>Open a project: its tabs are <b>Creatives</b>, <b>Brand</b>, <b>Assets</b>, <b>References</b> and <b>Settings</b>. The search box at the top (<kbd>⌘K</kbd>) finds projects, creatives and pages.</li>
         </ol>
-        <figure class="shot"><a class="shot__open" href="assets/guide/projects.webp"><img src="assets/guide/projects.webp" alt="The Projects page: Jump back in with three recent creatives, then three projects (Fernwise, KOVA, TIDEFALL) with their brand colours, creatives, assets and fonts, and Start a new project." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/projects.webp"><img src="assets/guide/projects.webp" alt="The Projects page: Jump back in with three recent creatives, then three projects (Fernwise, KOVA, TIDEFALL) with their brand colours, creatives, assets and fonts, New project, Import a project and Start a new project." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/creatives.webp"><img src="assets/guide/creatives.webp" alt="The KOVA project's Creatives tab: the app store pack, the icons and the KOVA Air launch at v4, filters by state, Archived (1) and + New creative." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A project's creatives, filtered by state: All, Needs you, In progress, Ready, Drafts.</figcaption></figure>
+        <h3 id="project-archive">Archive and delete a project</h3>
+        <p>For workspace admins, a project's card has a menu (<b>Actions for</b> the project): <b>Archive</b> takes it out of the projects list for everyone but keeps it on the server; the archived projects are listed apart, with <b>Restore</b>. <b>Delete</b> asks first: the project disappears for everyone and its review links stop working. It goes to the server's <a href="#admin-trash">Trash</a> for 30 days, where only the server admin can restore it, or delete it for good.</p>
+        <figure class="shot"><a class="shot__open" href="assets/guide/project-archive.webp"><img src="assets/guide/project-archive.webp" alt="The Projects page with four projects; the card of KOVA 2025 has its menu open with Archive and Delete." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>KOVA 2025, last year's campaign, is about to be archived, then deleted: it now waits in the Trash.</figcaption></figure>
         <h3 id="project-settings">Project settings</h3>
-        <p><b>General</b> holds the name, the description (the agent reads both in every job) and the project icon. <b>Agent and approvals</b> holds what the agent may do without asking: automatic approval of sandboxed commands, the paid-service confirmation, how many jobs run at the same time, the rules you allowed with "Always", the agent isolation and the model. <b>Internet access</b> lists the extra websites creatives may reach, and <b>Linked code</b> the folders the agent may read (never write).</p>
-        <figure class="shot"><a class="shot__open" href="assets/guide/project-agent.webp"><img src="assets/guide/project-agent.webp" alt="Project settings, Agent and approvals: Approve sandboxed commands automatically and Confirm before using paid services both on, jobs at the same time 2, Always allowed empty, agent isolation Automatic, and the model field." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Some of these settings are shared by every project, and say so.</figcaption></figure>
+        <p><b>General</b> holds the name, the description (the agent reads both in every job) and the project icon. <b>Agent and approvals</b> holds what the agent may do without asking: automatic approval of sandboxed commands, the paid-service confirmation, how many jobs run at the same time, the rules you allowed with "Always", the agent isolation and the model (empty: Claude Code's default). <b>Internet access</b> lists the extra websites creatives may reach, and <b>Linked code</b> the workspace's codebases the agent may read (never write).</p>
+        <figure class="shot"><a class="shot__open" href="assets/guide/project-agent.webp"><img src="assets/guide/project-agent.webp" alt="Project settings, Agent and approvals: Approve sandboxed commands automatically and Confirm before using paid services both on, jobs at the same time 2, Always allowed empty, agent isolation Automatic, the model field, and on the right Internet access for creatives and Linked code." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Some of these settings are shared by every project, and say so.</figcaption></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/project-settings.webp"><img src="assets/guide/project-settings.webp" alt="Project settings, General: project name, description and the project icon picker." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
       </section>
 
@@ -175,7 +258,7 @@ pnpm motion-studio</code></pre>
         <figure class="shot"><a class="shot__open" href="assets/guide/brand-proposal.webp"><img src="assets/guide/brand-proposal.webp" alt="The KOVA Brand page after an analysis: a Suggestions ready card with 13 suggestions to review and a Review button; the summary reads the palette and fonts found." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>An analysis finished: review its 13 suggestions.</figcaption></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/brand-kit.webp"><img src="assets/guide/brand-kit.webp" alt="The KOVA brand kit after applying the suggestions: five colours with roles, three fonts with specimens (headings, body, accent), the KOVA mark, and the brand health list on the right." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The applied kit. Brand health on the right lists what is still missing.</figcaption></figure>
         <h3 id="brand-codebase">From a codebase</h3>
-        <p>Choose <b>From a codebase</b> (on the empty Brand page, or in the Sources panel) and pick the folder of your app or site, with an optional note (up to 5 per brand, mixed freely with websites). The agent reads design tokens and themes, fonts, logos and icons, and the tone of your README and store texts. It only reads: no commands, no content search, and secret files (<code>.env*</code>, keys, credentials and the like) are never opened. If anything in the folder changes during the analysis, the proposal is discarded.</p>
+        <p>Choose <b>From a codebase</b> (on the empty Brand page, or in the Sources panel) and pick one of the workspace's <a href="#workspaces">codebases</a>, with an optional note (up to 5 per brand, mixed freely with websites). The agent reads design tokens and themes, fonts, logos and icons, and the tone of your README and store texts. It only reads: no commands, no content search, and secret files (<code>.env*</code>, keys, credentials and the like) are never opened. If anything in the codebase changes during the analysis, the proposal is discarded.</p>
         <h3 id="brand-fonts">Fonts, sound and guidelines</h3>
         <ul>
           <li><b>Typography → + Add from Google Fonts</b> searches the catalogue, previews each family and adds the weights you tick to the project; <b>+ Add manually</b> links your own files.</li>
@@ -196,16 +279,16 @@ pnpm motion-studio</code></pre>
         <figure class="shot"><a class="shot__open" href="assets/guide/assets.webp"><img src="assets/guide/assets.webp" alt="KOVA's Assets: nine files (a jingle, a video, images, three fonts, the mark) with filters by type and origin on the left, and Generate and Upload at the top." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/asset-detail.webp"><img src="assets/guide/asset-detail.webp" alt="The details of a video asset: the player, the Analysis section (Not analysed, with Analyse), the description, tags and file facts, and Use in a creative." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A video's details, with its Analysis section.</figcaption></figure>
         <h3 id="video-analysis">Video analysis</h3>
-        <p>A video that enters a brief is analysed once: frames at each cut and the audio are extracted on your computer, the speech is transcribed if you allow it, and a read-only agent describes what is on screen. The result is a text file next to the video (summary, timeline, on-screen text, transcript, usable moments) that the agents read before opening the video. In Assets press <b>Analyse</b> to do it now; videos over 20 minutes ask first.</p>
+        <p>A video that enters a brief is analysed once: frames at each cut and the audio are extracted on the server, the speech is transcribed if you allow it, and a read-only agent describes what is on screen. The result is a text file next to the video (summary, timeline, on-screen text, transcript, usable moments) that the agents read before opening the video. In Assets press <b>Analyse</b> to do it now; videos over 20 minutes ask first.</p>
         <ol class="steps">
-          <li>When the video has speech and no transcription method is set, Motion Studio asks first: transcribe with Whisper (free, on your computer; it says how to install it), with OpenAI or ElevenLabs (paid, only with a key, the estimated cost shown), or <b>Continue without transcription</b>. <b>Remember the choice</b> keeps it for the next videos. Nothing is downloaded or paid without that click.</li>
+          <li>When the video has speech and the workspace has no transcription method set, Motion Studio asks first: transcribe with Whisper (free, on the server), with OpenAI or ElevenLabs (paid, only with a key, the estimated cost shown), or <b>Continue without transcription</b>. <b>Remember the choice</b> keeps it for the next videos. Nothing is paid without that click.</li>
           <li>The analysis then runs in the background. Its result appears in the video's details: the summary, the scenes with their times and on-screen text (a click moves the player there), usable moments, the transcript and tags, with <b>Analyse again</b> and <b>Edit</b>.</li>
         </ol>
-        <figure class="shot"><a class="shot__open" href="assets/guide/transcription-choice.webp"><img src="assets/guide/transcription-choice.webp" alt="Transcribe the speech of founder-interview.mp4? Transcribe with Whisper (recommended, free, with the install commands and Check again), Remember the choice, Continue without transcription and Close." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A talk to camera with speech, and no transcription method set yet.</figcaption></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/transcription-choice.webp"><img src="assets/guide/transcription-choice.webp" alt="Transcribe the speech of founder-interview.mp4? Transcribe with Whisper (recommended: free, the audio stays on the server, Small model), Remember the choice, Continue without transcription and Close." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A talk to camera with speech, and no transcription method set yet.</figcaption></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/video-analysis.webp"><img src="assets/guide/video-analysis.webp" alt="The analysis of founder-interview.mp4, Ready: the summary, two scenes with times and on-screen text, a usable moment, Transcription skipped, and tags." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The analysis, here without a transcript.</figcaption></figure>
         <h3 id="generate">Generate</h3>
         <p><b>Generate</b> makes an image (OpenAI), a voice-over (OpenAI or ElevenLabs), a sound effect or a music track (ElevenLabs) straight into Assets, after the usual paid confirmation. A tab works only when its provider's key is set.</p>
-        <figure class="shot"><a class="shot__open" href="assets/guide/generate.webp"><img src="assets/guide/generate.webp" alt="The Generate an asset dialog with Image, Voice-over, Sound effect and Music tabs; with no key set it says nothing can be generated and links to Settings." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/generate.webp"><img src="assets/guide/generate.webp" alt="The Generate an asset dialog with Image, Voice-over, Sound effect and Music tabs; with no key set it says nothing can be generated, with Open Settings." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <h3 id="references">References</h3>
         <p><b>References</b> are images for the look and feel: the agent reads them, and they can feed the brand analysis, but renders only use what is in Assets.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/references.webp"><img src="assets/guide/references.webp" alt="The References tab, empty, with Add images." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
@@ -221,20 +304,20 @@ pnpm motion-studio</code></pre>
           <li>Describe what you want to make (or start from a <b>Try</b> suggestion), and add the <b>key message</b> shown on screen.</li>
           <li>Pick the formats under <b>Where will it be published?</b>: Instagram, TikTok, YouTube, and more channels (Facebook, LinkedIn, X, Pinterest, Web, Identity, App Store, Play Store), or a <b>Custom</b> size. The <b>+</b> and <b>−</b> on a selected format add copies of it.</li>
           <li>Set the <b>video length</b>, the <b>assets to use</b> (from your computer or from Assets) and, under <b>More options</b>, notes for the agent, codebases and <b>Services</b>.</li>
-          <li>Press <b>Generate</b> (<kbd>⌘↵</kbd>), or <b>Save draft</b>. It runs in the background and tells you when it is ready.</li>
+          <li>Press <b>Generate</b> (<kbd>⌘↵</kbd>), or <b>Save draft</b>. It runs in the background on the server and tells you when it is ready.</li>
         </ol>
         <figure class="shot"><a class="shot__open" href="assets/guide/new-creative.webp"><img src="assets/guide/new-creative.webp" alt="New creative for KOVA: the goal and key message filled in by the agent, three formats selected (Post 1:1, Story/Reel 9:16, Video 16:9), a 16 s length, and the Generate button." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The form, here filled in by the agent: its fields carry the Agent mark.</figcaption></figure>
         <h3 id="brief-agent">With the agent</h3>
-        <p><b>With the agent</b> (top bar), or <b>Let the agent fill it in</b>, opens a chat with a read-only agent beside the form. Tell it what you want; the <b>+</b> under the message links code folders or attaches assets. It fills the real form and marks each field it wrote with <b>Agent</b>. A field you change by hand is yours: the agent never overwrites it unless you ask. Nothing is created until you press <b>Generate</b>; the chat then becomes the start of the creative's chat. Leaving the page keeps the session, and New creative later offers <b>Resume</b> or <b>Start over</b>.</p>
+        <p><b>With the agent</b> (top bar), or <b>Let the agent fill it in</b>, opens a chat with a read-only agent beside the form. Tell it what you want; the <b>+</b> under the message links the workspace's codebases or attaches assets. It fills the real form and marks each field it wrote with <b>Agent</b>. A field you change by hand is yours: the agent never overwrites it unless you ask. Nothing is created until you press <b>Generate</b>; the chat then becomes the start of the creative's chat. Leaving the page keeps the session, and New creative later offers <b>Resume</b> or <b>Start over</b>.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/brief-agent.webp"><img src="assets/guide/brief-agent.webp" alt="Brief with the agent: on the left the chat (the request, the agent's reply and an Agent action line), on the right the form filled in with Agent marks." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <div class="callout callout--tip"><span class="callout__label">Tip</span>
-          <p>The form warns when the text states another duration than the field ("The text says 60 s, the duration is 6 s · Use 60 s"), and estimates the tokens from your own past first generations.</p>
+          <p>The form warns when the text states another duration than the field ("The text says 60 s, the duration is 6 s · Use 60 s"), and estimates the tokens from past first generations.</p>
         </div>
         <h3 id="services">Services per creative</h3>
         <p>The brief says which external services the agent may use, per kind: images (Auto, OpenAI, Stock only, Off), voice (Auto, OpenAI, ElevenLabs, Off), music and sound effects (Auto, ElevenLabs, Off). Motion Studio enforces the choice in every agent tool, before any confirmation; a provider without its key cannot be chosen. A change applies from the next message.</p>
       </section>
 
-      <!-- source: README "How it works" steps 3-4; packages/web/src/screens/CreativeCanvas.tsx -->
+      <!-- source: README "How it works" steps 3-4, "Server" (one person edits a creative at a time); packages/web/src/screens/CreativeCanvas.tsx -->
       <section class="guide-section" id="canvas" aria-labelledby="canvas-title">
         <h2 id="canvas-title">The canvas</h2>
         <p class="lede">A creative opens on its canvas: a board per format, the formats list on the left and the chat on the right.</p>
@@ -242,13 +325,15 @@ pnpm motion-studio</code></pre>
           <li>Each board plays a <b>live preview</b> of its composition, with no render to wait for. Its badge (<b>★ v2</b>) is the version used for export.</li>
           <li>Motion Studio checks each composition (schema, files, duration against the brief); if something is off it asks the agent to fix it, up to 3 attempts, then saves the version.</li>
           <li>Point at a board for <b>Open editor</b>, or click a format in the list.</li>
-          <li>The right panel has three tabs: <b>Chat</b>, <b>Comments</b> and <b>Brief</b> (with <b>Edit the brief</b>).</li>
+          <li>The right panel has four tabs: <b>Chat</b>, <b>Comments</b>, <b>Brief</b> (with <b>Edit the brief</b>) and <b>Client</b> (see <a href="#client-review">Client review links</a>).</li>
         </ul>
         <figure class="shot"><a class="shot__open" href="assets/guide/canvas.webp"><img src="assets/guide/canvas.webp" alt="The canvas of KOVA Air launch: three boards (Story/Reel 9:16, Post 1:1, Video 16:9) at v1, the formats list on the left and the chat with the agent's first version on the right." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The first version, in three formats, each laid out for its own frame.</figcaption></figure>
         <div class="shot-row">
           <figure class="shot shot--panel"><a class="shot__open" href="assets/guide/chat.webp"><img src="assets/guide/chat.webp" alt="The chat panel: the agent's messages, a summary, Activity details and the v1 Ready card with tokens and cost." width="368" height="848" loading="lazy" decoding="async"></a><figcaption>Chat.</figcaption></figure>
           <figure class="shot shot--panel"><a class="shot__open" href="assets/guide/brief-tab.webp"><img src="assets/guide/brief-tab.webp" alt="The Brief tab: goal, key message, length, formats, assets, notes, services, tokens and Edit the brief." width="368" height="848" loading="lazy" decoding="async"></a><figcaption>Brief.</figcaption></figure>
         </div>
+        <h3 id="together">One person edits at a time</h3>
+        <p>Whoever opens a creative takes it; the others see "Leo Marin is editing this · for 3 min", follow the changes live and can <b>Ask to take over</b>. The person editing answers <b>Hand over</b> or <b>Keep it</b>; with no answer, it passes after 2 minutes. While the agent works on a creative nobody can take it over. The brand kit works the same way.</p>
       </section>
 
       <!-- source: README "Talking to the agent while it works", "The agent acts on the app" -->
@@ -258,27 +343,28 @@ pnpm motion-studio</code></pre>
         <ol class="steps">
           <li>Type in <b>Request a change</b> and press <kbd>⌘↵</kbd> (<kbd>Ctrl</kbd>+<kbd>↵</kbd> on Windows and Linux).</li>
           <li><b>Applies to</b> limits the request to some formats (all by default).</li>
-          <li><b>+</b> attaches files: from your computer (they are saved in Assets too) or from Assets.</li>
+          <li><b>+</b> attaches files: from your computer (they are saved in the project's Assets too) or from Assets.</li>
           <li><b>Services</b> changes which paid services the agent may use for this creative.</li>
         </ol>
         <div class="shot-row">
           <figure class="shot shot--panel"><a class="shot__open" href="assets/guide/composer-attach.webp"><img src="assets/guide/composer-attach.webp" alt="The + menu of the message box: From computer or From Assets." width="368" height="848" loading="lazy" decoding="async"></a><figcaption>Attach files with <b>+</b>.</figcaption></figure>
           <figure class="shot shot--panel"><a class="shot__open" href="assets/guide/stop-menu.webp"><img src="assets/guide/stop-menu.webp" alt="The message box while the agent works: Stop with its menu open (Stop, Stop and redirect…) and the send button." width="368" height="848" loading="lazy" decoding="async"></a><figcaption>Stop, or Stop and redirect.</figcaption></figure>
         </div>
-        <figure class="shot"><a class="shot__open" href="assets/guide/services.webp"><img src="assets/guide/services.webp" alt="The Services popover: Images, Voice, Music and Sound effects, each Auto, a provider or Off; providers without a key are greyed with a link to Settings." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/services.webp"><img src="assets/guide/services.webp" alt="The Services popover: Images, Voice, Music and Sound effects, each Auto, a provider or Off; providers without a key are greyed, with Add a key in Settings." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <h3 id="while-it-works">Talking to it while it works</h3>
         <p>The message box stays active while the agent works.</p>
         <ul>
-          <li><b>Send</b> (live): with Claude Code 2.1.301 or newer the message reaches the running agent, which reads it when its current step ends. It shows "Sent", then "Delivered" when Claude Code took it.</li>
+          <li><b>Send</b> (live): the message reaches the running agent, which reads it when its current step ends. It shows "Sent", then "Delivered" when Claude Code took it.</li>
           <li><b>Queue for after</b>: the message runs as the next request. You can edit, remove and reorder queued requests; after a failure, a Stop or a restart they wait for <b>Run next</b>.</li>
           <li><b>Stop</b> stops the turn at once and cancels any open approval. The next request resumes the stopped session, so the agent knows what was left half done.</li>
           <li><b>Stop and redirect…</b> stops the current step and continues the same job with your new text.</li>
         </ul>
+        <p>Only the person who started the agent, or a workspace admin, can stop it or write to it.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/agent-working.webp"><img src="assets/guide/agent-working.webp" alt="The canvas while the agent works: Working in the top bar with a live token count, the agent's first step in the chat, and a new message ready in the box with Stop and send." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A turn in progress: the status, the live token count and the steps so far.</figcaption></figure>
         <h3 id="steps">Steps and agent actions</h3>
         <p><b>Activity details</b> under a reply lists the steps the agent took (files read and written, commands, approvals). In a creative turn the agent can also act on the app, without a confirmation card: change the brief, add a format or a language, add or discard a variant, set the ★, render a version. Each action is a line marked <b>Agent action</b>. It never archives, deletes, or touches settings, keys or permissions, and paid services keep their confirmations.</p>
         <h3 id="approvals">Approvals</h3>
-        <p>Anything outside the agent's perimeter (installing a program, writing outside the project, a new website) appears as a card in the chat and at the top right (the bell, and a "Review" notice): <b>Allow</b> (this time), <b>Always here</b> (a rule for this project, revocable in its settings; offered only for safe commands, folders, web domains and paid providers) or <b>Deny</b>. Each card explains the request in plain words with risk indicators; <b>Show details</b> shows it all. With no answer in 10 minutes the request is denied.</p>
+        <p>Anything outside the agent's perimeter (installing a program, writing outside the project, a new website) appears as a card in the chat and in the activity centre (the bell, and a "Review" notice): <b>Allow</b> (this time), <b>Always here</b> (a rule for this project, revocable in its settings; offered only for safe commands, folders, web domains and paid providers) or <b>Deny</b>. Each card explains the request in plain words with risk indicators; <b>Show details</b> shows it all. With no answer in 10 minutes the request is denied. Only the person who started the agent, or a workspace admin, can answer.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/approval.webp"><img src="assets/guide/approval.webp" alt="An approval card in the chat: Opens press.kova-labs.example, The agent wants to open a web page, Uses the network, Show details, and Allow, Always here or Deny, with a countdown." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The agent asks to read a page on another site.</figcaption></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/approval-review.webp"><img src="assets/guide/approval-review.webp" alt="The activity centre, Needs you tab, with the same request and its Allow, Always here and Deny buttons." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The same request in the activity centre, from any page.</figcaption></figure>
       </section>
@@ -286,7 +372,7 @@ pnpm motion-studio</code></pre>
       <!-- source: README "How it works" step 6; packages/web/src/screens/FormatVersions.tsx, CompareDialog.tsx -->
       <section class="guide-section" id="versions" aria-labelledby="versions-title">
         <h2 id="versions-title">Versions</h2>
-        <p class="lede">Every change is a version (v1, v2…), and every version is a git commit of the project.</p>
+        <p class="lede">Every change is a version (v1, v2…), and every version is a git commit of the project on the server, so the history keeps every version.</p>
         <ul>
           <li>The ★ badge of a format opens its versions: view any of them, set the ★ (the version exported) or <b>Compare</b>.</li>
           <li><b>Compare</b> shows two versions side by side or overlaid, with one transport for both, and <b>Use vN for export</b>.</li>
@@ -314,7 +400,7 @@ pnpm motion-studio</code></pre>
           <p><kbd>⌘Z</kbd> and <kbd>⇧⌘Z</kbd> undo and redo; <kbd>Space</kbd> plays; <kbd>←</kbd> <kbd>→</kbd> step one frame; <kbd>P</kbd> comments a spot, <kbd>C</kbd> a clip, <kbd>R</kbd> a range (or <kbd>Shift</kbd>+drag on the ruler).</p>
         </div>
         <div class="callout callout--limit"><span class="callout__label">Limits</span>
-          <p>New clips, layers, custom animations, effects and new scenes stay with the agent: ask for them in the chat. An earlier version, a discarded variant, or a creative while a turn or a render runs open read-only, with the reason on the stage. Leaving with unsaved edits asks "Save · Discard · Keep editing".</p>
+          <p>New clips, layers, custom animations, effects and new scenes stay with the agent: ask for them in the chat. An earlier version, a discarded variant, a creative someone else is editing, or one while a turn or a render runs open read-only, with the reason on the stage. Leaving with unsaved edits asks "Save · Discard · Keep editing".</p>
         </div>
         <h3 id="comments">Comments for the agent</h3>
         <p>Comment a spot of the frame (<b>Comment a spot</b>, then click it), a clip (<b>Comment on clip</b>) or a time range (<b>Comment on range</b>). The comment becomes a chip in the message box, and the agent gets the clip, the time and a frame.</p>
@@ -324,7 +410,7 @@ pnpm motion-studio</code></pre>
         <p>Select an SVG clip (a logo, an icon, a vector image): the Inspector's <b>SVG content</b> edits its colours (every distinct colour, replaced everywhere), its texts and its elements (fill, stroke, hide). Each change passes the same strict SVG check as identity formats.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/svg-editor.webp"><img src="assets/guide/svg-editor.webp" alt="The case drawing selected: the Inspector's SVG content lists its colours with how many times each is used, its texts (none: lettering drawn as shapes) and its elements." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <h3 id="dark">In the dark theme</h3>
-        <figure class="shot shot--dark"><a class="shot__open" href="assets/guide/dark-editor.webp"><img src="assets/guide/dark-editor.webp" alt="The same editor in the dark theme, on the specs scene (48 dB, 36 h, 4.9 g), with the language switcher (Original, Italian, German, Japanese) under the stage." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+        <figure class="shot shot--dark"><a class="shot__open" href="assets/guide/dark-editor.webp"><img src="assets/guide/dark-editor.webp" alt="The same editor in the dark theme at v4, on the specs scene (48 dB, 36 h, 4.9 g), with the language switcher (Original (English), Italian, German, Japanese) under the stage." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
       </section>
 
       <!-- source: README "Video analysis" (transcription); packages/web/src/screens/subtitles -->
@@ -338,7 +424,7 @@ pnpm motion-studio</code></pre>
         </ul>
         <figure class="shot"><a class="shot__open" href="assets/guide/subtitles.webp"><img src="assets/guide/subtitles.webp" alt="The subtitle editor of the Fernwise Year in money video: the frame with the subtitle Fernwise shows you, in one minute, five lines with their times on the right, and the waveform timeline below." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <div class="callout callout--tip"><span class="callout__label">About this screenshot</span>
-          <p>The demo has no transcription engine, so its subtitle set was written from the voice-over's script, timed by hand on the real audio.</p>
+          <p>In the demo, the subtitle set was written from the voice-over's script and timed by hand on the real audio.</p>
         </div>
       </section>
 
@@ -358,7 +444,7 @@ pnpm motion-studio</code></pre>
           <li>Per language, the voice is <b>Translate</b> (a new voice-over with the brief's voice service, after one confirmation), <b>Keep original</b> or <b>Mute</b>.</li>
           <li><b>Review</b> each translation in a table, and switch the preview's language under the stage. Render and export per language: files are named <code>&lt;format&gt;.&lt;language&gt;</code>.</li>
         </ol>
-        <figure class="shot"><a class="shot__open" href="assets/guide/languages.webp"><img src="assets/guide/languages.webp" alt="The Languages panel: three formats ticked, Italian, German and Japanese not translated yet, each with Translate, Keep original or Mute for the voice, and Translate 3 languages." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/languages.webp"><img src="assets/guide/languages.webp" alt="The Languages panel: three formats ticked, Italian, German and Japanese not translated yet, each with Keep original chosen for the voice (no key for the voice service), and Translate 3 languages." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <div class="callout callout--limit"><span class="callout__label">Limit</span>
           <p>Right-to-left languages are listed but not supported yet. For scripts the original font cannot draw, Motion Studio adds the Noto Sans of that script.</p>
         </div>
@@ -399,69 +485,72 @@ pnpm motion-studio</code></pre>
         </table></div>
         <p>Picking a logo, favicon or app icon shows <b>Start</b>: <b>From the brand logo</b> (the agent adapts it, without redrawing it) or <b>From scratch</b> (a name or initials, style keywords, brand or free colours). A logo from scratch makes 3 concepts by default, as variants. The format's page then switches between <b>Edit</b>, <b>Image</b> and <b>Sizes</b> (every file of the set, and the icon in a browser tab, on iOS and on Android), and <b>Use as brand logo</b> adds a version to the brand kit.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/identity-start.webp"><img src="assets/guide/identity-start.webp" alt="New creative with the Identity Logo format selected: the Start section offers From the brand logo or From scratch." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
-        <figure class="shot"><a class="shot__open" href="assets/guide/identity-sizes.webp"><img src="assets/guide/identity-sizes.webp" alt="The Sizes view of the KOVA website favicon: favicon.svg, apple-touch-icon.png, icon-192.png, icon-512.png and icon-512-maskable.png, a warning about the maskable safe zone, and In context below." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The favicon set, rendered on this computer, with its warning.</figcaption></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/identity-sizes.webp"><img src="assets/guide/identity-sizes.webp" alt="The Sizes view of the KOVA website favicon: favicon.svg, apple-touch-icon.png, icon-192.png, icon-512.png and icon-512-maskable.png, a warning about the maskable safe zone, and In context below." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The favicon set, with its warning about the maskable icon.</figcaption></figure>
         <div class="callout callout--limit"><span class="callout__label">Limit</span>
           <p>A translated identity render makes only the main image, never the set.</p>
         </div>
         <h3 id="store-pack">App store pack</h3>
-        <p>The <b>Store pack</b> tile (first in the App Store and Play Store groups) opens an assistant: the app, the stores (App Store, Google Play or both), the devices, the screenshots with a caption each, an optional preview video and your real app screens. It adds one format per screenshot and device. <b>Export pack</b> writes the files in the layout each store wants, checks sizes, formats and the preview video, and adds a <code>README.txt</code> with the upload order.</p>
+        <p>The <b>Store pack</b> tile (first in the App Store and Play Store groups) opens an assistant: the app, the stores (App Store, Google Play or both), the devices, the screenshots with a caption each, an optional preview video and your real app screens. It adds one format per screenshot and device. <b>Export store pack</b> prepares the files in the layout each store wants, checks sizes, formats and the preview video, and adds a <code>README.txt</code> with the upload order.</p>
         <figure class="shot"><a class="shot__open" href="assets/guide/store-pack.webp"><img src="assets/guide/store-pack.webp" alt="The App store pack assistant, step 1 of 5 (App): the app name and one line about it; the next steps are stores and devices, screenshots, preview video and review." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/store-pack-canvas.webp"><img src="assets/guide/store-pack-canvas.webp" alt="The KOVA app store pack: a Store pack group with App Store and Play Store, three screenshots each, every one labelled with its caption." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
-        <figure class="shot"><a class="shot__open" href="assets/guide/store-pack-export.webp"><img src="assets/guide/store-pack-export.webp" alt="Export the store pack: App Store iPhone 6.9 inch and Google Play Phone, 3 of 3 screenshots each, the three iPhone screenshots with their captions, and Save to." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Export pack: one folder per store, language and device.</figcaption></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/store-pack-export.webp"><img src="assets/guide/store-pack-export.webp" alt="Export the store pack: App Store iPhone 6.9 inch and Google Play Phone, 3 of 3 screenshots each, the three iPhone screenshots with their captions, and Export 6 files." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Export store pack: one folder per store, language and device.</figcaption></figure>
       </section>
 
       <!-- source: README "Export" -->
       <section class="guide-section" id="export" aria-labelledby="export-title">
         <h2 id="export-title">Export</h2>
-        <p class="lede">Export copies the ★ version of each format into a folder you choose, rendering first what needs it.</p>
+        <p class="lede">Export prepares the ★ version of each format for download from the server, rendering first what needs it.</p>
         <ol class="steps">
           <li>Press <b>Export</b> in the creative's top bar.</li>
-          <li>Tick the formats, choose the folder (<b>Save to</b>), the <b>Resolution</b>, the <b>Frame rate</b> and the <b>Quality</b> (Standard, High, Max).</li>
-          <li>Edit the file-name pattern with <code>{title} {channel} {format} {ratio} {v} {date}</code> (and <code>{locale}</code> with languages); the dialog previews the names. <b>Save as default</b> keeps the pattern.</li>
-          <li>Press <b>Export N files</b>. The export runs in the background: the Export button shows its progress, the activity centre has <b>Cancel</b>, and <b>Show in Finder</b> appears when the files are there.</li>
+          <li>Tick the formats, choose the <b>Resolution</b>, the <b>Frame rate</b> and the <b>Quality</b> (Standard, High, Max).</li>
+          <li>Edit the file-name pattern with <code>{title} {channel} {format} {ratio} {v} {date}</code> (and <code>{locale}</code> with languages); the dialog previews the names. <b>Save as default</b> keeps the pattern for the workspace.</li>
+          <li>Press <b>Export N files</b>. The export runs in the background: the Export button shows its progress and the activity centre has <b>Cancel</b>. When the files are ready, <b>Download</b> takes one, <b>Download the zip</b> takes them all, and in the desktop app <b>Save to a folder…</b> saves them into a folder you choose. The files stay ready to download for 24 hours.</li>
         </ol>
-        <figure class="shot"><a class="shot__open" href="assets/guide/export.webp"><img src="assets/guide/export.webp" alt="Export the starred versions: three formats with their file names and ★ versions, Save to, Resolution, Frame rate, Quality (High) and the file-name pattern with its preview." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/export.webp"><img src="assets/guide/export.webp" alt="Export the starred versions: three formats with their file names and ★ versions, Resolution, Frame rate, Quality (High), the file-name pattern with its preview, and Export 3 files." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <div class="callout callout--tip"><span class="callout__label">Good to know</span>
-          <p>Export never overwrites a file (it adds <code>-2</code>, <code>-3</code>…), refuses destinations inside the workspace, and refuses two formats with the same name. A choice other than the format size at High is rendered for that export alone.</p>
+          <p>Export refuses two formats with the same file name (add <code>{format}</code>), and <b>Save to a folder…</b> never overwrites a file. A choice other than the format size at High is rendered for that export alone. Members export and download; viewers cannot download yet.</p>
         </div>
       </section>
 
-      <!-- source: README intro, "How it works" step 2 and 6, "Security" -->
-      <section class="guide-section" id="git" aria-labelledby="git-title">
-        <h2 id="git-title">Git and your files</h2>
-        <p class="lede">Everything stays on your computer, in plain files you can open.</p>
-        <ul>
-          <li>A project is a folder with <code>brand/</code>, <code>assets/</code>, <code>references/</code> and <code>creatives/</code>. Each creative keeps its working files in <code>work/</code> and its versions in <code>outputs/vN/</code>, one composition per format (<code>composition.json</code> and its <code>assets/</code>).</li>
-          <li>Each version is a git commit of the project, so the history keeps every version, including deleted creatives.</li>
-          <li>The agent cannot change the project's <code>.git/</code>, <code>.studio/</code>, <code>.claude/</code>, <code>CLAUDE.md</code> or <code>.mcp.json</code>, and Motion Studio runs git without the project's hooks.</li>
-        </ul>
+      <!-- source: README "Server" (client review links); packages/web/src/screens/ClientReview*, review page -->
+      <section class="guide-section" id="client-review" aria-labelledby="client-review-title">
+        <h2 id="client-review-title">Client review links</h2>
+        <p class="lede">A client watches a creative's videos and images on a page of your server, with no account, leaves notes on the frame, and approves or asks for changes.</p>
+        <ol class="steps">
+          <li>In the creative's <b>Client</b> tab, choose the language of the client page (Italiano or English) and press <b>Create the link for the client</b>. <b>Copy</b> it and send it.</li>
+          <li><b>Publish for the client</b>: choose the version and its files, and write <b>What changed, for the client</b>. Each publication is a version for the client, numbered on its own: the team sees "Version 1 · v4", the client sees "Version 1".</li>
+          <li>The client types their name, stops on a moment and presses <b>Leave a note on this moment</b> (or <b>Note on the whole video</b>), then <b>Approve</b> or <b>Ask for changes</b>, with an optional message for the team.</li>
+          <li>The team sees each note on the video under <b>Client notes</b>, replies to it or marks it resolved, and publishes the next version on the same link. The agent can do the loop itself: it reads the notes, makes the changes, answers them and, once you approve its card, publishes the next version.</li>
+        </ol>
+        <p>The link can be made <b>Read-only</b> (the client watches but cannot write), <b>Turn off</b>, or <b>Regenerate</b> (the current link stops working at once). The client's files are served only by the server, through addresses that expire after 6 hours.</p>
+        <figure class="shot"><a class="shot__open" href="assets/guide/review-link.webp"><img src="assets/guide/review-link.webp" alt="The KOVA Air launch canvas with the Client tab: the link with Copy and Open, Read-only, Turn off and Regenerate, Publish for the client, and under Versions for the client Version 1 · v4, which asks for changes, with its two files to download, the player at 00:04.30 and the client's note To look at." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The team's side. The address in the link box, studio.example.test, is an example.</figcaption></figure>
+        <figure class="shot"><a class="shot__open" href="assets/guide/client-review.webp"><img src="assets/guide/client-review.webp" alt="The client page of KOVA Air launch, Version 1: the Video 16:9 at 0:04 on Silence, engineered., the note of Mia (KOVA Labs) at 00:04.30 asking for the logo to stay a little longer, Leave a note on this moment, Note on the whole video, and Ask for changes and Approve." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The client's page, in English, before Mia asks for one small change.</figcaption></figure>
       </section>
 
       <!-- source: README "Archiving and deleting a creative" -->
       <section class="guide-section" id="archive" aria-labelledby="archive-title">
-        <h2 id="archive-title">Archive and delete</h2>
+        <h2 id="archive-title">Archive and delete a creative</h2>
         <ol class="steps">
           <li>From a creative's <b>⋯</b> menu (on its page or its card), <b>Archive</b> takes it out of the lists and search at once. <b>Archived</b> on the creatives page lists them, with <b>Restore</b>.</li>
-          <li><b>Delete…</b> asks first, then moves the creative's folder to the system Trash (recoverable until you empty it). The git history keeps every version.</li>
+          <li><b>Delete…</b> asks first: its folder, with every version and render, goes to the server's trash and is kept for 30 days. You cannot restore it from the app: only an administrator of the server could.</li>
           <li>On a variant group, both act on all its variants; a single variant can be archived or deleted from its row menu.</li>
         </ol>
         <figure class="shot"><a class="shot__open" href="assets/guide/creative-menu.webp"><img src="assets/guide/creative-menu.webp" alt="The creative's ⋯ menu: Add variant, Version history, Archive and Delete…" width="1440" height="900" loading="lazy" decoding="async"></a></figure>
-        <figure class="shot"><a class="shot__open" href="assets/guide/delete-confirm.webp"><img src="assets/guide/delete-confirm.webp" alt="Delete KOVA Air launch? Its folder, with every version and render, goes to the Trash. Cancel or Move to Trash." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/archived.webp"><img src="assets/guide/archived.webp" alt="Archived creatives: Pre-order teaser, archived now, with Restore and Delete…" width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/group-menu.webp"><img src="assets/guide/group-menu.webp" alt="The ⋯ menu of the TIDEFALL variant group: Version history of variant A, Archive all 3 variants and Delete all 3 variants…" width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>On a variant group, the menu acts on all its variants.</figcaption></figure>
         <div class="callout callout--limit"><span class="callout__label">Limit</span>
-          <p>Neither is possible while a request, a queued request or a render of the creative is in progress. The agent never archives or deletes.</p>
+          <p>Neither is possible while a request, a queued request or a render of the creative is in progress. The agent never archives or deletes. A whole project is archived or deleted by a workspace admin: see <a href="#project-archive">Projects</a>.</p>
         </div>
       </section>
 
-      <!-- source: README "Usage and tokens" -->
+      <!-- source: README "Usage and tokens"; packages/web/src/platform/BudgetScreen.tsx -->
       <section class="guide-section" id="usage" aria-labelledby="usage-title">
-        <h2 id="usage-title">Usage and tokens</h2>
+        <h2 id="usage-title">Usage and budget</h2>
         <p class="lede">Every agent job records the tokens Claude Code reported and, when known, the cost at API list prices.</p>
         <ul>
-          <li>The figure shown is input + output + cache-write tokens. On a Claude subscription the cost reads "at API prices it would be about…", since the usage counts toward your plan.</li>
-          <li>You see it on the running job, in today's total in the top bar (it opens Usage), in the activity centre, on each version card, on brand analyses and in the brief.</li>
-          <li><b>Settings → Usage</b> shows the last 7 days, by project and by kind of work, and the paid services.</li>
+          <li>The figure shown is input + output + cache-write tokens. You see it on the running job, in today's total in the top bar, in the activity centre, on each version card, on brand analyses and in the brief.</li>
+          <li><b>Settings → Usage</b> shows the last 7 days for every project in the workspace, by project and by kind of work, and the paid services.</li>
+          <li><b>Budget</b>, in the round badge's menu, sets monthly caps in USD on the paid services (total, OpenAI, ElevenLabs), per calendar month (UTC). At 80% of a cap everyone is warned; at 100% paid actions are refused. Workspace admins change the caps; Claude's own usage is shown but not counted against them.</li>
         </ul>
         <figure class="shot"><a class="shot__open" href="assets/guide/settings-usage.webp"><img src="assets/guide/settings-usage.webp" alt="Settings, Usage: Claude tokens for the last 7 days as bars, by project (Fernwise, KOVA, TIDEFALL) and by kind of work, with the estimate at API prices, and paid services." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
         <p>The bell opens the <b>activity centre</b>: what needs you, what is running (with Cancel) and what is done, with today's tokens.</p>
@@ -471,42 +560,149 @@ pnpm motion-studio</code></pre>
         </div>
       </section>
 
-      <!-- source: README "Security" -->
+      <!-- source: README "Installation" (desktop app); apps/desktop -->
+      <section class="guide-section" id="desktop" aria-labelledby="desktop-title">
+        <h2 id="desktop-title">The desktop app</h2>
+        <p class="lede">The desktop app opens your server in a window of its own, with a few things a browser cannot do.</p>
+        <ul>
+          <li>Download the installer from the project's <a href="https://github.com/Aleloca/motion-studio/releases">GitHub Releases</a> (macOS Apple Silicon and Intel, Windows, Linux).</li>
+          <li>At first start it asks for the <b>Server address</b>, for example <code>studio.example.com</code>, and <b>Connect</b> opens the server's sign-in. <b>Change Server…</b> (in the app menu on macOS, in Help on Windows and Linux) goes back to the address.</li>
+          <li><b>Save to a folder…</b> saves the files of an export into a folder you choose, and <b>Import a folder</b> imports a project folder (the app zips and sends it for you).</li>
+          <li>Notifications also show the Dock badge on macOS.</li>
+        </ul>
+      </section>
+
+      <!-- source: README "Claude Code on your computer"; plugin/ -->
+      <section class="guide-section" id="plugin" aria-labelledby="plugin-title">
+        <h2 id="plugin-title">Claude Code on your computer</h2>
+        <p class="lede">With the <code>motion-studio</code> plugin, a member of a workspace (not a viewer) works on the server's projects with the Claude Code on their own computer; a push becomes a normal version, checked by the server like the agent's.</p>
+        <ol class="steps">
+          <li><b>Install</b>, in Claude Code (it needs Node 22.13 and git 2.38 or newer):
+            <pre class="code" tabindex="0"><code>/plugin marketplace add Aleloca/motion-studio
+/plugin install motion-studio@motion-studio</code></pre></li>
+          <li><b>Sign in.</b> Ask Claude to sign in to your server, at the app's address (never the preview's). The browser opens on the server, on <b>Connect Claude Code</b>: enter a two-step code and press <b>Connect</b> (two-step verification must be on). The sign-in lasts 90 days; <b>My account → Computers connected with Claude Code</b> lists every computer with <b>Revoke</b>.</li>
+          <li><b>Clone.</b> <code>/motion-studio:clone</code> (or ask Claude) downloads a project into a folder linked to it, with each creative's latest compositions.</li>
+          <li><b>Work and push.</b> Claude takes the creative (the app shows "Leo Marin (Claude Code)" as its editor), writes the new version, checks it, previews it in the browser and pushes. The push becomes a version labelled "Claude Code" with your name.</li>
+        </ol>
+        <p><code>/motion-studio:export</code> exports a creative to your Downloads folder; <code>/motion-studio:feedback</code> reads the client's notes, applies them, asks you before publishing the next version for the client and answers every note. Paid services run on the workspace's keys and budget, after your yes. New creatives, briefs, formats, translations and variants are made in the app.</p>
+      </section>
+
+      <!-- source: packages/web/src/platform/admin/UsersSection.tsx -->
+      <section class="guide-section" id="admin-users" aria-labelledby="admin-users-title">
+        <h2 id="admin-users-title">Administration: users</h2>
+        <p class="lede"><b>Administration</b>, in a server admin's round badge menu (<code>/admin</code>), runs the whole server, outside any workspace: Users, Workspaces, Claude accounts, Queue, Security, Server status, Trash and the Audit log.</p>
+        <ul>
+          <li><b>Users</b> lists everyone who can sign in, with the <b>Admin</b> and <b>2FA</b> badges.</li>
+          <li><b>Invite</b> opens <b>Invite a user</b>: the email, <b>Server admin</b> if they will run the server too, and a <b>Workspace (optional)</b> with its role. <b>Create invitation</b> shows the link once: copy it and send it.</li>
+          <li>A user's ⋯ menu: <b>Disable</b> (they are signed out and cannot sign in), <b>Make admin</b> or <b>Remove admin</b>, and <b>Reset 2FA</b> (they set it up again). You cannot remove your own administrator rights or disable your own account.</li>
+        </ul>
+        <figure class="shot"><a class="shot__open" href="assets/guide/admin-users.webp"><img src="assets/guide/admin-users.webp" alt="Administration, Users: Ada Park, ada@example.test, with the Admin and 2FA badges, and Leo Marin, leo@example.test, each with a ⋯ menu, and Invite at the top right; the sections are listed on the left." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+      </section>
+
+      <!-- source: packages/web/src/platform/admin/WorkspacesSection.tsx -->
+      <section class="guide-section" id="admin-workspaces" aria-labelledby="admin-workspaces-title">
+        <h2 id="admin-workspaces-title">Administration: workspaces</h2>
+        <p class="lede">The server's workspaces, their names and who is in them.</p>
+        <ul>
+          <li><b>New workspace</b> creates one; its ⋯ menu has <b>Rename…</b>.</li>
+          <li><b>Open members</b> opens the workspace's <a href="#workspaces">Members</a>, where you set each person's role: Admin, Member or Viewer. A workspace needs at least one admin.</li>
+          <li>A workspace needs a Claude account before its agents can work: assign one in <a href="#admin-claude">Claude accounts</a>.</li>
+        </ul>
+        <figure class="shot"><a class="shot__open" href="assets/guide/admin-workspaces.webp"><img src="assets/guide/admin-workspaces.webp" alt="Administration, Workspaces: Studio North and Studio South, each with Open members and a ⋯ menu, and New workspace at the top right." width="1440" height="900" loading="lazy" decoding="async"></a></figure>
+      </section>
+
+      <!-- source: docs/self-hosting.md "Administration"; packages/web/src/platform/admin/ClaudeSection.tsx -->
+      <section class="guide-section" id="admin-claude" aria-labelledby="admin-claude-title">
+        <h2 id="admin-claude-title">Administration: Claude accounts</h2>
+        <p class="lede">The agents never use a personal login: they use the Claude accounts a server admin adds here. Only a server admin sees and changes them; they never come from <code>.env</code> or an environment variable.</p>
+        <ol class="steps">
+          <li><b>Add account</b>: an <b>Account name</b>, the <b>Type</b> (<b>Token (claude setup-token)</b> or <b>API key</b>) and the token itself. The server checks it with a short call before saving it, stores it encrypted with <code>SECRET_KEY</code> and never shows it again. Its ⋯ menu renames it, <b>Replace the token…</b> or <b>Delete</b>.</li>
+          <li>Under <b>Accounts of each workspace</b>, <b>Choose an account</b> and <b>Add</b> it to a workspace. The agent uses them in this order: when one is at its limit, it moves on to the next; when all are, new work waits and starts by itself ("At the limit until HH:MM").</li>
+        </ol>
+        <figure class="shot"><a class="shot__open" href="assets/guide/admin-claude.webp"><img src="assets/guide/admin-claude.webp" alt="Administration, Claude accounts: Demo account, a token from claude setup-token, Active, used by Studio North; under Accounts of each workspace, Studio North has 1. Demo account and Studio South has No account, with Choose an account and Add." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Studio North uses the demo account; Studio South has none yet, so its agents cannot start.</figcaption></figure>
+      </section>
+
+      <!-- source: docs/self-hosting.md "Sizing", "Administration", "Backups and restore"; packages/web/src/platform/admin -->
+      <section class="guide-section" id="admin-server" aria-labelledby="admin-server-title">
+        <h2 id="admin-server-title">Administration: queue, security, server status</h2>
+        <h3 id="admin-queue">Queue</h3>
+        <p>How many agent runs and renders go at once, <b>On the whole server</b> (by default 4 and 2) and <b>In each workspace</b> (2 and 1, unless it sets its own). The jobs beyond the limits wait in line and start by themselves; a workspace admin can only lower their own. On a host shared with other services, start at 2 agent runs and 1 render on the whole server and raise them when the host has room.</p>
+        <h3 id="admin-security">Security</h3>
+        <p><b>Require two-step verification for everyone</b>: members without it are asked to set it up at their next sign-in (the Claude Code plugin requires it in any case). <b>Keep the audit log for</b> sets how many days the audit log is kept, from 30 to 36500.</p>
+        <h3 id="admin-status">Server status</h3>
+        <p>Whether the server is ready to work. Its dot in the menu warns when something needs attention.</p>
+        <ul>
+          <li><b>Agents</b>: the Claude Code version, and <b>Isolation</b>, which must read "Isolation active". "Isolation not available" means the container started without its <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#container-security-options">security options</a>: agents do not start.</li>
+          <li><b>Storage and backups</b>: the bucket, the units in sync and the last database backup, with <b>Back up now</b>. The database is backed up every hour, encrypted with <code>SECRET_KEY</code>; projects reach the bucket within seconds of a change. To restore, see <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md#backups-and-restore">Backups and restore</a>.</li>
+          <li><b>Transcription</b>: the Whisper program in the image and its models. <b>Install</b> Small or Large v3 Turbo: they are downloaded into the volume and serve every workspace.</li>
+        </ul>
+        <figure class="shot"><a class="shot__open" href="assets/guide/admin-server.webp"><img src="assets/guide/admin-server.webp" alt="Administration, Server status: Agents with the Claude Code version and Isolation Active; Storage and backups with the endpoint, the bucket, 5 units in sync, the last sync and the last backup with Back up now; Transcription with the Whisper program, Small installed and Large v3 Turbo with Install." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A server ready to work. The demo's bucket, s3.example.test, is an example.</figcaption></figure>
+      </section>
+
+      <!-- source: docs/self-hosting.md "Administration" (Trash); packages/web/src/platform/admin/TrashSection.tsx -->
+      <section class="guide-section" id="admin-trash" aria-labelledby="admin-trash-title">
+        <h2 id="admin-trash-title">Administration: Trash</h2>
+        <p class="lede">A deleted project is not removed at once: it waits here for 30 days, then it is gone for good.</p>
+        <ul>
+          <li>Each row shows the project, its workspace, who deleted it and when, the days left and its size. Its review links stopped working when it was deleted.</li>
+          <li><b>Restore</b> puts it back into its workspace, under another name if the original is taken. A project whose workspace no longer exists cannot be restored.</li>
+          <li><b>Delete permanently</b> asks you to type the project's name: its files and its review links are gone for good, with no undo.</li>
+        </ul>
+        <figure class="shot"><a class="shot__open" href="assets/guide/admin-trash.webp"><img src="assets/guide/admin-trash.webp" alt="Administration, Trash: KOVA 2025, Workspace Studio North, deleted by ada@example.test, 30 days left, 47 KB, with a ⋯ menu." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>KOVA 2025, deleted from Studio North a moment ago.</figcaption></figure>
+      </section>
+
+      <!-- source: packages/web/src/platform/AuditTable.tsx -->
+      <section class="guide-section" id="admin-audit" aria-labelledby="admin-audit-title">
+        <h2 id="admin-audit-title">Administration: audit log</h2>
+        <p class="lede">Who did what, and when: sign-ins, invitations, roles, locks, agent runs, client reviews, deleted projects.</p>
+        <ul>
+          <li>Filter by <b>Person</b>, <b>Workspace</b>, <b>Action</b> and dates (<b>From</b>, <b>To</b>), then <b>Apply</b>; <b>Load more</b> goes further back and <b>Export CSV</b> downloads the rows.</li>
+          <li>Workspace admins see their own workspace's log, from <b>Audit log</b> in their menu.</li>
+          <li>The plugin's calls to the server are recorded; the steps Claude Code takes on a member's own computer are not.</li>
+        </ul>
+        <figure class="shot"><a class="shot__open" href="assets/guide/admin-audit.webp"><img src="assets/guide/admin-audit.webp" alt="The audit log of today, filtered by date with Apply and Export CSV: entries by ada@example.test, the client Mia (KOVA Labs) and Client, such as lock.taken, review.published, review.note.added, review.sent and project.deleted kova-2025." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Today on the demo server: the client's review, the locks, and KOVA 2025 deleted.</figcaption></figure>
+      </section>
+
+      <!-- source: README "Security", "Server"; SECURITY.md; docs/self-hosting.md -->
       <section class="guide-section" id="security" aria-labelledby="security-title">
         <h2 id="security-title">Security</h2>
         <ul>
-          <li><b>Sandbox</b> (macOS; Linux with bubblewrap and socat): every agent job runs isolated. It writes only in the project folder, cannot read sensitive folders (SSH keys, cloud credentials, keychains, Motion Studio's configuration), and reaches only package registries, CDNs and the domains you allow. If the sandbox cannot start, commands do not run.</li>
+          <li><b>Isolated agents</b>: every agent run on the server runs in a sandbox, away from the server's data, the other workspaces and projects, and the Claude accounts' folders. It reaches only package registries, CDNs and the websites you allow. The server never runs an agent without its sandbox.</li>
           <li><b>Automatic approval</b> of sandboxed commands is safe because an approved command still runs inside the sandbox; everything else asks.</li>
-          <li><b>Linked codebases</b> and codebase brand sources are read-only; secret files are never opened.</li>
-          <li><b>API keys</b> stay in the system keychain; the agent never sees them, and its tools ask Motion Studio to call the providers.</li>
-          <li><b>Compositions</b> written by the agent are rendered outside the sandbox but isolated: their own local server, no network, sandboxed frames, and a render page whose requests outside the composition are blocked.</li>
-          <li><b>Access code</b>: Motion Studio's APIs answer only to the interface opened from the terminal link.</li>
+          <li><b>Codebases</b> and codebase brand sources are read-only; secret files are never opened.</li>
+          <li><b>Secrets</b>: the Claude tokens and the paid-service keys are stored encrypted with <code>SECRET_KEY</code>; the agent never sees them, and its tools ask Motion Studio to call the providers.</li>
+          <li><b>Compositions</b> written by the agent are rendered isolated, and the live preview runs on a host of its own, away from the app's session.</li>
+          <li><b>Accounts</b>: invitations only, two-step verification (required for everyone if you choose), limits on sign-in attempts, and the audit log.</li>
         </ul>
-        <div class="callout callout--safe"><span class="callout__label">Without the sandbox</span>
-          <p>On Windows, Linux without bubblewrap, or with isolation turned off, the agent's commands can read and write anywhere you can. Motion Studio reports it in the System check; analyze only websites you trust.</p>
-        </div>
+        <p>The full model, and how to report a vulnerability, are in <a href="https://github.com/Aleloca/motion-studio/blob/main/SECURITY.md">SECURITY.md</a>.</p>
       </section>
 
-      <!-- source: README "Current agent limits", "Requirements", "Editing a composition directly" (current limits) -->
+      <!-- source: docs/self-hosting.md "Known limits", "Container security options"; README "Current agent limits" -->
       <section class="guide-section" id="troubleshooting" aria-labelledby="troubleshooting-title">
         <h2 id="troubleshooting-title">Troubleshooting and limits</h2>
         <h3 id="trouble">When something does not work</h3>
         <ul>
-          <li><b>The interface asks to reopen it from the terminal link</b>: run <code>motion-studio --print-url</code> and open that address.</li>
-          <li><b>"Motion Studio is already running"</b>: only one runs per configuration folder; the launcher opens the one already running.</li>
-          <li><b>Outputs show as "unverified"</b>: install FFmpeg.</li>
-          <li><b>No Chrome to render</b> (npm version): <b>Settings → System check</b> offers to download Chrome for Testing.</li>
-          <li><b>A version is incomplete</b>: the chat says what is wrong and what to do; changing the brief's duration checks it again at once.</li>
+          <li><b>Docker refuses to start the container</b> ("unable to apply apparmor profile"): load the AppArmor profile (<a href="#host-files">The files and the AppArmor profile</a>).</li>
+          <li><b>The container stops at start</b> with one line naming a variable: fix that value in <code>.env</code>.</li>
+          <li><b>Server status reads "Isolation not available"</b>, and agent runs are refused: the container started without its security options (another orchestrator, an edited compose file).</li>
+          <li><b>"No Claude account can be used by this workspace"</b>: a server admin assigns one in <a href="#admin-claude">Claude accounts</a>, or replaces a token in error.</li>
+          <li><b>The first admin's link is lost</b>: start once with <code>ADMIN_INVITE_REISSUE=1</code> in <code>.env</code>, then remove the line.</li>
+          <li><b>"Too many attempts. Try again in a few minutes."</b> at sign-in: wait, then sign in again.</li>
+          <li><b>The desktop app cannot reach the server</b>: check the address, or <b>Change Server…</b>.</li>
           <li><b>An unsigned macOS app does not open</b>: right-click it, then <b>Open</b>.</li>
+          <li><b>A version is incomplete</b>: the chat says what is wrong and what to do; changing the brief's duration checks it again at once.</li>
         </ul>
         <h3 id="limits">Current limits</h3>
         <ul>
-          <li>Folder names with glob characters (<code>( ) [ ] { } * ?</code>, and <code>\</code> on macOS and Linux) are refused for workspaces, projects and codebases: rename the folder.</li>
+          <li>Hosts other than Ubuntu 24.04 are not measured: the security options may need changes there.</li>
+          <li>The server's time zone (<code>TZ</code>) is everyone's: a viewer in another zone sees the server's times.</li>
+          <li>Keep the path of <code>DATA_DIR</code> plain: with <code>( ) [ ] { } * ?</code> or <code>\</code> in it, agent runs are refused.</li>
           <li>Image, voice, sound, music and stock providers are described but have not been verified live with real keys.</li>
           <li>Right-to-left languages are not supported yet; translated identity renders make only the main image.</li>
-          <li>On Ubuntu 24.04 and later the AppImage may need an AppArmor profile to start.</li>
+          <li>Viewers cannot download exports yet.</li>
+          <li>On Ubuntu 24.04 and later the desktop app's AppImage may need an AppArmor profile to start.</li>
         </ul>
-        <p>More in the <a href="https://github.com/Aleloca/motion-studio/blob/main/README.md">README</a> and the <a href="https://github.com/Aleloca/motion-studio/tree/main/docs">docs</a>.</p>
+        <p>More in the <a href="https://github.com/Aleloca/motion-studio/blob/main/docs/self-hosting.md">self-hosting guide</a>, the <a href="https://github.com/Aleloca/motion-studio/blob/main/README.md">README</a> and the <a href="https://github.com/Aleloca/motion-studio/tree/main/docs">docs</a>.</p>
         <a class="back-top" href="#main">Back to the top ↑</a>
       </section>
 
@@ -524,7 +720,7 @@ pnpm motion-studio</code></pre>
       <li><a href="https://github.com/Aleloca/motion-studio/tree/main/docs">Docs</a></li>
       <li><a href="https://github.com/Aleloca/motion-studio/blob/main/LICENSE">MIT licence</a></li>
     </ul>
-    <p class="muted small">Open source, and it runs on your computer. This page has no analytics and no trackers.</p>
+    <p class="muted small">Open source, and it runs on your own server. This page has no analytics and no trackers.</p>
   </div>
 </footer>
 </body>

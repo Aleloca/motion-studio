@@ -1,15 +1,32 @@
-// A small driver for the guide's screenshots over CDP (site/scripts/chrome.mjs): go to a route of the app, find and click
-// controls by their visible text, type into fields the way React sees it, and capture the page or one element as webp.
+// A small driver for the guide's screenshots over CDP (site/scripts/chrome.mjs): open a page of the server, go to a route of
+// the app, find and click controls by their visible text, type into fields the way React sees it, sign in, and capture the
+// page or one element as webp. `isolated`: the page lives in its own browser context (its own cookies), signed out.
 import { writeFileSync } from 'node:fs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function openApp(chrome, appUrl, { width = 1440, height = 900 } = {}) {
-  const page = await chrome.newPage();
+/** A page in a new browser context of its own: no cookie of the other pages (a client, or another person). */
+async function isolatedPage(chrome) {
+  const { browserContextId } = await chrome.browser.send('Target.createBrowserContext', { disposeOnDetach: true });
+  const { targetId } = await chrome.browser.send('Target.createTarget', { url: 'about:blank', browserContextId });
+  const { sessionId } = await chrome.browser.send('Target.attachToTarget', { targetId, flatten: true });
+  const page = chrome.browser.session(sessionId, targetId);
+  return { page, dispose: () => chrome.browser.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {}) };
+}
+
+export async function openApp(chrome, appUrl, { width = 1440, height = 900, isolated = false } = {}) {
+  const own = isolated ? await isolatedPage(chrome) : { page: await chrome.newPage(), dispose: null };
+  const page = own.page;
+  const origin = new URL(appUrl).origin;
   const errors = [];
   page.on('Runtime.exceptionThrown', (p) => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
   await page.send('Runtime.enable'); await page.send('Page.enable');
   await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  // English whatever the computer's language: the pages outside a workspace (sign-in, administration, the client's page)
+  // follow the browser's.
+  const { userAgent } = await page.send('Runtime.evaluate', { expression: 'navigator.userAgent', returnByValue: true }).then((r) => ({ userAgent: r.result.value }));
+  await page.send('Network.setUserAgentOverride', { userAgent, acceptLanguage: 'en-US,en' });
+  await page.send('Emulation.setLocaleOverride', { locale: 'en-US' });
   await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
   await page.goto(appUrl);
   await sleep(1500);
@@ -35,6 +52,34 @@ export async function openApp(chrome, appUrl, { width = 1440, height = 900 } = {
       await page.send('Page.reload', {});
       await loaded;
       await sleep(1500);
+    },
+    /** Loads a path of the server (`/w/<id>/#/…`, `/admin#/users`, `/r/<token>`) as a new document. */
+    async open(path, { settle = 2000 } = {}) {
+      // A full load, also when only the hash differs from the page on show (that navigation fires no load event).
+      const loaded = new Promise((r) => { const off = page.on('Page.loadEventFired', () => { off(); r(); }); });
+      await page.send('Page.navigate', { url: 'about:blank' });
+      await loaded;
+      await page.goto(`${origin}${path}`);
+      await sleep(settle);
+    },
+    /** Signs in on the sign-in screen on show: e-mail and password, then (when asked) the code `totp()` gives. */
+    async signIn({ email, password, totp = null }) {
+      await app.fill('input[type=email]', email);
+      await app.fill('input[type=password]', password);
+      await js(() => document.querySelector('form').requestSubmit());
+      const next = await app.waitFor(() => (document.querySelector('input[autocomplete=one-time-code]') ? 'code' : !document.querySelector('input[type=email]') ? 'in' : null), { what: 'the sign-in to answer' });
+      if (next === 'code') {
+        if (!totp) throw new Error('the server asks for a code and none was given');
+        await app.fill('input[autocomplete=one-time-code]', await totp());
+        await js(() => document.querySelector('form').requestSubmit());
+        await app.waitFor(() => !document.querySelector('input[autocomplete=one-time-code]'), { what: 'the code to be accepted' });
+      }
+      await sleep(1500);
+    },
+    /** Closes the page (and its own browser context). */
+    async close() {
+      await page.close().catch(() => {});
+      await own.dispose?.();
     },
     async go(hash, { settle = 1200 } = {}) {
       await js((h) => { location.hash = h; }, hash);

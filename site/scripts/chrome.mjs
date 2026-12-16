@@ -12,15 +12,16 @@ const CANDIDATES = [
   '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].filter(Boolean);
 
-export async function launchChrome() {
+/** `lang`: the browser's own language (its date fields, its Accept-Language), e.g. `en-US`; absent, the computer's. */
+export async function launchChrome({ lang = null } = {}) {
   const bin = CANDIDATES.find((p) => existsSync(p));
   if (!bin) throw new Error('Chrome not found: set CHROME to its path');
   const profile = mkdtempSync(join(tmpdir(), 'ms-site-chrome-'));
   const proc = spawn(bin, [
     '--headless=new', `--user-data-dir=${profile}`, '--use-mock-keychain', '--password-store=basic',
     '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-    '--autoplay-policy=no-user-gesture-required', '--hide-scrollbars', 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    '--autoplay-policy=no-user-gesture-required', '--hide-scrollbars', ...(lang ? [`--lang=${lang}`] : []), 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'], ...(lang ? { env: { ...process.env, LANG: `${lang.replace('-', '_')}.UTF-8` } } : {}) });
   const stop = () => { if (proc.exitCode === null) proc.kill('SIGKILL'); rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); };
   const wsUrl = await new Promise((resolve, reject) => {
     let buf = '';

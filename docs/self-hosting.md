@@ -62,7 +62,7 @@ apparmor_parser -r -W /etc/apparmor.d/motion-studio-bwrap
 It changes nothing for the other containers on the host, and the host-wide setting stays as it is: never turn off `kernel.apparmor_restrict_unprivileged_userns` for this.
 
 - **Profile not loaded:** Docker refuses to start the container ("unable to apply apparmor profile").
-- **Container started without the options** (another orchestrator, an edited compose file): the server starts, but every agent run is refused with `isolation-unavailable` and renders fail because Chrome has no usable sandbox. **Administration → Agents** says "Isolation not available" with the reason. The server never runs an agent without its sandbox.
+- **Container started without the options** (another orchestrator, an edited compose file): the server starts, but every agent run is refused with `isolation-unavailable` and renders fail because Chrome has no usable sandbox. **Administration → Server status** says, under **Agents**, "Isolation not available" with the reason. The server never runs an agent without its sandbox.
 
 ## The proxy network
 
@@ -73,7 +73,7 @@ docker network create ms_proxy                      # once
 docker network connect ms_proxy <proxy container>   # live, the proxy keeps running
 ```
 
-A live connection is lost when the proxy's container is recreated. For a proxy started by Compose, add the network to its service in a `compose.override.yaml` next to its compose file ([`deploy/examples/stubwise-compose.override.yaml`](../deploy/examples/stubwise-compose.override.yaml)); it applies at the proxy's next recreate. `PLATFORM_TRUST_PROXY` is the subnet of `ms_proxy`: `docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'`.
+A live connection is lost when the proxy's container is recreated. For a proxy started by Compose, add the network to its service in a `compose.override.yaml` next to its compose file ([`deploy/examples/proxy-compose.override.yaml`](../deploy/examples/proxy-compose.override.yaml)); it applies at the proxy's next recreate. `PLATFORM_TRUST_PROXY` is the subnet of `ms_proxy`: `docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'`.
 
 ## `.env`
 
@@ -91,7 +91,7 @@ Copy `deploy/.env.example` to `.env` next to the compose file, `chmod 600`, and 
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` | The bucket: all five or none. The two keys are **secret**. `S3_PATH_STYLE=0` switches to virtual-hosted addressing. |
 | `TZ` | The server's time zone, e.g. `Europe/Rome`. |
 
-The compose file also reads `MS_TAG` (the image tag), `PROXY_NETWORK` (the network shared with the proxy, default `ms_proxy`) and, for the standalone file, `MS_PANEL_HOST` and `MS_PREVIEW_HOST`.
+The compose file also reads `MS_TAG` (the image tag), `PROXY_NETWORK` (the network shared with the proxy, default `ms_proxy`) and, for the standalone file, `MS_PANEL_HOST` and `MS_PREVIEW_HOST`. The standalone file's Caddy reads `caddy/Caddyfile.standalone` next to it: copy `deploy/caddy/Caddyfile.standalone` into a `caddy/` folder there.
 
 `SECRET_KEY` is generated on the host straight into `.env`, never on a command line. The command refuses when `.env` already has a key:
 
@@ -126,7 +126,7 @@ Before the proxy sends anything to the server, check the runtime, in this order:
 5. **It stops cleanly:** `docker compose restart`, then `docker compose logs --since 3m motion-studio` has no `Shutdown timed out`, and the restart took well under the 70 s grace period (no SIGKILL; `docker compose stop` leaves `Exited (0)`, not `137`).
 6. **The invite is logged:** `docker compose logs motion-studio | grep 'First admin invite'`.
 
-While the server has no admin, it creates an invite for `ADMIN_EMAIL` and prints its link once. Open it, choose a password, and turn on two-step verification in **Account**. You land in **Administration** (`/admin`), where you create the first workspace and invite the others.
+While the server has no admin, it creates an invite for `ADMIN_EMAIL` and prints its link once. Open it, choose a password, and turn on two-step verification in **My account** (the round badge's menu). You land in **Administration** (`/admin`), where you create the first workspace and invite the others.
 
 A lost link: add `ADMIN_INVITE_REISSUE=1` to `.env`, run `docker compose up -d`, read the new link in the logs, then remove the line.
 
@@ -136,18 +136,18 @@ With a reverse proxy already on the host, add its site block now (`deploy/caddy/
 2. The folder you copy the snippet into is the one the proxy reads: for Caddy, the host folder mounted at `/etc/caddy/conf.d` (`docker inspect <caddy container> -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'`).
 3. `caddy validate`, and only if it passes, `caddy reload` (never a restart of the proxy). A failed validation: remove the snippet; nothing was reloaded.
 
-Then, once the admin exists: **Administration → Agents** reads "Isolation active", one real agent turn runs (after adding a Claude account), one render completes, and the server audit log shows your own address on the sign-in. [`deploy/README.md`](../deploy/README.md) has the full sequence for a host shared with other services.
+Then, once the admin exists: **Administration → Server status** reads "Isolation active" under **Agents**, one real agent turn runs (after adding a Claude account), one render completes, and the server audit log shows your own address on the sign-in. [`deploy/README.md`](../deploy/README.md) has the full sequence for a host shared with other services.
 
 ## Administration
 
 In **Administration**, as the server admin:
 
 - **Claude accounts.** Add one or more accounts: the token from `claude setup-token` (run on your own computer), or an API key. The server checks it with a short call before saving it, and stores it encrypted with `SECRET_KEY`. Then assign the accounts to each workspace, in order: when one reaches its limit the agent moves to the next. Only a server admin sees and changes them; they never come from `.env` or an environment variable.
-- **Transcription (Whisper).** The image has `whisper-cli`, but no model: install **Small** or **Large v3 Turbo** here. Models are downloaded into the volume and serve every workspace.
-- **Two-step verification.** In **Settings**, turn on **Require two-step verification for everyone**. Members without it are then asked to set it up; the Claude Code plugin requires it in any case.
-- **Agents.** It should read "Isolation active". "Isolation not available" means the [container security options](#container-security-options) are missing.
+- **Transcription (Whisper)**, in **Server status**. The image has `whisper-cli`, but no model: install **Small** or **Large v3 Turbo** here. Models are downloaded into the volume and serve every workspace.
+- **Two-step verification.** In **Security**, turn on **Require two-step verification for everyone**. Members without it are then asked to set it up; the Claude Code plugin requires it in any case.
+- **Agents**, in **Server status**. It should read "Isolation active". "Isolation not available" means the [container security options](#container-security-options) are missing.
 - **Queue.** The limits of [Sizing](#sizing).
-- **S3 storage and backups.** The bucket, the units in sync and the last database backup.
+- **Storage and backups**, in **Server status**. The bucket, the units in sync and the last database backup.
 - **Trash.** In a workspace, an admin can archive a project (it leaves the projects list but stays on disk) or delete it. A deleted project is not removed at once: it goes to the server's trash for 30 days, its review links stop working, and it is listed here. Restore it into its workspace (under a free name if the original is taken; not possible once the workspace is gone), or delete it permanently by typing its name. After 30 days it is deleted for good.
 
 ## Backups and restore
@@ -155,7 +155,7 @@ In **Administration**, as the server admin:
 With `S3_*` set, the server mirrors itself to the bucket:
 
 - **Projects** reach the bucket within seconds of a change.
-- **The platform database** (users, workspaces, settings, encrypted keys, audit) is backed up every hour, at start and at shutdown, and about 30 s after a workspace is created, a member changes or an invite is accepted. **Back up now** in **Administration → S3 storage and backups** makes one at once. The backups are encrypted with `SECRET_KEY`.
+- **The platform database** (users, workspaces, settings, encrypted keys, audit) is backed up every hour, at start and at shutdown, and about 30 s after a workspace is created, a member changes or an invite is accepted. **Back up now** in **Administration → Server status** (under **Storage and backups**) makes one at once. The backups are encrypted with `SECRET_KEY`.
 
 At start, the server checks that the bucket is its own (its marker opens with `SECRET_KEY`). A bucket that belongs to another key is refused.
 
@@ -177,7 +177,7 @@ When a release changes `compose.yaml` or `seccomp-bwrap.json`, copy them again n
 
 ## The Claude Code plugin
 
-Members can work on the server's projects from Claude Code on their own computer with the `motion-studio` plugin. Its server address is the app's host, `PLATFORM_ORIGIN` (for example `studio.example.com`), never the preview host. In Claude Code, after installing the plugin, ask Claude to sign in to that address (the `login` tool): the browser opens on the server, where the member approves with a two-step code. The sign-in lasts 90 days; **Account → Computers connected with Claude Code** lists and revokes them. The plugin's git goes through the same address, so the proxy must accept large requests (the nginx file allows 2 GB).
+Members can work on the server's projects from Claude Code on their own computer with the `motion-studio` plugin. Its server address is the app's host, `PLATFORM_ORIGIN` (for example `studio.example.com`), never the preview host. In Claude Code, after installing the plugin, ask Claude to sign in to that address (the `login` tool): the browser opens on the server, where the member approves with a two-step code. The sign-in lasts 90 days; **My account → Computers connected with Claude Code** lists and revokes them. The plugin's git goes through the same address, so the proxy must accept large requests (the nginx file allows 2 GB).
 
 ## Pinned versions
 

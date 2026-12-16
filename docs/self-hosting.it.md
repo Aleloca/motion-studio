@@ -62,7 +62,7 @@ apparmor_parser -r -W /etc/apparmor.d/motion-studio-bwrap
 Non cambia nulla per gli altri container dell'host, e l'impostazione generale dell'host resta com'è: non spegnete mai `kernel.apparmor_restrict_unprivileged_userns` per questo.
 
 - **Profilo non caricato:** Docker si rifiuta di avviare il container («unable to apply apparmor profile»).
-- **Container avviato senza le opzioni** (un altro orchestratore, un file compose modificato): il server parte, ma ogni esecuzione dell'agente è rifiutata con `isolation-unavailable` e i render falliscono perché Chrome non ha una sandbox utilizzabile. **Amministrazione → Agenti** dice «Isolamento non disponibile» con il motivo. Il server non esegue mai un agente senza la sua sandbox.
+- **Container avviato senza le opzioni** (un altro orchestratore, un file compose modificato): il server parte, ma ogni esecuzione dell'agente è rifiutata con `isolation-unavailable` e i render falliscono perché Chrome non ha una sandbox utilizzabile. **Amministrazione → Stato del server** dice, sotto **Agenti**, «Isolamento non disponibile» con il motivo. Il server non esegue mai un agente senza la sua sandbox.
 
 ## La rete del proxy
 
@@ -73,7 +73,7 @@ docker network create ms_proxy                      # una volta
 docker network connect ms_proxy <container del proxy>   # dal vivo, il proxy continua a girare
 ```
 
-Il collegamento dal vivo si perde quando il container del proxy viene ricreato. Per un proxy avviato da Compose, aggiungete la rete al suo servizio in un `compose.override.yaml` accanto al suo file compose ([`deploy/examples/stubwise-compose.override.yaml`](../deploy/examples/stubwise-compose.override.yaml)); vale dalla prossima ricreazione del proxy. `PLATFORM_TRUST_PROXY` è la sottorete di `ms_proxy`: `docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'`.
+Il collegamento dal vivo si perde quando il container del proxy viene ricreato. Per un proxy avviato da Compose, aggiungete la rete al suo servizio in un `compose.override.yaml` accanto al suo file compose ([`deploy/examples/proxy-compose.override.yaml`](../deploy/examples/proxy-compose.override.yaml)); vale dalla prossima ricreazione del proxy. `PLATFORM_TRUST_PROXY` è la sottorete di `ms_proxy`: `docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'`.
 
 ## `.env`
 
@@ -91,7 +91,7 @@ Copiate `deploy/.env.example` in `.env` accanto al file compose, `chmod 600`, e 
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` | Il bucket: tutte e cinque o nessuna. Le due chiavi sono **segrete**. `S3_PATH_STYLE=0` passa all'indirizzamento virtual-hosted. |
 | `TZ` | Il fuso orario del server, per esempio `Europe/Rome`. |
 
-Il file compose legge anche `MS_TAG` (il tag dell'immagine), `PROXY_NETWORK` (la rete condivisa col proxy, predefinita `ms_proxy`) e, per il file standalone, `MS_PANEL_HOST` e `MS_PREVIEW_HOST`.
+Il file compose legge anche `MS_TAG` (il tag dell'immagine), `PROXY_NETWORK` (la rete condivisa col proxy, predefinita `ms_proxy`) e, per il file standalone, `MS_PANEL_HOST` e `MS_PREVIEW_HOST`. Il Caddy del file standalone legge `caddy/Caddyfile.standalone` accanto a esso: copiate `deploy/caddy/Caddyfile.standalone` in una cartella `caddy/` lì.
 
 `SECRET_KEY` si genera sull'host direttamente in `.env`, mai su una riga di comando. Il comando si rifiuta se `.env` ha già una chiave:
 
@@ -126,7 +126,7 @@ Prima che il proxy mandi qualcosa al server, controllate l'ambiente, in quest'or
 5. **Si ferma in modo pulito:** `docker compose restart`, poi `docker compose logs --since 3m motion-studio` non ha `Shutdown timed out`, e il riavvio ha preso molto meno dei 70 s concessi (nessun SIGKILL; `docker compose stop` lascia `Exited (0)`, non `137`).
 6. **L'invito è nei log:** `docker compose logs motion-studio | grep 'First admin invite'`.
 
-Finché il server non ha un amministratore, crea un invito per `ADMIN_EMAIL` e ne stampa il link una volta. Apritelo, scegliete una password e attivate la verifica in due passaggi in **Account**. Arrivate in **Amministrazione** (`/admin`), dove create il primo spazio di lavoro e invitate gli altri.
+Finché il server non ha un amministratore, crea un invito per `ADMIN_EMAIL` e ne stampa il link una volta. Apritelo, scegliete una password e attivate la verifica in due passaggi in **Il mio account** (il menu del bollino rotondo). Arrivate in **Amministrazione** (`/admin`), dove create il primo spazio di lavoro e invitate gli altri.
 
 Link perso: aggiungete `ADMIN_INVITE_REISSUE=1` a `.env`, eseguite `docker compose up -d`, leggete il nuovo link nei log, poi togliete la riga.
 
@@ -136,18 +136,18 @@ Con un reverse proxy già sull'host, aggiungete adesso il suo blocco del sito (`
 2. La cartella in cui copiate lo snippet è quella che il proxy legge: per Caddy, la cartella dell'host montata su `/etc/caddy/conf.d` (`docker inspect <container di caddy> -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}'`).
 3. `caddy validate`, e solo se passa, `caddy reload` (mai un riavvio del proxy). Validazione fallita: togliete lo snippet; non è stato ricaricato niente.
 
-Poi, quando l'amministratore esiste: **Amministrazione → Agenti** dice «Isolamento attivo», un'esecuzione vera dell'agente va a buon fine (dopo aver aggiunto un account Claude), un render si completa, e il registro attività del server mostra il vostro indirizzo sull'accesso. [`deploy/README.md`](../deploy/README.md) ha la sequenza completa per un host condiviso con altri servizi.
+Poi, quando l'amministratore esiste: **Amministrazione → Stato del server** dice «Isolamento attivo» sotto **Agenti**, un'esecuzione vera dell'agente va a buon fine (dopo aver aggiunto un account Claude), un render si completa, e il registro attività del server mostra il vostro indirizzo sull'accesso. [`deploy/README.md`](../deploy/README.md) ha la sequenza completa per un host condiviso con altri servizi.
 
 ## Amministrazione
 
 In **Amministrazione**, come amministratore del server:
 
 - **Account Claude.** Aggiungete uno o più account: il token di `claude setup-token` (eseguito sul vostro computer), o una API key. Il server lo verifica con una breve chiamata prima di salvarlo, e lo conserva cifrato con `SECRET_KEY`. Poi assegnate gli account a ogni spazio di lavoro, in ordine: quando uno arriva al limite, l'agente passa al successivo. Solo un amministratore del server li vede e li cambia; non arrivano mai da `.env` né da una variabile d'ambiente.
-- **Trascrizione (Whisper).** L'immagine ha `whisper-cli`, ma nessun modello: installate qui **Small** o **Large v3 Turbo**. I modelli si scaricano nel volume e servono tutti gli spazi di lavoro.
-- **Verifica in due passaggi.** In **Impostazioni**, attivate **Richiedi la verifica in due passaggi a tutti**. A chi non ce l'ha viene chiesto di attivarla; il plugin di Claude Code la richiede comunque.
-- **Agenti.** Deve dire «Isolamento attivo». «Isolamento non disponibile» vuol dire che mancano le [opzioni di sicurezza del container](#opzioni-di-sicurezza-del-container).
+- **Trascrizione (Whisper)**, in **Stato del server**. L'immagine ha `whisper-cli`, ma nessun modello: installate qui **Small** o **Large v3 Turbo**. I modelli si scaricano nel volume e servono tutti gli spazi di lavoro.
+- **Verifica in due passaggi.** In **Sicurezza**, attivate **Richiedi la verifica in due passaggi a tutti**. A chi non ce l'ha viene chiesto di attivarla; il plugin di Claude Code la richiede comunque.
+- **Agenti**, in **Stato del server**. Deve dire «Isolamento attivo». «Isolamento non disponibile» vuol dire che mancano le [opzioni di sicurezza del container](#opzioni-di-sicurezza-del-container).
 - **Coda.** I limiti del [Dimensionamento](#dimensionamento).
-- **Archivio S3 e backup.** Il bucket, le unità sincronizzate e l'ultimo backup del database.
+- **Archivio e backup**, in **Stato del server**. Il bucket, le unità sincronizzate e l'ultimo backup del database.
 - **Cestino.** In un workspace un amministratore può archiviare un progetto (esce dall'elenco dei progetti ma resta su disco) o eliminarlo. Un progetto eliminato non sparisce subito: va nel cestino del server per 30 giorni, i suoi link di revisione smettono di funzionare e compare qui. Si ripristina nel suo workspace (con un nome libero se l'originale è occupato; non è possibile se il workspace non esiste più) o si elimina definitivamente scrivendone il nome. Dopo 30 giorni sparisce per sempre.
 
 ## Backup e ripristino
@@ -155,7 +155,7 @@ In **Amministrazione**, come amministratore del server:
 Con `S3_*` impostate, il server si copia nel bucket:
 
 - **I progetti** arrivano nel bucket pochi secondi dopo una modifica.
-- **Il database della piattaforma** (utenti, spazi di lavoro, impostazioni, chiavi cifrate, audit) ha un backup ogni ora, all'avvio e allo spegnimento, e circa 30 s dopo che si crea uno spazio di lavoro, cambia un membro o si accetta un invito. **Fai un backup ora** in **Amministrazione → Archivio S3 e backup** ne fa uno subito. I backup sono cifrati con `SECRET_KEY`.
+- **Il database della piattaforma** (utenti, spazi di lavoro, impostazioni, chiavi cifrate, audit) ha un backup ogni ora, all'avvio e allo spegnimento, e circa 30 s dopo che si crea uno spazio di lavoro, cambia un membro o si accetta un invito. **Fai un backup ora** in **Amministrazione → Stato del server** (sotto **Archivio e backup**) ne fa uno subito. I backup sono cifrati con `SECRET_KEY`.
 
 All'avvio il server controlla che il bucket sia il suo (il suo marcatore si apre con `SECRET_KEY`). Un bucket di un'altra chiave è rifiutato.
 
@@ -177,7 +177,7 @@ Quando un rilascio cambia `compose.yaml` o `seccomp-bwrap.json`, ricopiateli acc
 
 ## Il plugin di Claude Code
 
-I membri possono lavorare sui progetti del server da Claude Code sul proprio computer con il plugin `motion-studio`. L'indirizzo del server è l'host dell'app, quello di `PLATFORM_ORIGIN` (per esempio `studio.example.com`), mai l'host dell'anteprima. In Claude Code, dopo aver installato il plugin, chiedete a Claude di accedere a quell'indirizzo (lo strumento `login`): il browser si apre sul server, dove il membro approva con un codice della verifica in due passaggi. L'accesso dura 90 giorni; **Account → Computer collegati con Claude Code** li elenca e li revoca. Il git del plugin passa dallo stesso indirizzo, quindi il proxy deve accettare richieste grandi (il file nginx permette 2 GB).
+I membri possono lavorare sui progetti del server da Claude Code sul proprio computer con il plugin `motion-studio`. L'indirizzo del server è l'host dell'app, quello di `PLATFORM_ORIGIN` (per esempio `studio.example.com`), mai l'host dell'anteprima. In Claude Code, dopo aver installato il plugin, chiedete a Claude di accedere a quell'indirizzo (lo strumento `login`): il browser si apre sul server, dove il membro approva con un codice della verifica in due passaggi. L'accesso dura 90 giorni; **Il mio account → Computer collegati con Claude Code** li elenca e li revoca. Il git del plugin passa dallo stesso indirizzo, quindi il proxy deve accettare richieste grandi (il file nginx permette 2 GB).
 
 ## Versioni fissate
 
