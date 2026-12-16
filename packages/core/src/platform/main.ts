@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
-import type { LanguageSetting, StorageStatus } from '@motion-studio/shared';
+import type { LanguageSetting, StorageStatus, WhisperFound } from '@motion-studio/shared';
 import { emailSchema, isLocale } from '@motion-studio/shared';
 import { claudeCommandFromEnv } from '../agent/claude-code-runner.ts';
 import { detectSystemLocales, LanguageController } from '../i18n.ts';
@@ -79,6 +79,11 @@ export interface PlatformServerOptions {
   s3?: S3Config | null;
   /** Test seam: an ObjectStore used instead of the one built from `s3` (takes precedence over it). */
   objectStore?: ObjectStore;
+  /**
+   * Replaces the search for the server's Whisper programs (the administration's and every workspace's). Default: the PATH
+   * and the Homebrew folders. The guide's demo server uses it so the capture computer's own programs never show.
+   */
+  whisperDetect?: () => Promise<WhisperFound[]>;
   /** Test seam: first retry delay of the bucket marker check after a start during a bucket outage (default 5 s). */
   storageRetryBaseMs?: number;
   /** Test seam: how each workspace core is built (default `buildServer`). */
@@ -364,6 +369,7 @@ export async function startPlatformServer(
         logError: (err: unknown) => console.error(err),
         uiOrigins,
         compositionServer,
+        ...(opts.whisperDetect ? { whisperDetect: opts.whisperDetect } : {}),
       },
       ...(opts.buildCore ? { build: opts.buildCore } : {}),
     });
@@ -384,6 +390,7 @@ export async function startPlatformServer(
       ...(opts.webDir ? { webDir: opts.webDir } : {}),
       ...(opts.trustProxy ? { trustProxy: opts.trustProxy } : {}),
       preview: { origin: previewOrigin, server: compositionServer },
+      ...(opts.whisperDetect ? { whisper: { detect: opts.whisperDetect } } : {}),
     });
     const url = await app.listen({ port: opts.port ?? 4400, host: opts.host ?? '0.0.0.0' });
     const port = Number(new URL(url).port);

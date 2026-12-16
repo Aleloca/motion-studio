@@ -647,6 +647,11 @@ export const SHOTS = [
       await app.click('Client', { selector: '[role=tab]' });
       await app.waitText(SEED.clientNote.text);
       await seekVideo(app, '.ms-chat-col video', 4.3);
+      // The link box shows the address a real server gives (its public origin), not the demo's local one.
+      await app.js(() => {
+        const box = document.querySelector('.ms-cr-url input');
+        if (box) box.value = `https://studio.example.test${new URL(box.value).pathname}`;
+      });
       await shot('review-link');
     },
   },
