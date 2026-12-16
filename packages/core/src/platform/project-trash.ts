@@ -1,0 +1,228 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { projectFileSchema } from '@motion-studio/shared';
+import type { Git } from '../git.ts';
+import { t } from '../i18n.ts';
+import { writeJsonFileAtomic } from '../json-file.ts';
+import { SLUG_RE } from '../workspace-store.ts';
+import { sizeOf } from './codebases.ts';
+import type { PlatformDb } from './db.ts';
+import { PlatformError } from './guards.ts';
+import { moveFolder, serverTrashMove, trashExpiresAt } from './server-trash.ts';
+import type { StorageService } from './storage/storage-service.ts';
+
+/** A deleted project in the Cestino, as the superadmin sees it. */
+export interface TrashedProject {
+  id: string;
+  workspaceId: string;
+  workspaceName: string | null;
+  slug: string;
+  name: string;
+  deletedBy: string | null;
+  deletedAt: number;
+  expiresAt: number;
+  sizeBytes: number | null;
+}
+
+interface RecordRow {
+  id: string; workspace_id: string; slug: string; name: string; folder: string; size_bytes: number | null;
+  deleted_by: string | null; deleted_at: number; workspace_name?: string | null;
+}
+
+/** The tables holding a project's rows (column `project`); a deleted project's rows are keyed `~trash:<record id>`. */
+const KEYED_TABLES = ['review_links', 'creative_locks', 'agent_runs', 'workspace_usage'] as const;
+/** Never a valid slug (`SLUG_RE`), so no project ever sees these rows. */
+const trashKey = (id: string) => `~trash:${id}`;
+
+export interface ProjectTrashDeps {
+  db: PlatformDb;
+  dataDir: string;
+  /** The bucket mirror; null: storage off. */
+  storage: Pick<StorageService, 'forgetProject' | 'rememberProject' | 'releaseProject'> | null;
+  git: Git;
+  now?: () => Date;
+}
+
+/**
+ * The projects' Cestino (server only): a deleted project's folder moves to the server trash with a record of the
+ * deletion; its database rows are re-keyed to the record (`~trash:<id>`) so a new project with the same slug inherits
+ * nothing. The superadmin restores it (under its slug, else the first free `<slug>-<n>`) or deletes it for good; a record
+ * expires by the whole-day rule of `purgeTrash`.
+ */
+export class ProjectTrash {
+  private readonly now: () => Date;
+
+  constructor(private readonly deps: ProjectTrashDeps) {
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  private get db() { return this.deps.db.db; }
+
+  /**
+   * Deletes project `slug` of workspace `ws` (its folder `projectDir`) and returns the record's id. The bucket first: if
+   * forgetting it there fails, nothing has moved and this throws. If the folder cannot be moved, the project is mirrored
+   * again and this throws; no record is left either way.
+   */
+  async remove(ws: string, slug: string, name: string, projectDir: string, deletedBy: string | null): Promise<string> {
+    const storage = this.deps.storage;
+    await storage?.forgetProject(ws, slug);
+    let folder: string;
+    let size: number | null;
+    try {
+      size = await sizeOf(projectDir).catch(() => null);
+      folder = await serverTrashMove(this.deps.dataDir, ws, projectDir, this.now);
+    } catch (err) {
+      storage?.rememberProject(ws, slug);
+      throw err;
+    }
+    const id = randomUUID();
+    try {
+      this.inTransaction(() => {
+        this.db.prepare(
+          'INSERT INTO project_trash (id, workspace_id, slug, name, folder, size_bytes, deleted_by, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        ).run(id, ws, slug, name, folder, size, deletedBy, this.now().getTime());
+        this.rekey(ws, slug, trashKey(id));
+        this.db.prepare("UPDATE review_links SET status = 'disabled' WHERE workspace_id = ? AND project = ?").run(ws, trashKey(id));
+      });
+    } catch (err) {
+      // No record: the folder goes back where it was, and the project is mirrored again.
+      await moveFolder(join(folder, basename(projectDir)), projectDir).then(() => rm(folder, { recursive: true, force: true }))
+        .catch((e: Error) => console.error(`Motion Studio: the deleted project ${slug} stays in ${folder}: ${e.message}`));
+      storage?.rememberProject(ws, slug);
+      throw err;
+    }
+    storage?.releaseProject(ws, slug);
+    return id;
+  }
+
+  /** Every deleted project, newest first. */
+  list(): TrashedProject[] {
+    const rows = this.db.prepare(
+      `SELECT t.*, w.name AS workspace_name FROM project_trash t LEFT JOIN workspaces w ON w.id = t.workspace_id
+       ORDER BY t.deleted_at DESC, t.id`,
+    ).all() as unknown as RecordRow[];
+    return rows.map((r) => ({
+      id: r.id, workspaceId: r.workspace_id, workspaceName: r.workspace_name ?? null, slug: r.slug, name: r.name,
+      deletedBy: r.deleted_by, deletedAt: r.deleted_at, expiresAt: trashExpiresAt(r.deleted_at), sizeBytes: r.size_bytes,
+    }));
+  }
+
+  /**
+   * Puts the project back into its workspace, under its slug or the first free `<slug>-<n>`, un-archived (committed), its
+   * rows re-attached (review links stay disabled). 404: no such record; 409 `workspace-gone`: its workspace is no more.
+   */
+  async restore(id: string): Promise<{ ws: string; slug: string }> {
+    const rec = this.record(id);
+    const ws = rec.workspace_id;
+    const wsDir = join(this.deps.dataDir, 'workspaces', ws);
+    if (!this.db.prepare('SELECT 1 FROM workspaces WHERE id = ?').get(ws) || !existsSync(wsDir)) {
+      throw new PlatformError(409, 'workspace-gone', t().platform.trashWorkspaceGone);
+    }
+    const projectsDir = join(wsDir, 'projects');
+    await mkdir(projectsDir, { recursive: true });
+    const slug = this.freeSlug(ws, projectsDir, rec.slug);
+    const from = join(rec.folder, rec.slug);
+    const to = join(projectsDir, slug);
+    try {
+      await moveFolder(from, to);
+    } catch (err) {
+      await rm(to, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+    try {
+      await this.unarchive(to, rec.name);
+      this.inTransaction(() => {
+        this.rekey(ws, trashKey(id), slug);
+        this.db.prepare('DELETE FROM project_trash WHERE id = ?').run(id);
+      });
+    } catch (err) {
+      // Still in the Cestino: the folder goes back to the trash (after a copy, the trash copy is still there).
+      if (existsSync(from)) await rm(to, { recursive: true, force: true }).catch(() => {});
+      else await moveFolder(to, from).catch((e: Error) => console.error(`Motion Studio: the restored project ${slug} could not go back to the trash: ${e.message}`));
+      throw err;
+    }
+    await rm(rec.folder, { recursive: true, force: true });
+    this.deps.storage?.rememberProject(ws, slug);
+    return { ws, slug };
+  }
+
+  /** Deletes the project for good. 400 `name-mismatch` unless `name` is the project's name exactly; 404: no such record. */
+  async purge(id: string, name: string): Promise<void> {
+    const rec = this.record(id);
+    if (name !== rec.name) throw new PlatformError(400, 'name-mismatch', t().platform.trashNameMismatch);
+    await this.purgeRecord(rec);
+  }
+
+  /** Deletes for good every record past its expiry; returns how many. */
+  async purgeExpired(): Promise<number> {
+    const now = this.now().getTime();
+    let purged = 0;
+    for (const r of this.db.prepare('SELECT * FROM project_trash').all() as unknown as RecordRow[]) {
+      if (trashExpiresAt(r.deleted_at) > now) continue;
+      try { await this.purgeRecord(r); purged++; } catch (err) { console.error(`Motion Studio: deleted project ${r.slug} was not purged: ${(err as Error).message}`); }
+    }
+    return purged;
+  }
+
+  /**
+   * The folder (with the review copies under its creatives' `outputs/review/`), the review links (their rounds, notes,
+   * replies and views cascade) and the locks go; agent runs and usage stay, as cost history, under the record's key.
+   */
+  private async purgeRecord(rec: RecordRow): Promise<void> {
+    await rm(rec.folder, { recursive: true, force: true });
+    const key = trashKey(rec.id);
+    this.inTransaction(() => {
+      this.db.prepare('DELETE FROM review_links WHERE workspace_id = ? AND project = ?').run(rec.workspace_id, key);
+      this.db.prepare('DELETE FROM creative_locks WHERE workspace_id = ? AND project = ?').run(rec.workspace_id, key);
+      this.db.prepare('DELETE FROM project_trash WHERE id = ?').run(rec.id);
+    });
+  }
+
+  private record(id: string): RecordRow {
+    const rec = this.db.prepare('SELECT * FROM project_trash WHERE id = ?').get(id) as RecordRow | undefined;
+    if (!rec) throw new PlatformError(404, 'not-found', t().platform.trashRecordNotFound);
+    return rec;
+  }
+
+  /** `slug`, else the first `<slug>-<n>` (n from 2) with no folder and no review link or lock rows. */
+  private freeSlug(ws: string, projectsDir: string, slug: string): string {
+    const free = (s: string) => SLUG_RE.test(s) && !existsSync(join(projectsDir, s))
+      && !this.db.prepare('SELECT 1 FROM review_links WHERE workspace_id = ? AND project = ?').get(ws, s)
+      && !this.db.prepare('SELECT 1 FROM creative_locks WHERE workspace_id = ? AND project = ?').get(ws, s);
+    if (free(slug)) return slug;
+    for (let n = 2; ; n++) {
+      const suffix = `-${n}`;
+      const candidate = `${slug.slice(0, 63 - suffix.length)}${suffix}`;
+      if (free(candidate)) return candidate;
+    }
+  }
+
+  /** Clears `archivedAt` in project.json and commits it (nothing to commit when it was not archived). */
+  private async unarchive(dir: string, name: string): Promise<void> {
+    const file = join(dir, 'project.json');
+    const project = projectFileSchema.parse(JSON.parse(await readFile(file, 'utf8')));
+    if (project.archivedAt === undefined) return;
+    delete project.archivedAt;
+    await writeJsonFileAtomic(file, project);
+    await this.deps.git.commitAll(dir, t().jobs.projectRestoredCommit({ name }));
+  }
+
+  private rekey(ws: string, from: string, to: string): void {
+    for (const table of KEYED_TABLES) {
+      this.db.prepare(`UPDATE ${table} SET project = ? WHERE workspace_id = ? AND project = ?`).run(to, ws, from);
+    }
+  }
+
+  private inTransaction(fn: () => void): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      fn();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+}

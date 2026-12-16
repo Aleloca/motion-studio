@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -296,6 +296,11 @@ const MIGRATIONS: Record<number, string> = {
   `,
   // Phase 7: a lock held from Claude Code says so (`via = 'plugin'`, from the holder's last take or heartbeat; NULL: the app).
   10: `ALTER TABLE creative_locks ADD COLUMN via TEXT CHECK (via IS NULL OR via = 'plugin');`,
+  // The Cestino: one record per deleted project, its folder in the server trash (`folder`, the dated folder). The project's
+  // rows in review_links, creative_locks, agent_runs and workspace_usage are re-keyed to `~trash:<id>` meanwhile.
+  11: `
+    CREATE TABLE project_trash (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, slug TEXT NOT NULL, name TEXT NOT NULL, folder TEXT NOT NULL, size_bytes INTEGER, deleted_by TEXT, deleted_at INTEGER NOT NULL);
+  `,
 };
 
 function migrate(db: DatabaseSync): void {

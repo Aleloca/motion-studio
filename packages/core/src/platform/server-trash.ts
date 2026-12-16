@@ -17,26 +17,53 @@ const dayOf = (d: Date) => d.toISOString().slice(0, 10);
 export interface TrashOps { rename: typeof rename; cp: typeof cp }
 const REAL_OPS: TrashOps = { rename, cp };
 
+/**
+ * Moves `absPath` into a new dated trash folder of the workspace and returns that folder (the moved entry is
+ * `<folder>/<basename>`). On failure nothing is left in the trash and the source is untouched.
+ */
+export async function serverTrashMove(dataDir: string, workspaceId: string, absPath: string, now: () => Date = () => new Date(), ops: TrashOps = REAL_OPS): Promise<string> {
+  const name = basename(absPath);
+  if (name === '' || name === '.' || name === '..') throw new Error(`Cannot trash ${JSON.stringify(absPath)}`);
+  const folder = join(dataDir, 'trash', workspaceId, `${dayOf(now())}-${randomBytes(4).toString('hex')}`);
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  try {
+    await moveFolder(absPath, join(folder, name), ops);
+  } catch (err) {
+    // No empty or half-copied dated folder is left; the source is untouched.
+    await rm(folder, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+  // After a copy the source is still there (a rename moved it): removed only once the copy succeeded.
+  await rm(absPath, { recursive: true, force: true });
+  return folder;
+}
+
 export function serverTrash(dataDir: string, workspaceId: string, now: () => Date = () => new Date(), ops: TrashOps = REAL_OPS): TrashFn {
-  return async (absPath) => {
-    const name = basename(absPath);
-    if (name === '' || name === '.' || name === '..') throw new Error(`Cannot trash ${JSON.stringify(absPath)}`);
-    const folder = join(dataDir, 'trash', workspaceId, `${dayOf(now())}-${randomBytes(4).toString('hex')}`);
-    await mkdir(folder, { recursive: true, mode: 0o700 });
-    const to = join(folder, name);
-    try {
-      try { await ops.rename(absPath, to); } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
-        await ops.cp(absPath, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
-      }
-    } catch (err) {
-      // No empty or half-copied dated folder is left; the source is untouched.
-      await rm(folder, { recursive: true, force: true }).catch(() => {});
-      throw err;
-    }
-    // After a copy the source is still there (a rename moved it): removed only once the copy succeeded.
-    await rm(absPath, { recursive: true, force: true });
-  };
+  return async (absPath) => { await serverTrashMove(dataDir, workspaceId, absPath, now, ops); };
+}
+
+/**
+ * `rename`; on `EXDEV` a recursive copy, after which the source is still there: the caller removes it (a no-op after a
+ * rename) once it no longer needs it. A failed copy throws; the caller removes the partial copy.
+ */
+export async function moveFolder(from: string, to: string, ops: TrashOps = REAL_OPS): Promise<void> {
+  try {
+    await ops.rename(from, to);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
+    await ops.cp(from, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
+  }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * When something trashed at `at` (ms) is purged: the start of the UTC day after its 30th, the whole-day rule of
+ * `purgeTrash` (a folder dated 30 days ago is kept through that day).
+ */
+export function trashExpiresAt(at: number): number {
+  const d = new Date(at);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + TRASH_MAX_AGE_MS + DAY_MS;
 }
 
 /** Removes the dated trash folders older than 30 days, in every workspace; returns how many it removed. */

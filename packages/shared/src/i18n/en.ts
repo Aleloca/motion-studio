@@ -1129,6 +1129,7 @@ export const en = {
     updateProjectCommit: 'Project updated',
     projectArchivedCommit: (p: { name: string }) => `Project archived: ${p.name}`,
     projectUnarchivedCommit: (p: { name: string }) => `Project restored from the archive: ${p.name}`,
+    projectRestoredCommit: (p: { name: string }) => `Project restored from the Trash: ${p.name}`,
     brandKitCommit: 'Brand kit updated',
     guidelinesCommit: 'Guidelines updated',
     addGoogleFontCommit: (p: { family: string }) => `Add Google Fonts font ${p.family}`,
@@ -5013,5 +5014,8 @@ export const en = {
     claudeTokenInvalid: (p: { reason: string }) => `Claude did not accept this token: ${p.reason}`,
     claudeTokenTimeout: 'Claude did not answer within 60 seconds. Try again.',
     noClaudeAccount: 'No Claude account can be used by this workspace: ask a server admin to assign one (or to fix the ones in error).',
+    trashRecordNotFound: 'This project is no longer in the Trash.',
+    trashWorkspaceGone: 'The workspace of this project no longer exists: it cannot be restored.',
+    trashNameMismatch: 'Type the project\'s name exactly to delete it for good.',
   },
 } as const satisfies Catalog;

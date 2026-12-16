@@ -1113,6 +1113,7 @@ export const it: Messages = {
     updateProjectCommit: 'Progetto aggiornato',
     projectArchivedCommit: (p) => `Progetto archiviato: ${p.name}`,
     projectUnarchivedCommit: (p) => `Progetto ripristinato dall'archivio: ${p.name}`,
+    projectRestoredCommit: (p) => `Progetto ripristinato dal Cestino: ${p.name}`,
     brandKitCommit: 'Brand kit aggiornato',
     guidelinesCommit: 'Linee guida aggiornate',
     addGoogleFontCommit: (p) => `Aggiungi font Google Fonts ${p.family}`,
@@ -4951,5 +4952,8 @@ export const it: Messages = {
     claudeTokenInvalid: (p: { reason: string }) => `Claude non ha accettato questo token: ${p.reason}`,
     claudeTokenTimeout: 'Claude non ha risposto entro 60 secondi. Riprova.',
     noClaudeAccount: "Questo spazio di lavoro non ha un account Claude da usare: chiedi a un amministratore del server di assegnarne uno (o di sistemare quelli in errore).",
+    trashRecordNotFound: 'Questo progetto non è più nel Cestino.',
+    trashWorkspaceGone: 'Lo spazio di lavoro di questo progetto non esiste più: non si può ripristinare.',
+    trashNameMismatch: 'Scrivi esattamente il nome del progetto per eliminarlo definitivamente.',
   },
 };

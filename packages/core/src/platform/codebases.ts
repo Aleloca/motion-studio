@@ -110,7 +110,7 @@ export function gitEnv(home: string, extra: Record<string, string>, from: NodeJS
 }
 
 /** Bytes of the regular files under `root` (symlinks counted as themselves, never followed). Missing entries count 0. */
-async function sizeOf(root: string): Promise<number> {
+export async function sizeOf(root: string): Promise<number> {
   let total = 0;
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   for (const e of entries) {
