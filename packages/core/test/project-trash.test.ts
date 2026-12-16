@@ -13,6 +13,8 @@ import { StorageUnavailableError } from '../src/platform/storage/storage-service
 import { Workspaces } from '../src/platform/workspaces.ts';
 
 const TABLES = ['review_links', 'creative_locks', 'agent_runs', 'workspace_usage'] as const;
+/** The tables re-keyed to the record (the locks are released instead). */
+const KEYED = ['review_links', 'agent_runs', 'workspace_usage'] as const;
 const DAY = 86_400_000;
 
 let dir: string;
@@ -82,7 +84,7 @@ beforeEach(() => {
 afterEach(() => { p.close(); rmSync(dir, { recursive: true, force: true }); });
 
 describe('ProjectTrash', () => {
-  it('remove moves the folder, records it, and re-keys the four tables', async () => {
+  it('remove moves the folder, records it, re-keys three tables and releases the locks', async () => {
     const pd = await makeProject('acme', 'Acme Promo');
     addRows('acme');
     const trash = trashOf();
@@ -95,7 +97,8 @@ describe('ProjectTrash', () => {
     expect(row.size_bytes).toBeGreaterThan(0);
     expect(row.folder.startsWith(join(dir, 'trash', ws, '2026-12-16-'))).toBe(true);
     expect(readFileSync(join(row.folder, 'acme', 'notes.txt'), 'utf8')).toBe('hello');
-    for (const table of TABLES) expect(count(table, `~trash:${id}`)).toBe(1);
+    for (const table of KEYED) expect(count(table, `~trash:${id}`)).toBe(1);
+    expect(count('creative_locks', `~trash:${id}`)).toBe(0);
     expect(linkStatus('link-acme')).toBe('disabled');
     const [listed] = trash.list();
     expect(listed).toMatchObject({ id, workspaceId: ws, workspaceName: 'Acme', slug: 'acme', name: 'Acme Promo', deletedBy: 'Ada', deletedAt: clock.getTime() });
@@ -146,7 +149,8 @@ describe('ProjectTrash', () => {
     expect(meta.archivedAt).toBeUndefined();
     expect(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: pd, encoding: 'utf8' }).trim()).toBe(t().jobs.projectRestoredCommit({ name: 'Acme Promo' }));
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: pd, encoding: 'utf8' })).toBe('');
-    for (const table of TABLES) expect(count(table, 'acme')).toBe(1);
+    for (const table of KEYED) expect(count(table, 'acme')).toBe(1);
+    expect(count('creative_locks', 'acme')).toBe(0);
     expect(linkStatus('link-acme')).toBe('disabled');
     expect(records()).toBe(0);
     expect(existsSync(folder)).toBe(false);
@@ -163,7 +167,8 @@ describe('ProjectTrash', () => {
     const meta = JSON.parse(readFileSync(join(projectsDir(), 'acme-2', 'project.json'), 'utf8')) as { name: string };
     expect(meta.name).toBe('Acme Promo');
     expect((JSON.parse(readFileSync(join(projectsDir(), 'acme', 'project.json'), 'utf8')) as { name: string }).name).toBe('New Acme');
-    for (const table of TABLES) { expect(count(table, 'acme-2')).toBe(1); expect(count(table, 'acme')).toBe(0); }
+    for (const table of KEYED) { expect(count(table, 'acme-2')).toBe(1); expect(count(table, 'acme')).toBe(0); }
+    expect(count('creative_locks', 'acme-2')).toBe(0);
     expect(calls.at(-1)).toBe('remember ws/acme-2');
   });
 
@@ -189,7 +194,7 @@ describe('ProjectTrash', () => {
     await expect(trash.purge('nope', 'Acme Promo')).rejects.toMatchObject({ status: 404 });
   });
 
-  it('purge removes folder, record, links and locks but keeps agent_runs and usage', async () => {
+  it('purge removes folder, record and links but keeps agent_runs and usage', async () => {
     const pd = await makeProject('acme', 'Acme Promo');
     addRows('acme');
     const trash = trashOf();
@@ -200,7 +205,6 @@ describe('ProjectTrash', () => {
     expect(records()).toBe(0);
     const key = `~trash:${id}`;
     expect(count('review_links', key)).toBe(0);
-    expect(count('creative_locks', key)).toBe(0);
     expect(count('agent_runs', key)).toBe(1);
     expect(count('workspace_usage', key)).toBe(1);
     // The link's rounds and notes go with it.

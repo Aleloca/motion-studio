@@ -31,8 +31,11 @@ interface RecordRow {
   deleted_by: string | null; deleted_at: number; workspace_name?: string | null;
 }
 
-/** The tables holding a project's rows (column `project`); a deleted project's rows are keyed `~trash:<record id>`. */
-const KEYED_TABLES = ['review_links', 'creative_locks', 'agent_runs', 'workspace_usage'] as const;
+/**
+ * The tables whose rows a deleted project keeps (column `project`), keyed `~trash:<record id>` meanwhile. Its creative
+ * locks are released instead (deleted): `CreativeLocks` keeps no state outside the table.
+ */
+const KEYED_TABLES = ['review_links', 'agent_runs', 'workspace_usage'] as const;
 /** Never a valid slug (`SLUG_RE`), so no project ever sees these rows. */
 const trashKey = (id: string) => `~trash:${id}`;
 
@@ -48,7 +51,7 @@ export interface ProjectTrashDeps {
 /**
  * The projects' Cestino (server only): a deleted project's folder moves to the server trash with a record of the
  * deletion; its database rows are re-keyed to the record (`~trash:<id>`) so a new project with the same slug inherits
- * nothing. The superadmin restores it (under its slug, else the first free `<slug>-<n>`) or deletes it for good; a record
+ * nothing; its creative locks are released. The superadmin restores it (under its slug, else the first free `<slug>-<n>`) or deletes it for good; a record
  * expires by the whole-day rule of `purgeTrash`.
  */
 export class ProjectTrash {
@@ -83,6 +86,7 @@ export class ProjectTrash {
         this.db.prepare(
           'INSERT INTO project_trash (id, workspace_id, slug, name, folder, size_bytes, deleted_by, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         ).run(id, ws, slug, name, folder, size, deletedBy, this.now().getTime());
+        this.db.prepare('DELETE FROM creative_locks WHERE workspace_id = ? AND project = ?').run(ws, slug);
         this.rekey(ws, slug, trashKey(id));
         this.db.prepare("UPDATE review_links SET status = 'disabled' WHERE workspace_id = ? AND project = ?").run(ws, trashKey(id));
       });
@@ -167,15 +171,14 @@ export class ProjectTrash {
   }
 
   /**
-   * The folder (with the review copies under its creatives' `outputs/review/`), the review links (their rounds, notes,
-   * replies and views cascade) and the locks go; agent runs and usage stay, as cost history, under the record's key.
+   * The folder (with the review copies under its creatives' `outputs/review/`) and the review links (their rounds, notes,
+   * replies and views cascade) go; agent runs and usage stay, as cost history, under the record's key.
    */
   private async purgeRecord(rec: RecordRow): Promise<void> {
     await rm(rec.folder, { recursive: true, force: true });
     const key = trashKey(rec.id);
     this.inTransaction(() => {
       this.db.prepare('DELETE FROM review_links WHERE workspace_id = ? AND project = ?').run(rec.workspace_id, key);
-      this.db.prepare('DELETE FROM creative_locks WHERE workspace_id = ? AND project = ?').run(rec.workspace_id, key);
       this.db.prepare('DELETE FROM project_trash WHERE id = ?').run(rec.id);
     });
   }
