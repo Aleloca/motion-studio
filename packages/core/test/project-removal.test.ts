@@ -36,7 +36,7 @@ describe('LocalSyncService.isSyncing', () => {
     const done = vi.fn(async () => {});
     const svc = new LocalSyncService({ git: { headOf: () => held }, plugin: { done } } as unknown as LocalSyncDeps);
     const sha = 'a'.repeat(40);
-    const p = svc.sync({ root: '/r', projectSlug: 's', projectDir: '/r/s' }, { base: sha, commit: sha, ref: 'refs/incoming/x', message: 'm', dryRun: true }, 'en').catch(() => {});
+    const p = svc.sync({ root: '/r', projectSlug: 's', projectDir: '/r/s' }, { base: sha, commit: sha, ref: 'refs/incoming/12345678-1234-4234-8234-123456789abc', message: 'm', dryRun: true }, 'en').catch(() => {});
     expect(svc.isSyncing('/r/s')).toBe(true);
     expect(svc.isSyncing('/r/other')).toBe(false);
     release();
