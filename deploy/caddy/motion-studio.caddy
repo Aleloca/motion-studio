@@ -2,9 +2,9 @@
 # host and the preview host, both to the same container. Caddy passes Host unchanged (the platform tells the preview host
 # by it). A client's own X-Forwarded-For is not trusted (no trusted_proxies): Caddy replaces it with the address the
 # connection comes from, so the header the server reads (because PLATFORM_TRUST_PROXY names the network's subnet) holds
-# the real client and cannot be forged from outside. WebSockets need nothing more. These are this server's hostnames: a copy for another server takes its own (PLATFORM_ORIGIN's and
-# PREVIEW_ORIGIN's hosts).
-motionstudio.thecove.it, preview.motionstudio.thecove.it {
+# the real client and cannot be forged from outside. WebSockets need nothing more. The hostnames are examples: put the hosts of your own
+# PLATFORM_ORIGIN and PREVIEW_ORIGIN.
+studio.example.com, preview.studio.example.com {
 	encode zstd gzip
 	reverse_proxy motion-studio:4400
 }

@@ -17,7 +17,7 @@ The operator's kit. The guide, with the reasons, is [docs/self-hosting.md](../do
 ## Which compose file
 
 - **A reverse proxy already runs in Docker on the host** (it owns ports 80 and 443): `compose.yaml`. Create the `ms_proxy` network, connect the proxy to it, and point the proxy at `motion-studio:4400` (the Caddy snippet or the nginx file).
-- **Nothing listens on 80 and 443:** `compose.standalone.yaml`. Set `MS_PANEL_HOST` and `MS_PREVIEW_HOST` in `.env`; its Caddy gets the certificates. Add `-f compose.standalone.yaml` to every `docker compose` command below.
+- **Nothing listens on 80 and 443:** `compose.standalone.yaml`. Set `MS_PANEL_HOST` and `MS_PREVIEW_HOST` in `.env`; its Caddy gets the certificates. Copy it and its Caddyfile instead of `compose.yaml` (`cp <repo>/deploy/compose.standalone.yaml .`, then `mkdir -p caddy && cp <repo>/deploy/caddy/Caddyfile.standalone caddy/`), and add `-f compose.standalone.yaml` to every `docker compose` command below.
 
 The server needs both hostnames, the app's and the preview's, on the same container, with `Host` passed unchanged. A proxy outside Docker (nginx on the host) would need a published port: add `ports: ["127.0.0.1:4400:4400"]` to the service and proxy to `127.0.0.1:4400`.
 
@@ -142,9 +142,9 @@ A live connection is lost when Compose recreates the Caddy container. To keep it
 ### The Caddy snippet
 
 ```bash
-# Both hostnames resolve to this host first (Caddy asks for their certificates as soon as it loads the snippet).
-dig +short motionstudio.thecove.it
-dig +short preview.motionstudio.thecove.it
+# Both hostnames resolve to the host first (Caddy asks for their certificates as soon as it loads the snippet).
+dig +short studio.example.com
+dig +short preview.studio.example.com
 # The snippet folder is the one Caddy imports: /opt/stubwise/caddy.d mounted at /etc/caddy/conf.d.
 docker inspect stubwise-caddy-1 -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{println}}{{end}}' | grep conf.d
 
@@ -153,7 +153,7 @@ docker exec stubwise-caddy-1 caddy validate --config /etc/caddy/Caddyfile --adap
   && docker exec stubwise-caddy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
-If the validation fails, remove the snippet again: nothing was reloaded. `caddy/motion-studio.caddy` names this host's two hostnames, `motionstudio.thecove.it` and `preview.motionstudio.thecove.it`. A copy for another server takes the hosts of its own `PLATFORM_ORIGIN` and `PREVIEW_ORIGIN`.
+If the validation fails, remove the snippet again: nothing was reloaded. `caddy/motion-studio.caddy` names two example hostnames, `studio.example.com` and `preview.studio.example.com`: put the hosts of your own `PLATFORM_ORIGIN` and `PREVIEW_ORIGIN`.
 
 ### After the snippet, once the admin exists
 
