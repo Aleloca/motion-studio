@@ -20,6 +20,12 @@ import { createInterface } from 'node:readline';
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('2.1.301 (Claude Code)'); process.exit(0); }
 if (args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: true, subscriptionType: 'max' })); process.exit(0); }
+// The platform's check of a new Claude account (`claude -p "reply ok" --output-format json`, one plain JSON result): the
+// demo's token is always good.
+if (args[0] === '-p' && args[args.indexOf('--output-format') + 1] === 'json') {
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
+  process.exit(0);
+}
 
 const { GUIDE_COMPOSITIONS: COMPS, GUIDE_FONTS: FONTS, GUIDE_HOLD: HOLD, GUIDE_APPROVE: APPROVE } = process.env;
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);

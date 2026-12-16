@@ -1,19 +1,20 @@
-// The guide's demo Motion Studio: the real core and web UI, with an in-memory keychain (never the system one), the demo
-// agent in place of Claude Code, and the configuration folder given in MOTION_STUDIO_CONFIG_DIR. Started by
-// site/scripts/guide-shots.mjs with tsx; prints `READY <app url>` once it listens.
-import { startServer } from '../../../packages/core/src/server/main.ts';
-import { MemoryVault } from '../../../packages/core/src/secrets/vault.ts';
+// The guide's demo Motion Studio: the real platform server and web UI on a demo data folder, with the demo agent in place of
+// Claude Code, plain-HTTP cookies (local only), no bucket (S3_* unset) and a random SECRET_KEY per run. Started by
+// site/scripts/guide/demo.mjs with tsx; prints the start-up lines (the first admin invite among them), then
+// `READY <url>` once it listens.
+import { existsSync } from 'node:fs';
+import { startPlatformServer } from '../../../packages/core/src/platform/main.ts';
 
-const configDir = process.env.MOTION_STUDIO_CONFIG_DIR;
-const agent = process.env.GUIDE_AGENT;
-const webDir = process.env.GUIDE_WEB_DIR;
-if (!configDir || !agent || !webDir) throw new Error('MOTION_STUDIO_CONFIG_DIR, GUIDE_AGENT and GUIDE_WEB_DIR are required');
+const { GUIDE_DATA_DIR: dataDir, GUIDE_AGENT: agent, GUIDE_WEB_DIR: webDir, GUIDE_SECRET_KEY: secretKey, GUIDE_ADMIN_EMAIL: adminEmail } = process.env;
+// The key leaves the environment at once: no agent or tool the server starts may inherit it.
+delete process.env.GUIDE_SECRET_KEY;
+if (!dataDir || !agent || !secretKey || !adminEmail) throw new Error('GUIDE_DATA_DIR, GUIDE_AGENT, GUIDE_SECRET_KEY and GUIDE_ADMIN_EMAIL are required');
 
-const server = await startServer({
-  port: 'auto', configDir, webDir, claudeCommand: [agent], vault: new MemoryVault(), systemLocales: ['en-US'],
-  // A deleted creative goes to a Trash folder inside the demo, never the user's.
-  trash: async (p) => { const { rename, mkdir } = await import('node:fs/promises'); const { basename, join } = await import('node:path'); const bin = join(configDir, '..', 'trash'); await mkdir(bin, { recursive: true }); await rename(p, join(bin, `${Date.now()}-${basename(p)}`)); },
+const server = await startPlatformServer({
+  dataDir, secretKey, port: 0, host: '127.0.0.1', insecureCookies: true, adminEmail, claudeCommand: [agent], systemLocales: ['en-US'],
+  ...(webDir && existsSync(webDir) ? { webDir } : {}),
+  log: (line) => console.log(line),
 });
-console.log(`READY ${server.appUrl}`);
+console.log(`READY ${server.url}`);
 const stop = () => { server.close().then(() => process.exit(0), () => process.exit(1)); };
-for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, stop);
+for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, stop);
