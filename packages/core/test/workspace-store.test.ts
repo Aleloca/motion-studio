@@ -132,6 +132,16 @@ describe('projects', () => {
 });
 
 describe('updateProject', () => {
+  it('stores archivedAt, removes it with null, and commits with the given message', async () => {
+    const ws = await WorkspaceStore.open(join(base, 'ws'), new Git());
+    const { slug } = await ws.createProject({ name: 'Acme' });
+    const at = new Date().toISOString();
+    expect((await ws.updateProject(slug, { archivedAt: at }, 'archived msg')).archivedAt).toBe(at);
+    const log = await execCommand('git', ['log', '-1', '--format=%s'], { cwd: ws.projectDir(slug) });
+    expect(log.stdout.trim()).toBe('archived msg');
+    expect((await ws.updateProject(slug, { archivedAt: null })).archivedAt).toBeUndefined();
+    expect((await ws.getProject(slug)).archivedAt).toBeUndefined();
+  }, { timeout: 20_000 });
   it('normalizes and stores linked codebases and commits', async () => {
     const ws = await WorkspaceStore.open(join(base, 'ws'), new Git());
     const { slug } = await ws.createProject({ name: 'Acme' });

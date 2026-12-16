@@ -601,8 +601,8 @@ export class WorkspaceStore {
     return { slug, project };
   }
 
-  /** `icon` (report 44): a choice, or null to go back to the automatic icon (the field is removed). */
-  updateProject(slug: string, patch: { name?: string; description?: string; linkedCodebases?: LinkedCodebase[]; icon?: ProjectIcon | null }): Promise<ProjectFile> {
+  /** `icon` (report 44): a choice, or null to go back to the automatic icon (the field is removed). `archivedAt`: null removes it (unarchive). */
+  updateProject(slug: string, patch: { name?: string; description?: string; linkedCodebases?: LinkedCodebase[]; icon?: ProjectIcon | null; archivedAt?: string | null }, commitMessage: string = t().jobs.updateProjectCommit): Promise<ProjectFile> {
     return this.projectLock.run(slug, async () => {
       const current = await this.getProject(slug);
       if (patch.linkedCodebases) await assertCodebasesAllowed(patch.linkedCodebases, this.codebaseRoots);
@@ -612,11 +612,12 @@ export class WorkspaceStore {
       if (patch.linkedCodebases) await assertCodebasesOutside(linkedCodebases, [this.projectDir(slug), this.root], current.linkedCodebases);
       const merged: Record<string, unknown> = { ...current, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), linkedCodebases, updatedAt: new Date().toISOString() };
       if (patch.icon === null) delete merged.icon;
+      if (patch.archivedAt === null) delete merged.archivedAt;
       const parsed = projectFileSchema.safeParse(merged);
       if (!parsed.success) throw new WorkspaceError(400, t().errors.invalidProject({ fields: parsed.error.issues.map((i) => i.path.join('.')).join(', ') }));
       const dir = this.projectDir(slug);
       await writeJsonFileAtomic(join(dir, 'project.json'), parsed.data);
-      await this.git.commitAll(dir, t().jobs.updateProjectCommit);
+      await this.git.commitAll(dir, commitMessage);
       return parsed.data;
     });
   }

@@ -1108,6 +1108,8 @@ export const it: Messages = {
     followerNotDelivered: (p) => `${p.follower} non è stato consegnato: non può seguire ${p.primary} (${p.reason}). Non è più collegato, quindi il prossimo turno ne fa una versione dedicata.`,
     versionFolderUnsafe: (p) => `La cartella outputs/v${p.n} non è una cartella della creatività (un collegamento?): la versione non può essere salvata`,
     updateProjectCommit: 'Progetto aggiornato',
+    projectArchivedCommit: (p) => `Progetto archiviato: ${p.name}`,
+    projectUnarchivedCommit: (p) => `Progetto ripristinato dall'archivio: ${p.name}`,
     brandKitCommit: 'Brand kit aggiornato',
     guidelinesCommit: 'Linee guida aggiornate',
     addGoogleFontCommit: (p) => `Aggiungi font Google Fonts ${p.family}`,

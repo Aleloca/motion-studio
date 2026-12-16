@@ -132,5 +132,7 @@ export const projectFileSchema = z.object({
    * reads as absent (review 1): it never makes the project unreadable.
    */
   icon: projectIconSchema.optional().catch(undefined),
+  /** When the project was archived: it leaves the lists but nothing is lost. Absent: not archived. */
+  archivedAt: z.iso.datetime().optional(),
 });
 export type ProjectFile = z.infer<typeof projectFileSchema>;

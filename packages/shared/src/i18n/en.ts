@@ -1124,6 +1124,8 @@ export const en = {
     followerNotDelivered: (p: { follower: string; primary: string; reason: string }) => `${p.follower} was not delivered: it cannot follow ${p.primary} (${p.reason}). It is no longer linked, so the next turn makes a dedicated version.`,
     versionFolderUnsafe: (p: { n: number }) => `The folder outputs/v${p.n} is not a folder of the creative (a link?): the version cannot be saved`,
     updateProjectCommit: 'Project updated',
+    projectArchivedCommit: (p: { name: string }) => `Project archived: ${p.name}`,
+    projectUnarchivedCommit: (p: { name: string }) => `Project restored from the archive: ${p.name}`,
     brandKitCommit: 'Brand kit updated',
     guidelinesCommit: 'Guidelines updated',
     addGoogleFontCommit: (p: { family: string }) => `Add Google Fonts font ${p.family}`,

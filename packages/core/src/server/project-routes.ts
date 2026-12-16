@@ -61,6 +61,21 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
     ctx.broadcast({ type: 'project', project: req.params.slug });
     return { slug: req.params.slug, project, jobKey: ctx.jobKeyOf(ws.root, req.params.slug), icon: await resolveProjectIcon(ws.projectDir(req.params.slug), project) };
   });
+  /** Archive / unarchive: a no-op (no commit, no broadcast) when the project is already in the asked state. */
+  for (const archive of [true, false]) {
+    app.post<{ Params: { slug: string } }>(`/api/projects/:slug/${archive ? 'archive' : 'unarchive'}`, async (req) => {
+      const ws = ctx.requireWorkspace();
+      const { slug } = req.params;
+      let project = await ws.getProject(slug);
+      if ((project.archivedAt !== undefined) !== archive) {
+        const jobs = t().jobs;
+        project = await ws.updateProject(slug, { archivedAt: archive ? new Date().toISOString() : null },
+          archive ? jobs.projectArchivedCommit({ name: project.name }) : jobs.projectUnarchivedCommit({ name: project.name }));
+        ctx.broadcast({ type: 'project', project: slug });
+      }
+      return { slug, project, jobKey: ctx.jobKeyOf(ws.root, slug), icon: await resolveProjectIcon(ws.projectDir(slug), project) };
+    });
+  }
   app.get<{ Params: { slug: string } }>('/api/projects/:slug/codebases', async (req) => {
     const project = await ctx.requireWorkspace().getProject(req.params.slug);
     const checks = await checkCodebases(project.linkedCodebases);
