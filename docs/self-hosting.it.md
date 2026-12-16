@@ -148,6 +148,7 @@ In **Amministrazione**, come amministratore del server:
 - **Agenti.** Deve dire «Isolamento attivo». «Isolamento non disponibile» vuol dire che mancano le [opzioni di sicurezza del container](#opzioni-di-sicurezza-del-container).
 - **Coda.** I limiti del [Dimensionamento](#dimensionamento).
 - **Archivio S3 e backup.** Il bucket, le unità sincronizzate e l'ultimo backup del database.
+- **Cestino.** In un workspace un amministratore può archiviare un progetto (esce dall'elenco dei progetti ma resta su disco) o eliminarlo. Un progetto eliminato non sparisce subito: va nel cestino del server per 30 giorni, i suoi link di revisione smettono di funzionare e compare qui. Si ripristina nel suo workspace (con un nome libero se l'originale è occupato; non è possibile se il workspace non esiste più) o si elimina definitivamente scrivendone il nome. Dopo 30 giorni sparisce per sempre.
 
 ## Backup e ripristino
 
