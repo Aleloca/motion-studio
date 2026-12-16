@@ -7,6 +7,9 @@ export interface RowMenuItem {
   /** The accessible name when the visible label does not say whom it acts on. */
   ariaLabel?: string;
   danger?: boolean;
+  /** Not choosable; `title` says why. */
+  disabled?: boolean;
+  title?: string;
   onSelect(): void;
 }
 
@@ -30,6 +33,8 @@ export function RowMenu({ name, items }: { name: string; items: RowMenuItem[] })
             data-row=""
             className={item.danger ? 'ms-admin-danger' : undefined}
             aria-label={item.ariaLabel}
+            disabled={item.disabled}
+            title={item.title}
             onClick={() => { setOpen(false); item.onSelect(); }}
           >
             {item.label}

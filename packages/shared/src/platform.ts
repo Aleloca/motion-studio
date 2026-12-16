@@ -43,6 +43,20 @@ export const workspaceViewSchema = z.object({
 });
 export type WorkspaceView = z.infer<typeof workspaceViewSchema>;
 
+/** A deleted project in the Cestino, as the server administration lists it (`GET /api/admin/trash`). */
+export interface TrashedProjectView {
+  id: string;
+  workspaceId: string;
+  /** `null` when the workspace no longer exists: the project cannot be restored. */
+  workspaceName: string | null;
+  slug: string;
+  name: string;
+  deletedBy: string | null;
+  deletedAt: number;
+  expiresAt: number;
+  sizeBytes: number | null;
+}
+
 export const memberViewSchema = z.object({
   userId: z.string(),
   email: z.string(),

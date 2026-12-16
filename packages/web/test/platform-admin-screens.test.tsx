@@ -330,7 +330,7 @@ describe('admin', () => {
     render(<App />);
     const nav = within(await screen.findByRole('navigation', { name: 'Administration' }));
     const items = nav.getAllByRole('button').map((b) => b.textContent);
-    expect(items).toEqual(['Users', 'Workspaces', 'Claude accounts', 'Queue', 'Security', 'Server status']);
+    expect(items).toEqual(['Users', 'Workspaces', 'Claude accounts', 'Queue', 'Security', 'Server status', 'Trash']);
     expect(nav.getByRole('button', { name: 'Queue' }).getAttribute('aria-current')).toBe('page');
     expect(nav.getByRole('button', { name: 'Users' }).getAttribute('aria-current')).toBeNull();
     expect(nav.getByRole('link', { name: 'Audit log' }).getAttribute('href')).toBe('#/admin/audit');
