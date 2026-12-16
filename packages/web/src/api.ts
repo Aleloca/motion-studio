@@ -199,6 +199,9 @@ export const api = {
   listProjects: () => request<ProjectListItem[]>('GET', `${apiBase()}/projects`),
   createProject: (name: string, description?: string) =>
     request<{ slug: string; project: ProjectFile }>('POST', `${apiBase()}/projects`, { name, description }),
+  archiveProject: (slug: string) => request<ProjectDetail>('POST', `${apiBase()}/projects/${encodeURIComponent(slug)}/archive`),
+  unarchiveProject: (slug: string) => request<ProjectDetail>('POST', `${apiBase()}/projects/${encodeURIComponent(slug)}/unarchive`),
+  deleteProject: (slug: string) => request<{ recordId: string }>('DELETE', `${apiBase()}/projects/${encodeURIComponent(slug)}`),
   getProject: (slug: string) => request<ProjectDetail>('GET', `${apiBase()}/projects/${encodeURIComponent(slug)}`),
   getIntegrity: (slug: string) => request<ProjectIntegrity>('GET', `${p(slug)}/integrity`),
   acceptIntegrity: (slug: string, token: string) => request<ProjectIntegrity>('POST', `${p(slug)}/integrity/accept`, { token }),

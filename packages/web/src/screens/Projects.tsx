@@ -18,6 +18,7 @@ import { CoverStill } from '../components/CoverStill.tsx';
 import { ProjectIconBox } from '../components/ProjectIcon.tsx';
 import { CoverMedia } from '../components/MediaThumb.tsx';
 import { coverVideo } from '../media.ts';
+import { ArchivedProjects, ProjectMenu } from './ProjectRemoval.tsx';
 
 const RECENT = 3;
 const COVERS = 3;
@@ -75,6 +76,7 @@ export function Projects({ live }: { live: EventsState }) {
   const [recent, setRecent] = useState<RecentCreative[]>([]);
   const [presets, setPresets] = useState<FormatPreset[]>([]);
   const [sort, setSort] = useState<Sort>('recent');
+  const [showArchived, setShowArchived] = useState(false);
   const [name, setName] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -117,14 +119,18 @@ export function Projects({ live }: { live: EventsState }) {
     for (const c of recent) m[c.project.slug] = m[c.project.slug] ? later(m[c.project.slug]!, c.updatedAt) : c.updatedAt;
     return m;
   }, [recent]);
-  const settled = (items ?? []).every((i) => !i.ok || activity[i.slug] !== undefined);
+  // An archived project is never among the cards; it is listed apart ("Progetti archiviati").
+  const archived = useMemo(() => (items ?? []).filter((i): i is Readable => i.ok && !!i.project.archivedAt), [items]);
+  const shown = useMemo(() => (items === null ? null : items.filter((i) => !(i.ok && i.project.archivedAt))), [items]);
+  const reload = useCallback(() => { setNonce((n) => n + 1); shell?.catalog.refresh(); }, [shell]);
+  const settled = (shown ?? []).every((i) => !i.ok || activity[i.slug] !== undefined);
   const sorted = useMemo(() => {
-    const list = [...(items ?? [])];
+    const list = [...(shown ?? [])];
     const key = (i: ProjectListItem) => (i.ok ? i.project.name : i.slug);
     if (sort === 'name') return list.sort((a, b) => key(a).localeCompare(key(b)));
     const known = settled ? activity : upfront;
     return list.sort((a, b) => lastEdited(b, known).localeCompare(lastEdited(a, known)));
-  }, [items, sort, activity, upfront, settled]);
+  }, [shown, sort, activity, upfront, settled]);
 
   const create = async () => {
     const text = name.trim();
@@ -143,7 +149,7 @@ export function Projects({ live }: { live: EventsState }) {
     } finally { setCreating(false); }
   };
 
-  const loaded = items !== null;
+  const loaded = shown !== null;
   // T14: the cards come in as a cascade when the list arrives (the page itself enters with T1); "Jump back in" enters
   // when it appears.
   const root = useEnter<HTMLDivElement>([loaded]);
@@ -151,6 +157,8 @@ export function Projects({ live }: { live: EventsState }) {
   const jump = useRef<HTMLElement>(null);
   useLayoutEffect(() => { if (hasRecent) void enter(jump.current); }, [hasRecent]);
   const waiting = (slug: string) => Object.values(live.approvals).filter((a) => a.projectSlug === slug).length;
+
+  if (showArchived) return <ArchivedProjects items={archived} onBack={() => setShowArchived(false)} onChanged={reload} />;
 
   return (
     <div className="ms-projects" ref={root}>
@@ -170,9 +178,12 @@ export function Projects({ live }: { live: EventsState }) {
       <section className="ms-projects-list" aria-labelledby="ms-projects-title">
         <div className="ms-projects-head">
           <h1 id="ms-projects-title">{p.title}</h1>
-          {loaded ? <span className="ms-projects-count">{items.length}</span> : null}
+          {loaded ? <span className="ms-projects-count">{shown.length}</span> : null}
           <div className="ms-grow" />
-          {items && items.length > 1 ? (
+          {archived.length > 0 ? (
+            <Button variant="ghost" size="sm" onClick={() => setShowArchived(true)}><Icon name="folder" size={13} />{p.removal.archivedCount({ n: archived.length })}</Button>
+          ) : null}
+          {shown && shown.length > 1 ? (
             <Select<Sort> className="ms-projects-sort" label={p.sort} value={sort} onChange={setSort} options={[{ value: 'recent', label: p.sortRecent }, { value: 'name', label: p.sortName }]} />
           ) : null}
           {readOnly ? null : <Button variant="ink" onClick={focusNew}><Icon name="plus" size={13} strokeWidth={1.8} />{p.newProject}</Button>}
@@ -188,7 +199,7 @@ export function Projects({ live }: { live: EventsState }) {
             <Button size="sm" variant="outline" onClick={() => { setError(null); setNonce((n) => n + 1); }}>{p.tryAgain}</Button>
           </div>
         ) : null}
-        {items?.length === 0 ? (
+        {shown?.length === 0 ? (
           <div className="ms-projects-empty" data-enter><b>{p.emptyTitle}</b><span>{p.emptyBody}</span></div>
         ) : null}
 
@@ -200,7 +211,7 @@ export function Projects({ live }: { live: EventsState }) {
             </>
           ) : null}
           {sorted.map((it, i) => it.ok
-            ? <ProjectCard key={it.slug} item={it} live={live} waiting={waiting(it.slug)} fresh={fresh.has(it.slug)} index={i} onActivity={onActivity} />
+            ? <ProjectCard key={it.slug} item={it} live={live} waiting={waiting(it.slug)} fresh={fresh.has(it.slug)} index={i} onActivity={onActivity} onChanged={reload} />
             : (
               <div key={it.slug} className="ms-card ms-pcard ms-broken" data-enter data-delay={i * CASCADE_MS}>
                 <div className="ms-pcard-body">
@@ -302,9 +313,9 @@ function useSource<T>(call: () => Promise<T>, deps: unknown[]): Source<T> {
   return src;
 }
 
-interface CardProps { item: Readable; live: EventsState; waiting: number; fresh: boolean; index: number; onActivity(slug: string, iso: string): void }
+interface CardProps { item: Readable; live: EventsState; waiting: number; fresh: boolean; index: number; onActivity(slug: string, iso: string): void; onChanged(): void }
 
-function ProjectCard({ item, live, waiting, fresh, index, onActivity }: CardProps) {
+function ProjectCard({ item, live, waiting, fresh, index, onActivity, onChanged }: CardProps) {
   const t = useT();
   const p = t.web.projects;
   const locale = useLocale();
@@ -355,6 +366,7 @@ function ProjectCard({ item, live, waiting, fresh, index, onActivity }: CardProp
             {colors.slice(0, PALETTE_MAX).map((c) => <span key={c.id} style={{ background: c.hex }} />)}{/* color-data */}
           </div>
         ) : null}
+        <ProjectMenu slug={slug} name={project.name} onChanged={onChanged} />
         {waiting ? <span className="ms-pcover-wait"><span className="ms-dot" aria-hidden="true" />{p.approvalsWaiting({ n: waiting })}</span> : null}
       </div>
       <div className="ms-pcard-body">
