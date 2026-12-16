@@ -402,6 +402,43 @@ describe('storage service', () => {
       expect(store.keys()).not.toContain(manifestKey());
     });
 
+    it('a markDirty during and after forgetProject writes no manifest', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const s = service({ debounceMs: 100 });
+      await newProject();
+      await s.syncWorkspace(ws);
+      const forgetting = s.forgetProject(ws, 'acme');
+      s.markDirty(projectDir()); // while the delete awaits
+      await forgetting;
+      s.markDirty(join(projectDir(), 'x.txt')); // the folder is still there
+      await vi.advanceTimersByTimeAsync(10_000);
+      await s.syncWorkspace(ws);
+      await s.idle();
+      expect(store.keys()).not.toContain(manifestKey());
+      expect(s.status().pending).toBe(0);
+    });
+
+    it('rememberProject snapshots the project again', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      await s.forgetProject(ws, 'acme');
+      s.rememberProject(ws, 'acme');
+      await vi.waitFor(() => expect(store.keys()).toContain(manifestKey()), { timeout: 5_000, interval: 10 });
+    });
+
+    it('a failed delete lifts the tombstone: the project is still mirrored', async () => {
+      const s = service();
+      await newProject();
+      await s.syncWorkspace(ws);
+      store.failWith('unreachable');
+      await expect(s.forgetProject(ws, 'acme')).rejects.toThrow();
+      store.failWith(null);
+      await writeFile(join(projectDir(), 'n.txt'), 'n');
+      await s.syncUnitNow(projectDir());
+      expect(await manifestFiles(manifestKey())).toContain('n.txt');
+    });
+
     it('the store delete failing rejects', async () => {
       const s = service();
       await newProject();
