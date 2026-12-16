@@ -51,7 +51,7 @@ Then create a workspace and a project, open **Creatives → New creative**, writ
 A team runs one server and everyone signs in to it from a browser or the desktop app. It is a single container (`ghcr.io/aleloca/motion-studio`, tags `0.2.0`, `0.2`, `latest`) with everything it runs inside: git, FFmpeg, Chrome, Whisper and Claude Code.
 
 - **Where things run.** The app and the live preview are served on two hostnames of your own; the agents and the renders run in the container, in a sandbox, away from the database and other workspaces; projects live on the host's disk and are mirrored to an S3 bucket.
-- **Needs.** A Linux host with Docker Engine and Compose v2, Ubuntu 24.04 or later (AppArmor 4), about 4 vCPU and 8 GB of memory, two hostnames and HTTPS (your reverse proxy, or the standalone compose file with its own Caddy).
+- **Needs.** A Linux host with Docker Engine and Compose v2, Ubuntu 24.04 or later (AppArmor 4), about 4 vCPU and 8 GB of memory, two hostnames, HTTPS (your reverse proxy, or the standalone compose file with its own Caddy) and, recommended, an S3-compatible bucket for backups (the server also runs without one).
 - **People.** Workspaces with members and roles, one editor per creative at a time, a queue for agent runs and renders, Claude accounts per workspace.
 - **Updating and backups:** [docs/self-hosting.md](docs/self-hosting.md#updating), [backups](docs/self-hosting.md#backups-and-restore).
 
@@ -80,7 +80,7 @@ The npm package `@motion-studio/cli` no longer starts Motion Studio: it only say
 
 ## Language
 
-Motion Studio is available in English and Italian. The language is one setting for the whole server: an admin changes it in **Settings → Language**. To add another language, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language).
+Motion Studio is available in English and Italian. The language is one setting for the whole server: an admin changes it in **Settings → General → Language**. To add another language, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language).
 
 ## Learn more
 

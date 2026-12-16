@@ -51,7 +51,7 @@ Poi crea un workspace e un progetto, apri **Creatività → Nuova creatività**,
 Un team usa un solo server e ognuno vi accede da un browser o dall'app desktop. È un unico container (`ghcr.io/aleloca/motion-studio`, tag `0.2.0`, `0.2`, `latest`) con dentro tutto ciò che usa: git, FFmpeg, Chrome, Whisper e Claude Code.
 
 - **Dove gira cosa.** L'app e l'anteprima live sono servite su due hostname tuoi; gli agenti e i render girano nel container, in una sandbox, lontano dal database e dagli altri workspace; i progetti stanno sul disco dell'host e sono copiati in un bucket S3.
-- **Cosa serve.** Un host Linux con Docker Engine e Compose v2, Ubuntu 24.04 o successivo (AppArmor 4), circa 4 vCPU e 8 GB di memoria, due hostname e HTTPS (il tuo reverse proxy, o il file compose standalone con il suo Caddy).
+- **Cosa serve.** Un host Linux con Docker Engine e Compose v2, Ubuntu 24.04 o successivo (AppArmor 4), circa 4 vCPU e 8 GB di memoria, due hostname, HTTPS (il tuo reverse proxy, o il file compose standalone con il suo Caddy) e, consigliato, un bucket compatibile S3 per i backup (il server funziona anche senza).
 - **Le persone.** Workspace con membri e ruoli, un solo editor alla volta per creatività, una coda per agenti e render, account Claude per workspace.
 - **Aggiornamenti e backup:** [docs/self-hosting.it.md](docs/self-hosting.it.md#aggiornare), [backup](docs/self-hosting.it.md#backup-e-ripristino).
 
@@ -80,7 +80,7 @@ Il pacchetto npm `@motion-studio/cli` non avvia più Motion Studio: dice solo ch
 
 ## Lingua
 
-Motion Studio è disponibile in inglese e italiano. La lingua è un'unica impostazione per tutto il server: un amministratore la cambia in **Impostazioni → Lingua**. Per aggiungere un'altra lingua vedi [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language) (in inglese).
+Motion Studio è disponibile in inglese e italiano. La lingua è un'unica impostazione per tutto il server: un amministratore la cambia in **Impostazioni → Generali → Lingua**. Per aggiungere un'altra lingua vedi [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language) (in inglese).
 
 ## Per saperne di più
 

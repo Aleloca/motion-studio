@@ -73,7 +73,7 @@ docker network create ms_proxy                      # una volta
 docker network connect ms_proxy <container del proxy>   # dal vivo, il proxy continua a girare
 ```
 
-Il collegamento dal vivo si perde quando il container del proxy viene ricreato. Per un proxy avviato da Compose, aggiungete la rete al suo servizio in un `compose.override.yaml` accanto al suo file compose ([`deploy/examples/stubwise-compose.override.yaml`](../deploy/examples/stubwise-compose.override.yaml)); vale dalla prossima ricreazione del proxy. `PLATFORM_TRUST_PROXY` è la sottorete di `ms_proxy`: `docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'`.
+Il collegamento dal vivo si perde quando il container del proxy viene ricreato. Per un proxy avviato da Compose, aggiungete la rete al suo servizio in un `compose.override.yaml` accanto al suo file compose ([`deploy/examples/proxy-compose.override.yaml`](../deploy/examples/proxy-compose.override.yaml)); vale dalla prossima ricreazione del proxy. `PLATFORM_TRUST_PROXY` è la sottorete di `ms_proxy`: `docker network inspect ms_proxy -f '{{(index .IPAM.Config 0).Subnet}}'`.
 
 ## `.env`
 

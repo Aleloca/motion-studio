@@ -55,6 +55,19 @@ test('neither README nor deploy/ names the maintainer host', () => {
   }
 });
 
+test('no other product of the maintainer is named', () => {
+  const files = [...READMES.map((f) => join(REPO, f)), ...walk(join(REPO, 'deploy')), join(REPO, 'docs/self-hosting.md'), join(REPO, 'docs/self-hosting.it.md')];
+  for (const p of files) assert.ok(!/stubwise/i.test(readFileSync(p, 'utf8')), p);
+  assert.ok(!walk(join(REPO, 'deploy')).some((p) => /stubwise/i.test(p)));
+});
+
+test('README names the bucket and the Settings > General > Language path', () => {
+  assert.match(text('README.md'), /S3-compatible bucket/);
+  assert.match(text('README.md'), /Settings → General → Language/);
+  assert.match(text('README.it.md'), /bucket compatibile S3/);
+  assert.match(text('README.it.md'), /Impostazioni → Generali → Lingua/);
+});
+
 test('deploy/README.md tells the standalone setup to copy its Caddyfile', () => {
   const md = text('deploy/README.md');
   assert.match(md, /cp <repo>\/deploy\/caddy\/Caddyfile\.standalone/);
