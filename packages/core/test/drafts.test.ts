@@ -297,6 +297,57 @@ describe('the file rules', { timeout: 120_000 }, () => {
 });
 
 describe('saving a draft', { timeout: 120_000 }, () => {
+  /**
+   * Review Focus 3, ported from the retired plugin sync: a save that fails after its first write leaves nothing behind
+   * (`rollback`): HEAD back at the base, no outputs/v2, the creative's records and work/ as they were, the draft kept and
+   * the lock not released.
+   */
+  async function failedSave(inject: () => void) {
+    const slug = await create();
+    mkdirSync(join(store().dir(slug), 'work'), { recursive: true });
+    writeFileSync(join(store().dir(slug), 'work', 'notes.md'), 'one\n');
+    await new Git().commitAll(projectDir(), 'notes');
+    const before = await gitP(['rev-parse', 'HEAD']);
+    const read = (...rel: string[]) => readFileSync(join(store().dir(slug), ...rel), 'utf8');
+    const records = () => ['versions.json', 'creative.json', 'conversation.jsonl'].map((f) => (existsSync(join(store().dir(slug), f)) ? read(f) : null));
+    const recordsBefore = records();
+    const notes = read('work', 'notes.md');
+    await openAs(ADA, slug);
+    await writeAs(ADA, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#ff0000'));
+    await writeAs(ADA, slug, 'work/notes.md', 'changed in the draft\n');
+    await writeAs(ADA, slug, 'work/new.md', 'new\n');
+    inject();
+    actor = ADA;
+    const r = await route('POST', `${D(slug)}/save`, { message: 'fails half-way' });
+    expect(r.statusCode).toBe(500);
+    vi.restoreAllMocks();
+    expect(await gitP(['rev-parse', 'HEAD'])).toBe(before);
+    expect(existsSync(join(store().dir(slug), 'outputs', 'v2'))).toBe(false);
+    expect(records()).toEqual(recordsBefore);
+    expect(read('work', 'notes.md')).toBe(notes);
+    expect(existsSync(join(store().dir(slug), 'work', 'new.md'))).toBe(false);
+    expect(await gitP(['status', '--porcelain'])).toBe('');
+    expect((await versions(slug)).map((v) => v.n)).toEqual([1]);
+    expect(existsSync(draftDir(ADA, slug))).toBe(true);
+    expect(released).toEqual([]);
+  }
+
+  it('recording the version fails after the first commit: everything is rolled back, the draft kept', async () => {
+    await failedSave(() => {
+      vi.spyOn(CreativeStore.prototype, 'appendVersion').mockRejectedValue(new Error('injected: recording failed'));
+    });
+  });
+
+  it('the state commit fails after the version was recorded: everything is rolled back, the draft kept', async () => {
+    await failedSave(() => {
+      const commitAll = Git.prototype.commitAll;
+      vi.spyOn(Git.prototype, 'commitAll').mockImplementation(function (this: Git, ...args: Parameters<Git['commitAll']>) {
+        if (args[1].includes(messages(currentLocale()).sync.stateCommit)) return Promise.reject(new Error('injected: state commit failed'));
+        return commitAll.apply(this, args);
+      });
+    });
+  });
+
   it('save makes version N+1 with origin mcp, author, message, carried primaries, and deletes the draft', async () => {
     const slug = await create();
     await openAs(ADA, slug);
