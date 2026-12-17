@@ -38,8 +38,17 @@ for (const file of READMES) {
     assert.ok(md.includes('/plugin marketplace add Aleloca/motion-studio'));
     assert.ok(md.includes('/plugin install motion-studio@motion-studio'));
     assert.ok(!/phase 8|fase 8/i.test(md));
-    assert.ok(md.includes('0.2.0'));
+    assert.ok(md.includes('0.3.0'));
     assert.ok(md.split('\n').length <= 160, 'stays short');
+  });
+}
+
+for (const file of READMES) {
+  test(`${file}: README mentions /mcp and the claude mcp add command`, () => {
+    const md = text(file);
+    assert.match(md, /https:\/\/studio\.example\.com\/mcp/);
+    assert.ok(md.includes('claude mcp add --transport http motion-studio https://studio.example.com/mcp'));
+    assert.ok(!/clone a project, edit and push|clona un progetto, modifica e fai push/i.test(md), 'the old plugin flow is gone');
   });
 }
 
