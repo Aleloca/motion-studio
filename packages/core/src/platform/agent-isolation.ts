@@ -29,6 +29,7 @@ const CODEBASES = 'codebases';
  * own, and the walk refuses a chain step that is not a real folder (fail closed, the run does not start).
  *
  * Phase 8a: also the other workspaces' short temp parents (`runTmpParentFor`), and the run's own as `runTmpParent`.
+ * Remote MCP: also the run's project's `.studio/drafts` (the people's private drafts).
  *
  * Computed per run: an entry created later (a new workspace or project) is on the next run's list, not on this one's.
  */
@@ -59,5 +60,8 @@ export async function serverDenyPaths(dataDir: string, workspaceId: string, proj
     if (!next || !next.isDirectory()) throw new Error(t().jobs.isolationChainBroken({ path: join(parent, keep) }));
     parent = join(parent, keep);
   }
+  // Remote MCP (spec §5.5, §6): the people's drafts of the run's own project are each person's alone, never the agent's to
+  // read (whoever started the run). Listed whether the folder exists yet or not, under both spellings.
+  for (const project of new Set([parent, await realpath(parent)])) dirs.add(join(project, '.studio', 'drafts'));
   return { dirs: [...dirs], files: [...files], runTmpParent: runTmpParentFor(workspaceId) };
 }

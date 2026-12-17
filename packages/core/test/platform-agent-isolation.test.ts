@@ -114,6 +114,7 @@ describe('serverDenyPaths', () => {
     }
     const all = [...dirs, ...files];
     for (const p of all) {
+      if (p.endsWith('/projects/acme/.studio/drafts')) continue; // the people's drafts (below)
       expect(p.endsWith(`/projects/acme`) || p.includes('/projects/acme/'), p).toBe(false);
       expect(p.includes('/codebases'), p).toBe(false);
       // Only the entries on the chain's folders: nothing inside a denied folder is walked.
@@ -122,6 +123,15 @@ describe('serverDenyPaths', () => {
     expect(all).not.toContain(join(dataDir, 'workspaces'));
     expect(all).not.toContain(ws);
     expect(all).not.toContain(join(ws, 'projects'));
+  });
+
+  it('remote MCP: the run\'s own project\'s drafts folder is denied (every member\'s drafts are theirs alone), in both spellings, even before it exists', async () => {
+    const { project } = layout();
+    const { dirs } = await serverDenyPaths(dataDir, WS, 'acme');
+    expect(dirs).toContain(join(project, '.studio', 'drafts'));
+    expect(dirs).toContain(join(realpathSync(project), '.studio', 'drafts'));
+    // Only the drafts: the rest of the project's .studio stays readable (its schema, its context).
+    expect(dirs).not.toContain(join(project, '.studio'));
   });
 
   it('phase 8a: names the workspace\'s short temp parent and denies the other workspaces\' (created 0700 so the deny covers them)', async () => {
@@ -470,7 +480,9 @@ describe('WorkspaceHost wiring (final review A-M11)', () => {
       expect(deny.dirs).toContain(join(dataDir, 'workspaces', OTHER_WS));
       expect(deny.dirs).toContain(join(dataDir, 'claude-accounts'));
       expect(deny.files).toContain(join(dataDir, 'platform.sqlite'));
-      expect([...deny.dirs, ...deny.files].some((p) => p === project || p.startsWith(`${project}/`))).toBe(false);
+      // The project itself stays the run's; only its people's drafts are hidden.
+      expect([...deny.dirs, ...deny.files].some((p) => p === project || (p.startsWith(`${project}/`) && p !== join(project, '.studio', 'drafts')))).toBe(false);
+      expect(deny.dirs).toContain(join(project, '.studio', 'drafts'));
       // Another workspace's project, or a folder outside the projects folder: refused, never listed.
       const foreign = join(dataDir, 'workspaces', OTHER_WS, 'projects', 'x');
       await expect(deps.isolation!(foreign)).rejects.toThrow(t().jobs.isolationWrongProject({ path: foreign }));
