@@ -5,6 +5,6 @@
 {$MS_PANEL_HOST:studio.example.com}, {$MS_PREVIEW_HOST:preview.studio.example.com} {
 	encode zstd gzip
 	# Every path goes to the server: the Claude connector needs /mcp, /.well-known/ and /oauth/, and the links Claude
-	# gives need /p/, /u/ and /d/. Do not filter paths here.
+	# gives need /p/, /u/, /d/ and /v/. Do not filter paths here.
 	reverse_proxy motion-studio:4400
 }

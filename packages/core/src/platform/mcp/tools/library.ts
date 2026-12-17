@@ -26,7 +26,7 @@ const assetLine = (a: AssetEntry) => `- ${a.file}: ${a.kind}${a.width && a.heigh
 export function registerLibraryTools(add: AddMcpTool): void {
   add({
     name: 'list_assets',
-    description: 'The project\'s library: the files of assets/ (kind, size, description, tags), the files there not registered yet, and the brand references (references/).',
+    description: 'The project\'s Assets: the files of assets/ (kind, size, description, tags), the files there not registered yet, and the brand references (references/).',
     routes: routes(`GET ${P}/assets`, `GET ${P}/references`),
     input: { workspace: wsArg, project: projectArg, kind: z.enum(['image', 'video', 'svg', 'font', 'audio', 'other']).optional().describe('only this kind') },
     run: async (ctx, a: AtProject & { kind?: AssetEntry['kind'] }) => {
@@ -34,8 +34,8 @@ export function registerLibraryTools(add: AddMcpTool): void {
       const lib = await ctx.call<{ assets: AssetEntry[]; error: string | null; unregistered: string[] }>('GET', `${base}/assets`);
       const refs = await ctx.call<{ references: ReferenceEntry[]; error: string | null }>('GET', `${base}/references`);
       const shown = lib.assets.filter((x) => a.kind === undefined || x.kind === a.kind);
-      const lines = [`Library (assets/): ${shown.length} file(s).`, ...shown.map(assetLine)];
-      if (lib.error) lines.push(`The library's index cannot be read: ${lib.error}`);
+      const lines = [`Assets (assets/): ${shown.length} file(s).`, ...shown.map(assetLine)];
+      if (lib.error) lines.push(`The Assets index cannot be read: ${lib.error}`);
       if (lib.unregistered.length) lines.push('', 'In assets/ but not registered (register_assets adds them):', ...lib.unregistered.map((f) => `- ${f}`));
       if (refs.references.length) lines.push('', 'Brand references (references/):', ...refs.references.map((r) => `- ${r.file}${r.note ? `: ${r.note}` : ''}${r.useForBrand ? ' (used for the brand)' : ''}`));
       return textResult(lines.join('\n'));
@@ -44,7 +44,7 @@ export function registerLibraryTools(add: AddMcpTool): void {
 
   add({
     name: 'read_asset',
-    description: `Looks at a library file: an image comes as an image (at most ${IMAGE_MAX_SIDE} px on the long side); any other file as its metadata only. `
+    description: `Looks at an Assets file: an image comes as an image (at most ${IMAGE_MAX_SIDE} px on the long side); any other file as its metadata only. `
       + 'To use a file in a composition, copy it into your draft with copy_from_assets.',
     routes: routes(`GET ${P}/assets`, `GET ${P}/files/*`),
     input: { workspace: wsArg, project: projectArg, file: fileArg },
@@ -53,7 +53,7 @@ export function registerLibraryTools(add: AddMcpTool): void {
       const { assets } = await ctx.call<{ assets: AssetEntry[] }>('GET', `${base}/assets`);
       const entry = assets.find((x) => x.file === a.file);
       const meta = entry ?? { file: a.file };
-      if (!entry || (entry.kind !== 'image' && entry.kind !== 'svg')) return jsonResult(entry ? `${a.file}: ${entry.kind}.` : `${a.file} is not in the library's index.`, meta);
+      if (!entry || (entry.kind !== 'image' && entry.kind !== 'svg')) return jsonResult(entry ? `${a.file}: ${entry.kind}.` : `${a.file} is not in the Assets index.`, meta);
       const r = await ctx.call<McpRawResponse>('GET', `${base}/files/assets/${enc(a.file)}?max=${IMAGE_MAX_SIDE}`, undefined, { raw: true });
       const type = String(r.headers['content-type'] ?? '').split(';', 1)[0]!.trim();
       if (r.body.length > READ_ASSET_MAX || !/^image\/(png|jpeg|webp|gif|svg\+xml)$/.test(type)) return jsonResult(`${a.file}: ${type || entry.kind}, ${r.body.length} bytes (too large or not viewable here).`, meta);
@@ -64,7 +64,7 @@ export function registerLibraryTools(add: AddMcpTool): void {
 
   add({
     name: 'update_asset',
-    description: 'Changes a library file\'s metadata: `name` renames it (compositions that use it keep their own copy), `description` and `tags` help find it. '
+    description: 'Changes an Assets file\'s metadata: `name` renames it (compositions that use it keep their own copy), `description` and `tags` help find it. '
       + 'For a brand reference (`kind: reference`): `note` and `use_for_brand`.',
     routes: routes(`PATCH ${P}/assets/item/*`, `PATCH ${P}/references/item/*`),
     input: {
@@ -86,7 +86,7 @@ export function registerLibraryTools(add: AddMcpTool): void {
 
   add({
     name: 'delete_asset',
-    description: 'Deletes a file from the library (or a brand reference, `kind: reference`). Versions keep their own copies. Ask the person first.',
+    description: 'Deletes a file from Assets (or a brand reference, `kind: reference`). Versions keep their own copies. Ask the person first.',
     routes: routes(`DELETE ${P}/assets/item/*`, `DELETE ${P}/references/item/*`),
     input: { workspace: wsArg, project: projectArg, file: fileArg, kind: kindArg },
     run: async (ctx, a: AtProject & { file: string; kind: 'asset' | 'reference' }) => {
@@ -97,7 +97,7 @@ export function registerLibraryTools(add: AddMcpTool): void {
 
   add({
     name: 'register_assets',
-    description: 'Adds files that are already in assets/ but not in the library\'s index (list_assets names them) to the library.',
+    description: 'Adds files that are already in assets/ but not in the Assets index (list_assets names them) to Assets.',
     routes: routes(`POST ${P}/assets/register`),
     input: { workspace: wsArg, project: projectArg, files: z.array(fileArg).min(1).max(500) },
     run: async (ctx, a: AtProject & { files: string[] }) => {

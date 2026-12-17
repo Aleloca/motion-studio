@@ -20,7 +20,7 @@ const briefFields = {
   formats: z.array(z.string().min(1)).min(1).describe('format ids from list_formats (an id may be followed by @2, @3… for a second instance)'),
   format_labels: z.record(z.string(), z.string().min(1).max(60)).optional().describe('a label per format id, e.g. { "instagram-story-9x16": "Teaser" }'),
   duration_sec: z.number().int().min(1).max(600).nullable().optional().describe('target duration in seconds (null: none)'),
-  assets: z.array(z.string()).optional().describe('library files (paths under assets/) the creative should use'),
+  assets: z.array(z.string()).optional().describe('Assets files (paths under assets/) the creative should use'),
   notes: z.string().optional(),
 };
 type BriefArgs = { goal: string; message?: string; formats: string[]; format_labels?: Record<string, string>; duration_sec?: number | null; assets?: string[]; notes?: string };

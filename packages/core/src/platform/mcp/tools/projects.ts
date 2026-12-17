@@ -35,11 +35,11 @@ export function registerProjectTools(add: AddMcpTool): void {
 
   add({
     name: 'update_project',
-    description: 'Changes a project\'s name, description or icon (`icon`: a library image path such as `logos/mark.png`, `initials`, or null for the automatic one). Only the fields given change.',
+    description: 'Changes a project\'s name, description or icon (`icon`: an Assets image path such as `logos/mark.png`, `initials`, or null for the automatic one). Only the fields given change.',
     routes: routes(`PUT ${P}`),
     input: {
       workspace: wsArg, project: projectArg, name: z.string().min(1).max(200).optional(), description: z.string().max(2000).optional(),
-      icon: z.union([z.string().min(1), z.null()]).optional().describe('a library image (its path under assets/), `initials`, or null for the automatic icon'),
+      icon: z.union([z.string().min(1), z.null()]).optional().describe('an Assets image (its path under assets/), `initials`, or null for the automatic icon'),
     },
     run: async (ctx, a: AtProject & { name?: string; description?: string; icon?: string | null }) => {
       const body = {

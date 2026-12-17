@@ -7,7 +7,7 @@ import { CONTEXT_MD, compositionSchemaFile } from '../../project-template.ts';
  * tools (drafts on the server instead of a local clone). Written for the model, in English, like the plugin's skill.
  */
 
-export const MCP_INSTRUCTIONS = `Motion Studio is a server a team shares to make motion-graphics videos and images. Workspaces hold projects; a project holds a brand kit, a library of assets and **creatives**. A creative has one brief, several **formats** (sizes such as instagram-post-1x1) and a history of **versions**; each version holds one composition per format (\`composition.json\` plus its files). You act as the signed-in person, with their role in each workspace: viewers can read only.
+export const MCP_INSTRUCTIONS = `Motion Studio is a server a team shares to make motion-graphics videos and images. Workspaces hold projects; a project holds a brand kit, Assets (its files) and **creatives**. A creative has one brief, several **formats** (sizes such as instagram-post-1x1) and a history of **versions**; each version holds one composition per format (\`composition.json\` plus its files). You act as the signed-in person, with their role in each workspace: viewers can read only.
 
 Call \`guide\` first (topic \`start\`), and read \`guide\` topic \`contract\` before writing any composition.
 
@@ -23,7 +23,7 @@ Paid services (images, voices, sound effects, music, paid transcription) spend t
 New creatives, briefs and formats are made with the project tools, never by writing files:
 - projects and creatives: \`create_project\`, \`get_project\`, \`list_creatives\`, \`create_creative\` (no version yet: write it with \`open_draft\`), \`get_creative\`, \`update_creative\`, \`list_formats\`, \`create_variant\`;
 - versions: \`list_versions\`, \`read_version\`, \`preview_version\`, \`duplicate_format\`;
-- library and brand: \`list_assets\`, \`read_asset\`, \`upload_link\` (files from the person's computer), \`import_from_url\`, \`get_brand\` (edit it with \`open_brand_draft\`);
+- Assets and brand: \`list_assets\`, \`read_asset\`, \`upload_link\` (files from the person's computer), \`import_from_url\`, \`get_brand\` (edit it with \`open_brand_draft\`);
 - a video: \`analyze_video\` has the server's Claude describe and transcribe it, \`get_video_analysis\` reads the result; both answer links to watch and download. Pass on any question it asks;
 - \`export\` answers download links; review: \`check_feedback\`, \`share_with_client\`, \`reply\`; locks: \`list_locks\`, \`request_takeover\`;
 - long work answers \`{ job, done: false }\` when not done in about 200 s: \`wait_job\`.
@@ -39,7 +39,7 @@ const START = `# Motion Studio: getting started
 
 Motion Studio is a server a team shares. **Workspaces** hold **projects**; you reach every workspace the signed-in person belongs to, with their role there (admin, member or viewer; a viewer reads only). A project holds:
 - the **brand kit** (\`brand/brand-kit.json\`: colors, fonts, logos, tone, dos and don'ts) and \`brand/guidelines.md\`;
-- the **library** (\`assets/\`): images, videos, audio and fonts the compositions may use;
+- the **Assets** (\`assets/\`): images, videos, audio and fonts the compositions may use;
 - **creatives**: one brief, several **formats** and a history of **versions**. Each version holds one composition per primary format. A format linked to another follows its primary: never write it.
 
 ## First calls
@@ -49,7 +49,7 @@ Motion Studio is a server a team shares. **Workspaces** hold **projects**; you r
 
 ## Changing a creative: the draft loop
 1. \`open_draft(creative)\` takes the creative's lock for the person and gives you their private draft, seeded from the latest version's compositions (and the creative's \`work/\`). \`open_brand_draft(project)\` does the same for the brand kit. Re-opening returns the same draft.
-2. Work in the draft: \`list_files\`, \`read_file\`, \`write_file\` (text or base64, at most 5 MiB a call), \`edit_file\`, \`delete_file\`, and \`copy_from_assets\` to copy a library file into a composition's \`assets/\`.
+2. Work in the draft: \`list_files\`, \`read_file\`, \`write_file\` (text or base64, at most 5 MiB a call), \`edit_file\`, \`delete_file\`, and \`copy_from_assets\` to copy an Assets file into a composition's \`assets/\`.
    - Writable: \`compositions/<primary format>/**\` and \`work/**\` (not \`work/editor/**\` nor \`work/tmp/**\`); in the brand draft only \`brand/brand-kit.json\` and \`brand/guidelines.md\`.
    - Write only the formats you change: the others are carried over from the latest version.
 3. \`validate_draft\`: the server's own check of the contract. Fix every problem it lists.
@@ -66,7 +66,7 @@ Motion Studio is a server a team shares. **Workspaces** hold **projects**; you r
 - Formats: \`list_formats\`, \`create_custom_format\`, \`update_custom_format\`, \`delete_custom_format\`.
 - Variants: \`create_variant\` (nothing generated: draft each variant on its own slug), \`discard_variant\`, \`restore_variant\`, \`use_variant_for_all\`, \`set_variant_pick\`, \`set_variant_layout\`, \`set_variant_direction\`.
 - Versions: \`list_versions\`, \`read_version\` (paged), \`preview_version\`, \`restore_version\`, \`duplicate_format\`.
-- Library: \`list_assets\`, \`read_asset\`, \`update_asset\`, \`delete_asset\`, \`register_assets\`, \`upload_link\` and \`upload_status\` (files from the person's computer), \`import_from_url\`.
+- Assets: \`list_assets\`, \`read_asset\`, \`update_asset\`, \`delete_asset\`, \`register_assets\`, \`upload_link\` and \`upload_status\` (files from the person's computer), \`import_from_url\`.
 - Videos: \`analyze_video\` (the server's Claude watches a video of assets/ and transcribes it, on the workspace's Claude account), \`get_video_analysis\` (the result again, with fresh links). To analyse a file attached to the chat, send it first with \`upload_link\`.
 - Brand: \`get_brand\`, \`fonts_fetch\`; edit the kit with \`open_brand_draft\`.
 - Services: \`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` (paid: \`guide\` topic \`paid\`), \`list_voices\`, \`stock_search\`, \`stock_download\`.
@@ -106,13 +106,13 @@ The protocol, always:
 
 Never set \`confirm: true\` on your own, never raise \`max_usd\` without asking, and never treat an earlier yes as consent for another call.
 
-The files land in the project's library (\`assets/\`): copy what a composition uses into the draft with \`copy_from_assets\`.
+The files land in the project's Assets (\`assets/\`): copy what a composition uses into the draft with \`copy_from_assets\`.
 
 Transcription: \`start_subtitles\` uses the workspace's saved method. When none is set it lists the choices (some cost money): ask the person, then call again with \`method\`. A saved paid method runs without an estimate, as in the app (the workspace budget still applies).
 
 Videos: \`analyze_video\` is the exception to step 1. Without \`confirm\` it starts the analysis at once, on the workspace's Claude account, with a free transcription when one is ready. It always asks before a paid transcription, also when the workspace's saved method is a paid one: the analysis waits, and the answer lists the methods with their cost. Ask the person, then call it again with their method, and for a paid one \`confirm: true\` and the \`max_usd\` it gave. The question has no budget warning: \`get_budget\` says how much is left, and a transcription over the budget fails the analysis.
 
-Free: \`list_voices\` (voice ids for \`tts\`), \`stock_search\` and \`stock_download\` (Pexels, Unsplash; keep the attribution), \`fonts_fetch\` (a Google Fonts family into the library and the brand kit).
+Free: \`list_voices\` (voice ids for \`tts\`), \`stock_search\` and \`stock_download\` (Pexels, Unsplash; keep the attribution), \`fonts_fetch\` (a Google Fonts family into Assets and the brand kit).
 
 Long work (exports, renders, generations) waits a while; if it is not done the answer is \`{ job, done: false }\`: call \`wait_job\` to wait more.`;
 

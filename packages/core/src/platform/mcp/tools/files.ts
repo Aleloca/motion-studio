@@ -17,7 +17,7 @@ const at = {
   project: z.string().describe('the project slug, from list_projects'),
 };
 const scope = z.enum(['library', 'reference']).default('library')
-  .describe("'library' (default): the project's library; 'reference': a reference for a brief, kept out of the library's list");
+  .describe("'library' (default): the project's Assets; 'reference': a reference for a brief, kept out of the Assets list");
 
 /** The project's platform path. */
 async function projectPath(ctx: McpContext, a: At): Promise<string> {

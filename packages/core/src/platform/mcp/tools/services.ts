@@ -10,7 +10,7 @@ import { errorResult, textResult, type AddMcpTool, type McpContext, type McpResu
  * `tts`, `sound_effect`, `music`) keep the plugin's protocol and wording: without `confirm` the server's estimate is the
  * answer, for the person to agree to; with `confirm: true` and the `max_usd` they agreed to, the estimate is asked again
  * and the call runs only when it is within it (sent as `confirmedUsd`; the workspace budget gate still applies on the
- * server). A tool never confirms by itself. The files land in the project's library.
+ * server). A tool never confirms by itself. The files land in the project's Assets.
  */
 
 const P = '/api/w/:ws/projects/:slug';
@@ -55,7 +55,7 @@ async function generate(ctx: McpContext, a: PaidArgs, req: GenerateRequest): Pro
   const files = [...await assetFiles(ctx, base)].filter((f) => !before.has(f));
   return textResult([
     `Generated (${usd(est.estimatedUsd)} on the workspace's ${label} key).`,
-    files.length ? `New files in the library:\n${files.map((f) => `- assets/${f}`).join('\n')}` : 'The generated file is in the library (list_assets).',
+    files.length ? `New files in Assets:\n${files.map((f) => `- assets/${f}`).join('\n')}` : 'The generated file is in Assets (list_assets).',
     'Copy it into a draft with copy_from_assets to use it.',
   ].join('\n'));
 }
@@ -70,7 +70,7 @@ export function registerServiceTools(add: AddMcpTool): void {
   const at = { workspace: wsArg, project: projectArg };
   add({
     name: 'generate_image',
-    description: `Generate an image with OpenAI and add it to the project's library. ${PAID}`,
+    description: `Generate an image with OpenAI and add it to the project's Assets. ${PAID}`,
     routes: paidRoutes,
     input: {
       ...at, prompt: z.string(), width: z.number().int(), height: z.number().int(), quality: z.enum(['low', 'medium', 'high', 'auto']).optional(),
@@ -82,7 +82,7 @@ export function registerServiceTools(add: AddMcpTool): void {
 
   add({
     name: 'tts',
-    description: `Speak a text (text to speech) and add the audio to the project's library. Use list_voices for voice ids. ${PAID}`,
+    description: `Speak a text (text to speech) and add the audio to the project's Assets. Use list_voices for voice ids. ${PAID}`,
     routes: paidRoutes,
     input: {
       ...at, text: z.string(), provider: z.enum(['openai', 'elevenlabs']).optional().describe('default openai'), voice: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
@@ -94,7 +94,7 @@ export function registerServiceTools(add: AddMcpTool): void {
 
   add({
     name: 'sound_effect',
-    description: `Generate a sound effect with ElevenLabs and add it to the project's library. ${PAID}`,
+    description: `Generate a sound effect with ElevenLabs and add it to the project's Assets. ${PAID}`,
     routes: paidRoutes,
     input: {
       ...at, prompt: z.string(), duration_sec: z.number().optional(), loop: z.boolean().optional(), prompt_influence: z.number().optional(), name: nameArg,
@@ -106,7 +106,7 @@ export function registerServiceTools(add: AddMcpTool): void {
 
   add({
     name: 'music',
-    description: `Generate a music track with ElevenLabs and add it to the project's library. ${PAID}`,
+    description: `Generate a music track with ElevenLabs and add it to the project's Assets. ${PAID}`,
     routes: paidRoutes,
     input: { ...at, prompt: z.string(), duration_sec: z.number(), instrumental: z.boolean().optional(), name: nameArg, confirm: confirmArg, max_usd: maxUsdArg },
     run: async (ctx, a: PaidArgs & { prompt: string; duration_sec: number; instrumental?: boolean; name?: string }) =>
@@ -141,7 +141,7 @@ export function registerServiceTools(add: AddMcpTool): void {
 
   add({
     name: 'stock_search',
-    description: 'Search Pexels or Unsplash with the workspace\'s key. Free. Save a result into the library with stock_download.',
+    description: 'Search Pexels or Unsplash with the workspace\'s key. Free. Save a result into Assets with stock_download.',
     routes: routes(`POST ${P}/stock/search`),
     input: {
       ...at, provider: z.enum(['pexels', 'unsplash']), query: z.string().min(1).max(200), kind: z.enum(['photo', 'video']).optional(),
@@ -158,12 +158,12 @@ export function registerServiceTools(add: AddMcpTool): void {
 
   add({
     name: 'stock_download',
-    description: 'Saves a stock_search result into the project\'s library (assets/stock/, with its attribution: keep it). Free.',
+    description: 'Saves a stock_search result into the project\'s Assets (assets/stock/, with its attribution: keep it). Free.',
     routes: routes(`POST ${P}/stock/download`),
     input: { ...at, provider: z.enum(['pexels', 'unsplash']), id: z.string().min(1).max(100), kind: z.enum(['photo', 'video']).optional() },
     run: async (ctx, a: AtProject & { provider: 'pexels' | 'unsplash'; id: string; kind?: string }) => {
       const r = await ctx.call<{ file: string }>('POST', `${await projectPath(ctx, a)}/stock/download`, { provider: a.provider, id: a.id, kind: a.kind });
-      return jsonResult(`Saved ${r.file} into the library.`, r);
+      return jsonResult(`Saved ${r.file} into Assets.`, r);
     },
   });
 }
