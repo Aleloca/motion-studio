@@ -1,6 +1,6 @@
 import { homedir, userInfo } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { appConfigSchema, transcriptionSettingsSchema, type AppConfig, type LanguageSetting, type TranscriptionSettings, type TranscriptionSettingsPatch } from '@motion-studio/shared';
+import { appConfigSchema, transcriptionSettingsPatchSchema, transcriptionSettingsSchema, type AppConfig, type LanguageSetting, type TranscriptionSettings, type TranscriptionSettingsPatch } from '@motion-studio/shared';
 import { JsonFileError, readJsonFile, writeJsonFileAtomic } from './json-file.ts';
 import { KeyedMutex } from './keyed-mutex.ts';
 
@@ -43,18 +43,19 @@ export class AppConfigStore {
     return this.update({ language: setting });
   }
 
-  /** Settings → Trascrizione video (app-wide, decision 1503): an older file without them reads the defaults. */
-  async readTranscription(): Promise<TranscriptionSettings> {
-    return transcriptionSettingsSchema.parse((await this.read()).transcription ?? {});
+  /** Settings → Trascrizione video (app-wide, decision 1503): what nobody chose reads `fallback`, then the defaults. */
+  async readTranscription(fallback: Pick<TranscriptionSettingsPatch, 'model'> = {}): Promise<TranscriptionSettings> {
+    return transcriptionSettingsSchema.parse({ ...fallback, ...(await this.read()).transcription });
   }
 
-  /** Changes some of the transcription settings, keeping the rest of the file. A bad value (a relative program) throws. */
+  /** Changes some of the transcription settings, keeping the rest of the file; only what was chosen is saved. A bad value (a relative program) throws. */
   async setTranscription(patch: TranscriptionSettingsPatch): Promise<TranscriptionSettings> {
     let saved!: TranscriptionSettings;
     await writes.run(this.file, async () => {
       const current = await this.read();
-      saved = transcriptionSettingsSchema.parse({ ...transcriptionSettingsSchema.parse(current.transcription ?? {}), ...patch });
-      await writeJsonFileAtomic(this.file, { ...current, transcription: saved });
+      const transcription = transcriptionSettingsPatchSchema.parse({ ...current.transcription, ...patch });
+      saved = transcriptionSettingsSchema.parse(transcription);
+      await writeJsonFileAtomic(this.file, { ...current, transcription });
     });
     return saved;
   }

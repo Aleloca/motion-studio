@@ -149,6 +149,18 @@ describe('video links', { timeout: 60_000 }, () => {
     expect(at).toEqual([...at].sort((a, b) => a - b));
   });
 
+  it("speaks the browser's language, the analysis as it was written", async () => {
+    const l = analysed();
+    for (const [accept, lang] of [['it-IT,it;q=0.9,en;q=0.8', 'it'], ['fr,en-US;q=0.8,it;q=0.5', 'en']] as const) {
+      const html = await (await fetch(l.page, { headers: { 'accept-language': accept } })).text();
+      expect(html).toContain(`<html lang="${lang}">`);
+      expect(html).toContain(`<h2>${messages(lang).videoAnalysis.timeline}</h2>`);
+      expect(html).toContain('A summer spot.');
+      const bad = await (await fetch(`${origin}/v/x`, { headers: { 'accept-language': accept } })).text();
+      expect(bad).toContain(messages(lang).platform.videoLink.invalid.replace(/'/g, '&#39;'));
+    }
+  });
+
   it('the video honours Range (206)', async () => {
     const l = analysed();
     const whole = await fetch(l.video);

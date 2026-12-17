@@ -145,35 +145,55 @@ describe('VideoAnalysisService with a stub ffmpeg', () => {
     ...real, available: true, probe: async () => ({ width: 640, height: 360, durationSec, fps: 25, audio }),
   });
 
-  it('45 frames: two chunk runs then a final run', async () => {
-    const cuts = Array.from({ length: 44 }, (_, i) => i + 1);
-    const t = await analysisApp({ media: longMedia(45), ffExec: stubFf(cuts) });
+  it('90 frames: two chunk runs then a final run', async () => {
+    const cuts = Array.from({ length: 89 }, (_, i) => i + 1);
+    const t = await analysisApp({ media: longMedia(89.4), ffExec: stubFf(cuts) });
     const h = analysisHelpers(t);
     const file = await h.put('long.mp4', 'fake video');
     const [v] = await t.analyses.ensure(t.ref, [file], { from: 'brief' });
     const first = await t.runner.next(0);
     expect(first.req.prompt).toContain('part 1 of 2');
-    expect(first.req.prompt).toContain('f-00039000.jpg');
-    expect(first.req.prompt).not.toContain('f-00040000.jpg');
+    expect(first.req.prompt).toContain('f-00079000.jpg');
+    expect(first.req.prompt).not.toContain('f-00080000.jpg');
     expect((await h.tool(first, 'write_video_analysis', { summary: 'x' })).statusCode).toBe(400);
-    expect((await h.tool(first, 'write_video_analysis', { timeline: [{ from: 0, to: 40, onScreen: 'First part', frame: 'f-00000000.jpg' }] })).statusCode).toBe(200);
+    expect((await h.tool(first, 'write_video_analysis', { timeline: [{ from: 0, to: 80, onScreen: 'First part', frame: 'f-00000000.jpg' }] })).statusCode).toBe(200);
     first.finish({ write: false });
     const second = await t.runner.next(1);
-    expect(second.req.prompt).toContain('part 2 of 2, from 00:40 to 00:45');
-    expect((await h.tool(second, 'write_video_analysis', { timeline: [{ from: 40, to: 45, onScreen: 'Second part', frame: 'f-00044000.jpg' }] })).statusCode).toBe(200);
+    expect(second.req.prompt).toContain('part 2 of 2, from 01:20 to 01:29');
+    expect((await h.tool(second, 'write_video_analysis', { timeline: [{ from: 80, to: 89, onScreen: 'Second part', frame: 'f-00089000.jpg' }] })).statusCode).toBe(200);
     second.finish({ write: false });
     const final = await t.runner.next(2);
     expect(final.req.prompt).toContain('"First part"');
     expect(final.req.prompt).toContain('"Second part"');
     expect(final.req.prompt).not.toContain('.studio/cache/analysis');
-    const { timeline: _t, ...rest } = wholeWrite(45);
+    const { timeline: _t, ...rest } = wholeWrite(89);
     expect((await h.tool(final, 'write_video_analysis', rest)).statusCode).toBe(200);
     final.finish({ write: false });
     await t.analyses.settled(v!.jobId!);
     const s = await sidecarOf(t, 'long.mp4');
-    expect(s!.body).toContain('- [00:00–00:40] First part');
-    expect(s!.body).toContain('- [00:40–00:45] Second part');
+    expect(s!.body).toContain('- [00:00–01:20] First part');
+    expect(s!.body).toContain('- [01:20–01:29] Second part');
     expect(s!.body).toContain('A short demo.');
+  });
+
+  it('is written in the language asked for, else in the app\'s; asked again after a replaced video too', async () => {
+    const t = await analysisApp({ media: longMedia(5), ffExec: stubFf([]) });
+    const h = analysisHelpers(t);
+    const file = await h.put('clip.mp4', 'fake video');
+    const [v] = await t.analyses.ensure(t.ref, [file], { from: 'library', language: 'fr' });
+    const run = await t.runner.next(0);
+    expect(run.req.prompt).toContain('in French');
+    await h.put('clip.mp4', 'another video');
+    await h.tool(run, 'write_video_analysis', wholeWrite(5));
+    run.finish({ write: false });
+    await t.analyses.settled(v!.jobId!);
+    const second = await t.runner.next(1);
+    expect(second.req.prompt).toContain('in French');
+    await t.analyses.cancel(t.ref, file);
+    const other = await h.put('other.mp4', 'a third video');
+    await t.analyses.ensure(t.ref, [other], { from: 'library' });
+    expect((await t.runner.next(2)).req.prompt).toContain('in Italian');
+    await t.analyses.cancel(t.ref, other);
   });
 
   it('a chunk run without a write fails the analysis', async () => {

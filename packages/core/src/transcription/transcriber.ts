@@ -75,7 +75,12 @@ export class TranscriptionService {
     this.manifest = deps.manifest ?? WHISPER_MODELS;
   }
 
-  settings(): Promise<TranscriptionSettings> { return this.deps.config.readTranscription(); }
+  /** The saved settings. A model nobody chose is the best one installed, so one that is there is never passed over for a download. */
+  async settings(): Promise<TranscriptionSettings> {
+    const installed = this.deps.appDataDir ? (await installedModels(this.deps.appDataDir, this.manifest)).filter((m) => m.installed) : [];
+    const best = installed.at(-1)?.id; // listed from the smallest
+    return this.deps.config.readTranscription(best ? { model: best } : {});
+  }
 
   /** The Whispers the last detection found (decision 1553): runs nothing. */
   detectedWhispers(): Promise<WhisperFound[]> { return Promise.resolve(this.detection.list); }
@@ -287,7 +292,8 @@ export class TranscriptionService {
       if (isProblem(r)) throw new CodedError(400, t().errors.whisperProbeFailed({ detail: r.problem }), 'whisper-probe-failed');
     }
     const before = await this.settings();
-    const saved = await this.deps.config.setTranscription(patch);
+    await this.deps.config.setTranscription(patch);
+    const saved = await this.settings();
     // The detected programs are checked with the model of the setting: a new model, a new check.
     if (saved.model !== before.model) this.startDetection();
     return saved;

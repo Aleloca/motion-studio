@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { assetKindOf, transcriptionChoiceSchema, type VideoAnalysisView } from '@motion-studio/shared';
+import { analysisLanguageSchema, assetKindOf, transcriptionChoiceSchema, type VideoAnalysisView } from '@motion-studio/shared';
 import type { ProjectRef, VideoAnalysisService } from '../analysis/video-analysis.ts';
 import { readSidecar, replaceBody, withLibraryLock, writeSidecar } from '../analysis/sidecar.ts';
 import { hashVideo } from '../analysis/video-hash.ts';
@@ -13,7 +13,7 @@ import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-st
 const fileSchema = z.string().min(1).max(1024);
 /** The remote MCP's: a paid transcription waits for the person's choice, even when it is the saved method. The app never sends it. */
 const askPaidSchema = z.literal(true).optional();
-const startSchema = z.object({ file: fileSchema, overwrite: z.boolean().optional(), askPaid: askPaidSchema }).strict();
+const startSchema = z.object({ file: fileSchema, overwrite: z.boolean().optional(), askPaid: askPaidSchema, language: analysisLanguageSchema.optional() }).strict();
 const confirmSchema = z.object({ file: fileSchema, density: z.enum(['full', 'reduced']), askPaid: askPaidSchema }).strict();
 const fileOnlySchema = z.object({ file: fileSchema }).strict();
 const bodySchema = z.object({ file: fileSchema, body: z.string().max(1024 * 1024) }).strict();
@@ -66,7 +66,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: { requireWorks
     const file = await videoOf(ref, body.file);
     const sidecar = await readSidecar(ref.projectDir, file);
     if (sidecar?.header.edited && !body.overwrite) throw new CodedError(409, t().errors.analysisEdited, 'analysis-edited');
-    const [view] = await ctx.analyses.ensure(ref, [file], { from: 'library', overwrite: true, ...(body.askPaid ? { askPaid: true } : {}) });
+    const [view] = await ctx.analyses.ensure(ref, [file], { from: 'library', overwrite: true, ...(body.askPaid ? { askPaid: true } : {}), ...(body.language ? { language: body.language } : {}) });
     return reply.status(202).send(view);
   });
   app.post<P>('/api/projects/:slug/video-analyses/confirm-long', async (req) => {

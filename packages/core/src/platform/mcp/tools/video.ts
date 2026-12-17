@@ -1,4 +1,4 @@
-import { parseAnalysisBody, parseClock, type MeResponse, type TranscriptionPending, type VideoAnalysisPending, type VideoAnalysisView } from '@motion-studio/shared';
+import { analysisLanguageSchema, parseAnalysisBody, parseClock, type MeResponse, type TranscriptionPending, type VideoAnalysisPending, type VideoAnalysisView } from '@motion-studio/shared';
 import { z } from 'zod';
 import { formatTime, formatTimeTenths } from '../../../analysis/sidecar.ts';
 import { t } from '../../../i18n.ts';
@@ -23,7 +23,7 @@ export const VIDEO_RESULT_MAX = 100_000;
 
 type AtVideo = AtProject & { video: string };
 type Density = 'full' | 'reduced';
-type AnalyzeArgs = AtVideo & { redo?: boolean; density?: Density; transcription?: TranscriptionMethodArg; confirm?: boolean; max_usd?: number };
+type AnalyzeArgs = AtVideo & { redo?: boolean; language?: string; density?: Density; transcription?: TranscriptionMethodArg; confirm?: boolean; max_usd?: number };
 /** The video a call is about: its workspace (id), project and file (`assets/…`), and the analyses' platform path. */
 interface Target { ws: string; project: string; file: string; url: string }
 
@@ -158,7 +158,7 @@ async function analyzeVideo(ctx: McpContext, a: AnalyzeArgs): Promise<McpResult>
     // A yes given to a transcription's cost is not a yes to losing an edit.
     const overwrite = a.redo === true && a.confirm === true && !isPaidMethod(a.transcription);
     try {
-      view = await ctx.call<VideoAnalysisView>('POST', v.url, { file: v.file, askPaid: true, ...(overwrite ? { overwrite: true } : {}) });
+      view = await ctx.call<VideoAnalysisView>('POST', v.url, { file: v.file, askPaid: true, ...(a.language ? { language: a.language } : {}), ...(overwrite ? { overwrite: true } : {}) });
     } catch (e) {
       if (!(e instanceof McpToolError) || e.code !== 'analysis-edited') throw e;
       return jsonResult(
@@ -221,6 +221,7 @@ export function registerVideoTools(add: AddMcpTool): void {
     input: {
       ...at,
       redo: z.boolean().optional().describe('true: make a new analysis although there is one. Only when the person asks for it'),
+      language: analysisLanguageSchema.optional().describe('always give it: the language the person writes to you in, as a code (it, en, fr). The analysis is written in it; what is said or shown in the video stays as it is. A saved analysis keeps its own: make it again in another language only if the person asks'),
       density: z.enum(['full', 'reduced']).optional().describe('the person\'s answer for a video over 20 minutes'),
       transcription: transcriptionMethodArg.optional().describe('only the answer to the tool\'s question on how to transcribe: the analysis does not ask, and this changes nothing, when the workspace\'s saved method is free'),
       confirm: z.boolean().optional().describe('with a paid transcription: true only after the person agreed to its cost. With redo: true only after they agreed to replace an analysis edited by hand'),

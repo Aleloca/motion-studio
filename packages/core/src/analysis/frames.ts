@@ -1,6 +1,6 @@
 import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FRAME_LONG_SIDE, REDUCED_FRAME_EVERY_SEC, STATIC_FRAME_EVERY_SEC } from '@motion-studio/shared';
+import { FRAME_LONG_SIDE, REDUCED_FRAME_EVERY_SEC, SHORT_VIDEO_FRAMES, STATIC_FRAME_EVERY_SEC } from '@motion-studio/shared';
 import type { CommandExec } from '../exec.ts';
 import { execFfVia, isRegularFileNow, mediaInput } from '../media/ffmpeg-exec.ts';
 import { longSideScaleFilter, sceneDetectFilter } from '../media/ffmpeg-filters.ts';
@@ -35,8 +35,9 @@ export async function detectScenes(exec: CommandExec, video: string, durationSec
 }
 
 /**
- * The frame times (decision 1487, no fixed cap): `full`, each scene's start plus one every 10 s inside it (while more than a
- * second of the scene is left); with no cut, one every 10 s. `reduced` (a long video analysed lighter): scene starts only,
+ * The frame times (decision 1487, no fixed cap): `full`, each scene's start plus one every `step` inside it (while more than
+ * half a second of the scene is left): a second up to a minute of video, so a short spot's titles are not missed, then a
+ * sixtieth of the video, 10 s at most; with no cut, one every `step`. `reduced` (a long video analysed lighter): scene starts only,
  * none within 30 s of the previous one kept; with no cut, one every 30 s. Times are clamped inside the video.
  */
 export function planFrames(cuts: number[], durationSec: number, density: 'full' | 'reduced'): number[] {
@@ -47,9 +48,10 @@ export function planFrames(cuts: number[], durationSec: number, density: 'full' 
     if (starts.length === 1) for (let t = 0; t === 0 || t < duration - 1; t += REDUCED_FRAME_EVERY_SEC) raw.push(t);
     else for (const s of starts) if (raw.length === 0 || s - raw.at(-1)! >= REDUCED_FRAME_EVERY_SEC) raw.push(s);
   } else {
+    const step = Math.min(STATIC_FRAME_EVERY_SEC, Math.max(1, duration / SHORT_VIDEO_FRAMES));
     starts.forEach((s, i) => {
       const end = starts[i + 1] ?? duration;
-      for (let t = s; t === s || t < end - 1; t += STATIC_FRAME_EVERY_SEC) raw.push(t);
+      for (let k = 0; k === 0 || s + k * step < end - 0.5; k++) raw.push(s + k * step);
     });
   }
   const last = Math.max(0, duration - 0.1);

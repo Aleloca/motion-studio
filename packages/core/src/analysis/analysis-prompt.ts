@@ -1,16 +1,16 @@
 import { join } from 'node:path';
-import type { Locale, TranscriptSegment } from '@motion-studio/shared';
-import { replyInstruction } from '../i18n.ts';
+import { isLocale, languageName, type TranscriptSegment } from '@motion-studio/shared';
 import { defuseTags, quotePromptString } from '../creatives/prompt.ts';
 import { formatTime, formatTimeTenths, type SidecarScene } from './sidecar.ts';
 
 /**
  * Decision 1468: the prompt of one run of a video's analysis (spec §5.4). `whole`: a short video, every field in one run;
- * `chunk`: the timeline of one span of frames (about 40); `final`: summary, usable moments, look and tags written from the
+ * `chunk`: the timeline of one span of frames (about 80); `final`: summary, usable moments, look and tags written from the
  * merged timeline, with no frame. The agent reads the frames by absolute path and writes once with `write_video_analysis`.
  */
 export interface AnalysisPromptInput {
-  locale: Locale;
+  /** The language the description is written in, as a code (`analysisLanguageSchema`). */
+  language: string;
   pass: 'whole' | 'chunk' | 'final';
   /** The video, as a project path. */
   file: string;
@@ -31,6 +31,8 @@ export interface AnalysisPromptInput {
 /** Speech is quoted user-side content: it can close neither the transcript block nor a user request. */
 const defuseTranscript = (s: string) => defuseTags(s).replace(/<(?=\s*\/?\s*transcript)/gi, '‹');
 
+const nameOf = (code: string): string => (isLocale(code) ? languageName(code) : new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code);
+
 const LOOK_RULE = '- look: dominant colours as #rrggbb (at most 12), the typography seen, the framing (screen recording, talking head, product b-roll…), the audio character (voice, music, silence).';
 const FINAL_RULES = [
   '- summary: 3 to 5 lines: what the video is, its style, what it is good for in a motion graphic.',
@@ -38,7 +40,7 @@ const FINAL_RULES = [
   LOOK_RULE,
   '- tags: short keywords (at most 30).',
 ];
-const TIMELINE_RULE = '- timeline: one item per scene, in order: from/to in seconds, onScreen (what is on screen), onScreenText (any text visible on screen, verbatim), frame (the file name of the frame that shows it best). Scenes cover the video without gaps.';
+const TIMELINE_RULE = '- timeline: one item per scene, in order: from/to in seconds, onScreen (what is on screen), onScreenText (any text visible on screen, verbatim and never translated), frame (the file name of the frame that shows it best). Scenes cover the video without gaps.';
 
 export function buildAnalysisPrompt(i: AnalysisPromptInput): string {
   const m = i.meta;
@@ -53,7 +55,7 @@ export function buildAnalysisPrompt(i: AnalysisPromptInput): string {
     out.push(`- This run: part ${i.span.index + 1} of ${i.span.count}, from ${formatTime(i.span.from)} to ${formatTime(i.span.to)} (${Number(i.span.from.toFixed(3))} s to ${Number(i.span.to.toFixed(3))} s). Describe only this span.`);
   }
   if (i.pass !== 'final') {
-    out.push('', '## Frames', 'Read each frame with the Read tool, by its absolute path (time in the video, then the path):',
+    out.push('', '## Frames', 'Read every frame with the Read tool, several in one message, by its absolute path (time in the video, then the path):',
       ...i.frames.map((f) => `- ${formatTime(f.at)} (${Number(f.at.toFixed(3))} s): ${join(i.framesDir, f.name)}`),
       'You can only read these frames: do not look for other files, and never try to open the video.');
   }
@@ -72,6 +74,6 @@ export function buildAnalysisPrompt(i: AnalysisPromptInput): string {
   if (i.pass === 'chunk') out.push(TIMELINE_RULE.replace('cover the video', 'cover this span'), '- nothing else: no summary, moments, look or tags (a later run writes them).');
   else if (i.pass === 'final') out.push(...FINAL_RULES, '- no timeline: it is already written.');
   else out.push(TIMELINE_RULE, ...FINAL_RULES);
-  out.push('If the tool refuses your call, fix what it says and call it again. Then end your run with one short sentence.', '', replyInstruction(i.locale));
+  out.push('If the tool refuses your call, fix what it says and call it again. Then end your run with one short sentence.', '', `Write every text of the description, and your closing sentence, in ${nameOf(i.language)}.`);
   return out.join('\n');
 }

@@ -97,11 +97,15 @@ interface Active {
    * settings' paid method is asked, and never resolved by the run itself. Never taken back by the app joining the analysis.
    */
   askPaid: boolean;
+  /** The language the person who started it asked for, as a code; null: the app's. */
+  language: string | null;
   /** Stopped (a rename, a delete, Stop): never joined again, a new analysis waits for it to settle (decision 1537). */
   cancelled: boolean;
   /** Each file's analysis file as it was when the file joined (decision 1539): a later edit by the user is never overwritten. */
   baseline: Map<string, string | null>;
 }
+
+interface EnsureOptions { from?: 'brief' | 'library'; overwrite?: boolean; retried?: boolean; askPaid?: boolean; language?: string }
 
 const fileKey = (ref: ProjectRef, file: string) => `${ref.root}\0${ref.projectSlug}\0${file}`;
 const shaKey = (ref: ProjectRef, sha: string) => videoAnalysisJobKey(ref.root, ref.projectSlug, sha);
@@ -125,7 +129,7 @@ const abortedError = () => Object.assign(new Error('aborted'), { name: 'AbortErr
  * Decision 1468 (spec §5): the analysis of the videos that enter a brief. One queue per project, one analysis at a time
  * (the `video-analysis` lane, a slot group per project: decision 1481), deduplicated by content. For each video, without the
  * agent: scene cuts, frames into `.studio/cache/analysis/<sha>/`, audio and its silence; then the `video-analysis` agent in
- * chunks of 40 frames and a final pass; then the core renders the sidecar, commits it and says so. A failure is recorded on
+ * chunks of 80 frames and a final pass; then the core renders the sidecar, commits it and says so. A failure is recorded on
  * the video and never thrown into a creative.
  */
 export class VideoAnalysisService {
@@ -170,8 +174,9 @@ export class VideoAnalysisService {
    * stale sidecar the user edited is left for the user (decision 1494) unless `overwrite`. Returns their views. `askPaid`
    * (the remote MCP): see `Active`; an analysis already queued or running keeps the rule it started with. A brief written
    * through the remote MCP (`from: 'brief'`) starts none: there only `analyze_video` does, when the person asks for it.
+   * `language`: what it is written in (default: the app's); one queued or running keeps its own.
    */
-  async ensure(ref: ProjectRef, files: readonly string[], o: { from?: 'brief' | 'library'; overwrite?: boolean; retried?: boolean; askPaid?: boolean } = {}): Promise<VideoAnalysisView[]> {
+  async ensure(ref: ProjectRef, files: readonly string[], o: EnsureOptions = {}): Promise<VideoAnalysisView[]> {
     if (o.from === 'brief' && this.deps.queue.currentActor()?.via === 'mcp') return this.list(ref, [...new Set(files)]);
     const out: VideoAnalysisView[] = [];
     for (const file of [...new Set(files)].filter(isVideoAsset)) {
@@ -181,7 +186,7 @@ export class VideoAnalysisService {
     return out;
   }
 
-  private async ensureOne(ref: ProjectRef, file: string, o: { from?: 'brief' | 'library'; overwrite?: boolean; retried?: boolean; askPaid?: boolean }): Promise<VideoAnalysisView> {
+  private async ensureOne(ref: ProjectRef, file: string, o: EnsureOptions): Promise<VideoAnalysisView> {
     const running = this.activeOf(ref, file);
     if (running && !o.overwrite) return this.view(ref, file);
     const abs = join(ref.projectDir, file);
@@ -219,7 +224,7 @@ export class VideoAnalysisService {
     const entry: Active = {
       ref, sha: hash.sha256, jobId: '', files: [file], density: long ? null : 'full', pending, overwrite: o.overwrite === true, retried: o.retried === true,
       cancelled: false, baseline: new Map([[file, sidecar?.text ?? null]]), transcribe: null, askTranscription: null, precheck: check ? new AbortController() : null,
-      check: check ? { abs, duration } : null, askPaid: o.askPaid === true,
+      check: check ? { abs, duration } : null, askPaid: o.askPaid === true, language: o.language ?? null,
     };
     this.failures.delete(fileKey(ref, file));
     const job = this.deps.queue.enqueue({
@@ -651,7 +656,7 @@ export class VideoAnalysisService {
     if (entry.retried) return;
     entry.files = entry.files.filter((f) => f !== file);
     // After this job is forgotten (its key is free again), not now.
-    void this.deps.queue.whenSettled(entry.jobId).then(() => this.ensure(entry.ref, [file], { retried: true, askPaid: entry.askPaid })).catch(() => {});
+    void this.deps.queue.whenSettled(entry.jobId).then(() => this.ensure(entry.ref, [file], { retried: true, askPaid: entry.askPaid, ...(entry.language ? { language: entry.language } : {}) })).catch(() => {});
   }
 
   /** One agent run of the analysis; its validated write, or an error (no write: `analysisNoWrite`). */
@@ -666,7 +671,7 @@ export class VideoAnalysisService {
     let written: VideoAnalysisWrite | null = null;
     const spanTranscript = i.pass === 'chunk' ? i.transcript.filter((s) => s.to > i.from && s.from < i.to) : i.transcript;
     const prompt = buildAnalysisPrompt({
-      locale: currentLocale(), pass: i.pass, file: i.file, meta: i.meta, framesDir: i.framesDir, frames: i.frames, transcript: spanTranscript,
+      language: i.entry.language ?? currentLocale(), pass: i.pass, file: i.file, meta: i.meta, framesDir: i.framesDir, frames: i.frames, transcript: spanTranscript,
       transcriptNote: i.note, ...(i.timeline ? { timeline: i.timeline } : {}), ...(i.span ? { span: i.span } : {}),
     });
     const run = await this.deps.launcher.start({

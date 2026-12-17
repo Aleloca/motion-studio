@@ -7,7 +7,7 @@ import { CodedError } from '../src/workspace-store.ts';
 
 const meta = { durationSec: 95, width: 1920, height: 1080, fps: 25, hasAudio: true };
 const prompt = (over: Partial<AnalysisPromptInput>) => buildAnalysisPrompt({
-  locale: 'it', pass: 'chunk', file: 'assets/My clip #1.mp4', meta, framesDir: '/w/acme/.studio/cache/analysis/ab', frames: [], transcript: [], transcriptNote: 'none-skipped', ...over,
+  language: 'it', pass: 'chunk', file: 'assets/My clip #1.mp4', meta, framesDir: '/w/acme/.studio/cache/analysis/ab', frames: [], transcript: [], transcriptNote: 'none-skipped', ...over,
 });
 const scope = (over: Partial<VideoAnalysisScope> = {}): VideoAnalysisScope => ({
   root: '/w', projectSlug: 'acme', projectDir: '/w/acme', file: 'assets/clip.mp4', sha256: 'ab'.repeat(32), pass: 'chunk', from: 0, to: 40,

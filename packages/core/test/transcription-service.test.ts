@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AppConfigStore } from '../src/app-config.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
+import { WHISPER_MODELS } from '../src/transcription/models.ts';
 import { TranscriptionService } from '../src/transcription/transcriber.ts';
 import { UsageLedger } from '../src/usage/usage-ledger.ts';
 import { callsOf, fakeWhisper, fixturePath } from './helpers/fake-whisper.ts';
@@ -89,6 +90,27 @@ describe('no program runs unless detection is asked for', () => {
     await svc.update({ custom: { program, engine: 'faster-whisper' } });
     expect((await callsOf(program)).every((a) => a.includes('--help') || a.includes('--version'))).toBe(true);
     expect((await svc.status()).whisper).toMatchObject({ program, source: 'settings' });
+  });
+});
+
+describe('the model nobody chose', () => {
+  it('is the best installed one; a chosen one stays', async () => {
+    const app = await temp();
+    const config = new AppConfigStore(join(app, 'config'));
+    const one = (file: string) => ({ file, sizeBytes: 1, sha256: '0'.repeat(64), url: 'https://example.test/m.bin' });
+    const svc = new TranscriptionService({
+      config, vault: new MemoryVault({}), ledger: new UsageLedger(), appDataDir: app, fetch: (async () => { throw new Error('no network'); }) as typeof fetch,
+      detect: async () => [], manifest: { ...WHISPER_MODELS, small: one('ggml-small.bin'), 'large-v3-turbo': one('ggml-large.bin') },
+    });
+    await mkdir(join(app, 'whisper'), { recursive: true });
+    expect((await svc.settings()).model).toBe('small');
+    await writeFile(join(app, 'whisper', 'ggml-large.bin'), 'x');
+    expect((await svc.offer(10)).whisper.model).toBe('large-v3-turbo');
+    expect(await svc.update({ method: 'whisper' })).toMatchObject({ method: 'whisper', model: 'large-v3-turbo' });
+    await writeFile(join(app, 'whisper', 'ggml-small.bin'), 'x');
+    expect((await svc.settings()).model).toBe('large-v3-turbo');
+    expect((await svc.update({ model: 'small' })).model).toBe('small');
+    expect((await svc.settings()).model).toBe('small');
   });
 });
 

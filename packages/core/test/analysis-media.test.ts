@@ -17,9 +17,17 @@ beforeAll(async () => {
 afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
 
 describe('planFrames', () => {
-  it('one frame per scene plus one every 10 s inside it; no cut: one every 10 s', () => {
-    expect(planFrames([3, 6], 31, 'full')).toEqual([0, 3, 6, 16, 26]);
-    expect(planFrames([], 25, 'full')).toEqual([0, 10, 20]);
+  it('up to a minute: each scene\'s start plus one a second inside it', () => {
+    expect(planFrames([], 5, 'full')).toEqual([0, 1, 2, 3, 4]);
+    expect(planFrames([1.5, 1.9], 4, 'full')).toEqual([0, 1.5, 1.9, 2.9]);
+    expect(planFrames([], 30, 'full')).toHaveLength(30);
+    expect(planFrames([], 60, 'full')).toHaveLength(60);
+  });
+  it('a longer video: about 60 frames, then one every 10 s; never fewer than a shorter one', () => {
+    expect(planFrames([], 120, 'full').slice(0, 3)).toEqual([0, 2, 4]);
+    for (const sec of [61, 90, 240, 600]) expect(planFrames([], sec, 'full')).toHaveLength(60);
+    expect(planFrames([3, 6], 700, 'full').slice(0, 5)).toEqual([0, 3, 6, 16, 26]);
+    expect(planFrames([], 1300, 'full')).toHaveLength(130);
   });
   it('reduced density: scene starts at least 30 s apart; no cut: one every 30 s', () => {
     expect(planFrames([3, 6, 40], 100, 'reduced')).toEqual([0, 40]);
@@ -27,7 +35,7 @@ describe('planFrames', () => {
   });
   it('keeps every time inside the video', () => {
     expect(planFrames([], 0.05, 'full')).toEqual([0]);
-    expect(planFrames([4.99], 5, 'full')).toEqual([0, 4.9]);
+    expect(planFrames([4.99], 5, 'full')).toEqual([0, 1, 2, 3, 4, 4.9]);
   });
 });
 

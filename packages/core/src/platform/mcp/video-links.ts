@@ -2,8 +2,8 @@ import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import {
-  LOOK_PARTS, parseAnalysisBody, transcriptSrt, transcriptTxt, transcriptVtt,
-  type AnalysisBody, type PlatformActor, type SidecarHeader, type VideoAnalysisView,
+  isLocale, LOOK_PARTS, messages, parseAnalysisBody, transcriptSrt, transcriptTxt, transcriptVtt,
+  type AnalysisBody, type Locale, type Messages, type PlatformActor, type SidecarHeader, type VideoAnalysisView,
 } from '@motion-studio/shared';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -105,6 +105,15 @@ export interface VideoLinksDeps {
   logError: (err: unknown) => void;
 }
 
+/** The page's own words: in the first language of the browser we have, else the server's (the person who opens it has no account here). */
+function languageOf(req: FastifyRequest): Locale {
+  for (const part of (req.headers['accept-language'] ?? '').split(',')) {
+    const lang = part.trim().toLowerCase().split(/[-;]/)[0];
+    if (isLocale(lang)) return lang;
+  }
+  return currentLocale();
+}
+
 /** An opening of the page is audited at most once per link in this time. */
 const VIEW_AUDIT_MS = 10 * 60_000;
 
@@ -147,19 +156,21 @@ export function registerVideoLinks(app: FastifyInstance, deps: VideoLinksDeps): 
     return now?.sha256 === c.sha256 ? { header, body: publicBody(body) } : null;
   };
 
-  const message = (reply: FastifyReply, status: number, text: string) =>
-    pageHeaders(reply, null, null).code(status).send(shell(t().platform.videoLink.title, `<h1>${escapeHtml(t().platform.videoLink.title)}</h1><p>${escapeHtml(text)}</p>`));
+  const message = (reply: FastifyReply, lang: Locale, status: number, pick: (x: Messages['platform']['videoLink']) => string) => {
+    const x = messages(lang).platform.videoLink;
+    return pageHeaders(reply, null, null).code(status).send(shell(lang, x.title, `<h1>${escapeHtml(x.title)}</h1><p>${escapeHtml(pick(x))}</p>`));
+  };
 
   // The path is read here: a token is past the router's 100-character limit for a `:param`.
   app.get('/v/*', async (req, reply) => {
-    const x = t().platform.videoLink;
+    const lang = languageOf(req);
     const [token = '', ...rest] = (req.raw.url ?? '').split('?', 1)[0]!.slice('/v/'.length).split('/');
     const file = rest.join('/');
     const claims = readToken(token);
-    if (!claims) return message(reply, 403, x.invalid);
-    if (claims.exp <= deps.now()) return message(reply, 410, x.ended);
+    if (!claims) return message(reply, lang, 403, (x) => x.invalid);
+    if (claims.exp <= deps.now()) return message(reply, lang, 410, (x) => x.ended);
     const live = await liveAnalysis(claims);
-    if (!live) return message(reply, 410, x.ended);
+    if (!live) return message(reply, lang, 410, (x) => x.ended);
 
     const name = claims.file.slice(claims.file.lastIndexOf('/') + 1);
     const parsed = parseAnalysisBody(live.body);
@@ -168,7 +179,7 @@ export function registerVideoLinks(app: FastifyInstance, deps: VideoLinksDeps): 
     if (rest.length === 0) {
       auditView(req, reply, claims, token);
       const nonce = randomBytes(18).toString('base64url');
-      const html = videoPageHtml({ name, files: filesOf(`/v/${token}`, transcript.length > 0), header: live.header, body: live.body, parsed, nonce });
+      const html = videoPageHtml({ lang, name, files: filesOf(`/v/${token}`, transcript.length > 0), header: live.header, body: live.body, parsed, nonce });
       return pageHeaders(reply, nonce, null, false, true).code(200).send(html);
     }
     if (file === 'video') {
@@ -182,7 +193,7 @@ export function registerVideoLinks(app: FastifyInstance, deps: VideoLinksDeps): 
     };
     if (file === 'analysis.md') return download('md', 'text/markdown; charset=utf-8', live.body);
     const kind = Object.hasOwn(TRANSCRIPTS, file) ? TRANSCRIPTS[file as keyof typeof TRANSCRIPTS] : null;
-    if (!kind || transcript.length === 0) return message(reply, 404, x.noFile);
+    if (!kind || transcript.length === 0) return message(reply, lang, 404, (x) => x.noFile);
     return download(kind.ext, kind.type, kind.of(transcript));
   });
 
@@ -263,18 +274,18 @@ button:hover{text-decoration:underline}
 .files a{display:inline-block;padding:6px 0}
 pre{margin:0;white-space:pre-wrap;font:inherit}`;
 
-const shell = (title: string, main: string) => `<!doctype html>
-<html lang="${escapeHtml(currentLocale())}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+const shell = (lang: Locale, title: string, main: string) => `<!doctype html>
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title><style>${STYLE}</style></head>
 <body><main>${main}</main></body></html>
 `;
 
 /** The page: the player, the analysis (or its text, when a person rewrote it) and the downloads. A time moves the player. */
 function videoPageHtml(o: {
-  name: string; files: Omit<VideoLinks, 'expiresAt'>; header: SidecarHeader; body: string; parsed: AnalysisBody | null; nonce: string;
+  lang: Locale; name: string; files: Omit<VideoLinks, 'expiresAt'>; header: SidecarHeader; body: string; parsed: AnalysisBody | null; nonce: string;
 }): string {
-  const x = t().platform.videoLink;
-  const v = t().videoAnalysis;
+  const x = messages(o.lang).platform.videoLink;
+  const v = messages(o.lang).videoAnalysis;
   const muted = (s: string) => `<p class="muted">${escapeHtml(s)}</p>`;
   const row = (at: number, inner: string) =>
     `<li><button type="button" data-t="${at}" aria-label="${escapeHtml(v.seek({ time: formatTime(at) }))}">${formatTime(at)}</button><div>${inner}</div></li>`;
@@ -294,7 +305,7 @@ ${a.look ? `<h2>${escapeHtml(v.look.title)}</h2>${LOOK_PARTS.filter((k) => a.loo
 
   const { files } = o;
   const link = (href: string, label: string) => `<li><a href="${escapeHtml(href)}">${escapeHtml(label)}</a></li>`;
-  return shell(`${o.name} · ${x.title}`, `<h1>${escapeHtml(o.name)}</h1>
+  return shell(o.lang, `${o.name} · ${x.title}`, `<h1>${escapeHtml(o.name)}</h1>
 <div class="player"><video id="video" src="${escapeHtml(`${files.page}/player`)}" controls controlslist="nodownload" playsinline preload="metadata"></video></div>
 ${o.parsed ? analysis(o.parsed) : `<h2>${escapeHtml(v.section)}</h2><pre>${escapeHtml(o.body)}</pre>`}
 <h2>${escapeHtml(x.downloads)}</h2><ul class="files">

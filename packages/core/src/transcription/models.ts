@@ -84,7 +84,7 @@ export async function removeWhisperModel(id: WhisperModelKey, appDataDir: string
   await rm(join(whisperModelsDir(appDataDir), manifest[id].file), { force: true });
 }
 
-/** The two transcription models with their state (a partial file counts as not installed). */
+/** The two transcription models, the smallest first, with their state (a partial file counts as not installed). */
 export async function installedModels(appDataDir: string, manifest: WhisperModelManifest = WHISPER_MODELS): Promise<Array<{ id: TranscriptionModelId; sizeBytes: number; installed: boolean; bytesOnDisk: number }>> {
   return Promise.all((['small', 'large-v3-turbo'] as const).map(async (id) => {
     const st = await stat(join(whisperModelsDir(appDataDir), manifest[id].file)).catch(() => null);

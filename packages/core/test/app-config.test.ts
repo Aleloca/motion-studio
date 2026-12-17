@@ -27,7 +27,9 @@ describe('AppConfigStore', () => {
     const store = new AppConfigStore(dir);
     expect(await store.readTranscription()).toEqual({ method: 'ask', model: 'small', custom: null });
     expect(await store.setTranscription({ method: 'never' })).toEqual({ method: 'never', model: 'small', custom: null });
-    expect(await new AppConfigStore(dir).read()).toMatchObject({ workspacePath: '/tmp/ws', language: 'it', transcription: { method: 'never', model: 'small', custom: null } });
+    expect(await new AppConfigStore(dir).read()).toEqual({ schemaVersion: 1, workspacePath: '/tmp/ws', language: 'it', transcription: { method: 'never' } });
+    // Only what was chosen is saved: the model nobody chose follows the installed ones.
+    expect(await store.readTranscription({ model: 'large-v3-turbo' })).toEqual({ method: 'never', model: 'large-v3-turbo', custom: null });
     await store.setTranscription({ model: 'large-v3-turbo' });
     expect(await store.readTranscription()).toEqual({ method: 'never', model: 'large-v3-turbo', custom: null });
   });

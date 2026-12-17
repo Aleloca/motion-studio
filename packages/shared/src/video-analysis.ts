@@ -11,12 +11,14 @@ export const VIDEO_ANALYSIS_FORMAT = 'motion-studio-video-analysis/1';
 export const ANALYSIS_DIR = 'assets/.analysis';
 /** Frames are scaled so their longer side is this many pixels (never enlarged). */
 export const FRAME_LONG_SIDE = 768;
-/** One frame every this many seconds inside a scene (and with no detectable cut at all). */
+/** Inside a scene (and with no cut at all): one frame a second up to a minute of video, then about this many over the whole video… */
+export const SHORT_VIDEO_FRAMES = 60;
+/** …and, once those would be further apart than this many seconds, one every this many. */
 export const STATIC_FRAME_EVERY_SEC = 10;
 /** Reduced density (a long video the user chose to analyse lighter): at most one frame every this many seconds. */
 export const REDUCED_FRAME_EVERY_SEC = 30;
 /** Frames per agent run: a longer video is described in chunks, then a final pass. */
-export const CHUNK_FRAMES = 40;
+export const CHUNK_FRAMES = 80;
 /** Videos longer than this (seconds) wait for the user's confirmation before they are analysed. */
 export const LONG_VIDEO_SEC = 1200;
 /** Silence covering at least this share of the audio means "no speech": no transcription, no question. */
@@ -153,7 +155,7 @@ const absolutePath = z.string().min(2).max(4096).refine((p) => /^(\/|[A-Za-z]:[\
 export const customWhisperSchema = z.object({ program: absolutePath, engine: whisperEngineSchema, modelFile: absolutePath.optional() }).strict();
 export type CustomWhisper = z.infer<typeof customWhisperSchema>;
 
-/** Settings → Trascrizione video (app-wide, in `config.json`; decision 1503). Older files parse with the defaults. */
+/** Settings → Trascrizione video (app-wide; decision 1503), the defaults filled in. `config.json` keeps only what was chosen (the patch's shape). */
 export const transcriptionSettingsSchema = z.object({
   method: transcriptionMethodSchema.default('ask'),
   model: transcriptionModelIdSchema.default('small'),
@@ -167,6 +169,9 @@ export const transcriptionSettingsPatchSchema = z.object({
   custom: customWhisperSchema.nullable().optional(),
 }).strict();
 export type TranscriptionSettingsPatch = z.infer<typeof transcriptionSettingsPatchSchema>;
+
+/** The language an analysis is written in, as a code (`it`, `en`, `pt-BR`): it goes into the agent's prompt by its name. */
+export const analysisLanguageSchema = z.string().regex(/^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|\d{3}))?$/, { message: 'must be a language code such as it, en or pt-BR' });
 
 /**
  * The answer to the transcription dialog. `sizeBytes`: the model size the user saw (the consent for its download: it must
