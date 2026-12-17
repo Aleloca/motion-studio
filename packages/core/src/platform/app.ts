@@ -13,7 +13,9 @@ import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
 import { AuditLog } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
-import { registerOAuthRoutes } from './oauth-routes.ts';
+import { McpConnections, MCP_RESOURCE_PATH } from './mcp/connections.ts';
+import { fetchClientMetadata, OAuthClients } from './mcp/oauth-clients.ts';
+import { registerOAuthServerRoutes } from './mcp/oauth-server-routes.ts';
 import { PluginTokens } from './plugin-tokens.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
@@ -99,6 +101,8 @@ export interface PlatformDeps {
    * Absent: no forwarding, and `/api/server-info` names no preview origin (tests).
    */
   preview?: { origin: () => string; server: () => Promise<CompositionServer> };
+  /** How a connector's Client ID Metadata Document is fetched (default: the safe fetch of oauth-clients.ts; tests stub it). */
+  fetchClientMetadata?: (url: string) => Promise<unknown>;
 }
 
 /** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
@@ -215,6 +219,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     workspaces: new Workspaces(store, deps.dataDir, now, backupSoon),
     audit: new AuditLog(store, now),
     pluginTokens: new PluginTokens(store, now),
+    mcpConnections: new McpConnections(store, now),
     rateLimit: createRateLimit(now),
     now,
     secureCookies: !deps.insecureCookies,
@@ -307,6 +312,11 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     // may go. WebSocket upgrades never come here: they take the cookie alone.
     const bearer = readBearer(req.headers.authorization);
     if (bearer !== undefined) {
+      // A connector's token reaches the MCP endpoint alone, which signs it in by itself.
+      if (/^ms[ar]_/.test(bearer)) {
+        if (pathOf(req.url) === MCP_RESOURCE_PATH) return;
+        throw new PlatformError(403, 'connector-not-allowed', t().platform.connectorNotAllowed);
+      }
       const { user, plugin, expiresAt } = pluginSignIn(ctx.pluginTokens, bearer);
       if (!pluginMayReach(req.method, pathOf(req.url))) throw new PlatformError(403, 'plugin-not-allowed', t().platform.pluginNotAllowed);
       req.platform = { session: { userId: user.id, user, totpVerified: true, expiresAt }, sessionId: null, totpRequired: isTotpRequired(store), plugin };
@@ -323,7 +333,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   app.get('/api/server-info', async () => ({ version, previewOrigin: preview?.origin() ?? '' }));
 
   registerAuthRoutes(app, ctx);
-  registerOAuthRoutes(app, ctx);
+  await registerOAuthServerRoutes(app, ctx, {
+    clients: new OAuthClients(store, now, deps.fetchClientMetadata ?? fetchClientMetadata), origin: deps.origin,
+  });
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
   if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
 

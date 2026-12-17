@@ -12,6 +12,7 @@ import type { PlatformDb } from './db.ts';
 import {
   isTotpRequired, PlatformError, pluginVia, requireTotpIfNeeded, requireUser, sessionCookie, type RateLimit,
 } from './guards.ts';
+import type { McpConnections } from './mcp/connections.ts';
 import type { PluginTokens } from './plugin-tokens.ts';
 import type { Workspaces } from './workspaces.ts';
 
@@ -26,6 +27,8 @@ export interface PlatformContext {
   audit: AuditLog;
   /** The tokens of the plugin for local Claude Code (phase 7). */
   pluginTokens: PluginTokens;
+  /** The remote MCP connectors' connections and tokens. */
+  mcpConnections: McpConnections;
   rateLimit: RateLimit;
   now: () => number;
   secureCookies: boolean;
@@ -211,8 +214,9 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     const body = parseBody(totpDisableRequestSchema, req.body);
     if (isTotpRequired(ctx.store)) throw new PlatformError(403, '2fa-required', t().platform.twoFactorCannotDisable);
     await codeCheck(audit, s.user, req, () => accounts.disableTotp(s.userId, body.password, body.code));
-    // A plugin token holds only while the user keeps this second factor: a new one later must not revive it.
+    // A plugin token or a connection holds only while the user keeps this second factor: a new one later must not revive it.
     ctx.pluginTokens.revokeAllOf(s.userId);
+    ctx.mcpConnections.revokeAllOf(s.userId);
     audit.append({ ...userActor(s.user, req), action: 'auth.totp_disabled', target: s.user.email });
     return { ok: true };
   });

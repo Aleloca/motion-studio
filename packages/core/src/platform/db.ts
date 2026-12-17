@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -300,6 +300,28 @@ const MIGRATIONS: Record<number, string> = {
   // rows in review_links, agent_runs and workspace_usage are re-keyed to `~trash:<id>` meanwhile (its locks are released).
   11: `
     CREATE TABLE project_trash (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, slug TEXT NOT NULL, name TEXT NOT NULL, folder TEXT NOT NULL, size_bytes INTEGER, deleted_by TEXT, deleted_at INTEGER NOT NULL);
+  `,
+  // Remote MCP: the OAuth clients of the connectors (registered by DCR, or a CIMD document cached for an hour), their
+  // one-minute codes, the connections (one per consent) and their access and refresh tokens (only the sha256 is kept).
+  12: `
+    CREATE TABLE oauth_clients (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('dcr','cimd')),
+      created_at INTEGER NOT NULL, fetched_at INTEGER
+    );
+    CREATE TABLE mcp_codes (
+      code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), client_id TEXT NOT NULL, client_name TEXT NOT NULL,
+      code_challenge TEXT NOT NULL, redirect_uri TEXT NOT NULL, resource TEXT NOT NULL, expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE mcp_connections (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), client_id TEXT NOT NULL, client_name TEXT NOT NULL,
+      created_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER
+    );
+    CREATE INDEX mcp_connections_user ON mcp_connections(user_id);
+    CREATE TABLE mcp_tokens (
+      token_hash TEXT PRIMARY KEY, connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('access','refresh')), expires_at INTEGER NOT NULL, rotated_at INTEGER
+    );
+    CREATE INDEX mcp_tokens_connection ON mcp_tokens(connection_id);
   `,
 };
 

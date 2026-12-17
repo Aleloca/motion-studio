@@ -83,6 +83,7 @@ function afterMemberRemoved(ctx: PlatformContext, workspaceId: string, userId: s
 }
 function afterUserDisabled(ctx: PlatformContext, userId: string): void {
   ctx.pluginTokens.revokeAllOf(userId);
+  ctx.mcpConnections.revokeAllOf(userId);
   ctx.closeSocketsOf?.(userId);
   ctx.releaseLocksOf?.(userId);
 }
@@ -125,8 +126,9 @@ export function registerAdminRoutes(
   scope.post<{ Params: { id: string } }>('/users/:id/reset-totp', async (req) => {
     const s = requireServerAdmin(req);
     accounts.resetTotp(req.params.id);
-    // The user's plugin tokens go with the factor: enrolling a new one later must not revive them.
+    // The user's plugin tokens and connections go with the factor: enrolling a new one later must not revive them.
     ctx.pluginTokens.revokeAllOf(req.params.id);
+    ctx.mcpConnections.revokeAllOf(req.params.id);
     const user = accounts.listUsers().find((u) => u.id === req.params.id);
     audit.append({ ...userActor(s.user, req), action: 'admin.totp_reset', target: user?.email ?? req.params.id });
     return { ok: true };

@@ -140,6 +140,28 @@ export type OAuthAuthorizeRequest = z.infer<typeof oauthAuthorizeRequestSchema>;
 export const oauthAuthorizeResponseSchema = z.object({ redirect: z.string() });
 export type OAuthAuthorizeResponse = z.infer<typeof oauthAuthorizeResponseSchema>;
 
+// ---- remote MCP connectors ----
+
+/**
+ * The consent screen's approval for a connector (claude.ai, the Claude apps, Claude Code): the client and its redirect as
+ * `/oauth/authorize` received them, the PKCE challenge, the state, the resource and a fresh 2FA code (absent: refused).
+ */
+export const mcpAuthorizeRequestSchema = z.strictObject({
+  clientId: z.string().min(1).max(500),
+  redirectUri: z.string().max(500),
+  codeChallenge: z.string().regex(/^[\w-]{43}$/),
+  state: z.string().max(500),
+  resource: z.string().max(500).optional(),
+  code: z.string().regex(/^\d{6}$/).optional(),
+});
+export type McpAuthorizeRequest = z.infer<typeof mcpAuthorizeRequestSchema>;
+
+/** A connection of the signed-in user, as the account page lists it (never a token). */
+export const mcpConnectionViewSchema = z.object({
+  id: z.string(), clientName: z.string(), clientId: z.string(), createdAt: z.number(), lastUsedAt: z.number().nullable(),
+});
+export type McpConnectionView = z.infer<typeof mcpConnectionViewSchema>;
+
 export const meResponseSchema = z.object({
   user: userSchema,
   workspaces: z.array(workspaceViewSchema.extend({ role: z.union([workspaceRoleSchema, z.literal('server-admin')]) })),
