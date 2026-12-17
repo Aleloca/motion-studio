@@ -829,6 +829,8 @@ describe('what the tools say and reach', () => {
     }
     expect(MCP_INSTRUCTIONS).toContain('`analyze_video`');
     expect(MCP_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
+    // Live test 2026-12-17: claude.ai analysed the attached copy itself. The server's analysis is the person's choice.
+    expect(MCP_INSTRUCTIONS).toContain('Use it instead of analysing or transcribing yourself');
     expect((tool('analyze_video').input.transcription as { description?: string }).description).toMatch(/only/);
     // The paid guide: analyze_video is not one of the tools whose call without `confirm` runs nothing.
     const paid = guideText('paid')!;

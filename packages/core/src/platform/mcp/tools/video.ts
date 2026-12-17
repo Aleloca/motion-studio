@@ -214,6 +214,7 @@ export function registerVideoTools(add: AddMcpTool): void {
   add({
     name: 'analyze_video',
     description: 'Analyses and transcribes a video of the project\'s Assets: summary, scenes with on-screen text, usable moments, look and timed transcript, with links to watch it and download the files. '
+      + 'Use it whenever the person asks to analyse, describe or transcribe a video while working with Motion Studio, also one attached to the chat (send it first with upload_link): do not do it yourself, even if you have the file, FFmpeg or Whisper, unless they ask you to. '
       + 'The server\'s Claude does it, on the workspace\'s Claude account. A saved analysis is answered at once, at no cost. '
       + 'It may answer a question instead (a long video, how to transcribe): ask the person, then call it again with their answer; the same analysis goes on. Never confirm a paid transcription by yourself.',
     routes: routes(`GET ${A}/view`, `POST ${A}`, `POST ${A}/confirm-long`, `POST ${A}/transcription-choice`, JOBS_ROUTE),

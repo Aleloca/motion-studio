@@ -24,7 +24,7 @@ New creatives, briefs and formats are made with the project tools, never by writ
 - projects and creatives: \`create_project\`, \`get_project\`, \`list_creatives\`, \`create_creative\` (no version yet: write it with \`open_draft\`), \`get_creative\`, \`update_creative\`, \`list_formats\`, \`create_variant\`;
 - versions: \`list_versions\`, \`read_version\`, \`preview_version\`, \`duplicate_format\`;
 - Assets and brand: \`list_assets\`, \`read_asset\`, \`upload_link\` (files from the person's computer), \`import_from_url\`, \`get_brand\` (edit it with \`open_brand_draft\`);
-- a video: \`analyze_video\` has the server's Claude describe and transcribe it, \`get_video_analysis\` reads the result; both answer links to watch and download. Pass on any question it asks;
+- a video: \`analyze_video\` has the server's Claude describe and transcribe it, \`get_video_analysis\` reads the result; both answer links to watch and download. Use it instead of analysing or transcribing yourself, also for a video attached to the chat, unless the person asks you to do it. Pass on any question it asks;
 - \`export\` answers download links; review: \`check_feedback\`, \`share_with_client\`, \`reply\`; locks: \`list_locks\`, \`request_takeover\`;
 - long work answers \`{ job, done: false }\` when not done in about 200 s: \`wait_job\`.
 To send a file attached to the chat, get an \`upload_link\` and send the file yourself with \`curl -F file=@<path> <url>\` if you have an environment for it. If the network refuses the server's domain, pass on the steps \`upload_link\` answers to allow it in claude.ai (Settings → Capabilities), and give them the link to use by hand.
@@ -67,7 +67,7 @@ Motion Studio is a server a team shares. **Workspaces** hold **projects**; you r
 - Variants: \`create_variant\` (nothing generated: draft each variant on its own slug), \`discard_variant\`, \`restore_variant\`, \`use_variant_for_all\`, \`set_variant_pick\`, \`set_variant_layout\`, \`set_variant_direction\`.
 - Versions: \`list_versions\`, \`read_version\` (paged), \`preview_version\`, \`restore_version\`, \`duplicate_format\`.
 - Assets: \`list_assets\`, \`read_asset\`, \`update_asset\`, \`delete_asset\`, \`register_assets\`, \`upload_link\` and \`upload_status\` (files from the person's computer), \`import_from_url\`.
-- Videos: \`analyze_video\` (the server's Claude watches a video of assets/ and transcribes it, on the workspace's Claude account), \`get_video_analysis\` (the result again, with fresh links). To analyse a file attached to the chat, send it first with \`upload_link\`.
+- Videos: \`analyze_video\` (the server's Claude watches a video of assets/ and transcribes it, on the workspace's Claude account), \`get_video_analysis\` (the result again, with fresh links). To analyse a file attached to the chat, send it first with \`upload_link\`. Do not analyse or transcribe it yourself, even if you can, unless the person asks: the team finds the server's analysis next to the video in the app.
 - Brand: \`get_brand\`, \`fonts_fetch\`; edit the kit with \`open_brand_draft\`.
 - Services: \`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` (paid: \`guide\` topic \`paid\`), \`list_voices\`, \`stock_search\`, \`stock_download\`.
 - Subtitles: \`start_subtitles\`, \`get_subtitles\`, \`update_subtitles\`, \`mark_subtitles_timing_checked\`.
