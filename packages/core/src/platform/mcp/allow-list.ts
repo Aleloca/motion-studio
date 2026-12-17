@@ -46,6 +46,11 @@ export const MCP_ROUTES: readonly McpRoute[] = [
   // Task 5: preview links (spec §5.6).
   { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/preview-session' }, // preview_draft
   { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/versions/:n/preview-session' }, // preview_version
+  // Task 6: files from the person's computer and from the web (spec §5.7).
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/upload-links' }, // upload_link
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/upload-links/:token' }, // upload_status
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/assets' }, // the upload link's POST (/u/<token>), as the person
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/assets/import-url' }, // import_from_url
 ];
 
 /**

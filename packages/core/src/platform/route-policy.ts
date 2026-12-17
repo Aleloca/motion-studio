@@ -111,6 +111,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`GET ${P}/assets`]: 'viewer',
   [`POST ${P}/assets`]: 'member',
   [`POST ${P}/assets/register`]: 'member', // files already in the project's library
+  [`POST ${P}/assets/import-url`]: 'member', // remote MCP: a file already online, fetched safely into the library
   [`POST ${P}/assets/describe`]: 'member',
   [`GET ${P}/assets/item/*`]: 'viewer',
   [`PATCH ${P}/assets/item/*`]: 'member',

@@ -14,10 +14,11 @@ import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-route
 import { AuditLog } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { mcpMayReach } from './mcp/allow-list.ts';
-import { MCP_INTERNAL_HEADER, mcpInternalSignIn } from './mcp/caller.ts';
+import { createMcpCaller, MCP_INTERNAL_HEADER, mcpInternalSignIn } from './mcp/caller.ts';
 import { McpConnections, MCP_RESOURCE_PATH } from './mcp/connections.ts';
 import { registerMcpEndpoint } from './mcp/endpoint.ts';
-import { registerPreviewLinks } from './mcp/links.ts';
+import { registerPreviewLinks, registerTransferLinks, registerUploadLinkRoutes, setDownloadKey } from './mcp/links.ts';
+import { UploadLinks } from './mcp/upload-links.ts';
 import { fetchClientMetadata, OAuthClients } from './mcp/oauth-clients.ts';
 import { registerOAuthServerRoutes } from './mcp/oauth-server-routes.ts';
 import type { AddMcpTool } from './mcp/tools/registry.ts';
@@ -363,6 +364,16 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   });
   // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
   registerPreviewLinks(app, { origin: deps.origin, preview });
+  // Spec §5.7, §5.8: the upload and signed download links (no session either), through the cores' own routes.
+  setDownloadKey(deps.secretKey);
+  const uploads = new UploadLinks(store, now);
+  if (host) {
+    await registerTransferLinks(app, {
+      origin: deps.origin, now, uploads, host, audit: ctx.audit, logError,
+      callerFor: (connectionId, req) => createMcpCaller(app, { secret: mcpSecret, connectionId, ip: req.ip, host: req.headers.host }),
+      workspaceExists: (id) => { try { ctx.workspaces.get(id); return true; } catch { return false; } },
+    });
+  }
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
   if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
 
@@ -446,6 +457,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
     // The creative and project locks (Task 8) live with the cores' route policy, which enforces them.
     if (host) registerLockRoutes(scope, ctx, host.locks, (ws, project) => host.assertProject(ws, project));
+    // Remote MCP (spec §5.7): the upload links the person's Claude asks for.
+    if (host) registerUploadLinkRoutes(scope, ctx, { uploads, assertProject: (ws, project) => host.assertProject(ws, project) });
     // Phase 5: the team's side of the client review links (the platform's review store; the cores only publish).
     if (host) registerReviewRoutes(scope, ctx, { host, dataDir: deps.dataDir, origin: deps.origin, logError, onChanged: backupSoon });
     await deps.routes?.workspace?.(scope, ctx);

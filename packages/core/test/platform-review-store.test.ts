@@ -185,7 +185,7 @@ describe('schema v8', () => {
   it('migration 8 (and the later ones) applies on a v7 database', () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(8);
     // The later migrations (9 to 12) are undone too, so the database is a real v7 one.
-    p.db.exec('DROP TABLE mcp_tokens; DROP TABLE mcp_connections; DROP TABLE mcp_codes; DROP TABLE oauth_clients; DROP TABLE project_trash; ALTER TABLE creative_locks DROP COLUMN via; DROP TABLE oauth_codes; DROP TABLE api_tokens; DROP TABLE review_views; DROP TABLE review_replies; DROP TABLE review_notes; DROP TABLE review_rounds; DROP TABLE review_links; DELETE FROM schema_version WHERE version >= 8');
+    p.db.exec('DROP TABLE upload_links; DROP TABLE mcp_tokens; DROP TABLE mcp_connections; DROP TABLE mcp_codes; DROP TABLE oauth_clients; DROP TABLE project_trash; ALTER TABLE creative_locks DROP COLUMN via; DROP TABLE oauth_codes; DROP TABLE api_tokens; DROP TABLE review_views; DROP TABLE review_replies; DROP TABLE review_notes; DROP TABLE review_rounds; DROP TABLE review_links; DELETE FROM schema_version WHERE version >= 8');
     p.close();
     const raw = new DatabaseSync(join(dir, 'platform.sqlite'));
     expect((raw.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(7);

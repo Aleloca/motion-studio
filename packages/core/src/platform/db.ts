@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -343,6 +343,22 @@ const MIGRATIONS: Record<number, string> = {
       SELECT workspace_id, project, scope, holder_id, since, last_seen_at, last_active_at, takeover_by, takeover_at, via FROM creative_locks;
     DROP TABLE creative_locks;
     ALTER TABLE creative_locks_v13 RENAME TO creative_locks;
+  `,
+  // Remote MCP (spec §5.7): the upload links (`/u/<token>`, 15 minutes; only the token's sha256 is kept), each for one person
+  // through one connection, one project and one scope, with the files it received (`files_json`, for `upload_status`).
+  14: `
+    CREATE TABLE upload_links (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      project TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK (scope IN ('library', 'reference')),
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      files_json TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX upload_links_expires ON upload_links(expires_at);
   `,
 };
 

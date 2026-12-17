@@ -4994,6 +4994,23 @@ export const it: Messages = {
       stuck: "L'anteprima non è partita: se è una bozza, la sua composizione potrebbe avere dei problemi (validate_draft li elenca). Ricarica dopo averli corretti.",
       ended: 'Questo link di anteprima è scaduto (i link durano 30 minuti): chiedine uno nuovo a Claude.',
     },
+    uploadLink: {
+      title: 'Invia file a Motion Studio',
+      intro: (p: { scope: 'library' | 'reference' }) => (p.scope === 'reference'
+        ? 'I file che scegli vengono aggiunti al progetto come riferimenti per un brief.'
+        : 'I file che scegli vengono aggiunti alla libreria del progetto.'),
+      limits: (p: { files: number; mb: number }) => `Fino a ${p.files} file, ${p.mb} MB ciascuno. Questo link funziona per 15 minuti.`,
+      pick: 'File',
+      send: 'Invia',
+      terminal: 'Da un terminale:',
+      received: (p: { count: number }) => (p.count === 1 ? '1 file ricevuto:' : `${p.count} file ricevuti:`),
+      more: 'Invia altri file',
+      failed: 'I file non sono stati salvati:',
+      ended: 'Questo link di caricamento è scaduto (i link durano 15 minuti): chiedine uno nuovo a Claude.',
+      full: (p: { files: number }) => `Questo link ha già ricevuto ${p.files} file, il massimo possibile: chiedine uno nuovo a Claude.`,
+    },
+    downloadLinkInvalid: 'Questo link di download non è valido: chiedine uno nuovo a Claude.',
+    downloadLinkExpired: 'Questo link di download è scaduto: chiedine uno nuovo a Claude.',
     connectorUnknownClient: "Questa richiesta di accesso arriva da un'app che Motion Studio non riconosce: riavviala da Claude.",
     connectorInvalidRedirect: 'Questa richiesta di accesso ha un indirizzo di ritorno che Motion Studio non consente: riavviala da Claude.',
     gitUnavailable: "git non è installato sul server: Claude Code non può clonare né inviare modifiche (installa git o usa l'immagine Docker).",

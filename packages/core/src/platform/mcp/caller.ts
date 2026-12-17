@@ -4,7 +4,7 @@ import type { User } from '@motion-studio/shared';
 import { t } from '../../i18n.ts';
 import { PlatformError } from '../guards.ts';
 import type { McpConnections } from './connections.ts';
-import { McpToolError, type McpCaller, type McpRawResponse } from './tools/registry.ts';
+import { McpToolError, type McpCaller, type McpCallOptions, type McpRawResponse } from './tools/registry.ts';
 
 /**
  * Remote MCP (spec §5.1): a tool's call to a platform route goes through `app.inject`, so it meets the same hooks, route
@@ -52,11 +52,15 @@ const METHODS_WITH_BODY = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export function createMcpCaller(
   app: FastifyInstance, opts: { secret: string; connectionId: string; ip: string; host: string | undefined },
 ): McpCaller {
-  return async <T>(method: string, path: string, body?: unknown, callOpts: { multipart?: FormData; raw?: boolean } = {}): Promise<T> => {
+  return async <T>(method: string, path: string, body?: unknown, callOpts: McpCallOptions = {}): Promise<T> => {
     const headers: Record<string, string> = { [MCP_INTERNAL_HEADER]: `${opts.secret}.${opts.connectionId}` };
     if (opts.host) headers.host = opts.host;
-    let payload: Buffer | string | undefined;
-    if (callOpts.multipart) {
+    let payload: Buffer | string | NodeJS.ReadableStream | undefined;
+    if (callOpts.stream) {
+      payload = callOpts.stream.body;
+      headers['content-type'] = callOpts.stream.contentType;
+      if (callOpts.stream.contentLength !== undefined) headers['content-length'] = callOpts.stream.contentLength;
+    } else if (callOpts.multipart) {
       // The form's own encoding (its boundary in the content type), as a browser would send it.
       const encoded = new Response(callOpts.multipart);
       payload = Buffer.from(await encoded.arrayBuffer());
@@ -66,7 +70,7 @@ export function createMcpCaller(
       headers['content-type'] = 'application/json';
     }
     const res = await app.inject({
-      method: method as 'GET', url: path, headers, remoteAddress: opts.ip, ...(payload !== undefined ? { payload } : {}),
+      method: method as 'GET', url: path, headers, remoteAddress: opts.ip, ...(payload !== undefined ? { payload: payload as Buffer } : {}),
     });
     const json = () => { try { return JSON.parse(res.body) as unknown; } catch { return undefined; } };
     if (res.statusCode < 200 || res.statusCode >= 300) {

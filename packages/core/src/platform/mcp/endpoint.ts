@@ -8,6 +8,7 @@ import { MCP_RESOURCE_PATH, type McpConnections } from './connections.ts';
 import { GUIDE_TOPICS, guideText, MCP_INSTRUCTIONS } from './instructions.ts';
 import { registerAccountTools } from './tools/account.ts';
 import { registerDraftTools } from './tools/drafts.ts';
+import { registerFileTools } from './tools/files.ts';
 import { registerVersionTools } from './tools/versions.ts';
 import { errorResult, McpToolError, type AddMcpTool, type McpContext, type McpTool } from './tools/registry.ts';
 
@@ -16,6 +17,7 @@ const TOOL_MODULES: Array<(add: AddMcpTool) => void> = [
   registerAccountTools,
   registerDraftTools,
   registerVersionTools,
+  registerFileTools,
 ];
 
 /** The largest MCP request body. */

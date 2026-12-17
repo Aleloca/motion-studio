@@ -17,6 +17,11 @@ export interface McpCallOptions {
   multipart?: FormData;
   /** The answer as it came (status, headers, bytes), not parsed: a file's bytes, a zip. Non-2xx still throws. */
   raw?: boolean;
+  /**
+   * A body passed on as it streams (an upload link's multipart, read once by the route), with its own content type and
+   * length: never buffered here.
+   */
+  stream?: { body: NodeJS.ReadableStream; contentType: string; contentLength?: string | undefined };
 }
 
 /** A `raw` call's answer. */

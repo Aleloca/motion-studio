@@ -5064,6 +5064,25 @@ export const en = {
       stuck: 'The preview did not start: if it is a draft, its composition may have problems (validate_draft lists them). Reload once fixed.',
       ended: 'This preview link has ended (links last 30 minutes): ask Claude for a new one.',
     },
+    /** Remote MCP (spec §5.7): the `/u/<token>` upload page (no login: the link is the capability, 15 minutes). */
+    uploadLink: {
+      title: 'Send files to Motion Studio',
+      intro: (p: { scope: 'library' | 'reference' }): string => (p.scope === 'reference'
+        ? 'The files you pick are added to the project as references for a brief.'
+        : "The files you pick are added to the project's library."),
+      limits: (p: { files: number; mb: number }) => `Up to ${p.files} files, ${p.mb} MB each. This link works for 15 minutes.`,
+      pick: 'Files',
+      send: 'Send',
+      terminal: 'From a terminal:',
+      received: (p: { count: number }): string => (p.count === 1 ? '1 file received:' : `${p.count} files received:`),
+      more: 'Send more files',
+      failed: 'The files were not saved:',
+      ended: 'This upload link has ended (links last 15 minutes): ask Claude for a new one.',
+      full: (p: { files: number }) => `This link has already received ${p.files} files, the most it takes: ask Claude for a new one.`,
+    },
+    /** Remote MCP (spec §5.8): a signed download link that was changed or is not one. */
+    downloadLinkInvalid: 'This download link is not valid: ask Claude for a new one.',
+    downloadLinkExpired: 'This download link has expired: ask Claude for a new one.',
     connectorUnknownClient: 'This sign-in request comes from an app Motion Studio does not recognise: start it again from Claude.',
     connectorInvalidRedirect: 'This sign-in request has a return address Motion Studio does not allow: start it again from Claude.',
     gitUnavailable: 'git is not installed on the server: Claude Code cannot clone or push (install git, or use the Docker image).',

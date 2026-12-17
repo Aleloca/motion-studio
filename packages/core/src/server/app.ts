@@ -178,6 +178,8 @@ export interface ServerDeps {
   localizeHttp?: { fetch?: typeof fetch; transport?: Transport; lookup?: LookupFn };
   /** Network of the agent's paid provider tools (tests inject a fake fetch; default: the real one). */
   providerHttp?: { fetch?: typeof fetch; transport?: Transport; lookup?: LookupFn };
+  /** Network of the remote MCP's `assets/import-url` (tests inject a transport; default: the real one through the pinned-DNS transport). */
+  importHttp?: { fetch?: typeof fetch; transport?: Transport; lookup?: LookupFn };
   /** Network of the plugin's stock routes (phase 7; tests inject a fake fetch; default: the real one, downloads through the pinned-DNS transport). */
   stockHttp?: { fetch?: typeof fetch; transport?: Transport; lookup?: LookupFn };
   /** What the app has learned about the provider keys (core memory only; tests inject one to read it). */
@@ -1090,7 +1092,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   const routeCtx = { requireWorkspace, brand: brandService, media, git: deps.git, broadcast: (m: ServerMessage) => hub.broadcast(m), configDir, ...codebaseRoots };
   registerBrandRoutes(app, routeCtx);
-  registerLibraryRoutes(app, { ...routeCtx, analyses });
+  registerLibraryRoutes(app, { ...routeCtx, analyses, ...(deps.importHttp ? { importHttp: deps.importHttp } : {}) });
   const fontsHttp = deps.fontsHttp ?? { fetch: globalThis.fetch };
   registerFontsRoutes(app, { ...routeCtx, apiBase, catalog: new GoogleFontsCatalog({ configDir, http: fontsHttp }), http: fontsHttp, signer: new UrlSigner(deps.signedUrlTtlMs), ...(deps.fontsInstallIo ? { installIo: deps.fontsInstallIo } : {}) });
   // Localize turns (Phase 12, Task 4): the agent translates through submit_localization; the core makes the voices.
