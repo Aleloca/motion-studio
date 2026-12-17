@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { CompositionServer } from '../../compositions/composition-server.ts';
 import { TOKEN_RE } from '../../compositions/serve-token.ts';
 import { currentLocale, t } from '../../i18n.ts';
+import { KeyedMutex } from '../../keyed-mutex.ts';
 import { UPLOAD_LIMITS } from '../../library/upload.ts';
 import { SLUG_RE } from '../../workspace-store.ts';
 import { z } from 'zod';
@@ -261,8 +262,9 @@ export interface TransferLinksDeps {
  *   the body streams, unread here, into the core's `POST /api/projects/:slug/assets?scope=` as the link's person through
  *   their connection (an in-process call: a revoked connection, a person no longer a member or now a viewer is refused as
  *   the UI would be; audited via mcp). 201 `{ files }` (a page for a browser); 410 `upload-link-expired`; 413
- *   `upload-link-full` once the link has received 50 files; the upload's own refusals as they came (413 over 200 MiB a file
- *   or 50 files at once).
+ *   `upload-link-full` once the link has received 50 files; the upload's own refusals as they came (413 over 200 MiB a file,
+ *   or over the files the link has left: the core's upload is capped at those, `maxFiles`, and the link's uploads run one at
+ *   a time, so a link never holds more than 50).
  * - `GET /d/<ws>.<project>.<download>/<name|zip>?e=<expiresAt>&s=<sig>`: a signed download (`signDownload`), streamed by
  *   the core's download route (Range as there) for an internal actor; 403 `download-link-invalid` when the signature does
  *   not match, 410 `download-link-expired` after `e`; the core's 404 once the download itself is gone. Audited
@@ -290,6 +292,7 @@ export async function registerTransferLinks(app: FastifyInstance, deps: Transfer
     return link;
   };
   const isLink = (v: UploadLink | FastifyReply): v is UploadLink => typeof (v as UploadLink).connectionId === 'string';
+  const linkQueue = new KeyedMutex();
 
   await app.register(async (u) => {
     // The upload's body is the core's to read: nothing is parsed (nor size-limited) here.
@@ -303,14 +306,17 @@ export async function registerTransferLinks(app: FastifyInstance, deps: Transfer
       return pageHeaders(reply, null, null, true).code(200).send(html);
     });
 
-    u.post<{ Params: { token: string } }>('/u/:token', async (req, reply) => {
+    // One upload at a time per link (in this process): each sees what the one before stored, so together they never pass 50.
+    u.post<{ Params: { token: string } }>('/u/:token', async (req, reply) => linkQueue.run(req.params.token, async () => {
       const link = liveLink(req, reply);
       if (!isLink(link)) return link;
       const x = t().platform.uploadLink;
-      if (link.files.length >= UPLOAD_LINK_MAX_FILES) return refuse(req, reply, 413, 'upload-link-full', x.full({ files: UPLOAD_LINK_MAX_FILES }));
+      const left = UPLOAD_LINK_MAX_FILES - link.files.length;
+      if (left <= 0) return refuse(req, reply, 413, 'upload-link-full', x.full({ files: UPLOAD_LINK_MAX_FILES }));
       const contentType = req.headers['content-type'];
       if (typeof contentType !== 'string') return refuse(req, reply, 400, 'invalid-request', t().errors.noFileReceived);
-      const path = `/api/w/${encodeURIComponent(link.workspaceId)}/projects/${encodeURIComponent(link.project)}/assets?scope=${link.scope}`;
+      // The core's upload takes at most the files left: one more refuses the whole upload (413, nothing stored).
+      const path = `/api/w/${encodeURIComponent(link.workspaceId)}/projects/${encodeURIComponent(link.project)}/assets?scope=${link.scope}&maxFiles=${left}`;
       let assets: AssetEntry[];
       try {
         const contentLength = req.headers['content-length'];
@@ -329,16 +335,18 @@ export async function registerTransferLinks(app: FastifyInstance, deps: Transfer
       deps.uploads.record(req.params.token, files);
       if (wantsHtml(req)) return pageHeaders(reply, null, null).code(201).send(uploadResultHtml({ lang: currentLocale(), text: x, files }));
       return reply.code(201).header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').send({ files });
-    });
+    }));
   });
 
   // ---- Signed downloads (spec §5.8) ----
-  app.get<{ Params: { key: string; name: string }; Querystring: Record<string, unknown> }>('/d/:key/:name', async (req, reply) => {
+  // `/d/*`, the path read here: a key (`<ws>.<project>.<download>`, up to 117 characters with a 63-character slug) and a
+  // name are past the router's 100-character limit for a `:param`.
+  app.get<{ Querystring: Record<string, unknown> }>('/d/*', async (req, reply) => {
     const plain = (status: number, code: string, message: string) =>
       reply.code(status).header('Cache-Control', 'no-store').header('Referrer-Policy', 'no-referrer').send({ code, error: message });
     const invalid = () => plain(403, 'download-link-invalid', t().platform.downloadLinkInvalid);
-    const target = parseDownloadKey(req.params.key);
-    const name = req.params.name;
+    const { key, name } = downloadPath(req.raw.url ?? '');
+    const target = key === null ? null : parseDownloadKey(key);
     const { e, s } = req.query;
     if (!target || typeof name !== 'string' || name === '' || name.length > 512 || typeof e !== 'string' || typeof s !== 'string') return invalid();
     const expiresAt = /^\d{1,16}$/.test(e) ? Number(e) : NaN;
@@ -395,6 +403,17 @@ const DOWNLOAD_ID_RE = /^[0-9a-f]{16}$/;
 const SIG_RE = /^[A-Za-z0-9_-]{43}$/;
 
 interface DownloadKey { ws: string; project: string; id: string }
+
+/** The key and the (decoded) name of `/d/<key>/<name>`: exactly two segments after `/d`, else nulls. */
+function downloadPath(url: string): { key: string | null; name: string | null } {
+  const parts = url.split('?', 1)[0]!.split('/');
+  if (parts.length !== 4 || parts[1] !== 'd') return { key: null, name: null };
+  try {
+    return { key: decodeURIComponent(parts[2]!), name: decodeURIComponent(parts[3]!) };
+  } catch {
+    return { key: null, name: null };
+  }
+}
 
 /** `<ws>.<project>.<download>` (a slug has no dot), or null. */
 function parseDownloadKey(key: string): DownloadKey | null {

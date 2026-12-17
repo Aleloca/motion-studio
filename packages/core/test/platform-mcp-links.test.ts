@@ -69,7 +69,8 @@ beforeEach(async () => {
   fetched = [];
   const key = randomBytes(32);
   p = openPlatformDb(dir);
-  acc = new Accounts(p, key);
+  // The test's clock, as the platform's: the second factor's codes are computed and checked at the same time.
+  acc = new Accounts(p, key, () => clock);
   wss = new Workspaces(p, dir);
   conns = new McpConnections(p, () => clock);
   const host = new WorkspaceHost({
@@ -99,7 +100,7 @@ async function person(name: string) {
   const { token: invite } = acc.createInvite({ email, isAdmin: false, createdBy: null });
   const user = (await acc.acceptInvite(invite, { name, password: PW })).user;
   const { secret } = acc.beginTotp(user.id);
-  acc.confirmTotp(user.id, totpCode(secret, Math.floor(Date.now() / 30_000)));
+  acc.confirmTotp(user.id, totpCode(secret, Math.floor(clock / 30_000)));
   const verifier = randomBytes(32).toString('base64url');
   const code = conns.createCode({
     userId: user.id, clientId: CLIENT_ID, clientName: 'Claude', codeChallenge: createHash('sha256').update(verifier).digest('base64url'),
@@ -109,7 +110,7 @@ async function person(name: string) {
   if (!pair) throw new Error('no token');
   const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: `10.9.0.${n}` });
   const cookie = String(login.headers['set-cookie']).split(';')[0]!;
-  const totp = await app.inject({ method: 'POST', url: '/api/auth/totp', headers: { cookie }, payload: { code: totpCode(secret, Math.floor(Date.now() / 30_000) + 1) } });
+  const totp = await app.inject({ method: 'POST', url: '/api/auth/totp', headers: { cookie }, payload: { code: totpCode(secret, Math.floor(clock / 30_000) + 1) } });
   expect(totp.statusCode, totp.body).toBe(200);
   return { user, token: pair.access_token, cookie };
 }
@@ -269,6 +270,33 @@ describe('upload links', { timeout: 60_000 }, () => {
     expect(more.json().code).toBe('upload-link-full');
   });
 
+  it('a link never holds more than 50 files: 49 then 2 is refused whole, then 1 fits', async () => {
+    const { ws, m, assets } = await setup();
+    const link = jsonOf<{ url: string }>(await call(m, 'upload_link', { workspace: ws.id, project: 'acme', scope: 'library' }));
+    const path = new URL(link.url).pathname;
+    expect((await app.inject({ method: 'POST', url: path, payload: form(49) })).statusCode).toBe(201);
+    const two = await app.inject({ method: 'POST', url: path, payload: form(2, 'extra') });
+    expect(two.statusCode, two.body).toBe(413);
+    expect((await assets()).length).toBe(49);
+    expect((await app.inject({ method: 'POST', url: path, payload: form(1, 'last') })).statusCode).toBe(201);
+    expect((await assets()).length).toBe(50);
+    expect((await app.inject({ method: 'POST', url: path, payload: form(1, 'over') })).json().code).toBe('upload-link-full');
+  });
+
+  it('two uploads at once on one link never take it past 50 files', async () => {
+    const { ws, m, assets } = await setup();
+    const link = jsonOf<{ url: string }>(await call(m, 'upload_link', { workspace: ws.id, project: 'acme', scope: 'library' }));
+    const path = new URL(link.url).pathname;
+    const [a, b] = await Promise.all([
+      app.inject({ method: 'POST', url: path, payload: form(30, 'a') }),
+      app.inject({ method: 'POST', url: path, payload: form(30, 'b') }),
+    ]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([201, 413]);
+    expect((await assets()).length).toBe(30);
+    const status = jsonOf<{ files: unknown[] }>(await call(m, 'upload_status', { workspace: ws.id, project: 'acme', link: link.url }));
+    expect(status.files).toHaveLength(30);
+  });
+
   it('the upload-link route is for the MCP only', async () => {
     const { ws, ui } = await setup();
     expect((await ui('POST', '/projects/acme/upload-links', { scope: 'library' })).statusCode).toBe(404);
@@ -362,6 +390,27 @@ describe('signed downloads', { timeout: 60_000 }, () => {
     expect(entries).toHaveLength(2);
     expect(entries.every((e) => e.client === 'mcp')).toBe(true);
     expect(JSON.stringify(entries)).not.toContain(sig);
+  });
+
+  it('a project slug of 63 characters (the longest) and a 94-character file name still download', async () => {
+    const { ws } = await setup();
+    // The longest slug SLUG_RE allows (an imported project may have one); the download route checks the download's own.
+    const project = `p${'x'.repeat(62)}`;
+    const area = new DownloadArea(join(dir, 'downloads', ws.id), () => clock);
+    const name = `${'n'.repeat(90)}.mp4`;
+    const { download } = await area.stage({ project, creative: 'promo', title: 'Promo', date: '2026-12-17' }, async (d) => {
+      writeFileSync(join(d, name), PNG);
+    });
+    expect(project).toHaveLength(63);
+    const r = await fetch(downloadLink(origin, ws.id, project, download.id, name, download.expiresAt));
+    expect(r.status).toBe(200);
+    expect(Buffer.from(await r.arrayBuffer())).toEqual(PNG);
+    const zip = await fetch(downloadLink(origin, ws.id, project, download.id, 'zip', download.expiresAt));
+    expect(zip.status).toBe(200);
+    await zip.arrayBuffer();
+    // A path with more segments is no link.
+    const u = new URL(downloadLink(origin, ws.id, project, download.id, name, download.expiresAt));
+    expect((await fetch(`${origin}${u.pathname}/extra${u.search}`)).status).toBe(403);
   });
 
   it('a signed link to a download that is gone answers the core\'s 404', async () => {

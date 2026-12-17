@@ -37,7 +37,11 @@ const assetPatch = z.object({
   /** Report 62: true makes the file a creative reference only (while no creative uses it), false saves it into the library. */
   reference: z.boolean().optional(),
 });
-const uploadQuery = z.object({ scope: z.enum(['library', 'reference']).default('library') });
+const uploadQuery = z.object({
+  scope: z.enum(['library', 'reference']).default('library'),
+  /** Remote MCP (spec §5.7): an upload link's files left (it never holds more than 50); only ever lowers the upload's cap. */
+  maxFiles: z.coerce.number().int().min(1).max(UPLOAD_LIMITS.files).optional(),
+});
 const importBody = z.object({ url: z.string().min(1).max(2000), scope: z.enum(['library', 'reference']).default('library') }).strict();
 /** An imported file's extension when its URL names none, from the answer's content type. */
 const EXT_OF_TYPE: Record<string, string> = {
@@ -112,10 +116,10 @@ export function registerLibraryRoutes(app: FastifyInstance, ctx: LibraryRoutesCo
   });
 
   app.post<{ Params: { slug: string } }>('/api/projects/:slug/assets', async (req, reply) => {
-    const { scope } = parse(uploadQuery, req.query);
+    const { scope, maxFiles } = parse(uploadQuery, req.query);
     const { lib, projectDir } = await project(req.params.slug);
     await lib.listAssets(); // corrupt assets.json → 422 before any file is written
-    const saved = await saveUploads(req, lib.dir('assets'));
+    const saved = await saveUploads(req, lib.dir('assets'), maxFiles !== undefined ? { maxFiles } : {});
     // Report 62: a file added from the computer in a brief is that brief's reference only (its creative claims it when made).
     const marker = scope === 'reference' ? { referenceFor: [] as string[] } : {};
     const assets = await registerOrRemove(lib.dir('assets'), saved, () => lib.registerAssets(saved.map((file) => ({ file, origin: 'upload' as const, ...marker }))));
