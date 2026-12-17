@@ -28,9 +28,9 @@ export const JOBS_ROUTE = 'GET /api/w/:ws/jobs';
 /**
  * Waits for job `jobId` of workspace `ws` (its id), polling `GET /api/w/<ws>/jobs` every `jobWait.pollMs`, for at most
  * `ms`: `done` once it ended (succeeded, failed or cancelled), else the job as it is when the time is up. A job the list
- * no longer shows (three polls in a row) is a 404.
+ * no longer shows (three polls in a row) is a 404. `stop`: a job it says yes to is answered at once (not done).
  */
-export async function waitForJob(ctx: McpContext, ws: string, jobId: string, ms: number = jobWait.maxMs): Promise<{ done: boolean; job: JobView }> {
+export async function waitForJob(ctx: McpContext, ws: string, jobId: string, ms: number = jobWait.maxMs, stop?: (job: JobView) => boolean): Promise<{ done: boolean; job: JobView }> {
   const deadline = Date.now() + ms;
   let missing = 0;
   for (;;) {
@@ -40,15 +40,19 @@ export async function waitForJob(ctx: McpContext, ws: string, jobId: string, ms:
     } else {
       missing = 0;
       if (ENDED.has(job.state)) return { done: true, job };
-      if (Date.now() >= deadline) return { done: false, job };
+      if (Date.now() >= deadline || stop?.(job)) return { done: false, job };
     }
     await sleep(Math.max(0, Math.min(jobWait.pollMs, deadline - Date.now())));
   }
 }
 
-/** The job's id when it is still running: what the person's Claude passes to `wait_job`. */
-export function stillRunning(job: JobView, what: string): McpResult {
-  return jsonResult(`${what} is still running on the server. Call wait_job with this job to wait more (nothing to redo).`, { job: job.id, done: false, state: job.state, label: job.label });
+/** A video analysis that asks the person something (its length, its transcription): it goes on only once answered. */
+const analysisAsks = (job: JobView): boolean =>
+  job.kind === 'video-analysis' && job.state === 'queued' && (job.waitReason === 'video-long' || job.waitReason === 'transcription-choice');
+
+/** The job's id when it is still running: what the person's Claude passes to `wait_job`. `then`: what to call once it is done. */
+export function stillRunning(job: JobView, what: string, then = ''): McpResult {
+  return jsonResult(`${what} is still running on the server. Call wait_job with this job to wait more (nothing to redo)${then}.`, { job: job.id, done: false, state: job.state, label: job.label });
 }
 
 /** A job that ended without succeeding, as an error. */
@@ -92,8 +96,8 @@ export async function exportDone(ctx: McpContext, ws: string, project: string, j
 export function registerJobTools(add: AddMcpTool): void {
   add({
     name: 'wait_job',
-    description: 'Waits again (up to about 200 s) for a job a tool answered with `done: false` (an export, a render, a generation, subtitles). '
-      + 'Pass `project` for an export: its answer then carries the download links.',
+    description: 'Waits again (up to about 200 s) for a job a tool answered with `done: false` (an export, a render, a generation, subtitles, a video analysis). '
+      + 'Pass `project` for an export: its answer then carries the download links. After a video analysis, call get_video_analysis for the result.',
     routes: routes(JOBS_ROUTE, DOWNLOAD_ROUTE),
     input: {
       workspace: wsArg, job: z.string().describe('the job id the tool answered'),
@@ -101,17 +105,20 @@ export function registerJobTools(add: AddMcpTool): void {
     },
     run: async (ctx, a: AtWs & { job: string; project?: string }) => {
       const ws = await workspaceId(ctx, a.workspace);
-      const { done, job } = await waitForJob(ctx, ws, a.job);
+      const { done, job } = await waitForJob(ctx, ws, a.job, jobWait.maxMs, analysisAsks);
+      if (!done && analysisAsks(job)) {
+        return jsonResult(`${job.label}: it waits for the person's answer (or for the Whisper model they chose to download). Call analyze_video with the same video, without redo: it gives the question, or with their answer continues this job.`, { job: job.id, done: false, state: job.state });
+      }
       if (!done) return stillRunning(job, job.label);
       if (job.kind === 'export' && a.project !== undefined) return exportDone(ctx, ws, a.project, job);
       if (job.state !== 'succeeded') return jobFailed(job);
-      return jsonResult(`Done: ${job.label}.${job.kind === 'export' ? ' Call wait_job again with `project` for the download links.' : ''}`, { job: job.id, done: true, kind: job.kind });
+      return jsonResult(`Done: ${job.label}.${job.kind === 'export' ? ' Call wait_job again with `project` for the download links.' : job.kind === 'video-analysis' ? ' Call get_video_analysis with the same video for the result and its links.' : ''}`, { job: job.id, done: true, kind: job.kind });
     },
   });
 
   add({
     name: 'cancel_job',
-    description: 'Stops a job of the workspace (an export, a render, a generation, subtitles) that is queued or running. Only the person who started it, or an admin, may.',
+    description: 'Stops a job of the workspace (an export, a render, a generation, subtitles, a video analysis) that is queued or running. Only the person who started it, or an admin, may.',
     routes: routes('POST /api/w/:ws/jobs/:id/cancel'),
     input: { workspace: wsArg, job: z.string().describe('the job id') },
     run: async (ctx, a: AtWs & { job: string }) => {

@@ -188,15 +188,15 @@ export class TranscriptionService {
     } finally { clearTimeout(timer); }
   }
 
-  /** Spec §6: `never` → skip; a saved method that works → run; `ask`, or a saved method that does not work now → ask. */
-  async plan(audioSec: number): Promise<TranscriptionPlan> {
+  /** Spec §6: `never` → skip; a saved method that works → run; `ask`, or a saved method that does not work now → ask. `askPaid`: a saved paid method → ask. */
+  async plan(audioSec: number, o: { askPaid?: boolean } = {}): Promise<TranscriptionPlan> {
     const s = await this.settings();
     if (s.method === 'never') return { skip: true };
     if (s.method === 'whisper') {
       // A detected Python engine whose first run would download its model waits for the user's choice (decision 1552).
       const w = await this.whisper(s);
       if (w && !(w.source === 'detected' && await this.downloadsOwnModel(w))) return { run: 'whisper' };
-    } else if (s.method !== 'ask' && await this.available(s.method, s)) return { run: s.method };
+    } else if (s.method !== 'ask' && !o.askPaid && await this.available(s.method, s)) return { run: s.method };
     return { ask: await this.offer(audioSec, s) };
   }
 

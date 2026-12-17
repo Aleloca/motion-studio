@@ -35,15 +35,17 @@ export function registerFileTools(add: AddMcpTool): void {
   add({
     name: 'upload_link',
     routes: routes('POST /api/w/:ws/projects/:slug/upload-links'),
-    description: 'A link for the person to send files from their computer into the project: opened in a browser it shows a file picker; '
-      + 'from a terminal, `curl -F file=@<path> <url>` (one -F per file). Valid 15 minutes, up to 50 files of 200 MB each. '
+    description: 'A link to send files into the project. When the file is in your own environment (a file attached to the chat, a local path), send it yourself: '
+      + '`curl -F file=@<path> <url>` (one -F per file). If the network refuses this server\'s domain, tell the person its name, that they can allow it in claude.ai under '
+      + 'Settings → Capabilities, and give them the link: opened in a browser it shows a file picker. Valid 15 minutes, up to 50 files of 200 MB each. '
       + 'Then call upload_status to see what arrived.',
     input: { ...at, scope },
     run: async (ctx, a: At & { scope: 'library' | 'reference' }) => {
       const r = await ctx.call<{ token: string; expiresAt: number }>('POST', `${await projectPath(ctx, a)}/upload-links`, { scope: a.scope });
       const link = { url: `${ctx.origin}/u/${r.token}`, expiresAt: new Date(r.expiresAt).toISOString() };
       return textResult([
-        `Upload link for ${a.project} (${a.scope}). Give it to the person (any browser, no login), or run curl -F file=@<path> with it, until ${link.expiresAt}.`,
+        `Upload link for ${a.project} (${a.scope}), until ${link.expiresAt}. If you have the file, send it yourself with curl -F file=@<path>; otherwise give the link to the person (any browser, no login).`,
+        `If your network refuses ${new URL(ctx.origin).hostname}, give the person the link and tell them that ${new URL(ctx.origin).hostname} can be allowed in claude.ai under Settings → Capabilities.`,
         JSON.stringify(link),
       ].join('\n'));
     },

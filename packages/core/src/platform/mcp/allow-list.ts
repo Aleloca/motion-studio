@@ -1,7 +1,8 @@
 /**
  * Remote MCP (spec §5.1): the only platform routes a tool's in-process call may reach, for admins too. Exactly the routes
- * the tools use: no administration route (members, budgets, Claude accounts, the server's), and nothing that starts the
- * server's Claude (`/turns`, `/messages`, `/variants/run`, `/brand/analyze`, `/brief-session`).
+ * the tools use: no administration route (members, budgets, Claude accounts, the server's), and nothing that asks the
+ * server's Claude for work (`/turns`, `/messages`, `/variants/run`, `/brand/analyze`, `/brief-session`), with one exception,
+ * at the user's request: a video's analysis (`/video-analyses`, its three POST routes).
  *
  * One line per route: `:name` is one path segment, a final `*` the rest of the path (one segment or more). A task that adds
  * tools appends the routes they call here, with a test.
@@ -93,6 +94,11 @@ export const MCP_ROUTES: readonly McpRoute[] = [
   { method: 'PATCH', path: '/api/w/:ws/projects/:slug/references/item/*' }, // update_asset (a reference)
   { method: 'DELETE', path: '/api/w/:ws/projects/:slug/references/item/*' }, // delete_asset (a reference)
   { method: 'POST', path: '/api/w/:ws/projects/:slug/assets/register' }, // register_assets
+  // A video's analysis, by the server's Claude (the one exception above).
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/video-analyses/view' }, // analyze_video, get_video_analysis
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/video-analyses' }, // analyze_video (always `askPaid: true`)
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/video-analyses/confirm-long' }, // analyze_video (the person's density)
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/video-analyses/transcription-choice' }, // analyze_video (the person's method)
   // Brand (its changes go through the brand draft, Task 4).
   { method: 'GET', path: '/api/w/:ws/projects/:slug/brand' }, // get_brand
   { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/fonts/google' }, // fonts_fetch

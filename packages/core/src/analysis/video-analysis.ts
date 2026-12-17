@@ -51,7 +51,8 @@ export function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> 
  * gets `none-skipped`.
  */
 export interface Transcriber {
-  plan(audioSec: number): Promise<{ run: TranscribeMethod } | { ask: TranscriptionPending } | { skip: true }>;
+  /** `askPaid`: a saved method that costs money is asked too, never `run`. */
+  plan(audioSec: number, o?: { askPaid?: boolean }): Promise<{ run: TranscribeMethod } | { ask: TranscriptionPending } | { skip: true }>;
   prepareChoice(c: TranscriptionChoice): Promise<{ wait?: Promise<void> }>;
   recheck(audioSec: number): Promise<TranscriptionPending>;
   /** The saved settings (the subtitles tell "switched off" from "unavailable"); absent: unknown. */
@@ -89,6 +90,13 @@ interface Active {
   askTranscription: TranscriptionPending | null;
   /** The audio check before the transcription choice, while it runs (decision 1547): aborted when the analysis stops. */
   precheck: AbortController | null;
+  /** What the audio check reads (null: no audio, or no transcriber): the video and its duration. */
+  check: { abs: string; duration: number } | null;
+  /**
+   * Started (or its length answered) from the remote MCP: a paid transcription runs only with the person's choice, so the
+   * settings' paid method is asked, and never resolved by the run itself. Never taken back by the app joining the analysis.
+   */
+  askPaid: boolean;
   /** Stopped (a rename, a delete, Stop): never joined again, a new analysis waits for it to settle (decision 1537). */
   cancelled: boolean;
   /** Each file's analysis file as it was when the file joined (decision 1539): a later edit by the user is never overwritten. */
@@ -159,9 +167,10 @@ export class VideoAnalysisService {
 
   /**
    * The videos among `files` (`assets/…`; anything else is ignored) are analysed unless a fresh sidecar exists (spec §5). A
-   * stale sidecar the user edited is left for the user (decision 1494) unless `overwrite`. Returns their views.
+   * stale sidecar the user edited is left for the user (decision 1494) unless `overwrite`. Returns their views. `askPaid`
+   * (the remote MCP): see `Active`; an analysis already queued or running keeps the rule it started with.
    */
-  async ensure(ref: ProjectRef, files: readonly string[], o: { from?: 'brief' | 'library'; overwrite?: boolean; retried?: boolean } = {}): Promise<VideoAnalysisView[]> {
+  async ensure(ref: ProjectRef, files: readonly string[], o: { from?: 'brief' | 'library'; overwrite?: boolean; retried?: boolean; askPaid?: boolean } = {}): Promise<VideoAnalysisView[]> {
     const out: VideoAnalysisView[] = [];
     for (const file of [...new Set(files)].filter(isVideoAsset)) {
       try { out.push(await this.ensureOne(ref, file, o)); }
@@ -170,7 +179,7 @@ export class VideoAnalysisService {
     return out;
   }
 
-  private async ensureOne(ref: ProjectRef, file: string, o: { from?: 'brief' | 'library'; overwrite?: boolean; retried?: boolean }): Promise<VideoAnalysisView> {
+  private async ensureOne(ref: ProjectRef, file: string, o: { from?: 'brief' | 'library'; overwrite?: boolean; retried?: boolean; askPaid?: boolean }): Promise<VideoAnalysisView> {
     const running = this.activeOf(ref, file);
     if (running && !o.overwrite) return this.view(ref, file);
     const abs = join(ref.projectDir, file);
@@ -208,6 +217,7 @@ export class VideoAnalysisService {
     const entry: Active = {
       ref, sha: hash.sha256, jobId: '', files: [file], density: long ? null : 'full', pending, overwrite: o.overwrite === true, retried: o.retried === true,
       cancelled: false, baseline: new Map([[file, sidecar?.text ?? null]]), transcribe: null, askTranscription: null, precheck: check ? new AbortController() : null,
+      check: check ? { abs, duration } : null, askPaid: o.askPaid === true,
     };
     this.failures.delete(fileKey(ref, file));
     const job = this.deps.queue.enqueue({
@@ -220,7 +230,7 @@ export class VideoAnalysisService {
     entry.jobId = job.id;
     this.active.set(shaKey(ref, hash.sha256), entry);
     void this.deps.queue.whenSettled(job.id).then(() => this.forget(entry));
-    if (check) void this.precheck(entry, abs, duration);
+    if (check) void this.precheck(entry);
     const v = await this.view(ref, file);
     this.say(ref, file, v);
     return v;
@@ -234,11 +244,22 @@ export class VideoAnalysisService {
     for (const f of entry.files) void this.view(entry.ref, f).then((v) => this.say(entry.ref, f, v), () => {});
   }
 
-  /** A long video's analysis goes ahead with the density the user chose (decision 1487). */
-  async confirmLong(ref: ProjectRef, file: string, density: 'full' | 'reduced'): Promise<VideoAnalysisView> {
+  /**
+   * A long video's analysis goes ahead with the density the user chose (decision 1487). `askPaid` (answered through the
+   * remote MCP): an analysis the app started asks about a paid transcription from here on; its audio is checked again when
+   * that check asked nothing.
+   */
+  async confirmLong(ref: ProjectRef, file: string, density: 'full' | 'reduced', o: { askPaid?: boolean } = {}): Promise<VideoAnalysisView> {
     const a = this.activeOf(ref, file);
     if (a?.pending?.kind === 'long') {
       a.density = density;
+      if (o.askPaid && !a.askPaid) {
+        a.askPaid = true;
+        if (a.check && !a.precheck && !a.askTranscription) {
+          a.precheck = new AbortController();
+          void this.precheck(a);
+        }
+      }
       // A long video with speech asks about its transcription next (or once its audio check ends).
       a.pending = a.askTranscription;
       a.askTranscription = null;
@@ -256,17 +277,20 @@ export class VideoAnalysisService {
    * a check that fails or runs out of time asks nothing. Every awaited step races the bound (decision 1559): the plan too
    * (settings, Whisper lookup, keychain reads), so a step that never settles cannot hold the job.
    */
-  private async precheck(entry: Active, abs: string, duration: number): Promise<void> {
-    const own = entry.precheck;
+  private async precheck(entry: Active): Promise<void> {
+    const { precheck: own, check, askPaid } = entry;
     const tr = this.deps.transcriber;
-    if (!own || !tr) return;
+    if (!own || !tr || !check) return;
+    const { abs, duration } = check;
     let ask: TranscriptionPending | null = null;
     try {
       const signal = AbortSignal.any([own.signal, AbortSignal.timeout(precheckLimitMs(this.deps.precheckMaxMs ?? PRECHECK_MAX_MS, duration))]);
-      const plan = await untilAborted(tr.plan(duration), signal);
+      const plan = await untilAborted(tr.plan(duration, { askPaid }), signal);
       if ('ask' in plan && await untilAborted(this.hasSpeech(abs, duration, signal), signal)) ask = plan.ask;
     } catch { /* no question */ }
     if (own.signal.aborted || entry.precheck !== own || this.active.get(shaKey(entry.ref, entry.sha)) !== entry) return;
+    // Became `askPaid` while it was checked (the length answered through the MCP): the plan may have let a paid method run.
+    if (entry.askPaid && !askPaid) return this.precheck(entry);
     entry.precheck = null;
     if (entry.pending?.kind === 'long') entry.askTranscription = ask;
     else {
@@ -313,7 +337,7 @@ export class VideoAnalysisService {
       if (!c.remember) return;
       for (const other of [...this.active.values()]) {
         if (other === a || other.cancelled || other.pending?.kind !== 'transcription') continue;
-        const plan = await tr.plan(other.pending.audioSec).catch(() => null);
+        const plan = await tr.plan(other.pending.audioSec, { askPaid: other.askPaid }).catch(() => null);
         if (!plan || 'ask' in plan || other.pending?.kind !== 'transcription') continue;
         release(other, 'run' in plan ? plan.run : 'none');
         sayAll(other);
@@ -515,14 +539,15 @@ export class VideoAnalysisService {
       let transcript: TranscriptSegment[] = [];
       let kind: TranscriptKind = 'none-no-speech';
       let language: string | null = null;
+      let method: Active['transcribe'] = null;
       if (info.audio) {
         tmp = await mkdtemp(join(tmpdir(), 'ms-analysis-'));
         const wav = join(tmp, 'audio.wav');
         if (await extractWav(this.ff, abs, wav, signal, duration)) {
           if ((await silenceRatio(this.ff, wav, duration, signal)) >= SILENCE_NO_SPEECH) kind = 'none-no-speech';
-          else if (this.deps.transcriber && entry.transcribe !== 'none') {
+          else if (this.deps.transcriber && (method = entry.transcribe ?? (entry.askPaid ? await this.freeMethod(duration) : null)) !== 'none') {
             // The transcriber's failures are written for the user (its own translated lines, the provider's errors): kept as they are.
-            const tr = await this.deps.transcriber.transcribe({ ref, file: primary, jobId, wav, durationSec: duration, signal, ...(entry.transcribe ? { method: entry.transcribe } : {}) })
+            const tr = await this.deps.transcriber.transcribe({ ref, file: primary, jobId, wav, durationSec: duration, signal, ...(method ? { method } : {}) })
               .catch((err: unknown) => { throw (err as Error)?.name === 'AbortError' || signal.aborted ? err : new AnalysisFailure(errText(err)); });
             ({ kind, language } = tr);
             transcript = tr.segments;
@@ -603,12 +628,21 @@ export class VideoAnalysisService {
     }
   }
 
+  /**
+   * `askPaid` with no choice made (the audio check asked nothing, failed or ran out of time): what the settings give now when
+   * it is free, else no transcript. Told to the transcriber by name, so it resolves nothing itself.
+   */
+  private async freeMethod(duration: number): Promise<'whisper' | 'none'> {
+    const plan = await this.deps.transcriber?.plan(duration, { askPaid: true }).catch(() => null);
+    return plan && 'run' in plan && plan.run === 'whisper' ? 'whisper' : 'none';
+  }
+
   /** The video changed during its analysis: it is analysed again, once (review focus 1). */
   private async again(entry: Active, file: string): Promise<void> {
     if (entry.retried) return;
     entry.files = entry.files.filter((f) => f !== file);
     // After this job is forgotten (its key is free again), not now.
-    void this.deps.queue.whenSettled(entry.jobId).then(() => this.ensure(entry.ref, [file], { retried: true })).catch(() => {});
+    void this.deps.queue.whenSettled(entry.jobId).then(() => this.ensure(entry.ref, [file], { retried: true, askPaid: entry.askPaid })).catch(() => {});
   }
 
   /** One agent run of the analysis; its validated write, or an error (no write: `analysisNoWrite`). */

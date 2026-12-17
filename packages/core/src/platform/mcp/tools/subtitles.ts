@@ -1,9 +1,10 @@
 import type { JobSummary, SubtitleSet, SubtitlesSummary, TranscriptionPending } from '@motion-studio/shared';
 import { z } from 'zod';
 import { workspaceId } from './account.ts';
-import { creativeArg, creativePath, jsonResult, projectArg, routes, usd, wsArg, type AtCreative } from './common.ts';
+import { creativeArg, creativePath, jsonResult, projectArg, routes, wsArg, type AtCreative } from './common.ts';
 import { jobFailed, jobWait, JOBS_ROUTE, stillRunning, waitForJob } from './jobs.ts';
 import { errorResult, textResult, type AddMcpTool, type McpContext, type McpResult } from './registry.ts';
+import { choiceBody, methodLines, paidRefusal, transcriptionMethodArg, type TranscriptionMethodArg } from './transcription.ts';
 
 /**
  * Remote MCP, Task 7 (spec §5.4): a creative's subtitles. `start_subtitles` transcribes the latest version's speech with the
@@ -17,34 +18,13 @@ const S = `${C}/subtitles`;
 const langArg = z.string().min(2).max(40).describe('the subtitles\' language tag, e.g. it, en');
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-type Method = 'whisper' | 'openai' | 'elevenlabs' | 'none';
-type StartArgs = AtCreative & { mode?: 'new' | 'retime'; lang?: string; method?: Method; confirm?: boolean; max_usd?: number };
+type StartArgs = AtCreative & { mode?: 'new' | 'retime'; lang?: string; method?: TranscriptionMethodArg; confirm?: boolean; max_usd?: number };
 
 /** The choices of a transcription that waits for one, worded as the plugin's. */
-function pendingText(creative: string, p: TranscriptionPending): string {
-  const w = p.whisper;
-  const lines = [
-    `Subtitles for ${creative} need a transcription method, and the workspace has none set. Ask the user which one, then call start_subtitles again with the same arguments and method:`,
-    w.available && w.installed ? '- method "whisper": free, on the server.' : w.canInstall ? `- method "whisper": free; the server first downloads its ${w.model} model (${Math.round(w.sizeBytes / 1_000_000)} MB).` : '- whisper is not available on the server.',
-  ];
-  if (p.openai) lines.push(`- method "openai": about ${usd(p.openai.costUsd)} on the workspace's OpenAI key (with confirm: true and max_usd: ${p.openai.costUsd}).`);
-  if (p.elevenlabs) lines.push(`- method "elevenlabs": about ${usd(p.elevenlabs.costUsd)} on the workspace's ElevenLabs key (with confirm: true and max_usd: ${p.elevenlabs.costUsd}).`);
-  lines.push('- method "none": stop, no subtitles.');
-  if (p.error) lines.push(`The last attempt failed: ${p.error}`);
-  return lines.join('\n');
-}
-
-/** Why a paid method cannot be chosen now (null: it can): its cost unknown, not confirmed, or above `max_usd`. */
-function paidRefusal(a: StartArgs, p: TranscriptionPending): string | null {
-  if (a.method !== 'openai' && a.method !== 'elevenlabs') return null;
-  const cost = p[a.method]?.costUsd;
-  if (cost === undefined) return `Method "${a.method}" is not offered for this transcription.\n${pendingText(a.creative, p)}`;
-  const ask = `This costs about ${usd(cost)} on the workspace's ${a.method === 'openai' ? 'OpenAI' : 'ElevenLabs'} key. Ask the user; if they agree, call again with confirm: true and max_usd: ${cost}.`;
-  if (!a.confirm) return ask;
-  if (a.max_usd === undefined) return `confirm: true needs the max_usd the user agreed to: nothing was transcribed.\n${ask}`;
-  if (cost > a.max_usd) return `The cost is above the ${usd(a.max_usd)} the user agreed to: nothing was transcribed.\n${ask}`;
-  return null;
-}
+const pendingText = (creative: string, p: TranscriptionPending): string => [
+  `Subtitles for ${creative} need a transcription method, and the workspace has none set. Ask the user which one, then call start_subtitles again with the same arguments and method:`,
+  ...methodLines(p, 'method', 'stop, no subtitles.'),
+].join('\n');
 
 async function startSubtitles(ctx: McpContext, a: StartArgs): Promise<McpResult> {
   const ws = await workspaceId(ctx, a.workspace);
@@ -67,12 +47,10 @@ async function startSubtitles(ctx: McpContext, a: StartArgs): Promise<McpResult>
       if (chosen) {
         if (pending.error) { await cancel(job); return errorResult(`The transcription could not start: ${pending.error}`); }
       } else {
-        const refused = paidRefusal(a, pending);
+        const refused = paidRefusal({ method: a.method, confirm: a.confirm, max_usd: a.max_usd }, pending, pendingText(a.creative, pending));
         if (refused) { await cancel(job); return (a.confirm ? errorResult : textResult)(refused); }
         chosen = true;
-        await ctx.call('POST', `${url}/transcription-choice`, {
-          choice: a.method, remember: false, ...(a.method === 'whisper' && !pending.whisper.installed ? { sizeBytes: pending.whisper.sizeBytes } : {}),
-        });
+        await ctx.call('POST', `${url}/transcription-choice`, choiceBody(a.method, pending));
         if (a.method === 'none') return textResult('Stopped: no subtitles were made.');
       }
     }
@@ -90,7 +68,7 @@ export function registerSubtitleTools(add: AddMcpTool): void {
     routes: routes(`POST ${S}`, `GET ${S}`, `POST ${S}/transcription-choice`, JOBS_ROUTE, 'POST /api/w/:ws/jobs/:id/cancel'),
     input: {
       ...at, mode: z.enum(['new', 'retime']).optional().describe('retime redoes the times of an existing set'), lang: langArg.optional(),
-      method: z.enum(['whisper', 'openai', 'elevenlabs', 'none']).optional().describe('the transcription method the user chose'),
+      method: transcriptionMethodArg.optional().describe('the transcription method the user chose'),
       confirm: z.boolean().optional().describe('for a paid method: true only after the user agreed to its cost'),
       max_usd: z.number().min(0).optional().describe('with confirm: true, the cost the user agreed to'),
     },

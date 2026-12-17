@@ -24,9 +24,12 @@ New creatives, briefs and formats are made with the project tools, never by writ
 - projects and creatives: \`create_project\`, \`get_project\`, \`list_creatives\`, \`create_creative\` (no version yet: write it with \`open_draft\`), \`get_creative\`, \`update_creative\`, \`list_formats\`, \`create_variant\`;
 - versions: \`list_versions\`, \`read_version\`, \`preview_version\`, \`duplicate_format\`;
 - library and brand: \`list_assets\`, \`read_asset\`, \`upload_link\` (files from the person's computer), \`import_from_url\`, \`get_brand\` (edit it with \`open_brand_draft\`);
+- a video: \`analyze_video\` has the server's Claude describe and transcribe it, \`get_video_analysis\` reads the result; both answer links to watch and download. Pass on any question it asks;
 - \`export\` answers download links; review: \`check_feedback\`, \`share_with_client\`, \`reply\`; locks: \`list_locks\`, \`request_takeover\`;
 - long work answers \`{ job, done: false }\` when not done in about 200 s: \`wait_job\`.
-Translations and the server's own agent stay in the app. Motion Studio renders compositions itself: never render media or install renderers.
+To send a file attached to the chat, get an \`upload_link\` and send the file yourself with \`curl -F file=@<path> <url>\` if you have an environment for it. If the network refuses the server's domain, name the domain to the person, say it can be allowed in claude.ai under Settings → Capabilities, and give them the link to use by hand.
+
+Translations and the server's own agent stay in the app (video analysis is the one exception). Motion Studio renders compositions itself: never render media or install renderers.
 
 When the person works with a client review link, reply to every client note in the link's language (\`guide\` topic \`review\`).
 
@@ -64,18 +67,19 @@ Motion Studio is a server a team shares. **Workspaces** hold **projects**; you r
 - Variants: \`create_variant\` (nothing generated: draft each variant on its own slug), \`discard_variant\`, \`restore_variant\`, \`use_variant_for_all\`, \`set_variant_pick\`, \`set_variant_layout\`, \`set_variant_direction\`.
 - Versions: \`list_versions\`, \`read_version\` (paged), \`preview_version\`, \`restore_version\`, \`duplicate_format\`.
 - Library: \`list_assets\`, \`read_asset\`, \`update_asset\`, \`delete_asset\`, \`register_assets\`, \`upload_link\` and \`upload_status\` (files from the person's computer), \`import_from_url\`.
+- Videos: \`analyze_video\` (the server's Claude watches a video of assets/ and transcribes it, on the workspace's Claude account), \`get_video_analysis\` (the result again, with fresh links). To analyse a file attached to the chat, send it first with \`upload_link\`.
 - Brand: \`get_brand\`, \`fonts_fetch\`; edit the kit with \`open_brand_draft\`.
 - Services: \`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` (paid: \`guide\` topic \`paid\`), \`list_voices\`, \`stock_search\`, \`stock_download\`.
 - Subtitles: \`start_subtitles\`, \`get_subtitles\`, \`update_subtitles\`, \`mark_subtitles_timing_checked\`.
 - \`export\`: download links for the person (24 h). Review: \`create_review_link\`, \`set_review_link_status\`, \`regenerate_review_link\`, \`share_with_client\`, \`check_feedback\`, \`reply\`.
 - Locks: \`list_locks\`, \`lock\`, \`unlock\`, \`request_takeover\`, \`answer_takeover\`. Jobs: \`wait_job\`, \`cancel_job\`. Read-outs: \`get_budget\`, \`get_usage\`, \`render_engine_status\`.
-- Long work (exports, generations, subtitles, a review round) waits about 200 s; if it is not done the answer is \`{ job, done: false }\`: call \`wait_job\`.
+- Long work (exports, generations, subtitles, video analyses, a review round) waits about 200 s; if it is not done the answer is \`{ job, done: false }\`: call \`wait_job\`.
 
 ## Rules that are never broken
 - Never confirm a paid call by yourself (\`guide\` topic \`paid\`).
 - Reply to every client note in the review link's language (\`guide\` topic \`review\`).
 - Never render media and never install renderers: Motion Studio renders the compositions itself.
-- Translations, video analyses, brief sessions and the server's own agent stay in the app: no tool starts the server's Claude.
+- Translations, brief sessions and the server's own agent stay in the app. \`analyze_video\` is the only tool that puts the server's Claude to work.
 
 Answer in the person's language. Name things as the app does: creative, version, format, brand kit, review link.`;
 
@@ -92,7 +96,7 @@ Never leave a note without a reply, and never reply in another language than the
 
 const PAID = `# Paid services
 
-\`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` and a paid \`start_subtitles\` run on the workspace's provider keys and spend its budget.
+\`generate_image\`, \`tts\`, \`sound_effect\`, \`music\`, a paid \`start_subtitles\` and a paid transcription in \`analyze_video\` run on the workspace's provider keys and spend its budget.
 
 The protocol, always:
 1. Call the tool **without** \`confirm\`. It only answers the estimated cost (and the budget's warning when the workspace is at 80% or more). Nothing runs, nothing is spent.
@@ -105,6 +109,8 @@ Never set \`confirm: true\` on your own, never raise \`max_usd\` without asking,
 The files land in the project's library (\`assets/\`): copy what a composition uses into the draft with \`copy_from_assets\`.
 
 Transcription: \`start_subtitles\` uses the workspace's saved method. When none is set it lists the choices (some cost money): ask the person, then call again with \`method\`. A saved paid method runs without an estimate, as in the app (the workspace budget still applies).
+
+A video's transcript: \`analyze_video\` always asks before a paid transcription, also when the workspace's saved method is a paid one. It answers the methods with their cost: ask the person, then call it again with their method, and for a paid one \`confirm: true\` and the \`max_usd\` it gave.
 
 Free: \`list_voices\` (voice ids for \`tts\`), \`stock_search\` and \`stock_download\` (Pexels, Unsplash; keep the attribution), \`fonts_fetch\` (a Google Fonts family into the library and the brand kit).
 

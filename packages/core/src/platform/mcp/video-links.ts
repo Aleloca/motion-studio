@@ -86,7 +86,7 @@ const FRAME_PATH = `(?<![\\w-])${FRAMES_ROOT.replace(/\./g, '\\.')}/[\\w./-]*`;
 const FRAME_LINE = new RegExp(`^[ \\t]*-[ \\t]+Frame:[ \\t]*${FRAME_PATH}[ \\t\\r]*(?:\\n|$)`, 'gim');
 const FRAME_PATHS = new RegExp(FRAME_PATH, 'g');
 /** The analysis as it may leave the server: without its frames, whose files are in the project's cache. */
-const publicBody = (body: string) => body.replace(FRAME_LINE, '').replace(FRAME_PATHS, '');
+export const publicBody = (body: string) => body.replace(FRAME_LINE, '').replace(FRAME_PATHS, '');
 
 const TRANSCRIPTS = {
   'transcript.txt': { ext: 'txt', type: 'text/plain; charset=utf-8', of: transcriptTxt },
