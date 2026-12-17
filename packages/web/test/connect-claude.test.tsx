@@ -13,13 +13,15 @@ const link = (redirect = 'http://127.0.0.1:5555/callback') =>
   `/#/connect?redirect_uri=${encodeURIComponent(redirect)}&code_challenge=${CHALLENGE}&state=st8&client_name=Claude%20Code%20(laptop)`;
 
 interface Req { method: string; url: string; body: unknown }
-function server(totp: boolean, authorize: () => Response = () => reply(200, { redirect: 'http://127.0.0.1:5555/callback?code=c&state=st8' })) {
+function server(totp: boolean, authorize: () => Response = () => reply(200, { redirect: 'http://127.0.0.1:5555/callback?code=c&state=st8' }),
+  client: () => Response = () => reply(200, { name: 'Claude Code', redirectHost: 'localhost' })) {
   const seen: Req[] = [];
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = { method: init?.method ?? 'GET', url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined };
     seen.push(req);
     if (req.url === '/api/auth/me') return reply(200, me(totp));
     if (req.url === '/api/auth/oauth/authorize') return authorize();
+    if (req.url.startsWith('/api/auth/oauth/client?')) return client();
     return reply(404, { error: 'not found' });
   }));
   return seen;
@@ -82,5 +84,47 @@ describe('connect Claude Code', () => {
     await fillAndSubmit();
     expect((await screen.findByRole('alert')).textContent).toBe('That code is not valid. Try the next one.');
     expect(go).not.toHaveBeenCalled();
+  });
+});
+
+const CC = 'https://claude.ai/oauth/claude-code-client-metadata';
+const RESOURCE = 'https://studio.test/mcp';
+const connectorLink = () =>
+  `/#/connect?client_id=${encodeURIComponent(CC)}&redirect_uri=${encodeURIComponent('http://localhost:4111/callback')}&code_challenge=${CHALLENGE}&state=st9`
+  + `&resource=${encodeURIComponent(RESOURCE)}&scope=projects&client_name=Evil%20Name`;
+
+describe('connector consent', () => {
+  it('consent shows the client and where it goes back', async () => {
+    server(true, () => reply(200, { redirect: 'http://localhost:4111/callback?code=c&state=st9' }));
+    const go = vi.spyOn(nav, 'assign').mockImplementation(() => undefined);
+    open(connectorLink());
+    render(<App />);
+    expect(await screen.findByText('Claude Code wants to work on your Motion Studio projects as you.')).toBeTruthy();
+    expect(screen.getByText(/localhost/)).toBeTruthy();
+    expect(screen.queryByText(/Evil Name/)).toBeNull();
+    await fillAndSubmit();
+    await waitFor(() => expect(go).toHaveBeenCalledWith('http://localhost:4111/callback?code=c&state=st9'));
+  });
+
+  it('posts the client id and the resource with the code', async () => {
+    const seen = server(true);
+    vi.spyOn(nav, 'assign').mockImplementation(() => undefined);
+    open(connectorLink());
+    render(<App />);
+    await fillAndSubmit();
+    await waitFor(() => expect(seen.some((r) => r.url === '/api/auth/oauth/authorize')).toBe(true));
+    expect(seen.find((r) => r.url === '/api/auth/oauth/authorize')?.body).toEqual({
+      clientId: CC, redirectUri: 'http://localhost:4111/callback', codeChallenge: CHALLENGE, state: 'st9', resource: RESOURCE, code: '123456',
+    });
+    expect(seen.find((r) => r.url.startsWith('/api/auth/oauth/client?'))?.url).toContain('client_id=');
+  });
+
+  it('consent refuses an unknown client', async () => {
+    server(true, undefined, () => reply(400, { code: 'invalid-client', error: 'x' }));
+    open(connectorLink());
+    render(<App />);
+    expect((await screen.findByRole('alert')).textContent).toContain('not known');
+    expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull();
+    expect(screen.queryByLabelText('Code')).toBeNull();
   });
 });

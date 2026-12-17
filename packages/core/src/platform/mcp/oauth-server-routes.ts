@@ -113,6 +113,19 @@ export async function registerOAuthServerRoutes(
     return reply.redirect(`/#/connect?${shown.toString()}`, 302);
   });
 
+  /** What the consent screen shows about the client: its own name and where it goes back, never what the link says. */
+  app.get('/api/auth/oauth/client', async (req): Promise<{ name: string; redirectHost: string }> => {
+    const s = requireTotpIfNeeded(req);
+    ctx.rateLimit(`oauth-client:${s.userId}`, 60, MINUTE);
+    const params = req.query as Record<string, unknown>;
+    const clientId = str(params, 'client_id');
+    const client = clientId ? await clients.resolve(clientId) : null;
+    if (!client) throw new PlatformError(400, 'invalid-client', t().platform.connectorUnknownClient);
+    const redirectUri = str(params, 'redirect_uri');
+    if (!redirectUri || !isAllowedRedirect(redirectUri, client.redirectUris)) throw new PlatformError(400, 'invalid-redirect', t().platform.connectorInvalidRedirect);
+    return { name: client.name, redirectHost: new URL(redirectUri).hostname };
+  });
+
   // ---- consent (same-origin by the root's originCheck: a state-changing request) ----
 
   app.post('/api/auth/oauth/authorize', async (req): Promise<OAuthAuthorizeResponse> => {

@@ -1,4 +1,4 @@
-import type { LoginResponse, MeResponse, OAuthAuthorizeRequest, OAuthAuthorizeResponse, PluginTokenView } from '@motion-studio/shared';
+import type { LoginResponse, McpAuthorizeRequest, McpConnectionView, MeResponse, OAuthAuthorizeRequest, OAuthAuthorizeResponse, PluginTokenView } from '@motion-studio/shared';
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 /**
@@ -84,6 +84,13 @@ export const confirmTotp = (code: string) => call<unknown>('POST', '/api/account
 
 /** The consent screen's approval (a fresh 2FA code): where to send the browser, the plugin's loopback redirect. */
 export const authorizePlugin = (body: OAuthAuthorizeRequest) => call<OAuthAuthorizeResponse>('POST', '/api/auth/oauth/authorize', body);
+/** A connector's approval (claude.ai, the Claude apps, Claude Code over the remote endpoint). */
+export const authorizeConnector = (body: McpAuthorizeRequest) => call<OAuthAuthorizeResponse>('POST', '/api/auth/oauth/authorize', body);
+/** The connector's own name and the host it goes back to, as the server knows them (never what the link says). */
+export const connectorClient = (clientId: string, redirectUri: string) =>
+  call<{ name: string; redirectHost: string }>('GET', `/api/auth/oauth/client?${new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri })}`);
+export const listConnections = () => call<McpConnectionView[]>('GET', '/api/auth/connections');
+export const revokeConnection = (id: string) => call<unknown>('DELETE', `/api/auth/connections/${encodeURIComponent(id)}`);
 export const listPluginTokens = () => call<PluginTokenView[]>('GET', '/api/auth/plugin-tokens');
 export const revokePluginToken = (id: string) => call<unknown>('DELETE', `/api/auth/plugin-tokens/${encodeURIComponent(id)}`);
 

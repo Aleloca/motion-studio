@@ -12,7 +12,7 @@ export type PlatformErrorCode =
   | 'invalid-request' | 'not-found' | 'role' | 'self-change' | 'workspaces-unavailable'
   | 'storage-off' | 'storage-held' | 'limit-above-server' | 'locked' | 'agent-running' | 'no-takeover'
   | 'review-not-found' | 'review-link-exists' | 'review-read-only' | 'review-round-closed' | 'review-not-yours'
-  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'totp-required' | 'bad-totp'
+  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'invalid-client' | 'totp-required' | 'bad-totp'
   | 'plugin-signed-out' | 'plugin-not-allowed' | 'plugin-viewer' | 'git-unavailable' | 'git-unsafe'
   | 'workspace-gone' | 'name-mismatch' | 'trash-busy' | 'connector-not-allowed';
 

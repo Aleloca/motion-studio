@@ -387,6 +387,24 @@ describe('consent', () => {
   });
 });
 
+describe('consent client lookup', () => {
+  it('names the client and the redirect host for a session, refuses anything else', async () => {
+    const u = await totpUser();
+    const url = (q: Record<string, string>) => `/api/auth/oauth/client?${new URLSearchParams(q)}`;
+    const ok = await app.inject({ method: 'GET', url: url({ client_id: CC, redirect_uri: CC_REDIRECT }), headers: { cookie: u.cookie } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ name: 'Claude Code', redirectHost: 'localhost' });
+    const badClient = await app.inject({ method: 'GET', url: url({ client_id: 'https://nope.example/x', redirect_uri: CC_REDIRECT }), headers: { cookie: u.cookie } });
+    expect(badClient.statusCode).toBe(400);
+    expect(badClient.json().code).toBe('invalid-client');
+    const badRedirect = await app.inject({ method: 'GET', url: url({ client_id: CC, redirect_uri: 'https://evil.example/cb' }), headers: { cookie: u.cookie } });
+    expect(badRedirect.statusCode).toBe(400);
+    expect(badRedirect.json().code).toBe('invalid-redirect');
+    const anon = await app.inject({ method: 'GET', url: url({ client_id: CC, redirect_uri: CC_REDIRECT }) });
+    expect(anon.statusCode).toBe(401);
+  });
+});
+
 describe('connections', () => {
   it('a disabled user loses every connection', async () => {
     const { user, pair } = await connect();
