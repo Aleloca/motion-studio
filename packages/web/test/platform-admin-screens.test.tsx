@@ -128,7 +128,7 @@ describe('members', () => {
 describe('audit table', () => {
   const entry = (id: number, action: string) => ({ id, at: 1_700_000_000_000 + id, actorType: 'user', actorId: 'u1', actorLabel: 'Ada', workspaceId: WS1, action, target: null, details: null, ip: null, client: null, costUsd: null });
 
-  it('says above the table that the plugin\'s own steps are not seen, only its calls', async () => {
+  it('says above the table that Claude\'s calls through the connector are recorded, not its chat', async () => {
     open('#/settings/audit');
     server({
       'GET /api/auth/me': () => reply(200, meOf('admin')),
@@ -136,7 +136,7 @@ describe('audit table', () => {
       [`GET /api/w/${WS1}/audit`]: () => reply(200, { entries: [entry(2, 'auth.login')], nextBefore: null }),
     });
     render(<App />);
-    expect(await screen.findByText('Steps taken inside a local Claude Code are not seen by the server, only its calls to the server.')).toBeTruthy();
+    expect(await screen.findByText('What Claude does through the connector is recorded call by call; its own chat is not seen by the server.')).toBeTruthy();
   });
 
   it('pages with nextBefore and the CSV link carries the filters', async () => {
