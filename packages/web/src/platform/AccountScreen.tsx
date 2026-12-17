@@ -1,10 +1,10 @@
-import type { PluginTokenView } from '@motion-studio/shared';
+import type { McpConnectionView } from '@motion-studio/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatDateTime, useLocale, useT } from '../i18n.tsx';
 import { Button, Input } from '../ui/index.ts';
-import { Page, Section, useErrorText } from './common.tsx';
+import { Page, Section, useConfirm, useErrorText } from './common.tsx';
 import { QrCode } from './QrCode.tsx';
-import { PlatformError, beginTotp, call, confirmTotp, listPluginTokens, revokePluginToken, useSession } from './session.ts';
+import { PlatformError, beginTotp, call, confirmTotp, listConnections, revokeConnection, useSession } from './session.ts';
 
 type Note = { ok: boolean; text: string } | null;
 const Notice = ({ note }: { note: Note }) => (note ? <p role={note.ok ? 'status' : 'alert'} className={note.ok ? 'ms-platform-note' : 'ms-platform-error'}>{note.text}</p> : null);
@@ -19,7 +19,7 @@ export function AccountScreen() {
       <ProfileSection />
       <PasswordSection />
       <TotpSection />
-      <PluginTokensSection />
+      <ConnectionsSection />
     </Page>
   );
 }
@@ -152,37 +152,43 @@ function DisableTotp() {
   );
 }
 
-/** The computers a person connected with Claude Code (plugin tokens): name, last use, expiry, and Revoke. */
-function PluginTokensSection() {
+/** The apps connected over the remote endpoint (claude.ai, the Claude apps, Claude Code): how to add one, and Disconnect. */
+function ConnectionsSection() {
   const p = useT().web.platform.account;
   const locale = useLocale();
   const errorText = useErrorText();
-  const [tokens, setTokens] = useState<PluginTokenView[] | null>(null);
+  const confirm = useConfirm();
+  const [items, setItems] = useState<McpConnectionView[] | null>(null);
   const [note, setNote] = useState<Note>(null);
   useEffect(() => {
     let live = true;
-    // A list that cannot be read shows nothing (not "no computer"); the rest of the page is unaffected.
-    listPluginTokens().then((t) => { if (live) setTokens(t); }, () => undefined);
+    listConnections().then((c) => { if (live) setItems(c); }, () => undefined);
     return () => { live = false; };
   }, []);
-  const revoke = async (id: string) => {
-    try { await revokePluginToken(id); setTokens((old) => (old ?? []).filter((t) => t.id !== id)); setNote(null); }
+  const disconnect = async (id: string) => {
+    try { await revokeConnection(id); setItems((old) => (old ?? []).filter((c) => c.id !== id)); setNote(null); }
     catch (err) { setNote({ ok: false, text: errorText(err) }); }
   };
   const when = (ms: number) => formatDateTime(locale, new Date(ms).toISOString());
+  const url = `${location.origin}/mcp`;
   return (
-    <Section title={p.computers}>
-      {tokens && tokens.length === 0 ? <p className="ms-platform-note">{p.computersEmpty}</p> : null}
+    <Section title={p.connections}>
+      <p className="ms-platform-note">{p.connectHelp}</p>
+      <p><code>{url}</code></p>
+      <p className="ms-platform-note">{p.connectHelpCode}</p>
+      <p><code>{`claude mcp add --transport http motion-studio ${url}`}</code></p>
+      {items && items.length === 0 ? <p className="ms-platform-note">{p.connectionsEmpty}</p> : null}
       <ul className="ms-pf-list">
-        {(tokens ?? []).map((t) => (
-          <li key={t.id}>
-            <strong>{t.name}</strong>{' '}
-            <span className="ms-platform-note">{t.lastUsedAt === null ? p.neverUsed : p.lastUsed({ when: when(t.lastUsedAt) })} · {p.expires({ when: when(t.expiresAt) })}</span>{' '}
-            <Button variant="danger" onClick={() => void revoke(t.id)}>{p.revoke}</Button>
+        {(items ?? []).map((c) => (
+          <li key={c.id}>
+            <strong>{c.clientName}</strong>{' '}
+            <span className="ms-platform-note">{c.lastUsedAt === null ? p.neverUsed : p.lastUsed({ when: when(c.lastUsedAt) })}</span>{' '}
+            <Button variant="danger" onClick={() => confirm.ask(p.disconnectConfirm({ name: c.clientName }), () => void disconnect(c.id))}>{p.disconnect}</Button>
           </li>
         ))}
       </ul>
       <Notice note={note} />
+      {confirm.node}
     </Section>
   );
 }

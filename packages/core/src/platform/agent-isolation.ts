@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { mkdir, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
+import { realDirChain } from '../creatives/core-files.ts';
 import { t } from '../i18n.ts';
 
 /** Where the workspaces' short temp parents live (decision on finding 1 of server phase 8a). */
@@ -29,6 +30,7 @@ const CODEBASES = 'codebases';
  * own, and the walk refuses a chain step that is not a real folder (fail closed, the run does not start).
  *
  * Phase 8a: also the other workspaces' short temp parents (`runTmpParentFor`), and the run's own as `runTmpParent`.
+ * Remote MCP: also the run's project's `.studio/drafts` (the people's private drafts), made as a real folder when missing.
  *
  * Computed per run: an entry created later (a new workspace or project) is on the next run's list, not on this one's.
  */
@@ -59,5 +61,11 @@ export async function serverDenyPaths(dataDir: string, workspaceId: string, proj
     if (!next || !next.isDirectory()) throw new Error(t().jobs.isolationChainBroken({ path: join(parent, keep) }));
     parent = join(parent, keep);
   }
+  // Remote MCP (spec §5.5, §6): the people's drafts of the run's own project are each person's alone, never the agent's to
+  // read (whoever started the run). Made now as a real folder when missing (a sandbox may skip a deny path that does not
+  // exist, and a draft opened during the run would land there uncovered); a link or a non-folder there fails closed.
+  // Listed under both spellings.
+  if (!(await realDirChain(parent, ['.studio', 'drafts']))) throw new Error(t().jobs.isolationChainBroken({ path: join(parent, '.studio', 'drafts') }));
+  for (const project of new Set([parent, await realpath(parent)])) dirs.add(join(project, '.studio', 'drafts'));
   return { dirs: [...dirs], files: [...files], runTmpParent: runTmpParentFor(workspaceId) };
 }

@@ -31,7 +31,7 @@ export interface GenerateRoutesContext {
   ledger: UsageLedger;
   /** Server phase 2: the platform's paid gate (budgets), asked at the POST and again before the confirmation. Absent: none. */
   paidGate?: CorePaidGate;
-  /** Server phase 7: the generated file is committed once registered (a plugin pull sees it). */
+  /** Server phase 7: the generated file is committed once registered (the project's history has it). */
   git: Pick<Git, 'commitAll'>;
 }
 
@@ -54,8 +54,8 @@ const body = z.discriminatedUnion('kind', [
 ]);
 type Body = z.infer<typeof body>;
 /**
- * Server phase 7, beside the request (the plugin's two steps): `estimate` answers what the card would say and cost, with no
- * job; `confirmedUsd` (the plugin only) is the cost the person confirmed in their Claude Code.
+ * Beside the request (a person's own Claude, in two steps): `estimate` answers what the card would say and cost, with no
+ * job; `confirmedUsd` (the remote MCP only) is the cost the person confirmed in their Claude.
  */
 const pluginFields = z.object({ estimate: z.literal(true).optional(), confirmedUsd: z.number().finite().min(0).optional() }).strict();
 
@@ -68,7 +68,7 @@ function paidOf(b: Body, size: { width: number; height: number } | null, prompt:
   return { rule: 'provider:music-elevenlabs', provider: 'elevenlabs', estimatedUsd: musicBill(b.options.durationSec).costUsd };
 }
 
-/** The approval card of a request: its rule, title and detail (the same text the plugin shows before `confirm: true`). */
+/** The approval card of a request: its rule, title and detail (the same text the remote tools show before `confirm: true`). */
 function cardOf(b: Body, checked: { prompt: string; size: { width: number; height: number } | null }): { rule: string; title: string; detail: string } {
   if (b.kind === 'image') {
     const size = checked.size!;
@@ -88,10 +88,10 @@ const asWorkspaceError = (e: unknown): never => {
  * POST /api/projects/:slug/generate: a direct user action (no agent, and brief.services does not apply). The request is
  * validated and the key checked at once; the paid call then runs as a core job (`asset-generation`) that asks the same
  * confirmation as the agent tools, can be cancelled, and registers its result in the library (then commits it).
- * Server phase 7 (the plugin): `estimate: true` runs the checks, the key and the budget gate and answers
+ * For a person's own Claude (the remote MCP): `estimate: true` runs the checks, the key and the budget gate and answers
  * `{ estimatedUsd, provider, title, detail, warn? }` (`warn`: the budget gate's warning, from 80%) with no job;
- * `confirmedUsd` (only from a plugin request, else 400 `invalid-request`) skips the approval card when the estimate is
- * within it (the budget gate still runs), and the usage line and its audit say `confirmedBy: 'plugin'`.
+ * `confirmedUsd` (only from a remote MCP request, else 400 `invalid-request`) skips the approval card when the estimate is
+ * within it (the budget gate still runs), and the usage line and its audit say who confirmed it (`confirmedBy: 'mcp'`).
  */
 export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutesContext) {
   const keyChecks = ctx.keyChecks;
@@ -129,7 +129,9 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const b = parsed.data;
     const actor = ctx.queue.currentActor();
     const confirmed = extra.data.confirmedUsd;
-    if (confirmed !== undefined && actor?.via !== 'plugin') throw new CodedError(400, t().errors.invalidRequest, 'invalid-request');
+    // Confirmed in the person's own Claude through the remote MCP (whose tools never confirm by themselves).
+    const confirmer = actor?.via === 'mcp' ? 'mcp' as const : null;
+    if (confirmed !== undefined && !confirmer) throw new CodedError(400, t().errors.invalidRequest, 'invalid-request');
     const ws = ctx.requireWorkspace();
     await ws.getProject(req.params.slug);
     const projectDir = ws.projectDir(req.params.slug);
@@ -146,10 +148,10 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     pass.release();
     if (extra.data.estimate) {
       const card = cardOf(b, checked);
-      // Spec §16: the person who launches is warned from 80% of a budget (the plugin shows it with the estimate).
+      // Spec §16: the person who launches is warned from 80% of a budget (the remote tools show it with the estimate).
       return reply.send({ estimatedUsd: cost.estimatedUsd, provider: cost.provider, title: card.title, detail: card.detail, ...(pass.warn ? { warn: pass.warn } : {}) });
     }
-    const preConfirmed = confirmed !== undefined && cost.estimatedUsd !== null && cost.estimatedUsd <= confirmed;
+    const preConfirmed = confirmed !== undefined && cost.estimatedUsd !== null && cost.estimatedUsd <= confirmed ? confirmer : null;
 
     try {
       const job = ctx.queue.enqueue({
@@ -163,7 +165,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     }
   });
 
-  interface Run { b: Body; checked: { prompt: string; size: { width: number; height: number } | null }; apiKey: string; projectSlug: string; projectDir: string; signal: AbortSignal; jobId: string; preConfirmed: boolean }
+  interface Run { b: Body; checked: { prompt: string; size: { width: number; height: number } | null }; apiKey: string; projectSlug: string; projectDir: string; signal: AbortSignal; jobId: string; preConfirmed: 'mcp' | null }
 
   async function run(r: Run): Promise<void | 'cancelled'> {
     const { b, checked, apiKey, projectSlug, projectDir, signal } = r;
@@ -173,7 +175,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     let release = () => {};
     const card = cardOf(b, checked);
     const paid = async () => {
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed });
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed !== null });
     };
     const http = { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}), apiKey };
     /** A 401/403 from the provider means the key lacks this capability: remembered in memory, then the error goes on. */
@@ -194,7 +196,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const paidCall = async <T extends { bill: PaidBill }>(provider: Provider, capability: KeyCapability, call: () => Promise<T>): Promise<T> => {
       try {
         const out = await checkedCall(provider, capability, call);
-        await recordPaidUsage(ctx.ledger, projectDir, { jobId: r.jobId, creativeSlug: null, bill: out.bill, ...(r.preConfirmed ? { confirmedBy: 'plugin' as const } : {}) });
+        await recordPaidUsage(ctx.ledger, projectDir, { jobId: r.jobId, creativeSlug: null, bill: out.bill, ...(r.preConfirmed ? { confirmedBy: r.preConfirmed } : {}) });
         return out;
       } finally { release(); }
     };
@@ -210,7 +212,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
         throw e;
       }
       ctx.broadcast({ type: 'library', project: projectSlug });
-      // Server phase 7: committed, so a plugin pull sees it. A failed commit fails nothing (the next commit takes it along).
+      // Server phase 7: committed, so the project's history has it. A failed commit fails nothing (the next commit takes it along).
       await ctx.git.commitAll(projectDir, t().jobs.generatedAssetCommit({ file })).catch((err: Error) => {
         console.warn(`Motion Studio: the generated file ${file} was not committed: ${err.message}`);
       });

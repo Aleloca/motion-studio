@@ -24,7 +24,7 @@ import { PlatformAgentRuns } from '../src/platform/agent-runs.ts';
 import { ServerJobGate } from '../src/platform/server-job-gate.ts';
 import { JobCancelledError } from '../src/jobs/job-queue.ts';
 import {
-  CreativeLocks, LockError, LOCK_EXPIRY_MS, LOCK_IDLE_MS, LOCK_SWEEP_MS, TAKEOVER_ANSWER_MS,
+  CreativeLocks, LockError, LOCK_EXPIRY_MS, LOCK_IDLE_MS, LOCK_SWEEP_MS, MCP_LOCK_EXPIRY_MS, TAKEOVER_ANSWER_MS,
 } from '../src/platform/creative-locks.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { PlatformError } from '../src/platform/guards.ts';
@@ -101,23 +101,104 @@ describe('CreativeLocks', () => {
     expect(JSON.stringify(locks.list(WS))).not.toContain('@x.test');
   });
 
-  it('a lock taken from Claude Code says so (via plugin); a later heartbeat from the app clears it, and each change is reported', () => {
-    const plugin: PlatformActor = { ...ann, via: 'plugin', tokenName: 'Laptop' };
-    expect(locks.acquire(WS, 'acme', 'promo', plugin).via).toBe('plugin');
-    expect(locks.list(WS)[0]!.via).toBe('plugin');
+  it('a lock taken through the remote MCP says so (via mcp); a later heartbeat from the app clears it, and each change is reported', () => {
+    const plugin: PlatformActor = { ...ann, via: 'mcp', tokenName: 'Claude' };
+    expect(locks.acquire(WS, 'acme', 'promo', plugin).via).toBe('mcp');
+    expect(locks.list(WS)[0]!.via).toBe('mcp');
     clock += 1000;
-    expect(locks.heartbeat(WS, 'acme', 'promo', plugin, false).via).toBe('plugin');
+    expect(locks.heartbeat(WS, 'acme', 'promo', plugin, false).via).toBe('mcp');
     const before = changes.length;
     clock += 1000;
     const browser = locks.heartbeat(WS, 'acme', 'promo', ann, true);
     expect(browser).not.toHaveProperty('via');
     expect(locks.list(WS)[0]).not.toHaveProperty('via');
     expect(changes.slice(before).map((c) => c.lock?.via)).toEqual([undefined]);
-    // Back in Claude Code: the label returns.
-    expect(locks.heartbeat(WS, 'acme', 'promo', plugin, true).via).toBe('plugin');
+    // Back in Claude: the label returns.
+    expect(locks.heartbeat(WS, 'acme', 'promo', plugin, true).via).toBe('mcp');
     // A lock passed to someone else is the app's until their own take or heartbeat says otherwise.
     locks.requestTakeover(WS, 'acme', 'promo', bob);
     expect(locks.answerTakeover(WS, 'acme', 'promo', plugin, true)).not.toHaveProperty('via');
+  });
+
+  it('an actor of the retired plugin (via plugin) holds a lock as the app does', () => {
+    expect(locks.acquire(WS, 'acme', 'promo', { ...ann, via: 'plugin', tokenName: 'Laptop' })).not.toHaveProperty('via');
+  });
+
+  describe('locks held through the remote MCP (via mcp)', () => {
+    const mcp = (a: PlatformActor): PlatformActor => ({ ...a, via: 'mcp', tokenName: 'Claude' });
+
+    it('an mcp lock survives 2 minutes without heartbeat and expires after 15', () => {
+      expect(MCP_LOCK_EXPIRY_MS).toBe(900_000);
+      expect(locks.touchMcp(WS, 'acme', 'promo', mcp(ann)).via).toBe('mcp');
+      clock += LOCK_EXPIRY_MS + 1;
+      locks.sweep();
+      expect(locks.list(WS).map((l) => [l.holder.userId, l.via])).toEqual([['u-ann', 'mcp']]);
+      // Each MCP call is a heartbeat: the 15 minutes start again.
+      clock += MCP_LOCK_EXPIRY_MS - LOCK_EXPIRY_MS - 2;
+      expect(locks.touchMcp(WS, 'acme', 'promo', mcp(ann)).holder.userId).toBe('u-ann');
+      clock += MCP_LOCK_EXPIRY_MS - 1;
+      locks.sweep();
+      expect(locks.list(WS)).toHaveLength(1);
+      clock += 1;
+      locks.sweep();
+      expect(locks.list(WS)).toEqual([]);
+      expect(JSON.parse(audits().filter((a) => a.action === 'lock.released').at(-1)!.details_json!)).toMatchObject({ reason: 'expired' });
+      // Someone else's: touchMcp answers 423 with the holder.
+      locks.acquire(WS, 'acme', 'promo', bob);
+      expect(thrown(() => locks.touchMcp(WS, 'acme', 'promo', mcp(ann)))).toBeInstanceOf(LockError);
+      // A heartbeat from the app gives the lock the app's 2 minutes again.
+      locks.release(WS, 'acme', 'promo', bob);
+      locks.touchMcp(WS, 'acme', 'promo', mcp(ann));
+      expect(locks.heartbeat(WS, 'acme', 'promo', ann, true)).not.toHaveProperty('via');
+      clock += LOCK_EXPIRY_MS;
+      locks.sweep();
+      expect(locks.list(WS)).toEqual([]);
+    });
+
+    it('a colleague takes an mcp lock at once after 10 idle minutes', () => {
+      locks.touchMcp(WS, 'acme', 'promo', mcp(ann));
+      clock += LOCK_IDLE_MS - 1;
+      const asked = locks.requestTakeover(WS, 'acme', 'promo', bob);
+      expect(asked.holder.userId).toBe('u-ann');
+      expect(asked.takeover?.userId).toBe('u-bob');
+      // The pending request passes at the 10-minute mark (the lock has not expired meanwhile).
+      clock += 1;
+      locks.sweep();
+      const now = locks.list(WS)[0]!;
+      expect(now.holder.userId).toBe('u-bob');
+      expect(now).not.toHaveProperty('via');
+      expect(JSON.parse(audits().filter((a) => a.action === 'lock.transferred').at(-1)!.details_json!)).toMatchObject({ reason: 'inactive' });
+      // A new request on an mcp lock idle for 10 minutes passes at once.
+      locks.release(WS, 'acme', 'promo', bob);
+      locks.touchMcp(WS, 'acme', 'promo', mcp(ann));
+      clock += LOCK_IDLE_MS;
+      const passed = locks.requestTakeover(WS, 'acme', 'promo', cid);
+      expect(passed.holder.userId).toBe('u-cid');
+      expect(JSON.parse(audits().filter((a) => a.action === 'lock.transferred').at(-1)!.details_json!)).toMatchObject({ reason: 'inactive' });
+    });
+
+    it('takeover of an mcp lock passes after 2 minutes unanswered', () => {
+      locks.touchMcp(WS, 'acme', 'promo', mcp(ann));
+      clock += 1000;
+      locks.requestTakeover(WS, 'acme', 'promo', bob);
+      clock += TAKEOVER_ANSWER_MS - 1;
+      locks.sweep();
+      expect(locks.list(WS)[0]!.holder.userId).toBe('u-ann');
+      clock += 1;
+      locks.sweep();
+      expect(locks.list(WS)[0]!.holder.userId).toBe('u-bob');
+      expect(JSON.parse(audits().filter((a) => a.action === 'lock.transferred').at(-1)!.details_json!)).toMatchObject({ reason: 'no-answer' });
+    });
+
+    it('releasing an mcp lock while an agent runs lets it expire as soon as the agent ends', () => {
+      locks.touchMcp(WS, 'acme', 'promo', mcp(ann));
+      running.add(`${WS}/acme/promo`);
+      locks.release(WS, 'acme', 'promo', mcp(ann));
+      expect(locks.list(WS)).toHaveLength(1);
+      running.clear();
+      locks.agentChanged(WS, 'acme', 'promo');
+      expect(locks.list(WS)).toEqual([]);
+    });
   });
 
   it('check takes a free lock implicitly and returns null; the holder passes; another user gets the holder\'s view', () => {

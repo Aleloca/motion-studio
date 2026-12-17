@@ -1,8 +1,9 @@
 /**
- * Server phase 7, Task 6: a paid generation asked from a person's Claude Code. The plugin first asks for the estimate
- * (`estimate: true`: the checks, the key and the budget gate, no job), then sends `confirmedUsd`: when the estimate is within
- * it, the job runs without the approval card (the budget gate still runs) and the usage line says `confirmedBy: 'plugin'`.
- * The registered file is committed, so a plugin pull sees it. Fake provider fetch only.
+ * Server phase 7, Task 6 (the remote MCP since 0.3.0): a paid generation asked from a person's own Claude. The tool first
+ * asks for the estimate (`estimate: true`: the checks, the key and the budget gate, no job), then sends `confirmedUsd`: when
+ * the estimate is within it, the job runs without the approval card (the budget gate still runs) and the usage line says
+ * `confirmedBy: 'mcp'`. The registered file is committed. The retired plugin (`via: 'plugin'`) confirms nothing any more.
+ * Fake provider fetch only.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtemp } from 'node:fs/promises';
@@ -26,7 +27,7 @@ import { testDownloads } from './helpers/downloads.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const PNG = Buffer.from('iVBORw0KGgo=', 'base64');
-const PLUGIN: PlatformActor = { userId: 'u-ada', label: 'ada@x.test', role: 'member', via: 'plugin', tokenName: 'Laptop' };
+const MCP: PlatformActor = { userId: 'u-ada', label: 'ada@x.test', role: 'member', via: 'mcp', tokenName: 'Claude' };
 const P = '/api/projects/acme';
 const IMAGE = { kind: 'image', provider: 'openai', prompt: 'A blue banner', options: { width: 1024, height: 1024 } } as const;
 
@@ -77,9 +78,9 @@ beforeEach(async () => {
 });
 afterEach(async () => { await app.close(); vi.restoreAllMocks(); });
 
-describe('generate from Claude Code', () => {
+describe('generate from a person\'s Claude', () => {
   it('estimate: true answers the estimate and the card\'s text, with no job and no provider call', async () => {
-    await boot(PLUGIN);
+    await boot(MCP);
     const r = await post({ ...IMAGE, estimate: true });
     expect(r.statusCode).toBe(200);
     const body = r.json();
@@ -91,7 +92,7 @@ describe('generate from Claude Code', () => {
   });
 
   it('the estimate carries the budget gate\'s warning (spec §16: from 80%)', async () => {
-    await boot(PLUGIN);
+    await boot(MCP);
     gateWarn = 'The OpenAI budget is at 85% of $10.00 this month.';
     const r = await post({ ...IMAGE, estimate: true });
     expect(r.statusCode).toBe(200);
@@ -99,22 +100,25 @@ describe('generate from Claude Code', () => {
     expect(await jobs()).toEqual([]);
   });
 
-  it('confirmedUsd from a request that is not the plugin\'s: 400 invalid-request', async () => {
-    await boot(TEST_ACTOR);
-    const r = await post({ ...IMAGE, confirmedUsd: 5 });
-    expect(r.statusCode).toBe(400);
-    expect(r.json().code).toBe('invalid-request');
-    expect(await jobs()).toEqual([]);
+  it('confirmedUsd from a request that is not the remote MCP\'s (the app, or the retired plugin): 400 invalid-request', async () => {
+    for (const [i, actor] of [TEST_ACTOR, { ...MCP, via: 'plugin' as const, tokenName: 'Laptop' }].entries()) {
+      if (i > 0) await app.close();
+      await boot(actor);
+      const r = await post({ ...IMAGE, confirmedUsd: 5 });
+      expect(r.statusCode).toBe(400);
+      expect(r.json().code).toBe('invalid-request');
+      expect(await jobs()).toEqual([]);
+    }
   });
 
   it('a malformed confirmedUsd or estimate: 400', async () => {
-    await boot(PLUGIN);
+    await boot(MCP);
     expect((await post({ ...IMAGE, confirmedUsd: -1 })).statusCode).toBe(400);
     expect((await post({ ...IMAGE, estimate: false })).statusCode).toBe(400);
   });
 
-  it('the plugin with confirmedUsd ≥ the estimate: no approval card, the file registered and committed, the usage line says plugin', async () => {
-    await boot(PLUGIN);
+  it('the remote MCP with confirmedUsd ≥ the estimate: no approval card, the file registered and committed, the usage line says mcp', async () => {
+    await boot(MCP);
     const ask = vi.spyOn(broker, 'request');
     const head = await git.headOf(projectDir());
     const { estimatedUsd } = (await post({ ...IMAGE, estimate: true })).json();
@@ -127,11 +131,11 @@ describe('generate from Claude Code', () => {
     expect(a!.file).toMatch(/^generated\/.+\.png$/);
     expect(await git.headOf(projectDir())).not.toBe(head);
     expect(execFileSync('git', ['status', '--porcelain'], { cwd: projectDir(), encoding: 'utf8' })).toBe('');
-    expect(records.filter((x) => x.kind === 'paid')).toEqual([expect.objectContaining({ confirmedBy: 'plugin' })]);
+    expect(records.filter((x) => x.kind === 'paid')).toEqual([expect.objectContaining({ confirmedBy: 'mcp' })]);
   });
 
-  it('the plugin with confirmedUsd < the estimate: the approval card is asked, as today', async () => {
-    await boot(PLUGIN);
+  it('the remote MCP with confirmedUsd < the estimate: the approval card is asked, as today', async () => {
+    await boot(MCP);
     const { estimatedUsd } = (await post({ ...IMAGE, estimate: true })).json();
     const { jobId } = (await post({ ...IMAGE, confirmedUsd: estimatedUsd / 2 })).json();
     await vi.waitFor(() => expect(broker.pending()).toHaveLength(1), { timeout: 10_000 });
@@ -142,7 +146,7 @@ describe('generate from Claude Code', () => {
   });
 
   it('over budget: estimate answers 409 budget-exceeded; a confirmed job still meets the gate', async () => {
-    await boot(PLUGIN);
+    await boot(MCP);
     gateOk = false;
     const r = await post({ ...IMAGE, estimate: true });
     expect(r.statusCode).toBe(409);

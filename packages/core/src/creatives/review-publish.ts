@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import {
   effectiveLinks, formatDisplayName, renderState, reviewPublishJobKey, type FormatPreset, type JobSummary, type PlatformActor, type ReviewFile,
-  type ReviewLinkStatus, type ReviewRoundView,
+  type ReviewLinkStatus, type ReviewRoundView, type AuditEntryInput,
 } from '@motion-studio/shared';
 import { withConfinedFile } from '../brand/agent-guard.ts';
 import { noteCoreChange } from '../core-changes.ts';
@@ -45,9 +45,10 @@ export interface ReviewHooks {
   /**
    * Answers notes of one round of the link the client sent (`sent` or `imported`, also an older one; 409 review-round-closed
    * for an open round, a note of another link or notes of several rounds); that round as it is now.
-   * `actor.userId`: the team member answering (or who started the agent), for the audit.
+   * `actor.userId`: the team member answering (or who started the agent), for the audit; `actor.audit`: the audit row's
+   * actor when it is not `actor` itself (remote MCP: the person through their connector, client `mcp`).
    */
-  reply(project: string, creative: string, actor: { type: 'user' | 'agent'; label: string; userId?: string },
+  reply(project: string, creative: string, actor: { type: 'user' | 'agent'; label: string; userId?: string; audit?: Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip' | 'client'> },
     replies: Array<{ note: string; status: 'resolved' | 'answered'; text: string }>): ReviewRoundView;
   /**
    * Task 4: the display name of a team member (the agent's replies are signed with its starter's name, never the e-mail the

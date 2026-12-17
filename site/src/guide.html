@@ -74,7 +74,7 @@
           <li><a href="#archive">Archive and delete a creative</a></li>
           <li><a href="#usage">Usage and budget</a></li>
           <li><a href="#desktop">The desktop app</a></li>
-          <li><a href="#plugin">Claude Code on your computer</a></li>
+          <li><a href="#connect-claude">Connect Claude</a></li>
           <li><a href="#admin-users">Administration: users</a></li>
           <li><a href="#admin-workspaces">Administration: workspaces</a></li>
           <li><a href="#admin-claude">Administration: Claude accounts</a></li>
@@ -180,7 +180,7 @@ docker compose logs motion-studio | grep 'First admin invite'</code></pre>
         <ul>
           <li>An account starts from an invitation link an admin sends you: <b>Accept your invitation</b>, then <b>Sign in</b>. Motion Studio sends no email: the admin copies the link and sends it.</li>
           <li>With two-step verification on, the next screen, <b>Two-step verification</b>, asks for the 6-digit code of your authenticator app (<b>Verify</b>). When the server requires it for everyone, an account without it is asked to set it up at its next sign-in: scan the QR code (or enter the key by hand), type the code and <b>Confirm</b>.</li>
-          <li>The round badge at the top right opens your menu: <b>My account</b> (your name, password, two-step verification and the <b>Computers connected with Claude Code</b>) and <b>Sign out</b>.</li>
+          <li>The round badge at the top right opens your menu: <b>My account</b> (your name, password, two-step verification and the <b>Apps connected to Motion Studio</b>) and <b>Sign out</b>.</li>
         </ul>
         <figure class="shot"><a class="shot__open" href="assets/guide/sign-in.webp"><img src="assets/guide/sign-in.webp" alt="Sign in to Motion Studio: the Email field with ada@example.test, the Password field and the Sign in button." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Ada Park, the demo server's admin, signs in.</figcaption></figure>
         <figure class="shot"><a class="shot__open" href="assets/guide/totp-enrol.webp"><img src="assets/guide/totp-enrol.webp" alt="Set up two-step verification: Your account needs a second step, a QR code, the key to enter by hand, Open in your authenticator app, the Code field and Confirm." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Leo Marin signs in after the server started requiring two-step verification for everyone.</figcaption></figure>
@@ -572,19 +572,21 @@ docker compose logs motion-studio | grep 'First admin invite'</code></pre>
         </ul>
       </section>
 
-      <!-- source: README "Claude Code on your computer"; plugin/ -->
-      <section class="guide-section" id="plugin" aria-labelledby="plugin-title">
-        <h2 id="plugin-title">Claude Code on your computer</h2>
-        <p class="lede">With the <code>motion-studio</code> plugin, a member of a workspace (not a viewer) works on the server's projects with the Claude Code on their own computer; a push becomes a normal version, checked by the server like the agent's.</p>
+      <!-- source: README "Connect Claude"; packages/core/src/platform/mcp/; plugin/ -->
+      <section class="guide-section" id="connect-claude" aria-labelledby="connect-claude-title">
+        <h2 id="connect-claude-title">Connect Claude</h2>
+        <p class="lede">Your server is a remote MCP connector: from claude.ai, the Claude apps or Claude Code, your own Claude works on the server's projects as you, with your role in each workspace (a viewer reads only). Its address is the app's, followed by <code>/mcp</code>, for example <code>https://studio.example.com/mcp</code> (never the preview's host).</p>
         <ol class="steps">
-          <li><b>Install</b>, in Claude Code (it needs Node 22.13 and git 2.38 or newer):
-            <pre class="code" tabindex="0"><code>/plugin marketplace add Aleloca/motion-studio
-/plugin install motion-studio@motion-studio</code></pre></li>
-          <li><b>Sign in.</b> Ask Claude to sign in to your server, at the app's address (never the preview's). The browser opens on the server, on <b>Connect Claude Code</b>: enter a two-step code and press <b>Connect</b> (two-step verification must be on). The sign-in lasts 90 days; <b>My account → Computers connected with Claude Code</b> lists every computer with <b>Revoke</b>.</li>
-          <li><b>Clone.</b> <code>/motion-studio:clone</code> (or ask Claude) downloads a project into a folder linked to it, with each creative's latest compositions.</li>
-          <li><b>Work and push.</b> Claude takes the creative (the app shows "Leo Marin (Claude Code)" as its editor), writes the new version, checks it, previews it in the browser and pushes. The push becomes a version labelled "Claude Code" with your name.</li>
+          <li><b>Add the connector.</b> In claude.ai or the Claude apps: <b>Settings → Connectors → Add custom connector</b>, with the address. In Claude Code:
+            <pre class="code" tabindex="0"><code>claude mcp add --transport http motion-studio https://studio.example.com/mcp</code></pre></li>
+          <li><b>Approve.</b> The first time, the browser opens on the server, on <b>Connect an app</b>: it names the app and where it goes back. Enter a two-step code and press <b>Connect</b> (two-step verification must be on). <b>My account → Apps connected to Motion Studio</b> lists every connection with <b>Disconnect</b>.</li>
+          <li><b>Work.</b> Ask Claude for a change: it opens a draft of the creative on the server (the app shows "Leo Marin (via Claude)" as its editor), edits it, checks it and gives you a preview link, then saves it. The save becomes a version labelled "Claude · Leo Marin".</li>
         </ol>
-        <p><code>/motion-studio:export</code> exports a creative to your Downloads folder; <code>/motion-studio:feedback</code> reads the client's notes, applies them, asks you before publishing the next version for the client and answers every note. Paid services run on the workspace's keys and budget, after your yes. New creatives, briefs, formats, translations and variants are made in the app.</p>
+        <p>Claude can also create projects and creatives, export (it answers download links), and run the client review loop: it reads the client's notes, applies them, asks you before publishing the next version for the client and answers every note. Paid services run on the workspace's keys and budget, only after your yes. Translations, video analyses and the server's own agent stay in the app.</p>
+        <p>For Claude Code there is also a plugin with the skill and the commands <code>/motion-studio:open</code>, <code>/motion-studio:export</code> and <code>/motion-studio:feedback</code>. It works through the connector above:</p>
+        <pre class="code" tabindex="0"><code>/plugin marketplace add Aleloca/motion-studio
+/plugin install motion-studio@motion-studio</code></pre>
+        <p>The plugin of 0.2.0 signed in by itself and pushed from a local folder: those sign-ins stopped working at 0.3.0. Its versions keep their "Claude Code" label.</p>
       </section>
 
       <!-- source: packages/web/src/platform/admin/UsersSection.tsx -->
@@ -628,7 +630,7 @@ docker compose logs motion-studio | grep 'First admin invite'</code></pre>
         <h3 id="admin-queue">Queue</h3>
         <p>How many agent runs and renders go at once, <b>On the whole server</b> (by default 4 and 2) and <b>In each workspace</b> (2 and 1, unless it sets its own). The jobs beyond the limits wait in line and start by themselves; a workspace admin can only lower their own. On a host shared with other services, start at 2 agent runs and 1 render on the whole server and raise them when the host has room.</p>
         <h3 id="admin-security">Security</h3>
-        <p><b>Require two-step verification for everyone</b>: members without it are asked to set it up at their next sign-in (the Claude Code plugin requires it in any case). <b>Keep the audit log for</b> sets how many days the audit log is kept, from 30 to 36500.</p>
+        <p><b>Require two-step verification for everyone</b>: members without it are asked to set it up at their next sign-in (connecting Claude requires it in any case). <b>Keep the audit log for</b> sets how many days the audit log is kept, from 30 to 36500.</p>
         <h3 id="admin-status">Server status</h3>
         <p>Whether the server is ready to work. Its dot in the menu warns when something needs attention.</p>
         <ul>
@@ -658,7 +660,7 @@ docker compose logs motion-studio | grep 'First admin invite'</code></pre>
         <ul>
           <li>Filter by <b>Person</b>, <b>Workspace</b>, <b>Action</b> and dates (<b>From</b>, <b>To</b>), then <b>Apply</b>; <b>Load more</b> goes further back and <b>Export CSV</b> downloads the rows.</li>
           <li>Workspace admins see their own workspace's log, from <b>Audit log</b> in their menu.</li>
-          <li>The plugin's calls to the server are recorded; the steps Claude Code takes on a member's own computer are not.</li>
+          <li>What a member's Claude does through the connector is recorded call by call, named after the app it connected from; its own chat is not.</li>
         </ul>
         <figure class="shot"><a class="shot__open" href="assets/guide/admin-audit.webp"><img src="assets/guide/admin-audit.webp" alt="The audit log of today, filtered by date with Apply and Export CSV: entries by ada@example.test, the client Mia (KOVA Labs) and Client, such as lock.taken, review.published, review.note.added, review.sent and project.deleted kova-2025." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Today on the demo server: the client's review, the locks, and KOVA 2025 deleted.</figcaption></figure>
       </section>

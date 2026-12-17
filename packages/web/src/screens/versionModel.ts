@@ -29,12 +29,15 @@ export interface FormatState {
  */
 /**
  * What a version card says about who made the version: an editor version shows its request; a local one (a push from a
- * person's Claude Code) «Claude Code · <author>», then its request. Null for an agent version.
+ * person's Claude Code) «Claude Code · <author>» and an `mcp` one (a draft saved by a person's own Claude through the
+ * remote MCP) «Claude · <author>», each then its request. Null for an agent version.
  */
-export function versionSummaryOf(v: Pick<VersionEntry, 'origin' | 'request' | 'author'> | undefined, localLabel: (author: string) => string): string | null {
+export function versionSummaryOf(
+  v: Pick<VersionEntry, 'origin' | 'request' | 'author'> | undefined, personLabel: (author: string, origin: 'local' | 'mcp') => string,
+): string | null {
   if (v?.origin === 'editor') return v.request || null;
-  if (v?.origin !== 'local') return null;
-  const label = localLabel(v.author ?? '');
+  if (v?.origin !== 'local' && v?.origin !== 'mcp') return null;
+  const label = personLabel(v.author ?? '', v.origin);
   return v.request ? `${label}: ${v.request}` : label;
 }
 
@@ -136,3 +139,7 @@ export function defaultTargets(pinFormats: string[], primaryOf: (id: string) => 
   const chosen = primaries.filter((p) => wanted.has(p));
   return chosen.length === 0 || chosen.length === primaries.length ? null : chosen;
 }
+
+/** The label of a version made by a person's own Claude: «Claude Code · <author>» (a push) or «Claude · <author>» (an MCP draft). */
+export const personVersionLabel = (conversation: { localVersion: (p: { author: string }) => string; mcpVersion: (p: { author: string }) => string }) =>
+  (author: string, origin: 'local' | 'mcp'): string => (origin === 'mcp' ? conversation.mcpVersion : conversation.localVersion)({ author });

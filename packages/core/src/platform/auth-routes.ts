@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { z } from 'zod';
 import {
   inviteAcceptRequestSchema, loginRequestSchema, passwordChangeRequestSchema, profileRequestSchema, totpBeginRequestSchema, totpCodeRequestSchema,
-  totpDisableRequestSchema, type AuditEntryInput, type InviteInfoResponse, type LoginResponse, type MeResponse, type PluginTokenView,
+  totpDisableRequestSchema, type AuditEntryInput, type InviteInfoResponse, type LoginResponse, type MeResponse,
   type TotpBeginResponse, type User,
 } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
@@ -12,7 +12,7 @@ import type { PlatformDb } from './db.ts';
 import {
   isTotpRequired, PlatformError, pluginVia, requireTotpIfNeeded, requireUser, sessionCookie, type RateLimit,
 } from './guards.ts';
-import type { PluginTokens } from './plugin-tokens.ts';
+import type { McpConnections } from './mcp/connections.ts';
 import type { Workspaces } from './workspaces.ts';
 
 const MINUTE = 60_000;
@@ -24,8 +24,8 @@ export interface PlatformContext {
   accounts: Accounts;
   workspaces: Workspaces;
   audit: AuditLog;
-  /** The tokens of the plugin for local Claude Code (phase 7). */
-  pluginTokens: PluginTokens;
+  /** The remote MCP connectors' connections and tokens. */
+  mcpConnections: McpConnections;
   rateLimit: RateLimit;
   now: () => number;
   secureCookies: boolean;
@@ -42,7 +42,7 @@ export function parseBody<S extends z.ZodType>(schema: S, body: unknown): z.infe
   return r.data;
 }
 
-/** The audit actor of a signed-in person's request: the user, or the plugin when it came from there (see auditActorOf). */
+/** The audit actor of a signed-in person's request: the user, or their Claude through the remote MCP (see auditActorOf). */
 export const userActor = (user: Pick<User, 'id' | 'email'>, req: FastifyRequest): Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip' | 'client'> =>
   auditActorOf({ userId: user.id, label: user.email, ip: req.ip, ...pluginVia(req) });
 
@@ -133,7 +133,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
       if (req.headers.cookie?.includes('ms_session=')) clearCookie(reply);
       throw new PlatformError(401, 'signed-out', t().platform.signedOut);
     }
-    // Phase 7: the plugin's token has no cookie, and no server admin's reach (a workspace it is no member of: as its admin).
+    // A remote MCP call (`whoami`) has no cookie, and no server admin's reach (a workspace it is no member of: as its admin).
     if (req.platform.plugin) {
       const workspaces = ctx.workspaces.listFor(s.user).map((w) => (w.role === 'server-admin' ? { ...w, role: 'admin' as const } : w));
       return { user: s.user, workspaces, mustEnrollTotp: false, totpPending: false };
@@ -211,8 +211,8 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     const body = parseBody(totpDisableRequestSchema, req.body);
     if (isTotpRequired(ctx.store)) throw new PlatformError(403, '2fa-required', t().platform.twoFactorCannotDisable);
     await codeCheck(audit, s.user, req, () => accounts.disableTotp(s.userId, body.password, body.code));
-    // A plugin token holds only while the user keeps this second factor: a new one later must not revive it.
-    ctx.pluginTokens.revokeAllOf(s.userId);
+    // A connection holds only while the user keeps this second factor: a new one later must not revive it.
+    ctx.mcpConnections.revokeAllOf(s.userId);
     audit.append({ ...userActor(s.user, req), action: 'auth.totp_disabled', target: s.user.email });
     return { ok: true };
   });
@@ -222,20 +222,5 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: PlatformContext): 
     const { name } = parseBody(profileRequestSchema, req.body);
     accounts.setName(s.userId, name);
     return { ok: true };
-  });
-
-  // ---- plugin tokens (phase 7) ----
-
-  app.get('/api/auth/plugin-tokens', async (req): Promise<PluginTokenView[]> => {
-    const s = requireTotpIfNeeded(req);
-    return ctx.pluginTokens.list(s.userId);
-  });
-
-  app.delete<{ Params: { id: string } }>('/api/auth/plugin-tokens/:id', async (req, reply) => {
-    const s = requireTotpIfNeeded(req);
-    const token = ctx.pluginTokens.list(s.userId).find((x) => x.id === req.params.id);
-    if (!token || !ctx.pluginTokens.revoke(s.userId, token.id)) throw new PlatformError(404, 'not-found', t().errors.notFound);
-    audit.append({ ...userActor(s.user, req), action: 'plugin.token.revoked', target: s.user.email, details: { client: token.name } });
-    return reply.status(204).send();
   });
 }

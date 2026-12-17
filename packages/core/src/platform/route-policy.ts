@@ -85,7 +85,6 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`DELETE ${P}`]: 'workspace-admin',
   [`GET ${P}/codebases`]: 'viewer',
   [`POST ${P}/turns`]: 'member',
-  [`POST ${P}/sync`]: 'member', // phase 7: a push from the person's own Claude Code becomes a version
   [`GET ${P}/integrity`]: 'viewer',
   [`POST ${P}/integrity/accept`]: 'member',
   [`GET ${P}/permissions`]: 'viewer',
@@ -111,6 +110,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`GET ${P}/assets`]: 'viewer',
   [`POST ${P}/assets`]: 'member',
   [`POST ${P}/assets/register`]: 'member', // files already in the project's library
+  [`POST ${P}/assets/import-url`]: 'member', // remote MCP: a file already online, fetched safely into the library
   [`POST ${P}/assets/describe`]: 'member',
   [`GET ${P}/assets/item/*`]: 'viewer',
   [`PATCH ${P}/assets/item/*`]: 'member',
@@ -219,7 +219,29 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`GET ${V}/localizations`]: 'viewer',
   [`GET ${V}/localizations/:locale/:instanceId`]: 'viewer',
   [`PUT ${V}/localizations/:locale/:instanceId`]: 'member',
+
+  // ---- remote MCP drafts (spec §5.5): a person's own, private even from viewers' reads ----
+  ...draftRoutes(`${C}/draft`),
+  [`POST ${C}/draft/preview-session`]: 'member', // spec §5.6: a live preview of one's own draft
+  ...draftRoutes(`${P}/brand/draft`),
 };
+
+/** The draft routes under `base` (a creative's, or the brand's): all `member`, the reads too (a draft is its person's alone). */
+function draftRoutes(base: string): Record<string, Need> {
+  return {
+    [`POST ${base}`]: 'member',
+    [`DELETE ${base}`]: 'member',
+    [`GET ${base}/files`]: 'member',
+    [`GET ${base}/file`]: 'member',
+    [`PUT ${base}/file`]: 'member',
+    [`PATCH ${base}/file`]: 'member',
+    [`DELETE ${base}/file`]: 'member',
+    [`POST ${base}/copy-asset`]: 'member',
+    [`POST ${base}/validate`]: 'member',
+    [`POST ${base}/rebase`]: 'member',
+    [`POST ${base}/save`]: 'member',
+  };
+}
 
 /** What a route needs: HEAD follows its GET (Fastify adds one for every GET). Undefined: not classified. */
 export function needFor(method: string, pattern: string): Need | undefined {

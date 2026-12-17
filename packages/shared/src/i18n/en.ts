@@ -141,7 +141,7 @@ export const en = {
     trashUnsupported: 'this server has no trash for deleted folders',
     projectTrashUnavailable: (p: { detail: string }) => `Can't delete the project: ${p.detail}`,
     projectBusy: 'A job of this project is running or queued: wait for it to end, or stop it',
-    projectSyncing: 'A sync of this project is in progress: wait for it to end',
+    projectSyncing: 'A version of this project is being saved: wait for it to end',
     variantUnknown: (p: { letter: string }) => `This creative has no variant ${p.letter}`,
     variantAddFanout: (p: { letter: string }) => `This request was sent to several variants: variant ${p.letter} adds the new variants. Do not add one here`,
     variantAddFirstGeneration: 'A variant\'s first generation does not add variants: the user can ask for one in a message',
@@ -1837,12 +1837,14 @@ export const en = {
         confirm: 'Confirm',
         badCode: 'That code is not valid. Try the next one.',
         required: 'This server requires two-step verification for everyone: you cannot turn it off.',
-        computers: 'Computers connected with Claude Code',
-        computersEmpty: 'No computer is connected.',
         neverUsed: 'Never used',
         lastUsed: (p: { when: string }) => `Last used ${p.when}`,
-        expires: (p: { when: string }) => `expires ${p.when}`,
-        revoke: 'Revoke',
+        connections: 'Apps connected to Motion Studio',
+        connectionsEmpty: 'No app is connected.',
+        disconnect: 'Disconnect',
+        disconnectConfirm: (p: { name: string }) => `Disconnect ${p.name}? It will lose access to your projects.`,
+        connectHelp: 'To connect Claude, add this address as a custom connector in claude.ai or the Claude apps:',
+        connectHelpCode: 'In Claude Code, run:',
       },
       members: {
         title: 'Members',
@@ -1855,18 +1857,21 @@ export const en = {
         empty: 'No members yet.',
       },
       connect: {
-        title: 'Connect Claude Code',
-        wants: (p: { name: string }) => `${p.name} wants to work on your Motion Studio projects as you.`,
         code: 'Code',
         connect: 'Connect',
         badCode: 'That code is not valid. Try the next one.',
-        invalid: 'This link is not valid. Start the login again from Claude Code.',
+        invalid: 'This link is not valid. Start the connection again from Claude.',
         needTotp: 'Turn on two-factor authentication in Account first.',
         openAccount: 'Open Account',
+        connectorTitle: 'Connect an app',
+        connectorWants: (p: { name: string }) => `${p.name} wants to work on your Motion Studio projects as you.`,
+        connectorReturns: (p: { host: string }) => `After you approve, your browser goes back to ${p.host}.`,
+        checking: 'Checking the app...',
+        unknownClient: 'This app or its return address is not known. Start the connection again from the app.',
       },
       audit: {
         title: 'Audit log',
-        pluginNote: "Steps taken inside a local Claude Code are not seen by the server, only its calls to the server.",
+        pluginNote: 'What Claude does through the connector is recorded call by call; its own chat is not seen by the server.',
         person: 'Person',
         anyone: 'Anyone',
         action: 'Action',
@@ -2088,8 +2093,8 @@ export const en = {
       lock: {
         heldBy: (p: { name: string; min: number }) => `${p.name} is editing this · for ${p.min} min`,
         heldByBrand: (p: { name: string; min: number }) => `Editing the brand: ${p.name} · for ${p.min} min`,
-        /** Phase 7: the holder's name when they hold the lock from Claude Code (the plugin). */
-        holderViaPlugin: (p: { name: string }) => `${p.name} (Claude Code)`,
+        /** Remote MCP: the holder's name when they hold the lock from their own Claude (a connector). */
+        holderViaMcp: (p: { name: string }) => `${p.name} (via Claude)`,
         askTakeover: 'Ask to take over',
         asked: 'Request sent: waiting for an answer.',
         askFailed: (p: { detail: string }) => `Could not send the request. ${p.detail}`,
@@ -4018,6 +4023,8 @@ export const en = {
       /** Decision 917: a chat line about something the agent did in the app. */
       agentAction: 'Agent action',
       localVersion: (p: { author: string }) => `Claude Code · ${p.author}`,
+      /** Remote MCP: a version saved from a person's draft by their own Claude. */
+      mcpVersion: (p: { author: string }) => `Claude · ${p.author}`,
       atSeconds: (p: { time: string }) => `@ ${p.time}s`,
       goal: 'Goal',
       length: 'Length',
@@ -4951,21 +4958,36 @@ export const en = {
     },
     risk: { low: 'Low risk', medium: 'Medium risk', high: 'High risk' },
   },
+  /** A version saved from a draft: the brand kit check and the state commit's wording (the plugin's push ended at 0.3.0). */
   sync: {
-    behind: 'Someone else changed the project on the server. Run pull, check the result, then push again.',
-    problems: (p: { count: number }) => `The push cannot become a version: ${p.count} ${p.count === 1 ? 'problem' : 'problems'} to fix, then push again.`,
-    managed: (p: { path: string }) => `${p.path} is managed by Motion Studio: change it from the app`,
-    wrongVersion: (p: { creative: string; n: number }) => `${p.creative}: write the new version in outputs/v${p.n}`,
-    notPrimary: (p: { creative: string; format: string }) => `${p.creative}/${p.format}: not a main format of the creative's brief (a follower or a format the brief does not have)`,
-    link: (p: { path: string }) => `${p.path}: a symbolic link cannot be pushed (push the file itself)`,
-    submodule: (p: { path: string }) => `${p.path}: a submodule cannot be pushed`,
-    fileTooLarge: (p: { path: string; maxMb: number }) => `${p.path}: larger than ${p.maxMb} MB`,
-    tooManyFiles: (p: { max: number }) => `More than ${p.max} changed files: push fewer at a time`,
-    tooLarge: (p: { maxGb: number }) => `The changes are larger than ${p.maxGb} GB in all: push fewer at a time`,
     brandKitInvalid: (p: { detail: string }) => `brand/brand-kit.json is not a valid brand kit: ${p.detail}`,
-    busy: 'The agent or a render is working on a creative this push changes: push again when it has finished.',
-    commitMissing: 'The pushed commit is not on the server: push again.',
     stateCommit: 'version records',
+  },
+  /** Remote MCP (spec §5.5): a person's draft on the server, edited by their own Claude and saved as a version. */
+  drafts: {
+    missing: 'No draft is open here: open one first (open_draft, or open_brand_draft for the brand).',
+    pathRefused: (p: { path: string }) => `${p.path}: this path cannot be used in a draft. Use compositions/<main format>/…, work/… (not work/editor or work/tmp), or in a brand draft brand/brand-kit.json and brand/guidelines.md.`,
+    fileMissing: (p: { path: string }) => `${p.path}: no such file in the draft`,
+    fileTooLarge: (p: { maxMb: number }) => `One file written at once can be at most ${p.maxMb} MB.`,
+    tooLarge: (p: { maxMb: number }) => `The draft would be larger than ${p.maxMb} MB in all: remove some files first.`,
+    editNotUnique: (p: { path: string; count: number }) => (p.count === 0
+      ? `${p.path}: the text to replace is not there (it must match exactly, spaces and line breaks included)`
+      : `${p.path}: the text to replace is there ${p.count} times: give a longer piece that appears once`),
+    notText: (p: { path: string }) => `${p.path} is not a text file: write it whole, as base64`,
+    content: 'Give the file\'s content either as text or as base64.',
+    notPrimary: (p: { format: string }) => `${p.format}: not a main format of the creative's brief (a follower, or a format the brief does not have)`,
+    assetMissing: (p: { path: string }) => `${p.path}: no such file in the project's Assets`,
+    problems: (p: { count: number }) => `The draft cannot become a version: ${p.count} ${p.count === 1 ? 'problem' : 'problems'} to fix, then save again.`,
+    brandKitMissing: 'brand/brand-kit.json is missing from the draft',
+    busy: 'The agent or a render is working on this creative: save again when it has finished.',
+    behind: 'A newer version appeared while saving: save again (the draft is kept).',
+    nothing: 'Nothing changed in the draft: there is nothing to save.',
+    /** Remote MCP (spec §5.5): a unit named both in `overwrite` and in `take_server`. */
+    bothSides: (p: { unit: string }) => `${p.unit}: named both in overwrite and in take_server: choose one side for it.`,
+    /** Remote MCP (spec §5.6): a draft preview of a format the draft has no composition of. */
+    previewMissing: (p: { format: string }) => `The draft has no composition for ${p.format}: write compositions/${p.format}/composition.json first.`,
+    /** A draft preview of a composition with problems. */
+    previewInvalid: (p: { format: string }) => `The draft's composition of ${p.format} has problems (validate_draft lists them): fix them, then ask for the preview again.`,
   },
   platform: {
     inviteInvalid: 'This invitation is invalid, already used or expired.',
@@ -5004,13 +5026,46 @@ export const en = {
     reviewTooManyNotes: 'This version already has the most notes it can take.',
     reviewNoLink: 'This creative has no review link yet: create one first.',
     reviewMediaExpired: 'This video or image link has expired: reload the page.',
-    pluginInvalidRedirect: 'This sign-in request has an invalid return address: start it again from Claude Code.',
-    pluginTotpRequired: 'Turn on two-factor authentication in your account before connecting Claude Code.',
-    pluginSignedOut: 'The Claude Code sign-in is no longer valid (revoked, expired, or 2FA turned off). Sign in again with the `login` tool.',
-    pluginNotAllowed: 'Claude Code cannot use this part of Motion Studio: open it in the app.',
-    pluginViewer: 'Read-only members cannot work from Claude Code.',
-    pluginGitSignIn: 'Sign in with the Motion Studio plugin (the login tool).',
-    gitUnavailable: 'git is not installed on the server: Claude Code cannot clone or push (install git, or use the Docker image).',
+    connectorTotpRequired: 'Turn on two-factor authentication in your account before connecting Claude.',
+    pluginNotAllowed: 'Claude cannot do this through the Motion Studio connector: do it from the app.',
+    /** 0.3.0 (spec §5.10): a token of the retired local plugin. */
+    pluginRetired: 'The Motion Studio plugin no longer signs in to the server (it ended at 0.3.0). Add the connector instead: in Claude Code run `claude mcp add --transport http motion-studio <server>/mcp`, or in claude.ai add <server>/mcp as a custom connector.',
+    connectorNotAllowed: 'A Claude connector can only reach Motion Studio through its MCP address.',
+    /** Remote MCP: a route a person's Claude may not reach through the connector (administration, the server's agent…). */
+    mcpNotAllowed: 'Claude cannot do this through the Motion Studio connector: do it from the app.',
+    /** Remote MCP: a tool failed for a reason of the server's own (logged); the person's Claude reads this. */
+    mcpToolFailed: 'Motion Studio could not complete this request. Try again in a moment.',
+    /** Remote MCP (spec §5.6): the `/p/<token>` preview page (no login: the link is the capability). */
+    previewLink: {
+      title: 'Motion Studio preview',
+      loading: 'Loading…',
+      play: 'Play',
+      pause: 'Pause',
+      position: 'Position',
+      stuck: 'The preview did not start: if it is a draft, its composition may have problems (validate_draft lists them). Reload once fixed.',
+      ended: 'This preview link has ended (links last 30 minutes): ask Claude for a new one.',
+    },
+    /** Remote MCP (spec §5.7): the `/u/<token>` upload page (no login: the link is the capability, 15 minutes). */
+    uploadLink: {
+      title: 'Send files to Motion Studio',
+      intro: (p: { scope: 'library' | 'reference' }): string => (p.scope === 'reference'
+        ? 'The files you pick are added to the project as references for a brief.'
+        : "The files you pick are added to the project's library."),
+      limits: (p: { files: number; mb: number }) => `Up to ${p.files} files, ${p.mb} MB each. This link works for 15 minutes.`,
+      pick: 'Files',
+      send: 'Send',
+      terminal: 'From a terminal:',
+      received: (p: { count: number }): string => (p.count === 1 ? '1 file received:' : `${p.count} files received:`),
+      more: 'Send more files',
+      failed: 'The files were not saved:',
+      ended: 'This upload link has ended (links last 15 minutes): ask Claude for a new one.',
+      full: (p: { files: number }) => `This link has already received ${p.files} files, the most it takes: ask Claude for a new one.`,
+    },
+    /** Remote MCP (spec §5.8): a signed download link that was changed or is not one. */
+    downloadLinkInvalid: 'This download link is not valid: ask Claude for a new one.',
+    downloadLinkExpired: 'This download link has expired: ask Claude for a new one.',
+    connectorUnknownClient: 'This sign-in request comes from an app Motion Studio does not recognise: start it again from Claude.',
+    connectorInvalidRedirect: 'This sign-in request has a return address Motion Studio does not allow: start it again from Claude.',
     approvalNotYours: 'Only the person who started this agent, or a workspace admin, can answer this request.',
     jobNotYours: 'Only the person who started this, or a workspace admin, can stop it or write to it.',
     notOnServer: 'This is not available on the server.',

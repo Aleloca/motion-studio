@@ -155,6 +155,13 @@ describe('versionSummaryOf', () => {
     expect(versionSummaryOf({ ...base, origin: 'local', author: 'Ada' }, label)).toBe('Claude Code · Ada: tighter intro');
     expect(versionSummaryOf({ request: '', origin: 'local', author: 'Ada' }, label)).toBe('Claude Code · Ada');
   });
+  it('a version saved from a remote MCP draft reads Claude · <author> (the shared labels), then its request', () => {
+    const labels = (author: string, origin: 'local' | 'mcp') => (origin === 'mcp' ? messages('en').web.conversation.mcpVersion : messages('en').web.conversation.localVersion)({ author });
+    expect(versionSummaryOf({ ...base, origin: 'mcp', author: 'Ada' }, labels)).toBe('Claude · Ada: tighter intro');
+    expect(versionSummaryOf({ request: '', origin: 'mcp', author: 'Ada' }, labels)).toBe('Claude · Ada');
+    expect(versionSummaryOf({ ...base, origin: 'local', author: 'Ada' }, labels)).toBe('Claude Code · Ada: tighter intro');
+    expect(messages('it').web.conversation.mcpVersion({ author: 'Ada' })).toBe('Claude · Ada');
+  });
   it('an editor version shows its request; an agent version nothing', () => {
     expect(versionSummaryOf({ ...base, origin: 'editor' }, label)).toBe('tighter intro');
     expect(versionSummaryOf({ ...base }, label)).toBeNull();

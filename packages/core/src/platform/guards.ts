@@ -4,7 +4,6 @@ import { t } from '../i18n.ts';
 import { WorkspaceError } from '../workspace-store.ts';
 import { auditActorOf, clientOf, type PluginVia } from './audit.ts';
 import type { PlatformDb } from './db.ts';
-import type { PluginTokens } from './plugin-tokens.ts';
 import type { Workspaces } from './workspaces.ts';
 
 export type PlatformErrorCode =
@@ -12,9 +11,9 @@ export type PlatformErrorCode =
   | 'invalid-request' | 'not-found' | 'role' | 'self-change' | 'workspaces-unavailable'
   | 'storage-off' | 'storage-held' | 'limit-above-server' | 'locked' | 'agent-running' | 'no-takeover'
   | 'review-not-found' | 'review-link-exists' | 'review-read-only' | 'review-round-closed' | 'review-not-yours'
-  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'totp-required' | 'bad-totp'
-  | 'plugin-signed-out' | 'plugin-not-allowed' | 'plugin-viewer' | 'git-unavailable' | 'git-unsafe'
-  | 'workspace-gone' | 'name-mismatch' | 'trash-busy';
+  | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'invalid-client' | 'totp-required' | 'bad-totp'
+  | 'plugin-retired'
+  | 'workspace-gone' | 'name-mismatch' | 'trash-busy' | 'connector-not-allowed' | 'mcp-not-allowed';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {
@@ -27,15 +26,19 @@ export class PlatformError extends WorkspaceError {
   }
 }
 
-/** The plugin token a request signed in with (phase 7). */
+/**
+ * The remote MCP's connection an in-process call acts for: `tokenId` the connection's id, `tokenName` its client's name.
+ * (The local plugin's own tokens, `via: 'plugin'`, ended at 0.3.0: its audit rows and versions keep the name.)
+ */
 export interface PluginSignIn {
   tokenId: string;
   tokenName: string;
+  via: 'mcp';
 }
 
 /**
- * What the platform knows about the request's sender, set before any route runs: from the plugin's `Authorization: Bearer`
- * token when there is one, otherwise from the `ms_session` cookie.
+ * What the platform knows about the request's sender, set before any route runs: a remote MCP tool's in-process call, or
+ * the `ms_session` cookie.
  */
 export interface PlatformRequestState {
   session: SessionView | null;
@@ -43,7 +46,7 @@ export interface PlatformRequestState {
   sessionId: string | null;
   /** `server_settings.require_totp`, read only for requests with a session. */
   totpRequired: boolean;
-  /** Set when the request signed in with a plugin token (its `session` is the token's user, `sessionId` null). */
+  /** Set when the request is a remote MCP tool's in-process call (its `session` is the connection's user, `sessionId` null). */
   plugin: PluginSignIn | null;
 }
 
@@ -74,7 +77,7 @@ export function sessionCookie(value: string, maxAgeSec: number, secure: boolean)
   return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}${secure ? '; Secure' : ''}`;
 }
 
-// ---- plugin token (phase 7) ----
+// ---- Bearer tokens ----
 
 /** The token of an `Authorization: Bearer …` header (possibly empty); undefined when the request sends no Bearer header. */
 export function readBearer(header: string | undefined): string | undefined {
@@ -82,26 +85,21 @@ export function readBearer(header: string | undefined): string | undefined {
   return m ? (m[1] ?? '').trim() : undefined;
 }
 
-/** The plugin's sign-in with a token: its user and the token, or 401 `plugin-signed-out` (unknown, revoked, expired, user disabled or without 2FA). */
-export function pluginSignIn(tokens: PluginTokens, raw: string): { user: User; plugin: PluginSignIn; expiresAt: number } {
-  const v = tokens.verify(raw);
-  if (!v) throw new PlatformError(401, 'plugin-signed-out', t().platform.pluginSignedOut);
-  return { user: v.user, plugin: { tokenId: v.tokenId, tokenName: v.tokenName }, expiresAt: v.expiresAt };
-}
+/** A token of the local plugin (0.2.0 and earlier): all of them were revoked at 0.3.0 (spec §5.10). */
+export const PLUGIN_TOKEN_PREFIX = 'ms_';
 
 /**
- * The role a plugin request acts with in a workspace, from the user's role there (`Workspaces.roleOf`): the membership role,
- * and a server admin who is not a member acts as a workspace admin (never with a server admin's reach). A viewer cannot
- * work from Claude Code: 403 `plugin-viewer`.
+ * The role a remote MCP request acts with in a workspace, from the user's role there (`Workspaces.roleOf`): the membership
+ * role, and a server admin who is not a member acts as a workspace admin (never with a server admin's reach). A viewer stays
+ * a viewer (spec §5.1: they read, and the route policy refuses their writes as the UI's).
  */
 export function pluginRole(role: WorkspaceRole | 'server-admin'): WorkspaceRole {
-  if (role === 'viewer') throw new PlatformError(403, 'plugin-viewer', t().platform.pluginViewer);
   return role === 'server-admin' ? 'admin' : role;
 }
 
 /**
- * A plugin request's actor in a workspace (`via: 'plugin'`) and the role the route policy checks: 404 for a workspace that
- * does not exist or a stranger to it, 403 `plugin-viewer` for a viewer.
+ * A remote MCP request's actor in a workspace (`via: 'mcp'`) and the role the route policy checks: 404 for a workspace that
+ * does not exist or a stranger to it.
  */
 export function pluginWorkspaceActor(
   workspaces: Pick<Workspaces, 'roleOf' | 'get'>, user: User, workspaceId: string, plugin: PluginSignIn,
@@ -110,41 +108,36 @@ export function pluginWorkspaceActor(
   if (role === null) throw new PlatformError(404, 'not-found', t().errors.notFound);
   try { workspaces.get(workspaceId); } catch { throw new PlatformError(404, 'not-found', t().errors.notFound); }
   const policyRole = pluginRole(role);
-  return { actor: { userId: user.id, label: user.email, role: policyRole, via: 'plugin', tokenName: plugin.tokenName }, policyRole };
+  return { actor: { userId: user.id, label: user.email, role: policyRole, via: plugin.via, tokenName: plugin.tokenName }, policyRole };
 }
 
-/** The plugin's mark for the actors a request builds: `{ via: 'plugin', tokenName }` from the plugin, otherwise nothing. */
+/** The remote MCP's mark for the actors a request builds (`{ via: 'mcp', tokenName: <client name> }`), otherwise nothing. */
 export function pluginVia(req: FastifyRequest): PluginVia {
   const plugin = req.platform?.plugin ?? null;
-  return plugin ? { via: 'plugin', tokenName: plugin.tokenName } : {};
+  return plugin ? { via: plugin.via, tokenName: plugin.tokenName } : {};
 }
 
 /**
  * Who an audit row of a signed-in request names, with its address and client: the user (client `browser` or `desktop`),
- * or the plugin (see auditActorOf).
+ * or the person's Claude through the remote MCP (see auditActorOf).
  */
 export function requestActor(req: FastifyRequest, user: User) {
   const via = pluginVia(req);
-  return { ...auditActorOf({ userId: user.id, label: user.email, ip: req.ip, ...via }), client: clientOf(req.headers['user-agent'], via.via === 'plugin') };
+  return { ...auditActorOf({ userId: user.id, label: user.email, ip: req.ip, ...via }), client: clientOf(req.headers['user-agent'], via.via) };
 }
 
 /**
  * The role a signed-in request acts with in a workspace where the user's role (`Workspaces.roleOf`) is `role`: a server
- * admin's whenever the user is one, except for a plugin request (see pluginRole).
+ * admin's whenever the user is one, except for a remote MCP request (see pluginRole).
  */
 export function actingRole(req: FastifyRequest, role: WorkspaceRole | 'server-admin'): WorkspaceRole | 'server-admin' {
   if (req.platform.plugin) return pluginRole(role);
   return req.platform.session?.user.isAdmin ? 'server-admin' : role;
 }
 
-/** Whether the request has a server admin's reach: its user is one and it did not come from the plugin. */
+/** Whether the request has a server admin's reach: its user is one and it did not come through the remote MCP. */
 export function actsAsServerAdmin(req: FastifyRequest): boolean {
   return req.platform.session?.user.isAdmin === true && req.platform.plugin === null;
-}
-
-/** Where a plugin request may go: the workspace routes, `GET /api/auth/me` and the git routes. */
-export function pluginMayReach(method: string, path: string): boolean {
-  return /^\/(?:api\/w|git)(?:\/|$)/.test(path) || (method === 'GET' && path === '/api/auth/me');
 }
 
 // ---- server settings ----

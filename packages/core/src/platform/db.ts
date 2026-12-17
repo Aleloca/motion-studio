@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 15;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -300,6 +300,73 @@ const MIGRATIONS: Record<number, string> = {
   // rows in review_links, agent_runs and workspace_usage are re-keyed to `~trash:<id>` meanwhile (its locks are released).
   11: `
     CREATE TABLE project_trash (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, slug TEXT NOT NULL, name TEXT NOT NULL, folder TEXT NOT NULL, size_bytes INTEGER, deleted_by TEXT, deleted_at INTEGER NOT NULL);
+  `,
+  // Remote MCP: the OAuth clients of the connectors (registered by DCR, or a CIMD document cached for an hour), their
+  // one-minute codes, the connections (one per consent) and their access and refresh tokens (only the sha256 is kept).
+  12: `
+    CREATE TABLE oauth_clients (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('dcr','cimd')),
+      created_at INTEGER NOT NULL, fetched_at INTEGER
+    );
+    CREATE TABLE mcp_codes (
+      code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), client_id TEXT NOT NULL, client_name TEXT NOT NULL,
+      code_challenge TEXT NOT NULL, redirect_uri TEXT NOT NULL, resource TEXT NOT NULL, expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE mcp_connections (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), client_id TEXT NOT NULL, client_name TEXT NOT NULL,
+      created_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER
+    );
+    CREATE INDEX mcp_connections_user ON mcp_connections(user_id);
+    CREATE TABLE mcp_tokens (
+      token_hash TEXT PRIMARY KEY, connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('access','refresh')), expires_at INTEGER NOT NULL, rotated_at INTEGER
+    );
+    CREATE INDEX mcp_tokens_connection ON mcp_tokens(connection_id);
+  `,
+  // Remote MCP: a lock held through a connector says so (`via = 'mcp'`, its own expiry). SQLite cannot change a CHECK in
+  // place: the table is rebuilt with its rows.
+  13: `
+    CREATE TABLE creative_locks_v13 (
+      workspace_id TEXT NOT NULL,
+      project TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      holder_id TEXT NOT NULL,
+      since INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      last_active_at INTEGER NOT NULL,
+      takeover_by TEXT,
+      takeover_at INTEGER,
+      via TEXT CHECK (via IS NULL OR via IN ('plugin', 'mcp')),
+      PRIMARY KEY (workspace_id, project, scope)
+    );
+    INSERT INTO creative_locks_v13 (workspace_id, project, scope, holder_id, since, last_seen_at, last_active_at, takeover_by, takeover_at, via)
+      SELECT workspace_id, project, scope, holder_id, since, last_seen_at, last_active_at, takeover_by, takeover_at, via FROM creative_locks;
+    DROP TABLE creative_locks;
+    ALTER TABLE creative_locks_v13 RENAME TO creative_locks;
+  `,
+  // Remote MCP (spec §5.7): the upload links (`/u/<token>`, 15 minutes; only the token's sha256 is kept), each for one person
+  // through one connection, one project and one scope, with the files it received (`files_json`, for `upload_status`).
+  14: `
+    CREATE TABLE upload_links (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      connection_id TEXT NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      project TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK (scope IN ('library', 'reference')),
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      files_json TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX upload_links_expires ON upload_links(expires_at);
+  `,
+  // 0.3.0 (spec §5.10, the user's decision): the local plugin is retired. Every plugin token still live is revoked (the rows
+  // stay, for the history), the plugin's one-minute codes go, and a lock last held from the plugin is released (nothing
+  // can keep it any more). The audit rows the plugin wrote stay as they are.
+  15: `
+    UPDATE api_tokens SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE revoked_at IS NULL;
+    DROP TABLE IF EXISTS oauth_codes;
+    DELETE FROM creative_locks WHERE via = 'plugin';
   `,
 };
 

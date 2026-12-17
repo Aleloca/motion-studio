@@ -69,11 +69,16 @@ export async function claimName(dir: string, tmp: string, name: string, ops: Cla
   }
 }
 
-export async function saveUploads(req: FastifyRequest, targetDir: string): Promise<string[]> {
+/**
+ * Saves a multipart request's files into `targetDir` under free names; all or nothing. `maxFiles` lowers the file count
+ * this one upload may carry (never above `UPLOAD_LIMITS.files`): one more file refuses the whole upload (413).
+ */
+export async function saveUploads(req: FastifyRequest, targetDir: string, opts: { maxFiles?: number } = {}): Promise<string[]> {
   const saved: string[] = [];
   let tmp: string | null = null;
+  const maxFiles = opts.maxFiles === undefined ? undefined : Math.max(1, Math.min(UPLOAD_LIMITS.files, Math.floor(opts.maxFiles)));
   try {
-    for await (const part of req.files()) {
+    for await (const part of req.files(maxFiles === undefined ? undefined : { limits: { files: maxFiles } })) {
       // Decision 2066: never a name the agent would read as its own instructions or settings (the name sent, or the saved one).
       const sent = part.filename.split(/[\\/]/).pop() ?? '';
       if (isAgentConfigName(sent) || isAgentConfigName(sanitizeFileName(part.filename))) {

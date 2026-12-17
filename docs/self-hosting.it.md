@@ -36,10 +36,12 @@ Due record `A` (e, con IPv6, `AAAA`) verso l'host:
 
 | Host | Serve per | Variabile |
 |---|---|---|
-| `studio.example.com` | l'app, la sua API, il plugin di Claude Code | `PLATFORM_ORIGIN=https://studio.example.com` |
+| `studio.example.com` | l'app, la sua API, il connettore di Claude (`/mcp`) | `PLATFORM_ORIGIN=https://studio.example.com` |
 | `preview.studio.example.com` | l'anteprima dal vivo delle composizioni | `PREVIEW_ORIGIN=https://preview.studio.example.com` |
 
 L'anteprima deve stare su un host suo (un'altra porta non basta): così il browser tiene le composizioni in anteprima lontane dalla sessione dell'app. Entrambi gli host vanno allo stesso container, e il proxy deve passare `Host` invariato, perché il server riconosce da lì le richieste dell'anteprima. Caddy fa entrambe le cose da sé; il file nginx imposta `proxy_set_header Host $host`.
+
+Il proxy manda al server ogni percorso dell'host dell'app, non solo `/api`: il connettore di Claude ha bisogno di `/mcp`, `/.well-known/` (i suoi documenti di scoperta) e `/oauth/` (il suo accesso), e i link che Claude dà alle persone di `/p/` (anteprime delle bozze), `/u/` (caricamenti, fino a 200 MB a file) e `/d/` (download). I file Caddy e nginx qui passano tutto; un proxy che filtra i percorsi deve lasciar passare questi.
 
 ## Opzioni di sicurezza del container
 
@@ -144,7 +146,7 @@ In **Amministrazione**, come amministratore del server:
 
 - **Account Claude.** Aggiungete uno o più account: il token di `claude setup-token` (eseguito sul vostro computer), o una API key. Il server lo verifica con una breve chiamata prima di salvarlo, e lo conserva cifrato con `SECRET_KEY`. Poi assegnate gli account a ogni spazio di lavoro, in ordine: quando uno arriva al limite, l'agente passa al successivo. Solo un amministratore del server li vede e li cambia; non arrivano mai da `.env` né da una variabile d'ambiente.
 - **Trascrizione (Whisper)**, in **Stato del server**. L'immagine ha `whisper-cli`, ma nessun modello: installate qui **Small** o **Large v3 Turbo**. I modelli si scaricano nel volume e servono tutti gli spazi di lavoro.
-- **Verifica in due passaggi.** In **Sicurezza**, attivate **Richiedi la verifica in due passaggi a tutti**. A chi non ce l'ha viene chiesto di attivarla; il plugin di Claude Code la richiede comunque.
+- **Verifica in due passaggi.** In **Sicurezza**, attivate **Richiedi la verifica in due passaggi a tutti**. A chi non ce l'ha viene chiesto di attivarla; collegare Claude la richiede comunque.
 - **Agenti**, in **Stato del server**. Deve dire «Isolamento attivo». «Isolamento non disponibile» vuol dire che mancano le [opzioni di sicurezza del container](#opzioni-di-sicurezza-del-container).
 - **Coda.** I limiti del [Dimensionamento](#dimensionamento).
 - **Archivio e backup**, in **Stato del server**. Il bucket, le unità sincronizzate e l'ultimo backup del database.
@@ -171,13 +173,15 @@ Si può anche copiare il volume (`docker volume inspect motion-studio_ms-data`) 
 docker compose pull && docker compose up -d
 ```
 
-Il container viene sostituito e il volume `ms-data` resta: database, spazi di lavoro e lo stato di sincronizzazione col bucket sopravvivono. Al SIGTERM il server prima finisce di caricare nel bucket; i file compose gli danno 70 s. `MS_TAG` in `.env` fissa una versione (`0.2.0`, o `0.2` per le sue correzioni); senza, è `latest`, costruita da `main`. Su un host condiviso fissate una versione: il server cambia solo quando lo decidete voi. Tornare a un'immagine più vecchia non è garantito su un database che una più nuova ha già aggiornato.
+Il container viene sostituito e il volume `ms-data` resta: database, spazi di lavoro e lo stato di sincronizzazione col bucket sopravvivono. Al SIGTERM il server prima finisce di caricare nel bucket; i file compose gli danno 70 s. `MS_TAG` in `.env` fissa una versione (`0.3.0`, o `0.3` per le sue correzioni); senza, è `latest`, costruita da `main`. Su un host condiviso fissate una versione: il server cambia solo quando lo decidete voi. Tornare a un'immagine più vecchia non è garantito su un database che una più nuova ha già aggiornato.
 
 Quando un rilascio cambia `compose.yaml` o `seccomp-bwrap.json`, ricopiateli accanto a `.env` prima di `up -d`; quando cambia il profilo AppArmor, reinstallatelo e ricaricatelo (`apparmor_parser -r -W /etc/apparmor.d/motion-studio-bwrap`). Lo dicono le note del rilascio, e [`deploy/README.md`](../deploy/README.md) ha i comandi.
 
-## Il plugin di Claude Code
+## Collegare Claude
 
-I membri possono lavorare sui progetti del server da Claude Code sul proprio computer con il plugin `motion-studio`. L'indirizzo del server è l'host dell'app, quello di `PLATFORM_ORIGIN` (per esempio `studio.example.com`), mai l'host dell'anteprima. In Claude Code, dopo aver installato il plugin, chiedete a Claude di accedere a quell'indirizzo (lo strumento `login`): il browser si apre sul server, dove il membro approva con un codice della verifica in due passaggi. L'accesso dura 90 giorni; **Il mio account → Computer collegati con Claude Code** li elenca e li revoca. Il git del plugin passa dallo stesso indirizzo, quindi il proxy deve accettare richieste grandi (il file nginx permette 2 GB).
+I membri collegano il proprio Claude (claude.ai, le app di Claude, Claude Code) al server come connettore MCP remoto. Il suo indirizzo è l'host dell'app seguito da `/mcp`, `PLATFORM_ORIGIN` + `/mcp` (per esempio `https://studio.example.com/mcp`), mai l'host dell'anteprima. In claude.ai e nelle app di Claude si aggiunge da **Impostazioni → Connettori → Aggiungi connettore personalizzato**; in Claude Code con `claude mcp add --transport http motion-studio https://studio.example.com/mcp`. Il membro approva sul server con un codice della verifica in due passaggi; **Il mio account → App collegate a Motion Studio** elenca i collegamenti e li scollega. Il proxy deve passare al server `/mcp`, `/.well-known/`, `/oauth/`, `/p/`, `/u/` e `/d/` (vedi [DNS](#dns)).
+
+Il plugin di Claude Code della 0.2.0 (il suo accesso, `/git` e i push da una cartella locale) è stato ritirato con la 0.3.0: l'aggiornamento revoca i suoi accessi, e il server cancella i repository git del plugin (`plugin-git/` nel volume dei dati) al primo avvio. Le versioni inviate con lui tengono l'etichetta "Claude Code". Il plugin della 0.3.0 aggiunge solo una skill e dei comandi, e lavora tramite il connettore.
 
 ## Versioni fissate
 

@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, realpath, rename, rm } from 'node:fs/promises';
+import { constants, createWriteStream } from 'node:fs';
+import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { join } from 'node:path';
 import { noteCoreChange } from '../core-changes.ts';
 import { noteCoreTemp } from '../core-temps.ts';
@@ -73,5 +75,21 @@ export async function writeThroughTemp(dir: string, name: string, write: (temp: 
     return true;
   } finally {
     await rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Remote MCP (drafts): copies the regular file `src` to the new file `dest` (`wx`), never through a link: `src` is opened
+ * with O_NOFOLLOW and must be a regular file once open (what is read is what was checked). False when it is not.
+ */
+export async function copyFileNoFollow(src: string, dest: string): Promise<boolean> {
+  const fh = await open(src, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
+  if (!fh) return false;
+  try {
+    if (!(await fh.stat()).isFile()) return false;
+    await pipeline(fh.createReadStream({ autoClose: false }), createWriteStream(dest, { flags: 'wx', mode: 0o644 }));
+    return true;
+  } finally {
+    await fh.close().catch(() => {});
   }
 }

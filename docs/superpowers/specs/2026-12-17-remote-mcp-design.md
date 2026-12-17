@@ -201,7 +201,8 @@ localization (translations), video analyses, brief sessions (AI briefing), store
   - It reuses `LocalSyncService.apply`'s steps, without git transport.
 - `discard_draft`.
 - Lock life while drafting (my call, after the builder check): a stateless MCP cannot heartbeat between calls, so
-  locks held through the MCP get their own timer.
+  locks held through a draft get their own timer. Other MCP writes (export, brief, review…) lock like the UI
+  (2-minute expiry), so they never leave a long lock behind.
   - No 2-minute expiry. The lock lapses after 15 minutes without an MCP call; **the draft is kept**.
   - Today's rules stay for colleagues: after 10 minutes without calls a colleague takes the lock at once, and a
     takeover request with no answer passes the lock after 2 minutes. So a colleague who asks never waits more than

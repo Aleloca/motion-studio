@@ -48,7 +48,7 @@ Then create a workspace and a project, open **Creatives → New creative**, writ
 
 ## Server
 
-A team runs one server and everyone signs in to it from a browser or the desktop app. It is a single container (`ghcr.io/aleloca/motion-studio`, tags `0.2.0`, `0.2`, `latest`) with everything it runs inside: git, FFmpeg, Chrome, Whisper and Claude Code.
+A team runs one server and everyone signs in to it from a browser or the desktop app. It is a single container (`ghcr.io/aleloca/motion-studio`, tags `0.3.0`, `0.3`, `latest`) with everything it runs inside: git, FFmpeg, Chrome, Whisper and Claude Code.
 
 - **Where things run.** The app and the live preview are served on two hostnames of your own; the agents and the renders run in the container, in a sandbox, away from the database and other workspaces; projects live on the host's disk and are mirrored to an S3 bucket.
 - **Needs.** A Linux host with Docker Engine and Compose v2, Ubuntu 24.04 or later (AppArmor 4), about 4 vCPU and 8 GB of memory, two hostnames, HTTPS (your reverse proxy, or the standalone compose file with its own Caddy) and, recommended, an S3-compatible bucket for backups (the server also runs without one).
@@ -65,16 +65,27 @@ The app opens your server. At first start it asks for the server's address (`htt
 
 The 0.1.x installers on Releases are the old single-computer app: they do not update to 0.2.0.
 
-## Plugin for Claude Code
+## Connect Claude
 
-Work on the server's projects with the Claude Code on your own computer. In Claude Code:
+Work on the server's projects from your own Claude: claude.ai, the Claude apps or Claude Code. Your server's address followed by `/mcp` is a remote MCP connector (here `https://studio.example.com/mcp`; use your own `PLATFORM_ORIGIN`).
+
+- **claude.ai and the Claude apps:** **Settings → Connectors → Add custom connector**, with the URL `https://studio.example.com/mcp`.
+- **Claude Code:** run
+
+```
+claude mcp add --transport http motion-studio https://studio.example.com/mcp
+```
+
+The first time, the browser opens on your server: approve with a fresh two-step code (two-step verification must be on). Claude then acts as you, with your role in each workspace: it opens a creative's draft, saves it as a new version, exports and answers the client's review; paid services always ask you first. **My account → Apps connected to Motion Studio** lists the connections and disconnects them. See [Connect Claude](https://aleloca.github.io/motion-studio/guide.html#connect-claude).
+
+For Claude Code there is also a plugin with the skill and the commands (`/motion-studio:open`, `/motion-studio:export`, `/motion-studio:feedback`):
 
 ```
 /plugin marketplace add Aleloca/motion-studio
 /plugin install motion-studio@motion-studio
 ```
 
-Ask Claude to sign in to your server (you approve in the browser with a fresh two-factor code), then clone a project, edit and push: a push becomes a normal version, checked by the server. It needs Node 22.13 and git 2.38 or newer. See [Claude Code on your computer](https://aleloca.github.io/motion-studio/guide.html#plugin).
+Since 0.3.0 the plugin no longer signs in by itself: it needs the connector above. Sign-ins made with plugin 0.2.0 stopped working at 0.3.0.
 
 The npm package `@motion-studio/cli` no longer starts Motion Studio: it only says that Motion Studio now runs on a server.
 

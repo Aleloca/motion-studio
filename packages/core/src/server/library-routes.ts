@@ -1,18 +1,26 @@
-import { rm } from 'node:fs/promises';
-import { join, posix } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { extname, join, posix } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { isCreativeReference, type AssetEntry, type ServerMessage } from '@motion-studio/shared';
+import { isCreativeReference, webUrlSchema, type AssetEntry, type ServerMessage } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { BrandService } from '../brand/brand-analysis.ts';
 import { BrandStore } from '../brand/brand-store.ts';
 import type { Git } from '../git.ts';
 import { JsonFileError } from '../json-file.ts';
 import { LibraryStore } from '../library/library-store.ts';
-import { saveUploads } from '../library/upload.ts';
+import { claimName, sanitizeFileName, saveUploads, UPLOAD_LIMITS } from '../library/upload.ts';
+import { isAgentConfigName } from '../agent/nested-config.ts';
+import { jobHttp } from '../bridge/provider-tools.ts';
+import { ProviderError } from '../providers/http.ts';
+import { BlockedUrlError, type LookupFn, type Transport } from '../providers/safe-fetch.ts';
+import { downloadBytes } from '../providers/safe-url.ts';
 import { assetWaveform } from '../library/asset-meta.ts';
 import type { MediaTools } from '../media/media-tools.ts';
 import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { CreativeStore } from '../creatives/creative-store.ts';
+import { downscaledImage } from '../creatives/drafts.ts';
 import { listCreativeReferences } from '../library/creative-references.ts';
 import { sendConfinedFile } from './serve-file.ts';
 import { t } from '../i18n.ts';
@@ -22,6 +30,8 @@ export interface LibraryRoutesContext {
   requireWorkspace: () => WorkspaceStore; brand: BrandService; media: MediaTools; git: Git; broadcast: (m: ServerMessage) => void;
   /** Decision 1495: a renamed or deleted video's running analysis stops. */
   analyses?: Pick<VideoAnalysisService, 'cancel'>;
+  /** Network of `assets/import-url` (default: the real one through the pinned-DNS transport; tests inject a transport). */
+  importHttp?: { fetch?: typeof fetch; transport?: Transport; lookup?: LookupFn };
 }
 
 const assetPatch = z.object({
@@ -29,7 +39,28 @@ const assetPatch = z.object({
   /** Report 62: true makes the file a creative reference only (while no creative uses it), false saves it into the library. */
   reference: z.boolean().optional(),
 });
-const uploadQuery = z.object({ scope: z.enum(['library', 'reference']).default('library') });
+const uploadQuery = z.object({
+  scope: z.enum(['library', 'reference']).default('library'),
+  /** Remote MCP (spec §5.7): an upload link's files left (it never holds more than 50); only ever lowers the upload's cap. */
+  maxFiles: z.coerce.number().int().min(1).max(UPLOAD_LIMITS.files).optional(),
+});
+const importBody = z.object({ url: z.string().min(1).max(2000), scope: z.enum(['library', 'reference']).default('library') }).strict();
+/** An imported file's extension when its URL names none, from the answer's content type. */
+const EXT_OF_TYPE: Record<string, string> = {
+  'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/avif': '.avif', 'image/svg+xml': '.svg',
+  'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm', 'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav',
+  'audio/ogg': '.ogg', 'audio/mp4': '.m4a', 'font/woff2': '.woff2', 'font/woff': '.woff', 'font/ttf': '.ttf', 'font/otf': '.otf',
+};
+/** The name an imported file is saved under: the URL's last path segment (decoded), with an extension from its type if it has none. */
+function importName(url: URL, contentType: string): string {
+  let last = url.pathname.split('/').pop() ?? '';
+  try { last = decodeURIComponent(last); } catch { /* kept as sent */ }
+  const name = sanitizeFileName(last || 'file');
+  const ext = EXT_OF_TYPE[contentType.split(';', 1)[0]!.trim().toLowerCase()];
+  return extname(name) === '' && ext ? `${name}${ext}` : name;
+}
+/** The images `?max=` brings down (as `downscaledImage`). */
+const SCALABLE_EXT = /\.(png|jpe?g|webp|gif)$/;
 const refPatch = z.object({ note: z.string().max(2000).optional(), useForBrand: z.boolean().optional() });
 const filesBody = z.object({ files: z.array(z.string()).min(1).max(500) });
 const describeBody = z.object({ files: z.array(z.string()).max(500).optional() });
@@ -89,15 +120,57 @@ export function registerLibraryRoutes(app: FastifyInstance, ctx: LibraryRoutesCo
   });
 
   app.post<{ Params: { slug: string } }>('/api/projects/:slug/assets', async (req, reply) => {
-    const { scope } = parse(uploadQuery, req.query);
+    const { scope, maxFiles } = parse(uploadQuery, req.query);
     const { lib, projectDir } = await project(req.params.slug);
     await lib.listAssets(); // corrupt assets.json → 422 before any file is written
-    const saved = await saveUploads(req, lib.dir('assets'));
+    const saved = await saveUploads(req, lib.dir('assets'), maxFiles !== undefined ? { maxFiles } : {});
     // Report 62: a file added from the computer in a brief is that brief's reference only (its creative claims it when made).
     const marker = scope === 'reference' ? { referenceFor: [] as string[] } : {};
     const assets = await registerOrRemove(lib.dir('assets'), saved, () => lib.registerAssets(saved.map((file) => ({ file, origin: 'upload' as const, ...marker }))));
     await done(projectDir, req.params.slug, t().jobs.uploadAssetsCommit({ count: saved.length }));
     return reply.status(201).send({ assets });
+  });
+
+  /**
+   * Remote MCP (spec §5.7): a file already online into the library, as an upload is (`scope` the same), registered with its
+   * address (`origin: 'website'`) and committed. Fetched through the safe fetch (no private, loopback or link-local address,
+   * redirects checked on every hop), at most the upload's size per file. `{ url, scope? }` → 201 `{ asset }`.
+   */
+  app.post<{ Params: { slug: string } }>('/api/projects/:slug/assets/import-url', async (req, reply) => {
+    const b = parse(importBody, req.body);
+    if (!webUrlSchema.safeParse(b.url).success) throw new CodedError(400, t().providers.invalidUrl, 'invalid-url');
+    const url = new URL(b.url);
+    const { lib, projectDir } = await project(req.params.slug);
+    await lib.listAssets(); // corrupt assets.json → 422 before anything is fetched
+    let fetched: { bytes: Buffer; contentType: string };
+    try {
+      fetched = await downloadBytes(jobHttp(ctx.importHttp ?? {}, { signal: new AbortController().signal }), url.href, {}, {
+        provider: url.hostname, secrets: [], maxBytes: UPLOAD_LIMITS.fileSize, allowHttp: true,
+      });
+    } catch (e) {
+      if (e instanceof BlockedUrlError) throw new CodedError(400, e.message, 'blocked-address');
+      if (e instanceof ProviderError) {
+        const status = e.status === 413 ? 413 : e.status === 400 || e.status === 404 || e.status === 429 ? e.status : 503;
+        throw new CodedError(status, e.message, status === 413 ? 'file-too-large' : 'import-failed');
+      }
+      throw e;
+    }
+    const name = importName(url, fetched.contentType);
+    // Decision 2066, as for uploads: never a name the agent would read as its own instructions or settings.
+    if (isAgentConfigName(name)) throw new WorkspaceError(400, t().errors.agentConfigFileName({ name }));
+    const dir = lib.dir('assets');
+    const tmp = join(dir, `.${randomBytes(6).toString('hex')}.part`);
+    let file: string;
+    try {
+      await writeFile(tmp, fetched.bytes, { flag: 'wx' });
+      file = await claimName(dir, tmp, name);
+    } finally {
+      await rm(tmp, { force: true });
+    }
+    const marker = b.scope === 'reference' ? { referenceFor: [] as string[] } : {};
+    const [asset] = await registerOrRemove(dir, [file], () => lib.registerAssets([{ file, origin: 'website', sourceUrl: url.href, ...marker }]));
+    await done(projectDir, req.params.slug, t().jobs.uploadAssetsCommit({ count: 1 }));
+    return reply.status(201).send({ asset });
   });
 
   app.post<{ Params: { slug: string } }>('/api/projects/:slug/assets/register', async (req) => {
@@ -206,11 +279,22 @@ export function registerLibraryRoutes(app: FastifyInstance, ctx: LibraryRoutesCo
     return { ok: true };
   });
 
-  app.get<{ Params: { slug: string; '*': string } }>('/api/projects/:slug/files/*', async (req, reply) => {
-    const { projectDir } = await project(req.params.slug);
+  // Remote MCP (spec §5.4, `read_asset`): `?max=<px>` answers a PNG, JPEG, WebP or GIF of the library larger than that on its
+  // long side brought down to it, as JPEG (when the media tools are there; otherwise, and for any other file, as it is).
+  app.get<{ Params: { slug: string; '*': string }; Querystring: { max?: string } }>('/api/projects/:slug/files/*', async (req, reply) => {
+    const { projectDir, lib } = await project(req.params.slug);
     const rel = posix.normalize(req.params['*'] ?? '.');
     const lower = rel.toLowerCase();
     if (lower === 'assets/assets.json' || lower === 'references/references.json') return reply.status(404).send({ error: t().errors.fileNotFoundShort });
+    const max = req.query.max === undefined ? null : Number(req.query.max);
+    if (max !== null && Number.isInteger(max) && max >= 64 && max <= 4096 && lower.startsWith('assets/') && SCALABLE_EXT.test(lower)) {
+      const file = await lib.existingFile('assets', rel.slice('assets/'.length)).catch(() => null);
+      const small = file ? await downscaledImage(ctx.media, file, max, tmpdir()) : null;
+      if (small) {
+        return reply.header('Content-Type', 'image/jpeg').header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', 'sandbox')
+          .header('Cross-Origin-Resource-Policy', 'same-origin').send(small);
+      }
+    }
     return sendConfinedFile(reply, projectDir, req.params['*'] ?? '', ['assets/', 'references/']);
   });
 }

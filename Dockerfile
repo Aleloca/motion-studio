@@ -1,7 +1,7 @@
 # Motion Studio server: the multi-user platform and every program it runs (git, FFmpeg, Chrome for Testing, whisper-cli,
 # Claude Code, bubblewrap, socat), in one image.
 #   docker build -t motion-studio .
-#   docker build --build-arg MS_VERSION=0.2.0 -t motion-studio:0.2.0 .
+#   docker build --build-arg MS_VERSION=0.3.0 -t motion-studio:0.3.0 .
 # The data (database, workspaces, Whisper models) lives in the /data volume. See docs/self-hosting.md.
 
 # Builds with BuildKit or the classic builder. Pinned versions (also in docs/self-hosting.md):
@@ -25,7 +25,6 @@ WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/composition-runtime/package.json packages/composition-runtime/
 COPY packages/core/package.json packages/core/
-COPY packages/mcp/package.json packages/mcp/
 COPY packages/mcp-studio/package.json packages/mcp-studio/
 COPY packages/shared/package.json packages/shared/
 COPY packages/web/package.json packages/web/
@@ -43,7 +42,6 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/composition-runtime/package.json packages/composition-runtime/
 COPY packages/core/package.json packages/core/
-COPY packages/mcp/package.json packages/mcp/
 COPY packages/mcp-studio/package.json packages/mcp-studio/
 COPY packages/shared/package.json packages/shared/
 COPY packages/web/package.json packages/web/

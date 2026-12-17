@@ -1,0 +1,161 @@
+import { CONTEXT_MD, compositionSchemaFile } from '../../project-template.ts';
+
+/**
+ * Remote MCP (spec §5.3): what the person's Claude learns. The server `instructions` (at most 4 096 characters) say what
+ * Motion Studio is, the draft loop, the paid-service rule and "call `guide` first"; `guide` serves the composition contract,
+ * the JSON schema by section, the review loop and the paid-service protocol, adapted from the plugin's skill for remote
+ * tools (drafts on the server instead of a local clone). Written for the model, in English, like the plugin's skill.
+ */
+
+export const MCP_INSTRUCTIONS = `Motion Studio is a server a team shares to make motion-graphics videos and images. Workspaces hold projects; a project holds a brand kit, a library of assets and **creatives**. A creative has one brief, several **formats** (sizes such as instagram-post-1x1) and a history of **versions**; each version holds one composition per format (\`composition.json\` plus its files). You act as the signed-in person, with their role in each workspace: viewers can read only.
+
+Call \`guide\` first (topic \`start\`), and read \`guide\` topic \`contract\` before writing any composition.
+
+How you change a creative (the draft loop):
+1. \`open_draft\` takes the creative's lock for the person (colleagues see it as theirs, "via Claude") and gives you a private working copy of the latest version's compositions.
+2. Change it with \`list_files\`, \`read_file\`, \`write_file\`, \`edit_file\`, \`delete_file\`, \`copy_from_assets\`.
+3. \`validate_draft\` until it reports no problem; \`preview_draft\` gives a link the person can open to watch it.
+4. \`save_draft\` with a short message: it becomes a new version, labelled "Claude" in the app. \`discard_draft\` drops the draft instead.
+If a colleague changed the creative meanwhile, \`save_draft\` names the conflicting files. For each: \`rebase_draft\` with \`take_server\` (your draft takes the server's version), re-read it, re-apply your change, save again; or, only after asking the person, \`overwrite\` it. Nothing a colleague made is ever overwritten silently. The lock lapses after 15 minutes without a call; the draft is kept, and \`open_draft\` takes the lock again.
+
+Paid services (images, voices, sound effects, music, paid transcription) spend the workspace's budget. Called without \`confirm\` they only answer the estimated cost: tell the person and ask. Call again with \`confirm: true\` and the \`max_usd\` the estimate gave only after they say yes. Never confirm a paid call by yourself.
+
+New creatives, briefs and formats are made with the project tools, never by writing files:
+- projects and creatives: \`create_project\`, \`get_project\`, \`list_creatives\`, \`create_creative\` (no version yet: write it with \`open_draft\`), \`get_creative\`, \`update_creative\`, \`list_formats\`, \`create_variant\`;
+- versions: \`list_versions\`, \`read_version\`, \`preview_version\`, \`duplicate_format\`;
+- library and brand: \`list_assets\`, \`read_asset\`, \`upload_link\` (files from the person's computer), \`import_from_url\`, \`get_brand\` (edit it with \`open_brand_draft\`);
+- \`export\` answers download links; review: \`check_feedback\`, \`share_with_client\`, \`reply\`; locks: \`list_locks\`, \`request_takeover\`;
+- long work answers \`{ job, done: false }\` when not done in about 200 s: \`wait_job\`.
+Translations and the server's own agent stay in the app. Motion Studio renders compositions itself: never render media or install renderers.
+
+When the person works with a client review link, reply to every client note in the link's language (\`guide\` topic \`review\`).
+
+Answer in the person's language and name things as the app does: creative, version, format, brand kit, review link.`;
+
+const START = `# Motion Studio: getting started
+
+Motion Studio is a server a team shares. **Workspaces** hold **projects**; you reach every workspace the signed-in person belongs to, with their role there (admin, member or viewer; a viewer reads only). A project holds:
+- the **brand kit** (\`brand/brand-kit.json\`: colors, fonts, logos, tone, dos and don'ts) and \`brand/guidelines.md\`;
+- the **library** (\`assets/\`): images, videos, audio and fonts the compositions may use;
+- **creatives**: one brief, several **formats** and a history of **versions**. Each version holds one composition per primary format. A format linked to another follows its primary: never write it.
+
+## First calls
+- \`whoami\`: who you act for, and their workspaces with the role in each.
+- \`list_projects\`: the projects of every workspace (or of one).
+- \`guide\` topic \`contract\`: the composition contract. Read it before writing a composition. Topic \`schema\`: the JSON Schema of \`composition.json\`, by section.
+
+## Changing a creative: the draft loop
+1. \`open_draft(creative)\` takes the creative's lock for the person and gives you their private draft, seeded from the latest version's compositions (and the creative's \`work/\`). \`open_brand_draft(project)\` does the same for the brand kit. Re-opening returns the same draft.
+2. Work in the draft: \`list_files\`, \`read_file\`, \`write_file\` (text or base64, at most 5 MiB a call), \`edit_file\`, \`delete_file\`, and \`copy_from_assets\` to copy a library file into a composition's \`assets/\`.
+   - Writable: \`compositions/<primary format>/**\` and \`work/**\` (not \`work/editor/**\` nor \`work/tmp/**\`); in the brand draft only \`brand/brand-kit.json\` and \`brand/guidelines.md\`.
+   - Write only the formats you change: the others are carried over from the latest version.
+3. \`validate_draft\`: the server's own check of the contract. Fix every problem it lists.
+4. \`preview_draft\`: a link (30 minutes, no sign-in) the person opens to watch the draft play.
+5. \`save_draft\` with a short \`message\` saying what changed: the draft becomes version N+1, labelled «Claude · <name>» in the app, the lock is released and the draft deleted. \`discard_draft\` drops it.
+
+### When colleagues work too
+- The lock tells colleagues the person is editing. Each draft tool keeps it; after 15 minutes without a call it lapses (the draft is kept). A colleague may take it after 10 idle minutes, or 2 minutes after asking with no answer. The next call tells you; \`open_draft\` takes it again when it is free.
+- A file you changed that also changed on the server since your draft was seeded is a conflict: \`save_draft\` and \`rebase_draft\` refuse, move nothing and name each one. For each: \`rebase_draft\` with \`take_server\` (format ids or draft paths) puts the server's version in your draft and drops your edit to it; read it again, re-apply your change on that content, then \`save_draft\`. Or, only after asking the person, \`overwrite\` (same names) keeps your side over the colleague's. A name in both is refused.
+
+## The other tools
+- Projects: \`create_project\`, \`get_project\`, \`update_project\`, \`get_integrity\` and \`accept_integrity\` (only after the person confirms), \`recent_creatives\`.
+- Creatives: \`list_creatives\`, \`create_creative\` (title and brief; no version and nothing generated: write v1 with \`open_draft\`), \`get_creative\`, \`update_creative\`, \`set_format_links\`, \`set_export_picks\`, \`archive_creative\`, \`unarchive_creative\`, \`delete_creative\` (ask first).
+- Formats: \`list_formats\`, \`create_custom_format\`, \`update_custom_format\`, \`delete_custom_format\`.
+- Variants: \`create_variant\` (nothing generated: draft each variant on its own slug), \`discard_variant\`, \`restore_variant\`, \`use_variant_for_all\`, \`set_variant_pick\`, \`set_variant_layout\`, \`set_variant_direction\`.
+- Versions: \`list_versions\`, \`read_version\` (paged), \`preview_version\`, \`restore_version\`, \`duplicate_format\`.
+- Library: \`list_assets\`, \`read_asset\`, \`update_asset\`, \`delete_asset\`, \`register_assets\`, \`upload_link\` and \`upload_status\` (files from the person's computer), \`import_from_url\`.
+- Brand: \`get_brand\`, \`fonts_fetch\`; edit the kit with \`open_brand_draft\`.
+- Services: \`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` (paid: \`guide\` topic \`paid\`), \`list_voices\`, \`stock_search\`, \`stock_download\`.
+- Subtitles: \`start_subtitles\`, \`get_subtitles\`, \`update_subtitles\`, \`mark_subtitles_timing_checked\`.
+- \`export\`: download links for the person (24 h). Review: \`create_review_link\`, \`set_review_link_status\`, \`regenerate_review_link\`, \`share_with_client\`, \`check_feedback\`, \`reply\`.
+- Locks: \`list_locks\`, \`lock\`, \`unlock\`, \`request_takeover\`, \`answer_takeover\`. Jobs: \`wait_job\`, \`cancel_job\`. Read-outs: \`get_budget\`, \`get_usage\`, \`render_engine_status\`.
+- Long work (exports, generations, subtitles, a review round) waits about 200 s; if it is not done the answer is \`{ job, done: false }\`: call \`wait_job\`.
+
+## Rules that are never broken
+- Never confirm a paid call by yourself (\`guide\` topic \`paid\`).
+- Reply to every client note in the review link's language (\`guide\` topic \`review\`).
+- Never render media and never install renderers: Motion Studio renders the compositions itself.
+- Translations, video analyses, brief sessions and the server's own agent stay in the app: no tool starts the server's Claude.
+
+Answer in the person's language. Name things as the app does: creative, version, format, brand kit, review link.`;
+
+const REVIEW = `# The client review loop
+
+A creative's review link is where a client watches a version and leaves notes pinned to a moment and a point. The person creates it (\`create_review_link\`, or the app's Client tab) and shares the link themselves: the client is never told by Motion Studio.
+
+1. \`check_feedback\`: the client's notes (with their ids), decisions and replies so far, and the link's language. If the client has not finished the round, tell the person what is there and ask before applying it.
+2. Apply the notes in a draft: \`open_draft\`, change the compositions, \`validate_draft\` until it is clean, \`preview_draft\` for the person, then \`save_draft\` with a message summing up the changes.
+3. \`share_with_client\` with the new version and a short changelog **in the link's language**, without \`confirm\`: it answers what would be published. Show it to the person, and call again with \`confirm: true\` only if they agree.
+4. \`reply\` to **every** note, in the link's language: \`resolved\` when the new version deals with it, \`answered\` (with the reason) for a reply without a change.
+
+Never leave a note without a reply, and never reply in another language than the link's.`;
+
+const PAID = `# Paid services
+
+\`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` and a paid \`start_subtitles\` run on the workspace's provider keys and spend its budget.
+
+The protocol, always:
+1. Call the tool **without** \`confirm\`. It only answers the estimated cost (and the budget's warning when the workspace is at 80% or more). Nothing runs, nothing is spent.
+2. Tell the person the cost and ask.
+3. Only after they say yes, call again with \`confirm: true\` and the \`max_usd\` the estimate gave.
+4. If the cost went up since, nothing runs and the new estimate is the answer: ask again.
+
+Never set \`confirm: true\` on your own, never raise \`max_usd\` without asking, and never treat an earlier yes as consent for another call.
+
+The files land in the project's library (\`assets/\`): copy what a composition uses into the draft with \`copy_from_assets\`.
+
+Transcription: \`start_subtitles\` uses the workspace's saved method. When none is set it lists the choices (some cost money): ask the person, then call again with \`method\`. A saved paid method runs without an estimate, as in the app (the workspace budget still applies).
+
+Free: \`list_voices\` (voice ids for \`tts\`), \`stock_search\` and \`stock_download\` (Pexels, Unsplash; keep the attribution), \`fonts_fetch\` (a Google Fonts family into the library and the brand kit).
+
+Long work (exports, renders, generations) waits a while; if it is not done the answer is \`{ job, done: false }\`: call \`wait_job\` to wait more.`;
+
+export type GuideTopic = 'start' | 'contract' | 'schema' | 'review' | 'paid';
+export const GUIDE_TOPICS = ['start', 'contract', 'schema', 'review', 'paid'] as const;
+
+/** The schema's top level, without its definitions (section `root`). */
+const ROOT_SECTION = 'root';
+
+interface JsonSchema { $defs?: Record<string, unknown>; [k: string]: unknown }
+let schemaCache: JsonSchema | null = null;
+const schema = (): JsonSchema => (schemaCache ??= JSON.parse(compositionSchemaFile()) as JsonSchema);
+
+/** The schema's sections: `root`, then each definition (`$defs`), in the schema's order. */
+export function schemaSections(): string[] {
+  return [ROOT_SECTION, ...Object.keys(schema().$defs ?? {})];
+}
+
+/** The schema topic with no section: how to read it, and the sections with their size. */
+function schemaIndex(): string {
+  const lines = schemaSections().map((s) => `- \`${s}\` (${schemaSection(s)!.length} characters)`);
+  return [
+    '# The JSON Schema of composition.json',
+    '',
+    'The schema is served by section so each answer stays small. Call `guide` with topic `schema` and one `section`:',
+    '`root` is the top level (its `$ref`s point to `#/$defs/<section>`); every other section is one definition.',
+    '',
+    ...lines,
+  ].join('\n');
+}
+
+/** One section of the schema as JSON, or null when there is none of that name. */
+function schemaSection(section: string): string | null {
+  const s = schema();
+  if (section === ROOT_SECTION) {
+    const { $defs: _defs, ...root } = s;
+    return JSON.stringify(root, null, 2);
+  }
+  const def = s.$defs?.[section];
+  return def === undefined ? null : JSON.stringify({ [`#/$defs/${section}`]: def }, null, 2);
+}
+
+/** The text of a guide topic (`section`: the schema's, see schemaSections), or null for an unknown section. */
+export function guideText(topic: GuideTopic, section?: string): string | null {
+  switch (topic) {
+    case 'start': return START;
+    case 'contract': return CONTEXT_MD;
+    case 'schema': return section === undefined ? schemaIndex() : schemaSection(section);
+    case 'review': return REVIEW;
+    case 'paid': return PAID;
+  }
+}

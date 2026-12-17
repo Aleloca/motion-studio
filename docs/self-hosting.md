@@ -36,10 +36,12 @@ Two `A` (and, with IPv6, `AAAA`) records to the host:
 
 | Host | Used for | Variable |
 |---|---|---|
-| `studio.example.com` | the app, its API, the Claude Code plugin | `PLATFORM_ORIGIN=https://studio.example.com` |
+| `studio.example.com` | the app, its API, the Claude connector (`/mcp`) | `PLATFORM_ORIGIN=https://studio.example.com` |
 | `preview.studio.example.com` | the live preview of compositions | `PREVIEW_ORIGIN=https://preview.studio.example.com` |
 
 The preview must be on a host of its own (another port is not enough): the browser then keeps the previewed compositions away from the app's session. Both hosts go to the same container, and the proxy must pass `Host` unchanged, because the server tells the preview's requests by it. Caddy does both by default; the nginx file sets `proxy_set_header Host $host`.
+
+The proxy sends every path of the app's host to the server, not only `/api`: the Claude connector needs `/mcp`, `/.well-known/` (its discovery documents) and `/oauth/` (its sign-in), and the links Claude gives people need `/p/` (draft previews), `/u/` (uploads, up to 200 MB a file) and `/d/` (downloads). The Caddy and nginx files here pass everything; a proxy that filters paths must let these through.
 
 ## Container security options
 
@@ -144,7 +146,7 @@ In **Administration**, as the server admin:
 
 - **Claude accounts.** Add one or more accounts: the token from `claude setup-token` (run on your own computer), or an API key. The server checks it with a short call before saving it, and stores it encrypted with `SECRET_KEY`. Then assign the accounts to each workspace, in order: when one reaches its limit the agent moves to the next. Only a server admin sees and changes them; they never come from `.env` or an environment variable.
 - **Transcription (Whisper)**, in **Server status**. The image has `whisper-cli`, but no model: install **Small** or **Large v3 Turbo** here. Models are downloaded into the volume and serve every workspace.
-- **Two-step verification.** In **Security**, turn on **Require two-step verification for everyone**. Members without it are then asked to set it up; the Claude Code plugin requires it in any case.
+- **Two-step verification.** In **Security**, turn on **Require two-step verification for everyone**. Members without it are then asked to set it up; connecting Claude requires it in any case.
 - **Agents**, in **Server status**. It should read "Isolation active". "Isolation not available" means the [container security options](#container-security-options) are missing.
 - **Queue.** The limits of [Sizing](#sizing).
 - **Storage and backups**, in **Server status**. The bucket, the units in sync and the last database backup.
@@ -171,13 +173,15 @@ The volume itself (`docker volume inspect motion-studio_ms-data`) can also be co
 docker compose pull && docker compose up -d
 ```
 
-The container is replaced and the `ms-data` volume is kept: database, workspaces and the bucket's sync state survive. On SIGTERM the server finishes uploading to the bucket first; the compose files give it 70 s. `MS_TAG` in `.env` pins a version (`0.2.0`, or `0.2` for its patch releases); unset, it is `latest`, built from `main`. On a shared host, pin a version: the server then changes only when you choose. Going back to an older image is not guaranteed to work on a database a newer one has already upgraded.
+The container is replaced and the `ms-data` volume is kept: database, workspaces and the bucket's sync state survive. On SIGTERM the server finishes uploading to the bucket first; the compose files give it 70 s. `MS_TAG` in `.env` pins a version (`0.3.0`, or `0.3` for its patch releases); unset, it is `latest`, built from `main`. On a shared host, pin a version: the server then changes only when you choose. Going back to an older image is not guaranteed to work on a database a newer one has already upgraded.
 
 When a release changes `compose.yaml` or `seccomp-bwrap.json`, copy them again next to `.env` before `up -d`; when it changes the AppArmor profile, install it again and reload it (`apparmor_parser -r -W /etc/apparmor.d/motion-studio-bwrap`). The release notes say so, and [`deploy/README.md`](../deploy/README.md) has the commands.
 
-## The Claude Code plugin
+## Connecting Claude
 
-Members can work on the server's projects from Claude Code on their own computer with the `motion-studio` plugin. Its server address is the app's host, `PLATFORM_ORIGIN` (for example `studio.example.com`), never the preview host. In Claude Code, after installing the plugin, ask Claude to sign in to that address (the `login` tool): the browser opens on the server, where the member approves with a two-step code. The sign-in lasts 90 days; **My account → Computers connected with Claude Code** lists and revokes them. The plugin's git goes through the same address, so the proxy must accept large requests (the nginx file allows 2 GB).
+Members connect their own Claude (claude.ai, the Claude apps, Claude Code) to the server as a remote MCP connector. Its address is the app's host followed by `/mcp`, `PLATFORM_ORIGIN` + `/mcp` (for example `https://studio.example.com/mcp`), never the preview host. In claude.ai and the Claude apps it is added in **Settings → Connectors → Add custom connector**; in Claude Code with `claude mcp add --transport http motion-studio https://studio.example.com/mcp`. The member approves on the server with a two-step code; **My account → Apps connected to Motion Studio** lists and disconnects the connections. The proxy must pass `/mcp`, `/.well-known/`, `/oauth/`, `/p/`, `/u/` and `/d/` to the server (see [DNS](#dns)).
+
+The Claude Code plugin of 0.2.0 (its own sign-in, `/git` and pushes from a local folder) was retired at 0.3.0: updating revokes its sign-ins, and the server deletes the plugin's git repositories (`plugin-git/` in the data volume) at its first start. Versions pushed with it keep their "Claude Code" label. The plugin of 0.3.0 only adds a skill and commands, and works through the connector.
 
 ## Pinned versions
 

@@ -13,7 +13,7 @@ import { LanguageController, t } from '../i18n.ts';
 import { IntegrityStore } from '../project-integrity.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
-import type { PluginSync } from '../creatives/local-sync.ts';
+import type { DraftPlatform } from '../creatives/local-sync.ts';
 import { CodedError, SLUG_RE, WorkspaceStore } from '../workspace-store.ts';
 import { serverDenyPaths } from './agent-isolation.ts';
 import { PlatformAgentRuns } from './agent-runs.ts';
@@ -23,10 +23,9 @@ import { reviewHooksFor } from './review-hooks.ts';
 import { ReviewStore } from './review-store.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
 import { Budgets } from './budgets.ts';
-import { CreativeLocks, LOCK_SWEEP_MS } from './creative-locks.ts';
+import { CreativeLocks, LOCK_SWEEP_MS, LockError } from './creative-locks.ts';
 import type { PlatformDb } from './db.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
-import { GitGateway } from './git-gateway.ts';
 import { PlatformError } from './guards.ts';
 import { ProjectTrash } from './project-trash.ts';
 import { allows, needFor } from './route-policy.ts';
@@ -51,7 +50,14 @@ const BRAND_WRITE_UNDER_CREATIVE = new Set([
 const LOCK_EXEMPT = new Set([
   'POST /api/projects/:slug/creatives/:c/versions/:n/preview-session',
   'DELETE /api/projects/:slug/creatives/:c/versions/:n/preview-session/:token',
+  // Remote MCP: discarding one's own draft changes nothing anyone else sees (the route frees the person's lock).
+  'DELETE /api/projects/:slug/creatives/:c/draft',
+  'DELETE /api/projects/:slug/brand/draft',
+  // Remote MCP (spec §5.6): previewing one's own draft only looks at it, like a version's live preview.
+  'POST /api/projects/:slug/creatives/:c/draft/preview-session',
 ]);
+/** Remote MCP (spec §5.5): a person's draft routes; their reads through the MCP count as the lock's heartbeat. */
+const DRAFT_ROUTE = /\/(?:creatives\/:c|brand)\/draft(?:\/|$)/;
 
 /** A route a core registered: the method and the pattern, as Fastify's `onRoute` reports them. */
 export interface CoreRoute { method: string; url: string }
@@ -64,7 +70,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'pluginSync' | 'projectRemoval'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'draftPlatform' | 'projectRemoval'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -104,13 +110,6 @@ export interface WorkspaceHostOptions {
 
 interface Instance { ready: Promise<FastifyInstance>; bridge: AgentBridge; routes: CoreRoute[] }
 interface LiveSocket { userId: string; close(code: number, reason: string): void }
-
-/** A 423 `locked` refusal that carries the lock held (its holder and scope reach the plugin as `lock`). */
-function lockedError(held: LockView): CodedError {
-  const err = new CodedError(423, t().platform.lockedBy({ name: held.holder.name }), 'locked');
-  err.lock = held;
-  return err;
-}
 
 /**
  * `url` without its first `drop` path segments, `prefix` put in their place. The rest of the path and the query string are
@@ -178,11 +177,6 @@ export class WorkspaceHost {
    * instance (a restore or purge running is refused a second time by it).
    */
   readonly projectTrash: ProjectTrash;
-  /**
-   * Phase 7: the plugin's quarantine repositories (a sync reads the pushed commit there, then deletes its ref). The git
-   * routes serve pushes through this same instance (one lock per repository, one log).
-   */
-  readonly gitGateway: GitGateway;
   private platformPort: number | null = null;
   private closed = false;
   /** One sandbox detection for every core and the admin's agents card (Task 6). */
@@ -217,54 +211,30 @@ export class WorkspaceHost {
     this.sandbox = opts.baseDeps.sandbox ?? cachedSandboxDetection();
     this.jobGate = opts.jobGate ?? null;
     this.reviews = new ReviewStore(opts.store, opts.secretKey, opts.now);
-    this.gitGateway = new GitGateway(opts.dataDir, (line) => console.log(line));
     this.projectTrash = new ProjectTrash({
       db: opts.store, dataDir: opts.dataDir, storage: opts.storage ?? null, git: opts.baseDeps.git, integrity: this.integrity,
     });
   }
 
   /**
-   * Phase 7: a workspace core's side of a sync (`ServerDeps.pluginSync`), for the actor of the request being served (its
-   * `actorScope`): the person's name and email from the users table, their locks, the pushed ref and the audit.
+   * Remote MCP: a workspace core's side of a draft save (`ServerDeps.draftPlatform`), for the actor of the request being
+   * served (its `actorScope`): the person's name and email from the users table, and their locks.
    */
-  private pluginSyncFor(workspaceId: string): PluginSync {
+  private draftPlatformFor(workspaceId: string): DraftPlatform {
     const actor = (): PlatformActor => {
       const a = this.actorScope.getStore();
       if (!a) throw new CodedError(403, t().platform.roleTooLow, 'role');
       return a;
     };
     return {
-      incomingDir: (slug) => this.gitGateway.incomingDir(workspaceId, slug),
       person: () => {
         const a = actor();
         const row = this.opts.store.db.prepare('SELECT name, email FROM users WHERE id = ?').get(a.userId) as { name: string; email: string } | undefined;
         return { name: row?.name.trim() || a.label, email: row?.email ?? a.label };
       },
-      assertWritable: (project, scopes) => {
-        const a = actor();
-        for (const scope of scopes) {
-          const held = this.locks.check(workspaceId, project, scope, a);
-          if (held) throw lockedError(held);
-        }
-      },
-      assertNotLocked: (project, scopes) => {
-        const a = actor();
-        for (const scope of scopes) {
-          const held = this.locks.peek(workspaceId, project, scope, a);
-          if (held) throw lockedError(held);
-        }
-      },
       released: (project, scopes) => {
         const a = actor();
         for (const scope of new Set(scopes.map(lockScopeOf))) this.locks.release(workspaceId, project, scope, a);
-      },
-      done: (project, ref) => this.gitGateway.deleteIncoming(workspaceId, project, ref),
-      synced: (project, details) => {
-        const a = this.actorScope.getStore() ?? null;
-        this.audit.append({
-          ...(a ? auditActorOf(a) : { actorType: 'system' as const, actorId: null, actorLabel: 'system' }),
-          workspaceId, action: 'source.sync', target: project, details,
-        });
       },
     };
   }
@@ -454,8 +424,8 @@ export class WorkspaceHost {
         actor: (req) => this.actorOf(req.raw),
         authorize: (req, reply) => this.authorize(id, req, reply),
       },
-      // Phase 7: a push from a person's own Claude Code becomes a version (`POST /api/projects/:slug/sync`).
-      pluginSync: this.pluginSyncFor(id),
+      // Remote MCP: a person's draft becomes a version (the draft routes).
+      draftPlatform: this.draftPlatformFor(id),
       onRoute: (r) => { routes.push({ method: r.method, url: r.url }); },
     });
     try {
@@ -506,18 +476,44 @@ export class WorkspaceHost {
     // Task 8 (spec §11): a change to a creative, or to the brand kit, locked by someone else is refused; a free one is taken
     // by this change. The creative lock and the project lock never block each other. Bridge calls never get here: the agent
     // works under its starter's lock.
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !LOCK_EXEMPT.has(`${req.method} ${pattern}`)) {
+    const read = req.method === 'GET' || req.method === 'HEAD';
+    const viaMcp = actor.via === 'mcp';
+    if (!read && !LOCK_EXEMPT.has(`${req.method} ${pattern}`)) {
       const params = this.matched.get(raw)!.params;
       const scope = CREATIVE_ROUTE.test(pattern) ? params.c : BRAND_ROUTE.test(pattern) ? PROJECT_LOCK_SCOPE : undefined;
       // Final review B1: "Use as brand logo" writes the brand kit too: the project lock is checked (and taken) first.
       const scopes = scope === undefined ? [] : BRAND_WRITE_UNDER_CREATIVE.has(`${req.method} ${pattern}`) ? [PROJECT_LOCK_SCOPE, scope] : [scope];
       for (const s of params.slug !== undefined ? scopes : []) {
-        const held = this.locks.check(workspaceId, params.slug!, s, actor);
+        // Remote MCP: a draft change holds the lock `via: 'mcp'` (its 15-minute expiry, spec §5.5); any other change made
+        // through the MCP (export, update_creative, a review, variants, subtitles…) takes or checks it like the UI, with the
+        // UI's short expiry, so it leaves no 15-minute lock behind (M1).
+        const held = viaMcp && DRAFT_ROUTE.test(pattern)
+          ? this.touchMcp(workspaceId, params.slug!, s, actor)
+          : this.locks.check(workspaceId, params.slug!, s, actor, { uiExpiry: true });
         // Task 9: with the holder's view (`lock`), so the page names who edits and since when (as the lock routes' 423).
         if (held) return refuse(423, 'locked', t().platform.lockedBy({ name: held.holder.name }), { lock: held });
       }
+    } else if (read && viaMcp && DRAFT_ROUTE.test(pattern)) {
+      // Remote MCP: reading one's draft is activity on the lock one holds (a stateless MCP has no page to beat from). A read
+      // never takes a free lock, and someone else's does not stop a read of one's own draft: the next change says it.
+      const { slug, c } = this.matched.get(raw)!.params;
+      const scope = c ?? PROJECT_LOCK_SCOPE;
+      const mine = slug !== undefined
+        && this.locks.list(workspaceId).some((l) => l.project === slug && l.scope === scope && l.holder.userId === actor.userId);
+      if (mine) this.touchMcp(workspaceId, slug!, scope, actor);
     }
     return undefined;
+  }
+
+  /** The MCP's heartbeat on a scope (`CreativeLocks.touchMcp`): null when the person holds it now, else the holder's view. */
+  private touchMcp(workspaceId: string, project: string, scope: string, actor: PlatformActor): LockView | null {
+    try {
+      this.locks.touchMcp(workspaceId, project, scope, actor);
+      return null;
+    } catch (err) {
+      if (err instanceof LockError) return err.lock;
+      throw err;
+    }
   }
 
   /**

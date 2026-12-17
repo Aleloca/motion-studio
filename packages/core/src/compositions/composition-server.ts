@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { lstat, realpath } from 'node:fs/promises';
-import { basename, dirname, join, posix } from 'node:path';
+import { basename, dirname, join, posix, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { FileHandle } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
@@ -54,6 +54,10 @@ import { SessionTokens } from './serve-token.ts';
  *   there (the base always wins), and only when it is missing there from the staging folder, with the same confined-read
  *   checks, the same headers and byte ranges; the staging folder must still be the real folder attached (dev, ino). A staged
  *   video's normalised file joins the session's media (`addMedia`), served as `media/<i>.mp4` like the others.
+ * - **folder sessions** (remote MCP, spec §5.6): a preview of a person's draft serves the draft's own composition folder,
+ *   `<draft>/compositions/<format>` (`versionDir: ''`, so its paths are `/<token>/compositions/<format>/…`), read-only and
+ *   live: with `load`, the runtime page reads the composition again at every request (the folder must still be the one
+ *   minted), so a write to the draft shows on reload with the same token. Its normalised media belong to `projectDir`'s cache.
  */
 
 /** The CSP of every response (spec §5.2). `frame-ancestors` is appended on the runtime page only (README "Headers"). */
@@ -125,12 +129,25 @@ export interface CompositionServerOptions {
 export interface MintSessionOptions {
   /** The creative folder. */
   creativeDir: string;
-  /** The version folder relative to `creativeDir`, `/`-separated (`outputs/v3`). */
+  /**
+   * The version folder relative to `creativeDir`, `/`-separated (`outputs/v3`); `''` for a folder session, whose composition
+   * folder is `<creativeDir>/compositions/<format>` (a draft, see the module comment).
+   */
   versionDir: string;
   /** The format id: the composition folder is `<creativeDir>/<versionDir>/compositions/<format>`. */
   format: string;
   /** The parsed, normalised and validated `composition.json` (inlined into the runtime page, never read by the server). */
   composition: unknown;
+  /**
+   * Preview only: reads the composition again (parsed, normalised and validated) each time the runtime page is served, in
+   * place of `composition` (a draft's live preview). A rejection answers 404.
+   */
+  load?: () => Promise<unknown>;
+  /**
+   * A folder session's project (`versionDir: ''`): the composition folder must be inside its `.studio/drafts/`, and the
+   * session's media come from its cache. Without it, the creative's project (`<project>/creatives/<slug>`) is used.
+   */
+  projectDir?: string;
   /** `render` (top-level page driven over CDP, `frame-ancestors 'none'`) or `preview` (sandboxed iframe of the UI). */
   mode: CompositionMode;
   /** Preview only, required: the UI origin embedding the iframe; one of `uiOrigins`. It becomes `frame-ancestors`. */
@@ -234,6 +251,11 @@ export interface CompositionServer {
    * compositions/<format>`), or when the server is closed.
    */
   mintSession(o: MintSessionOptions): Promise<CompositionSession>;
+  /**
+   * The embedding origin (`parentOrigin`) of a live preview session, or null (unknown, ended, expired, or a render
+   * session): what the platform's `/p/<token>` page checks before it hosts the token's runtime page.
+   */
+  previewParent(token: string): string | null;
   /** Ends every session, drops open connections and stops listening. */
   close(): Promise<void>;
 }
@@ -247,13 +269,21 @@ interface Session {
   compDev: number;
   compIno: number;
   composition: unknown;
+  /** A live session's composition reader (`MintSessionOptions.load`). */
+  load: (() => Promise<unknown>) | null;
+  /** The session's media by clip source as minted (re-applied to a composition `load` reads). */
+  mediaBySrc: ReadonlyMap<string, { index: number; media: SessionMediaFile }>;
   frameAncestors: string;
+  /** Preview or render. */
+  mode: CompositionMode;
   /** Preview: the runtime page also gets the sandbox CSP, so it is opaque even when opened top-level. */
   sandboxed: boolean;
   /** The normalised media served to this session: the real media folder (and its identity) and the file names by index. */
   media: { dir: string; dev: number; ino: number; names: string[] } | null;
-  /** Real path of the creative folder when minted (the staging folder and added media must belong to its project). */
+  /** Real path of the creative folder when minted (the staging folder must belong to its project). */
   realCreative: string;
+  /** Real path of the project whose media cache the session may serve (null: none). */
+  realProject: string | null;
   /** The staging overlay (preview only): the real staging folder and its identity. */
   staging: { dir: string; dev: number; ino: number } | null;
   /** The localized preview's project files (preview only): the real project folder and the sha256 of each served path. */
@@ -318,16 +348,20 @@ const finitePositive = (n: unknown, max: number) => typeof n === 'number' && Num
 /** Most media files one session serves (minted and added together). */
 const MAX_SESSION_MEDIA = 1000;
 
+/** The project of a real creative folder (`<project>/creatives/<slug>`), or null when it is not one. */
+const projectOfCreative = (realCreative: string): string | null => (basename(dirname(realCreative)) === 'creatives' ? dirname(dirname(realCreative)) : null);
+
 /**
  * Checks a media cache folder: only the core's, `<project>/.studio/cache/media`, with no link from the project folder down,
- * and the one of the creative's own project (`<project>/creatives/<slug>`). The real folder and its identity; throws when refused.
+ * and the one of the session's project (`realProject`: the creative's own, or a folder session's). The real folder and its
+ * identity; throws when refused.
  */
-async function checkedMediaDir(dir: string, realCreative: string): Promise<NonNullable<Session['media']>> {
+async function checkedMediaDir(dir: string, realProject: string | null): Promise<NonNullable<Session['media']>> {
   const tail = ['.studio', 'cache', 'media'];
   if (typeof dir !== 'string' || !dir.endsWith(join('', ...tail)) || basename(dirname(dirname(dir))) !== '.studio') throw new Error('composition server: not a media cache folder');
   const real = await realpath(dir);
   if (real !== join(await realpath(join(dir, '..', '..', '..')), ...tail)) throw new Error('composition server: the media folder is reached through a link');
-  if (basename(dirname(realCreative)) !== 'creatives' || real !== join(dirname(dirname(realCreative)), ...tail)) {
+  if (realProject === null || real !== join(realProject, ...tail)) {
     throw new Error('composition server: the media folder is not the creative project\'s');
   }
   const info = await lstat(real);
@@ -357,10 +391,10 @@ function mediaIndex(names: string[], name: string): number {
 }
 
 /** Checks a session's media and indexes it: the real folder, each file's served index, the clip map. Throws when refused. */
-async function checkedMedia(m: SessionMedia, realCreative: string): Promise<{ session: NonNullable<Session['media']>; bySrc: Map<string, { index: number; media: SessionMediaFile }> }> {
+async function checkedMedia(m: SessionMedia, realProject: string | null): Promise<{ session: NonNullable<Session['media']>; bySrc: Map<string, { index: number; media: SessionMediaFile }> }> {
   if (typeof m !== 'object' || m === null || typeof m.dir !== 'string' || !(m.clips instanceof Map)) throw new Error('composition server: bad media');
   if (m.clips.size > MAX_SESSION_MEDIA) throw new Error('composition server: too many media files');
-  const session = await checkedMediaDir(m.dir, realCreative);
+  const session = await checkedMediaDir(m.dir, realProject);
   const bySrc = new Map<string, { index: number; media: SessionMediaFile }>();
   for (const [src, f] of m.clips) {
     await checkMediaFile(src, f, m.dir);
@@ -389,9 +423,10 @@ function checkedOrigins(list: readonly string[]): readonly string[] {
   return list;
 }
 
-/** `/`-separated segments of a safe `versionDir`, or null. */
+/** `/`-separated segments of a safe `versionDir` (none for `''`, a folder session), or null. */
 function versionSegments(v: unknown): string[] | null {
-  if (typeof v !== 'string' || v.length === 0 || v.length > 256) return null;
+  if (v === '') return [];
+  if (typeof v !== 'string' || v.length > 256) return null;
   const segs = v.split('/');
   return segs.length <= 8 && segs.every((s) => VERSION_SEGMENT_RE.test(s)) ? segs : null;
 }
@@ -596,6 +631,13 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
     return r === true;
   }
 
+  /** Whether a session's composition folder is still the very directory minted (real path, device and inode). */
+  async function compStill(session: Session): Promise<boolean> {
+    if ((await realpath(session.compDir).catch(() => null)) !== session.compDir) return false;
+    const st = await lstat(session.compDir).catch(() => null);
+    return st !== null && st.isDirectory() && st.dev === session.compDev && st.ino === session.compIno;
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const headers = baseHeaders();
     if (req.headers.host !== expectedHost && (publicHost === null || req.headers.host !== publicHost)) return send(res, 421, headers);
@@ -612,8 +654,16 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
       if (name === 'index.html') {
         const page = await readRegularFile(join(distDir, 'index.html'), MAX_RUNTIME_PAGE_BYTES);
         if (page.kind !== 'file') return notFound();
+        // A live session reads its composition now, from the very folder minted (a draft's live preview).
+        let composition = session.composition;
+        if (session.load) {
+          if (!(await compStill(session))) return notFound();
+          const read = await session.load().catch(() => null);
+          if (typeof read !== 'object' || read === null || tokens.get(target.token) !== session) return notFound();
+          composition = session.media ? withSessionMedia(read, session.mediaBySrc) : read;
+        }
         const html = renderRuntimePage(page.data.toString('utf8'), {
-          base: `../${session.versionDir}/compositions/${session.format}/`, composition: session.composition,
+          base: `../${session.versionDir === '' ? '' : `${session.versionDir}/`}compositions/${session.format}/`, composition,
           ...(session.safeZone ? { safeZone: session.safeZone } : {}), ...(session.subtitles ? { subtitles: session.subtitles } : {}),
         });
         const body = Buffer.from(html, 'utf8');
@@ -647,11 +697,7 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
     const layer = rel.startsWith('layers/') && ext === '.html';
     if (layer && dest !== 'iframe') return notFound();
     // Still the very directory minted: same real path, same device and inode (a swapped-in real folder is refused too).
-    const stillThere = async () => {
-      if ((await realpath(session.compDir).catch(() => null)) !== session.compDir) return false;
-      const st = await lstat(session.compDir).catch(() => null);
-      return st !== null && st.isDirectory() && st.dev === session.compDev && st.ino === session.compIno;
-    };
+    const stillThere = () => compStill(session);
     if (!(await stillThere())) return notFound();
     // The staging overlay: an `assets/lib/…` file missing from the composition folder (only then) comes from the staging one.
     const staging = session.staging;
@@ -740,12 +786,21 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
       if (compDir !== join(realCreative, ...segs, 'compositions', o.format)) throw new Error('composition server: the composition folder is reached through a link');
       const dirInfo = await lstat(compDir);
       if (!dirInfo.isDirectory()) throw new Error('composition server: the composition folder is not a directory');
-      const media = o.media === undefined ? null : await checkedMedia(o.media, realCreative);
+      if (o.load !== undefined && (typeof o.load !== 'function' || o.mode !== 'preview')) throw new Error('composition server: only a preview reads its composition live');
+      let realProject = projectOfCreative(realCreative);
+      if (o.projectDir !== undefined) {
+        // A folder session's project: the folder must be one of its drafts (`<project>/.studio/drafts/…`).
+        if (segs.length !== 0 || typeof o.projectDir !== 'string') throw new Error('composition server: only a folder session names its project');
+        realProject = await realpath(o.projectDir);
+        if (!compDir.startsWith(join(realProject, '.studio', 'drafts') + sep)) throw new Error('composition server: the folder is not one of the project\'s drafts');
+      }
+      const media = o.media === undefined ? null : await checkedMedia(o.media, realProject);
       if (closed) throw new Error('composition server: closed');
       const data: Session = {
         versionSegments: segs, versionDir: segs.join('/'), format: o.format, compDir, compDev: dirInfo.dev, compIno: dirInfo.ino,
-        composition: media ? withSessionMedia(o.composition, media.bySrc) : o.composition, frameAncestors, sandboxed: o.mode === 'preview',
-        media: media?.session ?? null, realCreative, staging: null, locale: null, safeZone: safeZoneOf(o.safeZone),
+        composition: media ? withSessionMedia(o.composition, media.bySrc) : o.composition, load: o.load ?? null, mediaBySrc: media?.bySrc ?? new Map(),
+        frameAncestors, mode: o.mode, sandboxed: o.mode === 'preview',
+        media: media?.session ?? null, realCreative, realProject, staging: null, locale: null, safeZone: safeZoneOf(o.safeZone),
         subtitles: typeof o.subtitles === 'object' && o.subtitles !== null ? o.subtitles : undefined,
       };
       const { token, expiresAt } = tokens.mint(data, ttl);
@@ -792,7 +847,7 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
         async addMedia(src, f) {
           liveData();
           const dir = typeof f?.file === 'string' ? dirname(f.file) : '';
-          const checked = await checkedMediaDir(dir, realCreative);
+          const checked = await checkedMediaDir(dir, data.realProject);
           await checkMediaFile(src, f, dir);
           const d = liveData();
           if (d.media && (d.media.dir !== checked.dir || d.media.dev !== checked.dev || d.media.ino !== checked.ino)) throw new Error('composition server: another media folder');
@@ -802,6 +857,10 @@ export async function startCompositionServer(opts: CompositionServerOptions): Pr
           return { index: mediaIndex(d.media.names, name), media: f };
         },
       };
+    },
+    previewParent(token) {
+      const s = tokens.get(token);
+      return s && s.mode === 'preview' ? s.frameAncestors : null;
     },
     async close() {
       closed = true;

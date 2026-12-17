@@ -1,6 +1,6 @@
 {
   "name": "motion-studio-monorepo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.9.0",
@@ -15,8 +15,7 @@
     "check:i18n": "node scripts/check-i18n.mjs",
     "build": "pnpm --filter @motion-studio/composition-runtime build && pnpm --filter @motion-studio/web build",
     "dev": "pnpm --parallel --filter @motion-studio/core --filter @motion-studio/web dev",
-    "platform:dev": "pnpm --filter @motion-studio/core platform:dev",
-    "build:plugin": "pnpm --filter @motion-studio/mcp build"
+    "platform:dev": "pnpm --filter @motion-studio/core platform:dev"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

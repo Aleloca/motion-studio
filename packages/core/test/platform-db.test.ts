@@ -48,6 +48,37 @@ describe('platform db', () => {
     raw.close();
   });
 
+  it('v13: the locks of a v12 database are kept, and a lock may now be held via mcp', () => {
+    const p = openPlatformDb(dir);
+    // Back to v12's table (the old CHECK), with a lock held from the plugin.
+    p.db.exec(`DROP TABLE upload_links; DROP TABLE creative_locks; DELETE FROM schema_version WHERE version >= 13;
+      CREATE TABLE creative_locks (workspace_id TEXT NOT NULL, project TEXT NOT NULL, scope TEXT NOT NULL, holder_id TEXT NOT NULL,
+        since INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, takeover_by TEXT, takeover_at INTEGER,
+        via TEXT CHECK (via IS NULL OR via = 'plugin'), PRIMARY KEY (workspace_id, project, scope));
+      INSERT INTO creative_locks VALUES ('w', 'acme', 'promo', 'u1', 1, 2, 3, NULL, NULL, 'plugin');`);
+    expect(() => p.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'other', 'u1', 1, 2, 3, NULL, NULL, 'mcp')`)).toThrow();
+    p.close();
+    const again = openPlatformDb(dir);
+    // Kept by v13; v15 (0.3.0) then releases the lock the retired plugin held.
+    expect(again.db.prepare('SELECT scope, via, last_active_at FROM creative_locks').all()).toEqual([]);
+    again.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'other', 'u1', 1, 2, 3, NULL, NULL, 'mcp')`);
+    expect(() => again.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'third', 'u1', 1, 2, 3, NULL, NULL, 'x')`)).toThrow();
+    again.close();
+  });
+
+  it('v14: upload links keep only the token hash, and go with their connection', () => {
+    const p = openPlatformDb(dir);
+    addUser(p.db, 'u1');
+    p.db.prepare(`INSERT INTO workspaces (id, name, created_at, created_by) VALUES ('w1','W',1,'u1')`).run();
+    p.db.prepare(`INSERT INTO mcp_connections (id, user_id, client_id, client_name, created_at) VALUES ('c1','u1','x','Claude',1)`).run();
+    p.db.prepare(`INSERT INTO upload_links (token_hash, user_id, connection_id, workspace_id, project, scope, expires_at, created_at) VALUES ('h','u1','c1','w1','acme','library',2,1)`).run();
+    expect(p.db.prepare('SELECT files_json FROM upload_links').get()).toEqual({ files_json: '[]' });
+    expect(() => p.db.prepare(`INSERT INTO upload_links (token_hash, user_id, connection_id, workspace_id, project, scope, expires_at, created_at) VALUES ('h2','u1','c1','w1','acme','brand',2,1)`).run()).toThrow();
+    p.db.prepare(`DELETE FROM mcp_connections WHERE id = 'c1'`).run();
+    expect(p.db.prepare('SELECT COUNT(*) AS n FROM upload_links').get()).toEqual({ n: 0 });
+    p.close();
+  });
+
   it('deleting a user cascades to sessions and memberships', () => {
     const p = openPlatformDb(dir);
     addUser(p.db, 'u1');

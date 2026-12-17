@@ -261,7 +261,9 @@ const renderBody = z.object({
  * (Phase 10b): the session this one renews; the editor's staged files move to the new one when both show the same version
  * and format.
  */
-const previewBody = z.object({ format: z.string().min(1).max(200), parentOrigin: z.string().min(1).max(200), renewFrom: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional() }).strict();
+const previewBody = z.object({ format: z.string().min(1).max(200), parentOrigin: z.string().min(1).max(200), renewFrom: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
+  /** Remote MCP (spec §5.6): a preview link's session (`preview_version`), capped apart from the UI's. */
+  link: z.literal(true).optional() }).strict();
 /**
  * Staging a file for an editor draft (Phase 10b): the live preview session, and a library asset, a brand font or an SVG
  * edited in the editor (SVG inner editor). An edited SVG's `content` is bounded here only as transport (twice the SVG
@@ -1446,7 +1448,7 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     // The subtitles the version's render draws by default (subtitles Task 18, U8), staged into the session's page.
     const subtitles = async (c: Composition) => (await stageDefaultSubtitles(creativeDir, (await ref.store.get(ref.creativeSlug)).brief, c))?.data ?? null;
     return ctx.previews.mintPreview({ projectDir: ref.projectDir, creativeDir, creativeSlug: ref.creativeSlug, n }, version, body.format, body.parentOrigin, currentLocale(),
-      { ...(body.renewFrom !== undefined ? { renewFrom: body.renewFrom } : {}), subtitles });
+      { ...(body.renewFrom !== undefined ? { renewFrom: body.renewFrom } : {}), subtitles, ...(body.link ? { link: true } : {}) });
   });
 
   /**

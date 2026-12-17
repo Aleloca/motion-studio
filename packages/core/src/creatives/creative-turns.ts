@@ -305,7 +305,10 @@ export function directEditSteps(versions: readonly VersionEntry[], base: Version
   const out: DirectEditStep[] = [];
   let v: VersionEntry | undefined = base;
   for (let i = 0; madeOutsideAgent(v) && i < versions.length; i++) {
-    out.unshift({ n: v!.n, request: v!.request, ...(v!.origin === 'local' ? { author: v!.author ?? '' } : {}) });
+    out.unshift({
+      n: v!.n, request: v!.request,
+      ...(v!.origin === 'local' || v!.origin === 'mcp' ? { author: v!.author ?? '' } : {}), ...(v!.origin === 'mcp' ? { via: 'mcp' as const } : {}),
+    });
     const from: number | null = v!.basedOn;
     v = from === null ? undefined : versions.find((x) => x.n === from);
   }

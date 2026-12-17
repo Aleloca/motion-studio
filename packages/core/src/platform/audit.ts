@@ -3,26 +3,34 @@ import type { PlatformDb } from './db.ts';
 
 const DAY = 86_400_000;
 
-/** The audit's `client` of a request: the plugin for a local Claude Code, the desktop app (Electron's user agent) or a browser. */
-export function clientOf(userAgent: string | undefined, plugin = false): 'browser' | 'desktop' | 'plugin' {
-  if (plugin) return 'plugin';
+/**
+ * The audit's `client` of a request: a person's own Claude through the remote MCP (`via`; `plugin` for the local plugin's
+ * rows, before 0.3.0), the desktop app (Electron's user agent) or a browser.
+ */
+export function clientOf(userAgent: string | undefined, via?: 'plugin' | 'mcp'): 'browser' | 'desktop' | 'plugin' | 'mcp' {
+  if (via) return via;
   return /\bElectron\//.test(userAgent ?? '') ? 'desktop' : 'browser';
 }
 
-/** The plugin's mark an actor carries when its request signed in with a plugin token (phase 7). */
+/**
+ * The remote MCP's mark an actor carries (`via: 'mcp'`, `tokenName` the connector's client name). `plugin`: an actor of
+ * the local plugin, retired at 0.3.0 (no request carries it any more; older records still read).
+ */
 export interface PluginVia {
-  via?: 'plugin';
+  via?: 'plugin' | 'mcp';
   tokenName?: string;
 }
 
 /**
  * The actor fields of an audit row for a person's action. From the plugin: `actorType: 'plugin'`, the label
- * `<email> · <token name>` and client `plugin`. Otherwise the user, with no client (the rows as they always were).
+ * `<email> · <token name>` and client `plugin`. From the remote MCP the same, with the connector's client name and client
+ * `mcp` (the table's actor types stay as they are: a person's Claude acting for them). Otherwise the user, with no client
+ * (the rows as they always were).
  */
 export function auditActorOf(a: { userId: string; label: string; ip?: string | null } & PluginVia):
   Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip' | 'client'> {
-  if (a.via === 'plugin') {
-    return { actorType: 'plugin', actorId: a.userId, actorLabel: `${a.label} · ${a.tokenName ?? '?'}`, ip: a.ip ?? null, client: 'plugin' };
+  if (a.via === 'plugin' || a.via === 'mcp') {
+    return { actorType: 'plugin', actorId: a.userId, actorLabel: `${a.label} · ${a.tokenName ?? '?'}`, ip: a.ip ?? null, client: a.via };
   }
   return { actorType: 'user', actorId: a.userId, actorLabel: a.label, ip: a.ip ?? null };
 }
