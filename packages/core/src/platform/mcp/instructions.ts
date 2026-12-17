@@ -27,7 +27,7 @@ New creatives, briefs and formats are made with the project tools, never by writ
 - a video: \`analyze_video\` has the server's Claude describe and transcribe it, \`get_video_analysis\` reads the result; both answer links to watch and download. Pass on any question it asks;
 - \`export\` answers download links; review: \`check_feedback\`, \`share_with_client\`, \`reply\`; locks: \`list_locks\`, \`request_takeover\`;
 - long work answers \`{ job, done: false }\` when not done in about 200 s: \`wait_job\`.
-To send a file attached to the chat, get an \`upload_link\` and send the file yourself with \`curl -F file=@<path> <url>\` if you have an environment for it. If the network refuses the server's domain, name the domain to the person, say it can be allowed in claude.ai under Settings → Capabilities, and give them the link to use by hand.
+To send a file attached to the chat, get an \`upload_link\` and send the file yourself with \`curl -F file=@<path> <url>\` if you have an environment for it. If the network refuses the server's domain, pass on the steps \`upload_link\` answers to allow it in claude.ai (Settings → Capabilities), and give them the link to use by hand.
 
 Translations and the server's own agent stay in the app (video analysis is the one exception). Motion Studio renders compositions itself: never render media or install renderers.
 

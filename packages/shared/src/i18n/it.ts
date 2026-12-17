@@ -317,6 +317,8 @@ export const it: Messages = {
     moments: 'Momenti utili',
     transcript: 'Trascrizione',
     tags: 'Tag',
+    /** The look, on the page Claude links. */
+    look: { title: 'Aspetto', colours: 'Colori', typography: 'Tipografia', framing: 'Inquadratura', audio: 'Audio' },
     onScreenText: 'Testo a schermo',
     seek: (p) => `Vai a ${p.time}`,
     automatic: 'Trascrizione automatica: i nomi possono essere sbagliati.',

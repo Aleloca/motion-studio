@@ -36,7 +36,7 @@ export async function waitForJob(ctx: McpContext, ws: string, jobId: string, ms:
   for (;;) {
     const job = (await ctx.call<JobSummary[]>('GET', `/api/w/${encodeURIComponent(ws)}/jobs`)).find((j) => j.id === jobId);
     if (!job) {
-      if (++missing >= 3) throw new McpToolError(404, 'job-gone', 'The server no longer lists this job: check the result in the app.');
+      if (++missing >= 3) throw new McpToolError(404, 'job-gone', 'The server no longer lists this job (it may have restarted). For a video analysis, call get_video_analysis with the same video: it gives the result, or says what to do. For anything else, check the result in the app.');
     } else {
       missing = 0;
       if (ENDED.has(job.state)) return { done: true, job };

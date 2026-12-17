@@ -32,11 +32,13 @@ describe('parseAnalysisBody reads renderBody', () => {
     expect(p.timeline[2]!.speech).toEqual([{ at: 3725.5, text: 'Fine' }]);
     expect(p.usableMoments).toEqual([{ from: 12, to: 18, why: 'Clean logo reveal' }]);
     expect(p.transcript).toEqual([{ from: 13.2, to: 13.9, text: 'Ciao "a tutti"' }, { from: 3725.5, to: 3727, text: 'Fine' }]);
+    expect(p.look).toEqual({ colours: '#ffffff', typography: 'Sans', framing: 'Product', audio: 'Voice' });
     expect(p.tags).toEqual(['demo', 'logo']);
   });
 
   it('an empty analysis and a body without a timeline', () => {
     const p = parseAnalysisBody(renderBody({ ...header, transcript: 'none-no-speech' }, { summary: '', timeline: [], usableMoments: [], look: null, transcript: [], tags: [] }))!;
+    expect(p.look).toBeUndefined();
     expect(p).toEqual({ summary: '', timeline: [], usableMoments: [], transcript: [], tags: [] });
     expect(parseAnalysisBody('Note mie sul video.\n## Altro\n- x')).toBeNull();
   });

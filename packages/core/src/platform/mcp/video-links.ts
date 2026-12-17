@@ -2,7 +2,7 @@ import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import {
-  parseAnalysisBody, transcriptSrt, transcriptTxt, transcriptVtt,
+  LOOK_PARTS, parseAnalysisBody, transcriptSrt, transcriptTxt, transcriptVtt,
   type AnalysisBody, type PlatformActor, type SidecarHeader, type VideoAnalysisView,
 } from '@motion-studio/shared';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -288,6 +288,7 @@ function videoPageHtml(o: {
 <h2>${escapeHtml(v.timeline)}</h2>${a.timeline.length ? rows(a.timeline.map((s) => row(s.from, text(s.onScreen)
     + (s.onScreenText.length ? muted(`${v.onScreenText}: ${s.onScreenText.join(' · ')}`) : '')))) : muted(x.noScenes)}
 ${a.usableMoments.length ? `<h2>${escapeHtml(v.moments)}</h2>${rows(a.usableMoments.map((m) => row(m.from, text(m.why))))}` : ''}
+${a.look ? `<h2>${escapeHtml(v.look.title)}</h2>${LOOK_PARTS.filter((k) => a.look![k]).map((k) => text(`${v.look[k]}: ${a.look![k]}`)).join('\n')}` : ''}
 <h2>${escapeHtml(v.transcript)}</h2>${a.transcript.length ? `${muted(v.automatic)}${rows(a.transcript.map((l) => row(l.from, text(l.text))))}` : muted(noTranscript)}`;
   };
 

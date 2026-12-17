@@ -319,6 +319,8 @@ export const en = {
     moments: 'Usable moments',
     transcript: 'Transcript',
     tags: 'Tags',
+    /** The look, on the page Claude links. */
+    look: { title: 'Look', colours: 'Colours', typography: 'Typography', framing: 'Framing', audio: 'Audio' },
     onScreenText: 'On-screen text',
     seek: (p: { time: string }) => `Go to ${p.time}`,
     automatic: 'Automatic transcript: names may be wrong.',

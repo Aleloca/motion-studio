@@ -14,7 +14,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { messages, type JobSummary, type SidecarHeader, type VideoAnalysisView, type WhisperFound } from '@motion-studio/shared';
-import { parseSidecar } from '../src/analysis/sidecar.ts';
+import { mergeTranscript, parseSidecar, renderSidecar } from '../src/analysis/sidecar.ts';
 import type { CommandExec, CommandResult } from '../src/exec.ts';
 import { Git } from '../src/git.ts';
 import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
@@ -315,6 +315,7 @@ describe('video analysis through the MCP', { timeout: 120_000 }, () => {
     expect([full!.density, reduced!.density]).toEqual(['full', 'reduced']);
     expect(full!.tokens).toBeGreaterThan(reduced!.tokens);
     for (const o of [full!, reduced!]) expect(text(asked)).toContain(`${o.tokens} tokens`);
+    expect(text(asked)).toMatch(new RegExp(`no longer wants it[^\\n]*cancel_job[^\\n]*${q.job}`));
 
     // The length answered, the paid transcription is the next question of the same job.
     const next = await call(m, 'analyze_video', { ...s.at, density: 'reduced' });
@@ -346,6 +347,7 @@ describe('video analysis through the MCP', { timeout: 120_000 }, () => {
     expect(q.options).toContainEqual({ transcription: 'openai', costUsd: COST });
     expect(q.options).toContainEqual({ transcription: 'none', costUsd: 0 });
     expect(text(asked)).toContain(`max_usd: ${COST}`);
+    expect(text(asked)).toMatch(new RegExp(`no longer wants it[^\\n]*cancel_job[^\\n]*${q.job}`));
 
     const noYes = await call(m, 'analyze_video', { ...s.at, transcription: 'openai' });
     expect(noYes.isError).toBeFalsy();
@@ -372,6 +374,26 @@ describe('video analysis through the MCP', { timeout: 120_000 }, () => {
     expect(budgets.spent(s.ws.id).openai).toBeCloseTo(COST, 5);
     const row = new AuditLog(p).query({ workspaceId: s.ws.id }).entries.find((e) => e.action === 'service.call');
     expect(row).toMatchObject({ actorId: s.mia.user.id, actorLabel: `${s.mia.user.email} · Claude` });
+  });
+
+  it('a question the person drops: cancel_job ends the held job', async () => {
+    video.durationSec = 1500;
+    const s = await setup();
+    const m = await connect(s.mia.token);
+    const { job } = json<Question>(await call(m, 'analyze_video', s.at));
+    const r = await call(m, 'cancel_job', { workspace: s.ws.id, job });
+    expect(r.isError, text(r)).toBeFalsy();
+    await vi.waitFor(async () => expect((await s.jobs()).filter((j) => !['succeeded', 'failed', 'cancelled'].includes(j.state))).toEqual([]), { timeout: 10_000 });
+    expect(json<{ state: string }>(await call(m, 'get_video_analysis', s.at)).state).not.toBe('waiting');
+  });
+
+  it('wait_job on a job the server lost says where a video analysis is read', async () => {
+    const s = await setup();
+    const m = await connect(s.mia.token);
+    const r = await call(m, 'wait_job', { workspace: s.ws.id, job: 'lost-in-a-restart' });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain('get_video_analysis');
+    expect(text(r)).toContain('in the app');
   });
 
   it('the workspace budget still refuses a confirmed transcription', async () => {
@@ -614,8 +636,56 @@ describe('video analysis through the MCP', { timeout: 120_000 }, () => {
     const r = await call(m, 'get_video_analysis', s.at);
     expect(text(r).length).toBeLessThanOrEqual(100_000);
     expect(text(r).length).toBeGreaterThan(90_000);
-    expect(text(r)).toContain('cut here');
+    expect(text(r)).toContain('Cut here');
+    expect(text(r)).toContain('links.analysis');
+    expect(text(r)).not.toContain('links.transcript.txt');
     expect(json<Done>(r).links.analysis).toContain('/analysis.md');
+  });
+
+  /** A saved analysis with `lines` lines of speech, two seconds each, as the core writes it. */
+  async function spoken(s: Setup, m: Client, lines: number, said: (i: number) => string) {
+    const first = call(m, 'analyze_video', s.at);
+    await finishRun(s, 0);
+    await first;
+    const transcript = Array.from({ length: lines }, (_, i) => ({ from: i * 2, to: i * 2 + 1.5, text: said(i) }));
+    const header = { ...s.header(), durationSec: lines * 2 };
+    writeFileSync(join(s.projectDir, 'assets', '.analysis', 'spot.mp4.md'), renderSidecar(header, {
+      summary: 'A long talk.', timeline: mergeTranscript([{ from: 0, to: lines * 2, onScreen: 'A stage', onScreenText: ['ACME'] }], transcript),
+      usableMoments: [{ from: 1, to: 2, why: 'the laugh' }], look: { colours: ['#ff0000'], typography: 'Serif', framing: 'Wide', audio: 'Voice' }, transcript, tags: ['talk'],
+    }));
+  }
+
+  it('the speech comes once, in the transcript; the file and its page keep it in the timeline too', async () => {
+    const s = await setup();
+    const m = await connect(s.mia.token);
+    await spoken(s, m, 1500, (i) => `Line ${i} says "${'w'.repeat(12)}".`);
+    const r = await call(m, 'get_video_analysis', s.at);
+    const t = text(r);
+    expect(t.match(/Line 1499 says/g)).toHaveLength(1);
+    expect(t.match(/Line 7 says/g)).toHaveLength(1);
+    expect(t.slice(0, t.indexOf('## Transcript'))).not.toContain('Line 7 says');
+    for (const part of ['A stage', 'On-screen text: "ACME"', 'the laugh', 'Serif', 'talk']) expect(t).toContain(part);
+    expect(t).not.toContain('Cut here');
+    const md = await (await fetch(json<Done>(r).links.analysis)).text();
+    expect(md.match(/Line 7 says/g)).toHaveLength(2);
+  });
+
+  it('a transcript too long for the chat: what was cut, from when, and where the whole of it is', async () => {
+    const s = await setup();
+    const m = await connect(s.mia.token);
+    await spoken(s, m, 3000, (i) => `Line ${i} ${'w'.repeat(40)}`);
+    const r = await call(m, 'get_video_analysis', s.at);
+    const t = text(r);
+    expect(t.length).toBeLessThanOrEqual(100_000);
+    expect(t.length).toBeGreaterThan(95_000);
+    const shown = [...t.matchAll(/^- \[([\d:.]+)–[\d:.]+\] Line (\d+) w{40}$/gm)];
+    expect(shown.length).toBeGreaterThan(1000);
+    const note = /^\[Cut here.*\]$/m.exec(t)![0];
+    expect(note).toContain(`Transcript, after ${shown.at(-1)![1]!.split('.')[0]}`);
+    expect(note).toContain('Tags');
+    expect(note).toContain('links.transcript.txt');
+    expect(note).toContain('links.analysis');
+    expect(await (await fetch(json<Done>(r).links.transcript!.txt)).text()).toContain('Line 2999');
   });
 });
 
@@ -726,11 +796,12 @@ describe('a brief written through the MCP starts no video analysis', { timeout: 
     expect(runner.runs).toEqual([]);
   });
 
-  it('the two tools say that a video in assets is not analysed by itself', () => {
+  it('the two tools say when a video in assets is analysed: at the first turn in the app, or with analyze_video', () => {
     for (const name of ['create_creative', 'update_creative']) {
       const d = builtInMcpTools().find((t) => t.name === name)!.description;
-      expect(d, name).toMatch(/not analysed by itself/);
-      expect(d, name).toContain('analyze_video');
+      expect(d, name).toContain('starts no analysis');
+      expect(d, name).toMatch(/first turn in the app/);
+      expect(d, name).toMatch(/analyze_video does it when the person asks/);
     }
   });
 });

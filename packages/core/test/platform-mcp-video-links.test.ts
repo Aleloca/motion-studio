@@ -222,6 +222,24 @@ describe('video links', { timeout: 60_000 }, () => {
     for (const url of allOf(l)) await expectEnded(url);
   });
 
+  it('the look is on the page, with its names in the page language, and escaped; none: no section', async () => {
+    const l = analysed();
+    const heads = said((m) => m.videoAnalysis.look.title).map((h) => `<h2>${h}</h2>`);
+    const none = await (await fetch(l.page)).text();
+    expect(heads.some((h) => none.includes(h))).toBe(false);
+    put(sidecarPathOf(FILE), renderSidecar(header(), {
+      summary: 'x', timeline: [], usableMoments: [], transcript: SPEECH, tags: [],
+      look: { colours: ['#FF0000', '#00ff00'], typography: 'Bold <b>sans</b>', framing: '', audio: '<img src=x onerror=alert(1)>' },
+    }));
+    const html = await (await fetch(l.page)).text();
+    expect(heads.some((h) => html.includes(h))).toBe(true);
+    expect(html).toContain('#ff0000, #00ff00');
+    expect(html).toContain('Bold &lt;b&gt;sans&lt;/b&gt;');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).not.toContain('<img');
+    expect(said((m) => m.videoAnalysis.look.framing).some((s) => html.includes(`${s}:`))).toBe(false);
+  });
+
   it('a hostile transcript, summary and name are shown as text', async () => {
     const evil = '</script><script>alert(1)</script><img src=x onerror=alert(1)>';
     const file = 'assets/"><img onerror=x>.mp4';

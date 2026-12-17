@@ -1,6 +1,6 @@
-import { parseAnalysisBody, type MeResponse, type TranscriptionPending, type VideoAnalysisPending, type VideoAnalysisView } from '@motion-studio/shared';
+import { parseAnalysisBody, parseClock, type MeResponse, type TranscriptionPending, type VideoAnalysisPending, type VideoAnalysisView } from '@motion-studio/shared';
 import { z } from 'zod';
-import { formatTime } from '../../../analysis/sidecar.ts';
+import { formatTime, formatTimeTenths } from '../../../analysis/sidecar.ts';
 import { t } from '../../../i18n.ts';
 import { publicBody, videoLinks } from '../video-links.ts';
 import { workspaceId } from './account.ts';
@@ -18,7 +18,7 @@ import { choiceBody, isPaidMethod, methodLines, paidRefusal, transcriptionMethod
  */
 
 const A = '/api/w/:ws/projects/:slug/video-analyses';
-/** The most characters a result has: past it the analysis is cut, and its links have it whole. */
+/** The most characters a result has: past it the analysis is cut, with a note of what is missing; its links have it whole. */
 export const VIDEO_RESULT_MAX = 100_000;
 
 type AtVideo = AtProject & { video: string };
@@ -52,9 +52,40 @@ function analysisResult(ctx: McpContext, v: Target, view: VideoAnalysisView): Mc
   const data = JSON.stringify({
     done: pendingJob === null, ...(pendingJob ? { job: pendingJob } : {}), file: v.file, durationSec: header.durationSec, language: header.language, edited: header.edited, links,
   });
-  const cut = '\n[The analysis is longer and was cut here: the whole of it, with the transcript, is in the links below.]';
-  const room = VIDEO_RESULT_MAX - head.length - data.length - cut.length - 2;
-  return textResult(`${head}\n${body.length <= room ? body : body.slice(0, room) + cut}\n${data}`);
+  return textResult(`${head}\n${fitted(transcript ? speechOnce(body) : body, VIDEO_RESULT_MAX - head.length - data.length - 2, transcript)}\n${data}`);
+}
+
+/** The analysis without the timeline's lines of speech the transcript repeats (one corrected by hand stays). The file keeps them. */
+function speechOnce(body: string): string {
+  // As `renderBody` writes them: tenths of a second, and double quotes made single in the timeline.
+  const key = (at: number, said: string) => `${formatTimeTenths(at)} ${said.replace(/"/g, '\'')}`;
+  const parsed = parseAnalysisBody(body)!;
+  const said = new Set(parsed.transcript.map((l) => key(l.from, l.text)));
+  let section = '';
+  return body.split('\n').filter((line) => {
+    section = /^##\s+(.+?)\s*$/.exec(line)?.[1]!.toLowerCase() ?? section;
+    const speech = section === 'timeline' ? /^\s+-\s+\[([\d:.]+)\]\s*"(.*)"\s*$/.exec(line) : null;
+    const at = speech ? parseClock(speech[1]!) : null;
+    return at === null || !said.has(key(at, speech![2]!.trim()));
+  }).join('\n');
+}
+
+/** The sections of an analysis after its summary, by their headings in the file. */
+const SECTIONS = ['Timeline', 'Usable moments', 'Look', 'Transcript', 'Tags'];
+
+/** `body` within `room` characters: cut at a line's end when longer, with a note of what is missing and where it is whole. */
+function fitted(body: string, room: number, transcript: boolean): string {
+  if (body.length <= room) return body;
+  const max = room - 500; // the note's
+  const lineEnd = body.lastIndexOf('\n', max);
+  const kept = body.slice(0, lineEnd > max - 2000 ? lineEnd : max);
+  const at = SECTIONS.map((name) => ({ name, at: `\n${body}`.indexOf(`\n## ${name}\n`) })).filter((s) => s.at >= 0);
+  const inside = at.filter((s) => s.at < kept.length).at(-1);
+  const after = at.filter((s) => s.at >= kept.length).map((s) => s.name);
+  const time = inside ? /^- \[([\d:]+)[^\n]*$/gm : null;
+  const last = time ? [...kept.slice(inside!.at).matchAll(time)].at(-1)?.[1] : undefined;
+  return `${kept}\n[Cut here, the result is too long for the chat. Missing: ${inside ? `the rest of ${inside.name}${last ? `, after ${last}` : ''}` : 'the rest of the text'}${after.length ? `; ${after.join(', ')}` : ''}. `
+    + `${transcript ? 'links.transcript.txt has the whole transcript (srt and vtt with its times), ' : ''}links.analysis has the whole analysis.]`;
 }
 
 /** An analysis that is not there (yet), in a sentence. */
@@ -74,6 +105,9 @@ const isDownloading = (p: VideoAnalysisPending | null): boolean => p?.kind === '
 const downloadText = (v: Target) =>
   `The analysis of ${v.file} waits for the Whisper model the person chose, which is being downloaded. Do not ask them again: call analyze_video with the same video, without redo, and the same answer, transcription "whisper".`;
 
+/** A held job keeps its project busy (it cannot be deleted): how to end it. */
+const dropIt = (job: string) => `If the person no longer wants it, drop it: cancel_job with job "${job}".`;
+
 const AGAIN = 'then call analyze_video again with the same video, without redo, and';
 
 /** The job's question, for Claude to pass on: a sentence, the choices, and the same as JSON. The job stays held. */
@@ -84,6 +118,7 @@ function question(v: Target, job: string, p: VideoAnalysisPending): { text: stri
       text: [
         `${v.file} is longer than 20 minutes: analysing it uses many tokens of the workspace's Claude account. The analysis waits. Ask the person which one they want, ${AGAIN} density:`,
         ...options.map((o) => `- density "${o.density}": ${o.frames} frames, about ${o.tokens} tokens.`),
+        dropIt(job),
       ].join('\n'),
       data: { done: false, question: 'length', job, options },
     };
@@ -92,6 +127,7 @@ function question(v: Target, job: string, p: VideoAnalysisPending): { text: stri
     text: [
       `${v.file} has speech, and transcribing it needs the person's choice: no free method is ready on the server, or the workspace's saved one costs money. The analysis waits. Ask the person, ${AGAIN} transcription:`,
       ...methodLines(p, 'transcription', 'analyse it without a transcript.'),
+      dropIt(job),
     ].join('\n'),
     data: { done: false, question: 'transcription', job, options: transcriptionOptions(p) },
   };
