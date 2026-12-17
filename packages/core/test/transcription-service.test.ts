@@ -114,6 +114,37 @@ describe('the model nobody chose', () => {
   });
 });
 
+describe('a detection still running (a workspace opened just now)', () => {
+  it('is waited for by an analysis, never by the status', async () => {
+    const app = await temp();
+    const config = new AppConfigStore(join(app, 'config'));
+    await config.setTranscription({ method: 'ask' });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const cpp = { engine: 'whisper.cpp' as const, program: '/usr/local/bin/whisper-cli', version: null, model: '', gpu: null, source: 'detected' as const };
+    const svc = new TranscriptionService({
+      config, vault: new MemoryVault({}), ledger: new UsageLedger(), appDataDir: app, fetch: (async () => { throw new Error('no network'); }) as typeof fetch,
+      detect: async () => { await gate; return [cpp]; },
+    });
+    await model(app);
+    svc.startDetection();
+    expect((await svc.status()).detection.state).toBe('running');
+    const asked = svc.plan(10);
+    await new Promise((r) => setTimeout(r, 100));
+    release();
+    expect((await asked as { ask: { whisper: unknown } }).ask.whisper).toMatchObject({ available: true, installed: true });
+    await config.setTranscription({ method: 'whisper' });
+    let again!: () => void;
+    const gate2 = new Promise<void>((r) => { again = r; });
+    (svc as unknown as { deps: { detect: () => Promise<unknown[]> } }).deps.detect = async () => { await gate2; return [cpp]; };
+    svc.startDetection();
+    const planned = svc.plan(10);
+    await new Promise((r) => setTimeout(r, 100));
+    again();
+    expect(await planned).toEqual({ run: 'whisper' });
+  });
+});
+
 describe('Ricontrolla (decisions 1591, 1602)', () => {
   const svcWith = async (detect: () => Promise<import('@motion-studio/shared').WhisperFound[]>, recheckMaxMs?: number) => {
     const app = await temp();

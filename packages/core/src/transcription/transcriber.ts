@@ -85,6 +85,13 @@ export class TranscriptionService {
   /** The Whispers the last detection found (decision 1553): runs nothing. */
   detectedWhispers(): Promise<WhisperFound[]> { return Promise.resolve(this.detection.list); }
 
+  /**
+   * The Whispers to decide with: a detection already running is waited for (it runs nothing new). A workspace opens at its
+   * first request and starts its detection then, so an analysis asked for right away would otherwise find none. The
+   * person's own choice does not wait: the question they answered was built after one.
+   */
+  private settledWhispers(): Promise<WhisperFound[]> { return this.detection.running ?? Promise.resolve(this.detection.list); }
+
   /** Detection in the background (server start; after a setting or a model changes). */
   startDetection(): void { void this.detect().catch(() => {}); }
 
@@ -140,30 +147,30 @@ export class TranscriptionService {
     return w.engine !== 'whisper.cpp' && !(await pythonModelCached(w.engine, w.model, this.deps.env));
   }
 
-  /** The Whisper that would run now, with its model (lookup order §7), or null. */
-  async whisper(settings?: TranscriptionSettings): Promise<WhisperFound | null> {
+  /** The Whisper that would run now, with its model (lookup order §7), or null. `settle`: after a detection still running. */
+  async whisper(settings?: TranscriptionSettings, o: { settle?: boolean } = {}): Promise<WhisperFound | null> {
     if (!this.deps.appDataDir) return null;
-    return resolveWhisper({ settings: settings ?? await this.settings(), appDataDir: this.deps.appDataDir, detected: () => this.detectedWhispers() });
+    return resolveWhisper({ settings: settings ?? await this.settings(), appDataDir: this.deps.appDataDir, detected: () => o.settle ? this.settledWhispers() : this.detectedWhispers() });
   }
 
   /** Whether the downloaded model alone would make Whisper work: a whisper.cpp set in Settings (without its own model file) or detected. */
-  private async canInstall(settings: TranscriptionSettings): Promise<boolean> {
+  private async canInstall(settings: TranscriptionSettings, o: { settle?: boolean } = {}): Promise<boolean> {
     if (!this.deps.appDataDir) return false;
     if (settings.custom?.engine === 'whisper.cpp' && !settings.custom.modelFile && await isExecutable(settings.custom.program)) return true;
-    return this.detection.list.some((d) => d.engine === 'whisper.cpp' && (d.problem === undefined || d.needsModel));
+    return (o.settle ? await this.settledWhispers() : this.detection.list).some((d) => d.engine === 'whisper.cpp' && (d.problem === undefined || d.needsModel));
   }
 
   private async hasKey(p: SttProvider): Promise<boolean> { return (await this.deps.vault.get(p).catch(() => null)) !== null; }
 
   private async available(m: TranscribeMethod, settings: TranscriptionSettings): Promise<boolean> {
-    return m === 'whisper' ? (await this.whisper(settings)) !== null : this.hasKey(m);
+    return m === 'whisper' ? (await this.whisper(settings, { settle: true })) !== null : this.hasKey(m);
   }
 
   /** The dialog's offer for `audioSec` seconds of speech (spec §6): only the providers with a saved key. */
   async offer(audioSec: number, settings?: TranscriptionSettings): Promise<TranscriptionPending> {
     const s = settings ?? await this.settings();
-    const found = await this.whisper(s);
-    const usable = this.detection.list.filter((d) => d.problem === undefined || d.needsModel);
+    const found = await this.whisper(s, { settle: true });
+    const usable = (await this.settledWhispers()).filter((d) => d.problem === undefined || d.needsModel);
     const custom = s.custom !== null && await isExecutable(s.custom.program);
     const engine = found?.engine ?? (custom ? s.custom!.engine : null) ?? usable[0]?.engine ?? null;
     const ownModel = found ? await this.downloadsOwnModel(found) : engine !== null && engine !== 'whisper.cpp';
@@ -171,7 +178,7 @@ export class TranscriptionService {
       kind: 'transcription', audioSec: Number(audioSec.toFixed(3)),
       whisper: {
         available: engine !== null, installed: found !== null && !ownModel, model: s.model, sizeBytes: this.manifest[s.model].sizeBytes,
-        canInstall: await this.canInstall(s), engine, downloadsOwnModel: ownModel,
+        canInstall: await this.canInstall(s, { settle: true }), engine, downloadsOwnModel: ownModel,
       },
       openai: await this.hasKey('openai') ? { costUsd: estimateSttCost('openai', audioSec) } : null,
       elevenlabs: await this.hasKey('elevenlabs') ? { costUsd: estimateSttCost('elevenlabs', audioSec) } : null,
@@ -199,7 +206,7 @@ export class TranscriptionService {
     if (s.method === 'never') return { skip: true };
     if (s.method === 'whisper') {
       // A detected Python engine whose first run would download its model waits for the user's choice (decision 1552).
-      const w = await this.whisper(s);
+      const w = await this.whisper(s, { settle: true });
       if (w && !(w.source === 'detected' && await this.downloadsOwnModel(w))) return { run: 'whisper' };
     } else if (s.method !== 'ask' && !o.askPaid && await this.available(s.method, s)) return { run: s.method };
     return { ask: await this.offer(audioSec, s) };
