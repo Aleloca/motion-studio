@@ -15,11 +15,14 @@ import { isSelfCommondir } from '../git-safety.ts';
  * One exception with content, measured live: on the server, `claude` itself writes a new top-level `.git/commondir` holding
  * only `.` within ~50 ms of starting (before any tool or git call). `.` names the `.git` folder itself, so for git that file
  * means exactly what its absence means; it is removed when new and holding exactly `.` (with or without a newline).
+ *
+ * The same happens in the run's working folder (2.1.341: empty `.npmrc`, `.env`, `package.json`, `.claude/commands/`, …). A
+ * video analysis works in its frames' folder (decision 1541), where a new `.claude` counts as agent configuration: on the
+ * server every analysis failed and quarantined its project. That folder is cleaned after the run by the same rule.
  */
 
-/** Every entry below `<projectDir>/.git` as a path relative to it; null when `.git` is not a real folder. Links not followed. */
-export async function listGitEntries(projectDir: string): Promise<Set<string> | null> {
-  const root = join(projectDir, '.git');
+/** Every entry below `root` as a path relative to it; null when `root` is not a real folder. Links not followed. */
+export async function listEntries(root: string): Promise<Set<string> | null> {
   const st = await lstat(root).catch(() => null);
   if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
   const out = new Set<string>();
@@ -36,12 +39,11 @@ export async function listGitEntries(projectDir: string): Promise<Set<string> | 
   return out;
 }
 
-/** Removes the entries of `.git` that are not in `before` and are empty (see above). Returns what it removed. */
-export async function removeNewEmptyGitEntries(projectDir: string, before: Set<string> | null): Promise<string[]> {
+/** Removes the entries of `root` that are not in `before` and are empty (see above). Returns what it removed. */
+export async function removeNewEmptyEntries(root: string, before: Set<string> | null, alsoRemove: (rel: string, path: string) => Promise<boolean> = async () => false): Promise<string[]> {
   if (!before) return [];
-  const now = await listGitEntries(projectDir);
+  const now = await listEntries(root);
   if (!now) return [];
-  const root = join(projectDir, '.git');
   // Deepest first, so a new folder holding only new empty entries is empty by the time it is reached.
   const fresh = [...now].filter((r) => !before.has(r)).sort((a, b) => b.split('/').length - a.split('/').length || b.localeCompare(a));
   const removed: string[] = [];
@@ -51,10 +53,17 @@ export async function removeNewEmptyGitEntries(projectDir: string, before: Set<s
     if (!st || st.isSymbolicLink()) continue;
     try {
       if (st.isFile() && st.size === 0 && !rel.endsWith('.lock')) { await unlink(p); removed.push(rel); }
-      else if (rel === 'commondir' && st.isFile() && await isSelfCommondir(p)) { await unlink(p); removed.push(rel); }
+      else if (st.isFile() && await alsoRemove(rel, p)) { await unlink(p); removed.push(rel); }
       // rmdir removes only an empty folder: one with anything left in it stays.
       else if (st.isDirectory()) { await rmdir(p); removed.push(rel); }
     } catch { /* not empty, or gone meanwhile: left to the tripwire */ }
   }
   return removed;
 }
+
+/** Every entry below `<projectDir>/.git`; null when `.git` is not a real folder. */
+export const listGitEntries = (projectDir: string): Promise<Set<string> | null> => listEntries(join(projectDir, '.git'));
+
+/** Removes what the sandbox left in `.git`: the new empty entries, and a new top-level `commondir` holding only `.`. */
+export const removeNewEmptyGitEntries = (projectDir: string, before: Set<string> | null): Promise<string[]> =>
+  removeNewEmptyEntries(join(projectDir, '.git'), before, async (rel, path) => rel === 'commondir' && isSelfCommondir(path));

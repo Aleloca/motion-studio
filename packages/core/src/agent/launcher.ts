@@ -15,7 +15,7 @@ import { currentLocale, t } from '../i18n.ts';
 import { buildAgentPolicy, CACHE_DIR, sandboxPath, type AgentJobKind } from './policy.ts';
 import { CREATIVE_CORE_COPY_GLOB, CREATIVE_CORE_FILES, creativeCoreFiles, detachProtectedLinks, PROPOSAL_LOG } from './protected-links.ts';
 import { armTripwire, isEmptyCcWrites } from './run-tripwire.ts';
-import { listGitEntries, removeNewEmptyGitEntries } from './sandbox-leftovers.ts';
+import { listEntries, listGitEntries, removeNewEmptyEntries, removeNewEmptyGitEntries } from './sandbox-leftovers.ts';
 import { findNestedAgentConfig, NESTED_AGENT_NAMES, NESTED_SCAN_LIMIT, neutralizeNestedAgentConfig } from './nested-config.ts';
 import { IntegrityStore, ProjectQuarantinedError, snapshotDiff } from '../project-integrity.ts';
 import type { AgentRun, AgentRunner, AgentRunResult, AgentTurnRequest } from './runner.ts';
@@ -595,6 +595,8 @@ export class AgentLauncher {
       // Decision 1976: inside the project as the platform reads paths (a Windows project's frames are `C:\…\proj\assets\…`).
       const framesCwd = i.kind === 'video-analysis' ? (i.readDirs ?? []).find((d) => isStrictlyInside(d, i.projectDir, this.deps.pathModule)) : undefined;
       if (i.kind === 'video-analysis' && !framesCwd) throw new Error('a video analysis needs its frames folder inside the project');
+      // The sandbox leaves its mount points in the working folder too.
+      const framesBefore = sandbox && framesCwd ? await listEntries(framesCwd) : null;
       // A leased run gets its account's variables and none of the server's own Claude credentials.
       // Final review A-M5: every process (the first after a wait for an account, each one after a switch) is checked again:
       // the project must still be usable (not quarantined meanwhile) and the server's data is listed again for its policy.
@@ -686,6 +688,7 @@ export class AgentLauncher {
         await detachLinks();
         // Phase 8a (finding 2): the sandbox's leftover mount points (new AND empty) go before the checks below see them.
         await removeNewEmptyGitEntries(i.projectDir, gitBefore).catch(() => {});
+        if (framesCwd) await removeNewEmptyEntries(framesCwd, framesBefore).catch(() => {});
         // Decision 2066, point 3: agent configuration that appeared below the root during the run is a tamper. The project is
         // quarantined against the pre-run state and stays so while any nested configuration is there (`nested-config`).
         const after = await findNestedAgentConfig(i.projectDir, { limit: scanLimit });

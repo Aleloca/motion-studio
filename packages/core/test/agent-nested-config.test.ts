@@ -20,6 +20,21 @@ describe('findNestedAgentConfig (decision 2066, point 3)', () => {
     expect(isAgentConfigName('CLAUDE.md.disabled')).toBe(false);
   });
 
+  it('lets through a .claude of folders only in a frames folder, and nothing else there or elsewhere', async () => {
+    const dir = await project();
+    const frames = join(dir, '.studio', 'cache', 'analysis');
+    const other = join(dir, 'creatives', 'c1');
+    for (const d of [join(frames, 'hollow'), join(frames, 'file'), join(frames, 'empty-file'), join(frames, 'link'), join(frames, 'deep', 'sub'), other]) await mkdir(join(d, '.claude', 'commands'), { recursive: true });
+    await writeFile(join(frames, 'file', '.claude', 'commands', 'x.md'), 'x');
+    await writeFile(join(frames, 'empty-file', '.claude', 'settings.json'), '');
+    await symlink(dir, join(frames, 'link', '.claude', 'agents'));
+    await writeFile(join(frames, 'hollow', 'CLAUDE.md'), '');
+    expect([...await findNestedAgentConfig(dir)].sort()).toEqual([
+      join(frames, 'deep', 'sub', '.claude'), join(frames, 'empty-file', '.claude'), join(frames, 'file', '.claude'),
+      join(frames, 'hollow', 'CLAUDE.md'), join(frames, 'link', '.claude'), join(other, '.claude'),
+    ].sort());
+  });
+
   it('finds nested CLAUDE.md, .claude and .mcp.json, never the root ones', async () => {
     const dir = await project();
     for (const n of ['CLAUDE.md', 'CLAUDE.local.md', '.mcp.json']) await writeFile(join(dir, n), 'root');

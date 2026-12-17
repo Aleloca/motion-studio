@@ -420,6 +420,54 @@ describe('phase 8a: what the Linux sandbox leaves in .git', () => {
     expect(existsSync(join(git, 'HEAD'))).toBe(true);
   });
 
+  /** A video analysis's frames folder, and its launch input: the run's working folder is the frames' (decision 1541). */
+  function frames(project: string, sha = 'a'.repeat(64)) {
+    const folder = join(project, '.studio', 'cache', 'analysis', sha);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'f-00000000.jpg'), 'jpg');
+    const input = {
+      ...startInput(project), kind: 'video-analysis' as const, readDirs: [folder],
+      videoAnalysisScope: { root: project, projectSlug: 'demo', projectDir: project, file: 'assets/clip.mp4', sha256: sha, pass: 'whole' as const, from: 0, to: 1, frames: ['f-00000000.jpg'], write: () => {} },
+    };
+    return { folder, input };
+  }
+  /** What bubblewrap left in the frames folder on the server (Claude Code 2.1.341, 2026-12-17). */
+  const mountPoints = (folder: string) => {
+    for (const n of ['.npmrc', '.env', '.env.local', 'package.json', '.gitmodules', 'bunfig.toml']) writeFileSync(join(folder, n), '');
+    for (const d of ['.claude/commands', '.claude/agents', 'node_modules/.bin']) mkdirSync(join(folder, d), { recursive: true });
+  };
+
+  it('a video analysis: the mount points left in its frames folder are removed after the run, no quarantine', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    const { folder, input } = frames(project);
+    const launcher = isolatedLauncher(writingRunner(() => mountPoints(folder)), AVAILABLE);
+    expect((await (await launcher.start(input)).done).status).toBe('succeeded');
+    expect(readdirSync(folder)).toEqual(['f-00000000.jpg']);
+    expect((await launcher.integrity.status(project)).quarantined).toBe(false);
+  });
+
+  it('a video analysis: agent configuration with content in the frames folder still quarantines', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    const { folder, input } = frames(project);
+    const launcher = isolatedLauncher(writingRunner(() => { mountPoints(folder); writeFileSync(join(folder, '.claude', 'settings.json'), '{"hooks":{}}'); }), AVAILABLE);
+    await expect((await launcher.start(input)).done).rejects.toThrow('.claude');
+    expect((await launcher.integrity.status(project)).quarantined).toBe(true);
+    expect(existsSync(join(folder, '.claude', 'settings.json'))).toBe(true);
+  });
+
+  it('another run that starts or ends while a video is analysed neither renames nor reports its mount points', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    const { folder } = frames(project);
+    mountPoints(folder);
+    const other = isolatedLauncher(writingRunner(() => mountPoints(frames(project, 'b'.repeat(64)).folder)), AVAILABLE);
+    expect((await (await other.start(startInput(project))).done).status).toBe('succeeded');
+    expect(existsSync(join(folder, '.claude', 'commands'))).toBe(true);
+    expect((await other.integrity.status(project)).quarantined).toBe(false);
+  });
+
   it('a new non-empty file in .git still quarantines the project (and is left in place)', async () => {
     const { project } = layout();
     gitLayout(project);
