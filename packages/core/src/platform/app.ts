@@ -13,9 +13,13 @@ import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
 import { AuditLog } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
+import { mcpMayReach } from './mcp/allow-list.ts';
+import { MCP_INTERNAL_HEADER, mcpInternalSignIn } from './mcp/caller.ts';
 import { McpConnections, MCP_RESOURCE_PATH } from './mcp/connections.ts';
+import { registerMcpEndpoint } from './mcp/endpoint.ts';
 import { fetchClientMetadata, OAuthClients } from './mcp/oauth-clients.ts';
 import { registerOAuthServerRoutes } from './mcp/oauth-server-routes.ts';
+import type { AddMcpTool } from './mcp/tools/registry.ts';
 import { PluginTokens } from './plugin-tokens.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
@@ -31,6 +35,7 @@ import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
+import { randomToken } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
 import { registerGitRoutes } from './git-routes.ts';
 import { registerImportRoutes } from './import-routes.ts';
@@ -103,6 +108,8 @@ export interface PlatformDeps {
   preview?: { origin: () => string; server: () => Promise<CompositionServer> };
   /** How a connector's Client ID Metadata Document is fetched (default: the safe fetch of oauth-clients.ts; tests stub it). */
   fetchClientMetadata?: (url: string) => Promise<unknown>;
+  /** More remote MCP tool modules, beside the platform's own (tests). */
+  mcpExtraTools?: Array<(add: AddMcpTool) => void>;
 }
 
 /** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
@@ -306,17 +313,30 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   const previewHost = preview ? () => new URL(preview.origin()).host : null;
   if (preview && previewHost) registerPreviewForward(app, { previewHost, server: preview.server });
   app.addHook('onRequest', originCheck(deps.origin));
+  // Remote MCP: the secret of the tools' in-process calls (caller.ts), made here and never logged nor sent anywhere.
+  const mcpSecret = randomToken();
   app.addHook('onRequest', async (req) => {
     req.platform = { session: null, sessionId: null, totpRequired: false, plugin: null };
+    // A remote MCP tool's in-process call: signed in as the connection's person (re-checked live), and only where the
+    // allow-list lets the tools go, for admins too. The header from anywhere else is refused (401).
+    const internal = req.headers[MCP_INTERNAL_HEADER];
+    if (internal !== undefined) {
+      const { user, connectionId, clientName } = mcpInternalSignIn(req, internal, mcpSecret, ctx.mcpConnections);
+      if (!mcpMayReach(req.method, pathOf(req.url))) throw new PlatformError(403, 'mcp-not-allowed', t().platform.mcpNotAllowed);
+      req.platform = {
+        session: { userId: user.id, user, totpVerified: true, expiresAt: now() + 60_000 }, sessionId: null,
+        totpRequired: isTotpRequired(store), plugin: { tokenId: connectionId, tokenName: clientName, via: 'mcp' },
+      };
+      return;
+    }
     // Phase 7: the plugin's token signs in instead of the cookie (it wins over one sent with it), and only where the plugin
     // may go. WebSocket upgrades never come here: they take the cookie alone.
     const bearer = readBearer(req.headers.authorization);
     if (bearer !== undefined) {
-      // A connector's token reaches the MCP endpoint alone, which signs it in by itself.
-      if (/^ms[ar]_/.test(bearer)) {
-        if (pathOf(req.url) === MCP_RESOURCE_PATH) return;
-        throw new PlatformError(403, 'connector-not-allowed', t().platform.connectorNotAllowed);
-      }
+      // A connector's token reaches the MCP endpoint alone, which signs in whatever token it is sent by itself (a bad one
+      // gets its 401 with the metadata pointer).
+      if (pathOf(req.url) === MCP_RESOURCE_PATH) return;
+      if (/^ms[ar]_/.test(bearer)) throw new PlatformError(403, 'connector-not-allowed', t().platform.connectorNotAllowed);
       const { user, plugin, expiresAt } = pluginSignIn(ctx.pluginTokens, bearer);
       if (!pluginMayReach(req.method, pathOf(req.url))) throw new PlatformError(403, 'plugin-not-allowed', t().platform.pluginNotAllowed);
       req.platform = { session: { userId: user.id, user, totpVerified: true, expiresAt }, sessionId: null, totpRequired: isTotpRequired(store), plugin };
@@ -335,6 +355,10 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   registerAuthRoutes(app, ctx);
   await registerOAuthServerRoutes(app, ctx, {
     clients: new OAuthClients(store, now, deps.fetchClientMetadata ?? fetchClientMetadata), origin: deps.origin,
+  });
+  // Remote MCP (spec §5.1): the one place a connector's access token signs in.
+  registerMcpEndpoint(app, {
+    conns: ctx.mcpConnections, origin: deps.origin, secret: mcpSecret, version, logError, extraTools: deps.mcpExtraTools,
   });
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
   if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
@@ -398,10 +422,11 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       const id = workspaceIdOf(req);
       if (!UUID.test(id)) throw notFound();
       const s = requireTotpIfNeeded(req);
-      // Phase 7: a viewer cannot work from Claude Code, on the platform's own routes as on the core's (403 `plugin-viewer`).
+      // Phase 7: a viewer cannot work from Claude Code, on the platform's own routes as on the core's (403 `plugin-viewer`);
+      // through the remote MCP they stay a viewer (pluginRole).
       if (req.platform.plugin) {
         const role = ctx.workspaces.roleOf(s.user, id);
-        if (role !== null) pluginRole(role);
+        if (role !== null) pluginRole(role, req.platform.plugin.via);
       }
     });
     // Tripwire: whatever the path parsing above, a handler never sees an `:id` that is not a UUID.
@@ -433,7 +458,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
           const id = req.params.id;
           // The route policy needs the core's own router (the pattern it matches is what decides): it runs inside the core,
           // before any body or handler (WorkspaceHost.authorize). A server admin keeps that reach as a member too, except
-          // from the plugin (phase 7): there the membership role counts, and a server admin who is no member is a workspace admin.
+          // from the plugin (phase 7) and the remote MCP: there the membership role counts, and a server admin who is no member
+          // is a workspace admin.
           const plugin = req.platform.plugin;
           const { actor, policyRole } = plugin
             ? pluginWorkspaceActor(ctx.workspaces, s.user, id, plugin)

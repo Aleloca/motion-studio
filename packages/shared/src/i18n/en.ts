@@ -2101,6 +2101,8 @@ export const en = {
         heldByBrand: (p: { name: string; min: number }) => `Editing the brand: ${p.name} · for ${p.min} min`,
         /** Phase 7: the holder's name when they hold the lock from Claude Code (the plugin). */
         holderViaPlugin: (p: { name: string }) => `${p.name} (Claude Code)`,
+        /** Remote MCP: the holder's name when they hold the lock from their own Claude (a connector). */
+        holderViaMcp: (p: { name: string }) => `${p.name} (via Claude)`,
         askTakeover: 'Ask to take over',
         asked: 'Request sent: waiting for an answer.',
         askFailed: (p: { detail: string }) => `Could not send the request. ${p.detail}`,
@@ -5022,6 +5024,10 @@ export const en = {
     pluginViewer: 'Read-only members cannot work from Claude Code.',
     pluginGitSignIn: 'Sign in with the Motion Studio plugin (the login tool).',
     connectorNotAllowed: 'A Claude connector can only reach Motion Studio through its MCP address.',
+    /** Remote MCP: a route a person's Claude may not reach through the connector (administration, the server's agent…). */
+    mcpNotAllowed: 'Claude cannot do this through the Motion Studio connector: do it from the app.',
+    /** Remote MCP: a tool failed for a reason of the server's own (logged); the person's Claude reads this. */
+    mcpToolFailed: 'Motion Studio could not complete this request. Try again in a moment.',
     connectorUnknownClient: 'This sign-in request comes from an app Motion Studio does not recognise: start it again from Claude.',
     connectorInvalidRedirect: 'This sign-in request has a return address Motion Studio does not allow: start it again from Claude.',
     gitUnavailable: 'git is not installed on the server: Claude Code cannot clone or push (install git, or use the Docker image).',

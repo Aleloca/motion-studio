@@ -8,9 +8,12 @@ export const platformActorSchema = z.object({
   userId: z.string(),
   label: z.string(),
   role: z.union([workspaceRoleSchema, z.literal('server-admin')]),
-  /** Set when the request came from the plugin for a local Claude Code (phase 7): signed in with its token. */
-  via: z.literal('plugin').optional(),
-  /** With `via`: the name of the plugin token the request signed in with (the audit names it). */
+  /**
+   * Set when the request came from the plugin for a local Claude Code (phase 7: signed in with its token), or from a
+   * person's own Claude through the remote MCP (`mcp`: a connector's connection).
+   */
+  via: z.enum(['plugin', 'mcp']).optional(),
+  /** With `via`: the name of the plugin token, or the connector's client, the request signed in with (the audit names it). */
   tokenName: z.string().optional(),
 });
 export type PlatformActor = z.infer<typeof platformActorSchema>;
@@ -479,8 +482,11 @@ export interface LockView {
   lastActiveAt: number;
   agentRunning: boolean;
   takeover: { userId: string; name: string; askedAt: number } | null;
-  /** Phase 7: the holder holds it from Claude Code (their last take or heartbeat came from the plugin). */
-  via?: 'plugin';
+  /**
+   * Phase 7: the holder holds it from Claude Code (their last take or heartbeat came from the plugin); `mcp`: from their
+   * own Claude through the remote MCP.
+   */
+  via?: 'plugin' | 'mcp';
 }
 
 /** `POST /api/w/:id/locks`, `DELETE /api/w/:id/locks`, `POST /api/w/:id/locks/takeover`. */

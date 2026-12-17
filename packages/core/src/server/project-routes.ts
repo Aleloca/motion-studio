@@ -32,9 +32,10 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
   removal?: { hook: ProjectRemovalHook | undefined; jobs: () => JobSummary[]; git: Git;
     isSyncing: (projectDir: string) => boolean; forgetCreative: (projectDir: string, slug: string) => Promise<void> };
 }) {
-  /** Archive, unarchive and delete are done from the web app: the plugin of a local Claude Code is refused (403). */
+  /** Archive, unarchive and delete are done from the web app: the plugin of a local Claude Code, and the remote MCP, are refused (403). */
   const refusePlugin = (req: FastifyRequest) => {
-    if (ctx.actor?.(req)?.via === 'plugin') throw new CodedError(403, t().platform.pluginNotAllowed, 'plugin-not-allowed');
+    const via = ctx.actor?.(req)?.via;
+    if (via === 'plugin' || via === 'mcp') throw new CodedError(403, t().platform.pluginNotAllowed, 'plugin-not-allowed');
   };
   const integrityOf = async (slug: string) => {
     const ws = ctx.requireWorkspace();

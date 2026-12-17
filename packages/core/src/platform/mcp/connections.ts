@@ -124,6 +124,16 @@ export class McpConnections {
     return { connectionId: conn.id, clientName: conn.client_name, user };
   }
 
+  /**
+   * Remote MCP (Task 3): the connection and its user, for a tool's in-process call made under a token verified a moment
+   * ago, or null (revoked since, user disabled or without 2FA). No token is checked here: the call carries none.
+   */
+  liveAccess(connectionId: string): { connectionId: string; clientName: string; user: User } | null {
+    const conn = this.liveConnection(connectionId);
+    const user = conn ? this.activeUser(conn.user_id) : null;
+    return conn && user ? { connectionId: conn.id, clientName: conn.client_name, user } : null;
+  }
+
   /** The user's live connections (not revoked, a refresh token still valid), newest first. */
   list(userId: string): McpConnectionView[] {
     const rows = this.db.prepare(

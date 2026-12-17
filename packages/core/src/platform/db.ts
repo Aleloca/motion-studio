@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -322,6 +322,27 @@ const MIGRATIONS: Record<number, string> = {
       kind TEXT NOT NULL CHECK (kind IN ('access','refresh')), expires_at INTEGER NOT NULL, rotated_at INTEGER
     );
     CREATE INDEX mcp_tokens_connection ON mcp_tokens(connection_id);
+  `,
+  // Remote MCP: a lock held through a connector says so (`via = 'mcp'`, its own expiry). SQLite cannot change a CHECK in
+  // place: the table is rebuilt with its rows.
+  13: `
+    CREATE TABLE creative_locks_v13 (
+      workspace_id TEXT NOT NULL,
+      project TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      holder_id TEXT NOT NULL,
+      since INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      last_active_at INTEGER NOT NULL,
+      takeover_by TEXT,
+      takeover_at INTEGER,
+      via TEXT CHECK (via IS NULL OR via IN ('plugin', 'mcp')),
+      PRIMARY KEY (workspace_id, project, scope)
+    );
+    INSERT INTO creative_locks_v13 (workspace_id, project, scope, holder_id, since, last_seen_at, last_active_at, takeover_by, takeover_at, via)
+      SELECT workspace_id, project, scope, holder_id, since, last_seen_at, last_active_at, takeover_by, takeover_at, via FROM creative_locks;
+    DROP TABLE creative_locks;
+    ALTER TABLE creative_locks_v13 RENAME TO creative_locks;
   `,
 };
 

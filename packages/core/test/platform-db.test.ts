@@ -48,6 +48,23 @@ describe('platform db', () => {
     raw.close();
   });
 
+  it('v13: the locks of a v12 database are kept, and a lock may now be held via mcp', () => {
+    const p = openPlatformDb(dir);
+    // Back to v12's table (the old CHECK), with a lock held from the plugin.
+    p.db.exec(`DROP TABLE creative_locks; DELETE FROM schema_version WHERE version >= 13;
+      CREATE TABLE creative_locks (workspace_id TEXT NOT NULL, project TEXT NOT NULL, scope TEXT NOT NULL, holder_id TEXT NOT NULL,
+        since INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, takeover_by TEXT, takeover_at INTEGER,
+        via TEXT CHECK (via IS NULL OR via = 'plugin'), PRIMARY KEY (workspace_id, project, scope));
+      INSERT INTO creative_locks VALUES ('w', 'acme', 'promo', 'u1', 1, 2, 3, NULL, NULL, 'plugin');`);
+    expect(() => p.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'other', 'u1', 1, 2, 3, NULL, NULL, 'mcp')`)).toThrow();
+    p.close();
+    const again = openPlatformDb(dir);
+    expect(again.db.prepare('SELECT scope, via, last_active_at FROM creative_locks').all()).toEqual([{ scope: 'promo', via: 'plugin', last_active_at: 3 }]);
+    again.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'other', 'u1', 1, 2, 3, NULL, NULL, 'mcp')`);
+    expect(() => again.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'third', 'u1', 1, 2, 3, NULL, NULL, 'x')`)).toThrow();
+    again.close();
+  });
+
   it('deleting a user cascades to sessions and memberships', () => {
     const p = openPlatformDb(dir);
     addUser(p.db, 'u1');

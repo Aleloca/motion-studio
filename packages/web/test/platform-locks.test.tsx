@@ -185,6 +185,15 @@ describe('the creative screen', () => {
     await banner('La sta modificando Ada · da 12 min');
   });
 
+  it('a lock held through the remote MCP reads "Ada (via Claude)"', async () => {
+    const ADA = { userId: 'u-ada', name: 'Ada' };
+    onLock = (method, path, body) => (method === 'GET' ? reply(200, [lockOf(ADA, { via: 'mcp' })])
+      : path === '/locks' && method === 'POST' ? reply(423, { code: 'locked', error: 'locked', lock: lockOf(ADA, { scope: String(body.scope), via: 'mcp' }) })
+        : reply(200, { ok: true }));
+    view(canvas(), 'member');
+    await banner('La sta modificando Ada (via Claude) · da 12 min');
+  });
+
   it('an agent at work: no takeover; a member who did not start it waits (final review B2-I3)', async () => {
     onLock = (method, _p, body) => (method === 'POST' ? reply(423, { code: 'locked', error: 'locked', lock: lockOf(MARCO, { scope: String(body.scope), agentRunning: true }) }) : reply(200, {}));
     view(canvas(), 'member');

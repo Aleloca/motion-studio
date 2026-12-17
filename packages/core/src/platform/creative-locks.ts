@@ -11,6 +11,12 @@ export const LOCK_EXPIRY_MS = 120_000;
 export const TAKEOVER_ANSWER_MS = 120_000;
 /** A holder inactive for this long, with no agent running, gives the lock to a requester at once (spec §11). */
 export const LOCK_IDLE_MS = 600_000;
+/**
+ * Remote MCP (spec §5.5): a lock held through the MCP (`via = 'mcp'`) expires after this long without an MCP call, not
+ * after LOCK_EXPIRY_MS: a stateless MCP cannot beat between the person's calls. LOCK_IDLE_MS and TAKEOVER_ANSWER_MS stay
+ * as they are, so a colleague who asks never waits more than 2 minutes.
+ */
+export const MCP_LOCK_EXPIRY_MS = 900_000;
 /** How often the platform applies the rules above to every lock (`sweep`). */
 export const LOCK_SWEEP_MS = 15_000;
 
@@ -34,13 +40,21 @@ export interface CreativeLocksOptions {
 interface Row {
   workspace_id: string; project: string; scope: string; holder_id: string; since: number;
   last_seen_at: number; last_active_at: number; takeover_by: string | null; takeover_at: number | null;
-  /** Phase 7: 'plugin' when the holder's last take or heartbeat came from Claude Code. */
-  via: 'plugin' | null;
+  /**
+   * Phase 7: 'plugin' when the holder's last take or heartbeat came from Claude Code; 'mcp' when it came from the remote
+   * MCP (its own expiry, MCP_LOCK_EXPIRY_MS).
+   */
+  via: LockVia;
 }
+
+type LockVia = 'plugin' | 'mcp' | null;
 
 type Actor = Pick<PlatformActor, 'userId' | 'label' | 'via' | 'tokenName'> | null;
 
-const viaOf = (a: Pick<PlatformActor, 'via'>): 'plugin' | null => (a.via === 'plugin' ? 'plugin' : null);
+const viaOf = (a: Pick<PlatformActor, 'via'>): LockVia => a.via ?? null;
+
+/** How long the row lives without a heartbeat (and with no agent running there). */
+const expiryOf = (row: Pick<Row, 'via'>): number => (row.via === 'mcp' ? MCP_LOCK_EXPIRY_MS : LOCK_EXPIRY_MS);
 
 const agentBusy = () => new PlatformError(409, 'agent-running', t().platform.lockAgentRunning);
 
@@ -51,7 +65,7 @@ const agentBusy = () => new PlatformError(409, 'agent-running', t().platform.loc
  * - A lock is taken by opening the creative (`acquire`), implicitly by the first change to it (`check`, from the route
  *   policy), or by an agent run that starts on it (`claimForRun`). A variant (`foo~b`) shares its host's lock
  *   (`lockScopeOf`, applied by every public method). The holder keeps it with heartbeats; a lock with none for 2 min
- *   expires, unless an agent runs on it: an agent run holds its starter's lock until it ends (then the rules apply again,
+ *   (15 min for one held through the remote MCP) expires, unless an agent runs on it: an agent run holds its starter's lock until it ends (then the rules apply again,
  *   `agentChanged`).
  * - Another member asks to take over (`requestTakeover`); the holder gives or keeps it (`answerTakeover`). With no answer
  *   in 2 min, or with a holder inactive for 10 min, the lock passes to the requester. Never while an agent runs.
@@ -84,6 +98,15 @@ export class CreativeLocks {
   }
 
   /**
+   * Remote MCP: the heartbeat every MCP tool that touches the scope sends (a stateless MCP has no page to beat from). Free:
+   * taken; the person's own: refreshed as active, and held `via: 'mcp'` from now (its 15-minute expiry); someone else's:
+   * LockError (423), with their view.
+   */
+  touchMcp(ws: string, project: string, rawScope: string, user: PlatformActor): LockView {
+    return this.heartbeat(ws, project, rawScope, { ...user, via: 'mcp' }, true);
+  }
+
+  /**
    * The holder lets go. While an agent runs there the lock stays (the agent works under it) and expires as soon as the
    * agent ends. Anyone else's call changes nothing.
    */
@@ -93,7 +116,7 @@ export class CreativeLocks {
     if (!row || row.holder_id !== user.userId) return;
     if (this.opts.agentRunning(ws, project, scope)) {
       this.store.db.prepare('UPDATE creative_locks SET last_seen_at = ? WHERE workspace_id = ? AND project = ? AND scope = ?')
-        .run(this.now() - LOCK_EXPIRY_MS, ws, project, scope);
+        .run(this.now() - expiryOf(row), ws, project, scope);
       return;
     }
     this.drop(row, 'released', user);
@@ -228,7 +251,7 @@ export class CreativeLocks {
   private settle(row: Row): { row: Row | null; changed: boolean } {
     if (this.opts.agentRunning(row.workspace_id, row.project, row.scope)) return { row, changed: false };
     const now = this.now();
-    if (now - row.last_seen_at >= LOCK_EXPIRY_MS) {
+    if (now - row.last_seen_at >= expiryOf(row)) {
       this.drop(row, 'expired', null);
       return { row: null, changed: true };
     }
@@ -255,7 +278,7 @@ export class CreativeLocks {
   }
 
   /** Refreshes the lock; `via` (a take or a heartbeat of the holder): where it is held from now, else unchanged. */
-  private touch(row: Row, active: boolean, via?: 'plugin' | null): Row {
+  private touch(row: Row, active: boolean, via?: LockVia): Row {
     const now = this.now();
     const next = { ...row, last_seen_at: now, last_active_at: active ? now : row.last_active_at, ...(via !== undefined ? { via } : {}) };
     this.store.db.prepare('UPDATE creative_locks SET last_seen_at = ?, last_active_at = ?, via = ? WHERE workspace_id = ? AND project = ? AND scope = ?')
@@ -312,7 +335,7 @@ export class CreativeLocks {
       since: row.since, lastActiveAt: row.last_active_at,
       agentRunning: this.opts.agentRunning(row.workspace_id, row.project, row.scope),
       takeover: row.takeover_by === null ? null : { userId: row.takeover_by, name: this.nameOf(row.takeover_by), askedAt: row.takeover_at ?? row.since },
-      ...(row.via === 'plugin' ? { via: 'plugin' as const } : {}),
+      ...(row.via !== null ? { via: row.via } : {}),
     };
   }
 }

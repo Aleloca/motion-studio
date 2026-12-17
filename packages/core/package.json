@@ -19,6 +19,7 @@
     "@fastify/multipart": "^9.4.0",
     "@fastify/static": "^8.3.0",
     "@fastify/websocket": "^11.3.3",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@motion-studio/composition-runtime": "workspace:*",
     "@motion-studio/shared": "workspace:*",
     "aws4fetch": "^1.0.20",
