@@ -168,9 +168,11 @@ export class VideoAnalysisService {
   /**
    * The videos among `files` (`assets/…`; anything else is ignored) are analysed unless a fresh sidecar exists (spec §5). A
    * stale sidecar the user edited is left for the user (decision 1494) unless `overwrite`. Returns their views. `askPaid`
-   * (the remote MCP): see `Active`; an analysis already queued or running keeps the rule it started with.
+   * (the remote MCP): see `Active`; an analysis already queued or running keeps the rule it started with. A brief written
+   * through the remote MCP (`from: 'brief'`) starts none: there only `analyze_video` does, when the person asks for it.
    */
   async ensure(ref: ProjectRef, files: readonly string[], o: { from?: 'brief' | 'library'; overwrite?: boolean; retried?: boolean; askPaid?: boolean } = {}): Promise<VideoAnalysisView[]> {
+    if (o.from === 'brief' && this.deps.queue.currentActor()?.via === 'mcp') return this.list(ref, [...new Set(files)]);
     const out: VideoAnalysisView[] = [];
     for (const file of [...new Set(files)].filter(isVideoAsset)) {
       try { out.push(await this.ensureOne(ref, file, o)); }

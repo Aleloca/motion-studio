@@ -69,7 +69,7 @@ export function registerCreativeTools(add: AddMcpTool): void {
   add({
     name: 'create_creative',
     description: 'Creates a creative from a title and a brief, with no version yet: nothing is generated and the server\'s agent does not start. '
-      + 'Write its first version yourself with open_draft. Formats come from list_formats.',
+      + 'Write its first version yourself with open_draft. Formats come from list_formats. A video in `assets` is not analysed by itself: analyze_video does it, when the person asks.',
     routes: routes(`POST ${P}/creatives`, `GET ${C}`),
     input: { workspace: wsArg, project: projectArg, title: z.string().min(1).max(200), ...briefFields },
     run: async (ctx, a: AtProject & BriefArgs & { title: string }) => {
@@ -94,7 +94,8 @@ export function registerCreativeTools(add: AddMcpTool): void {
 
   add({
     name: 'update_creative',
-    description: 'Changes a creative\'s title or brief. Only the fields given change; `formats` replaces the list (add formats from list_formats, reorder or remove).',
+    description: 'Changes a creative\'s title or brief. Only the fields given change; `formats` replaces the list (add formats from list_formats, reorder or remove). '
+      + 'A video added to `assets` is not analysed by itself: analyze_video does it, when the person asks.',
     routes: routes(`GET ${C}`, `PUT ${C}`),
     input: {
       workspace: wsArg, project: projectArg, creative: creativeArg, title: z.string().min(1).max(200).optional(),

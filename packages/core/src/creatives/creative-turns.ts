@@ -103,7 +103,11 @@ export type TurnSettledHook = (ref: CreativeRef, jobId: string, outcome: TurnSet
 /** Task 14: a new version `n` was saved (by the turn `jobId`, or by a direct edit: null), for the hooks that note it in the chat. */
 export type VersionSavedHook = (ref: CreativeRef, n: number, jobId: string | null) => Promise<void>;
 /** Phase 15: what a variant group shares and propagates (spec §2): the brief (minus each variant's links), title and codebases. */
-export interface SharedBrief { brief: Brief; title?: string; linkedCodebases?: LinkedCodebase[] }
+export interface SharedBrief {
+  brief: Brief; title?: string; linkedCodebases?: LinkedCodebase[];
+  /** The assets added through the remote MCP and not applied everywhere yet (`PendingBrief`): never analysed for being applied. */
+  mcpAssets?: string[];
+}
 
 /** Phase 13: what POST …/messages answers (and answers again for the same `clientId`). */
 export interface MessageAnswer { entry: ConversationEntry; outcome: LiveMessageOutcome }
@@ -444,6 +448,15 @@ export class CreativeTurnService {
     void this.videoAnalyses.ensure(ref, files, { from: 'brief' }).catch((err: Error) => console.warn(`Motion Studio: video analysis not queued: ${err.message}`));
   }
 
+  /**
+   * The assets of a brief kept for later (`next`) that came through the remote MCP: those already marked, and those this
+   * change adds to `before` when it is made through it. One removed and added again in the app is no longer marked.
+   */
+  mcpAssetsOf(before: readonly string[], marked: readonly string[], next: readonly string[]): string[] {
+    const viaMcp = this.deps.queue.currentActor()?.via === 'mcp';
+    return next.filter((a) => marked.includes(a) || (viaMcp && !before.includes(a)));
+  }
+
   async updateBrief(ref: CreativeRef, patch: BriefPatch): Promise<CreativeFile> {
     // Phase 14: the pack's screens are checked before anything is locked or written (the same check as the pack create route).
     if (patch.storePack) await verifyScreens(ref.projectDir, this.deps.media, patch.storePack);
@@ -505,8 +518,9 @@ export class CreativeTurnService {
       const before = pending?.brief ?? stored.brief;
       const change = await this.briefChange(store, ref.creativeSlug, { ...stored, brief: before }, build(before));
       const after = change.brief ?? before;
+      const mcpAssets = this.mcpAssetsOf(before.assets, pending?.mcpAssets ?? [], after.assets);
       await this.side.setPendingBrief(ref.projectDir, ref.creativeSlug, {
-        brief: after, ...(pending?.title ? { title: pending.title } : {}), ...(pending?.linkedCodebases ? { linkedCodebases: pending.linkedCodebases } : {}), at: now(),
+        brief: after, ...(mcpAssets.length > 0 ? { mcpAssets } : {}), ...(pending?.title ? { title: pending.title } : {}), ...(pending?.linkedCodebases ? { linkedCodebases: pending.linkedCodebases } : {}), at: now(),
       });
       // Any job of this creative that ends applies it (`briefAfterJob`).
       this.rememberRef(ref);
@@ -727,6 +741,7 @@ export class CreativeTurnService {
    * links are kept (formats added get the default links, removed ones leave none), its export picks and freed instances
    * follow the formats it gains or loses. The CALLER holds this variant's lock and has checked that no turn of it is queued
    * or running. Clears a pending brief (this one is newer). Commits nothing (the caller commits the group's files at once).
+   * Its new videos are analysed, but those that came through the remote MCP (`mcpAssets`, this brief's and the pending one's).
    */
   async applySharedBrief(ref: CreativeRef, target: SharedBrief): Promise<CreativeFile> {
     const store = new CreativeStore(ref.projectDir);
@@ -751,9 +766,10 @@ export class CreativeTurnService {
       ...(exportPicks ?? {}),
       ...(ids.length > 0 ? withFreedInstances(stored.freedInstances, ids, latest) : {}),
     });
+    const viaMcp = new Set([...(target.mcpAssets ?? []), ...((await this.side.pendingBrief(ref.projectDir, ref.creativeSlug))?.mcpAssets ?? [])]);
     await this.side.setPendingBrief(ref.projectDir, ref.creativeSlug, null);
     this.changed(ref);
-    this.briefAssetsAdded(ref, shared.assets.filter((a) => !current.assets.includes(a)));
+    this.briefAssetsAdded(ref, shared.assets.filter((a) => !current.assets.includes(a) && !viaMcp.has(a)));
     // User note 6: a new duration is checked again on the latest version at once, with no new turn.
     if (shared.durationSec !== current.durationSec) return (await this.recheckLatest(ref, store, shared.durationSec)) ?? updated;
     return updated;

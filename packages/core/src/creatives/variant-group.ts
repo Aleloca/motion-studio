@@ -161,6 +161,7 @@ export class VariantGroupService {
       brief: pending?.brief ?? hostFile.brief,
       title: pending?.title ?? hostFile.title,
       linkedCodebases: pending?.linkedCodebases ?? hostFile.linkedCodebases ?? [],
+      mcpAssets: pending?.mcpAssets ?? [],
     };
   }
 
@@ -503,6 +504,7 @@ export class VariantGroupService {
       const change = await this.deps.turns.briefChange(this.deps.store, host.creativeSlug, { ...hostFile, ...shared }, patch);
       await this.propagateLocked(host, g, {
         brief: change.brief ?? shared.brief, title: patch.title ?? shared.title, linkedCodebases: linkedCodebases ?? shared.linkedCodebases,
+        mcpAssets: shared.mcpAssets,
       });
       return this.deps.store.get(edited.creativeSlug);
     });
@@ -570,7 +572,9 @@ export class VariantGroupService {
     const { turns } = this.deps;
     if (turns.turnActive(mref)) {
       const had = await turns.side.pendingBrief(mref.projectDir, mref.creativeSlug);
-      await turns.side.setPendingBrief(mref.projectDir, mref.creativeSlug, { ...target, at: now() });
+      const before = had?.brief ?? (await this.deps.store.get(mref.creativeSlug)).brief;
+      const mcpAssets = turns.mcpAssetsOf(before.assets, [...target.mcpAssets, ...(had?.mcpAssets ?? [])], target.brief.assets);
+      await turns.side.setPendingBrief(mref.projectDir, mref.creativeSlug, { ...target, mcpAssets, at: now() });
       turns.pendingBriefSet(mref, target.brief.durationSec);
       // Any job of this creative that ends applies it (`briefAfterJob`), a translation included.
       turns.rememberRef(mref);

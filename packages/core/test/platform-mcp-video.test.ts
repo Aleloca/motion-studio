@@ -190,6 +190,7 @@ async function setup(method: string = 'never') {
   const A = '/projects/acme/video-analyses';
   return {
     ws, mia, ada, vic, ui, projectDir, saveMethod, A,
+    where: { workspace: ws.id, project: 'acme' },
     at: { workspace: ws.id, project: 'acme', video: 'assets/spot.mp4' },
     jobs: async () => ((await ui(mia, 'GET', '/jobs')).json() as JobSummary[]).filter((j) => j.kind === 'video-analysis'),
     view: async () => (await ui(mia, 'GET', `${A}/view?file=${encodeURIComponent('assets/spot.mp4')}`)).json() as VideoAnalysisView,
@@ -511,6 +512,122 @@ describe('video analysis through the MCP', { timeout: 120_000 }, () => {
     expect(text(r).length).toBeGreaterThan(90_000);
     expect(text(r)).toContain('cut here');
     expect(json<Done>(r).links.analysis).toContain('/analysis.md');
+  });
+});
+
+describe('a brief written through the MCP starts no video analysis', { timeout: 120_000 }, () => {
+  const FORMAT = 'instagram-post-1x1';
+  type Created = { slug: string };
+  /** Two videos with their own content, and a second one the app uses. */
+  const videos = (s: Setup, ...names: string[]) => names.forEach((x) => writeFileSync(join(s.projectDir, 'assets', x), `fake ${x}`));
+  const make = async (s: Setup, m: Client, assets: string[]) => {
+    const r = await call(m, 'create_creative', { ...s.where, title: 'Promo', goal: 'Launch', formats: [FORMAT], duration_sec: 8, assets });
+    expect(r.isError, text(r)).toBeFalsy();
+    return json<Created>(r).slug;
+  };
+  const stored = (s: Setup, slug: string) => (JSON.parse(readFileSync(join(s.projectDir, 'creatives', slug, 'creative.json'), 'utf8')) as { brief: { assets: string[] } }).brief;
+  const labels = async (s: Setup) => (await s.jobs()).map((j) => /[\w-]+\.mp4/.exec(j.label)?.[0]).sort();
+  /** The same edit as `update_creative`'s, from the app. */
+  const appAdds = async (s: Setup, slug: string, assets: string[]) => {
+    const r = await s.ui(s.mia, 'PUT', `/projects/acme/creatives/${encodeURIComponent(slug)}`, { brief: { ...stored(s, slug), assets } });
+    expect(r.statusCode, r.body).toBe(200);
+  };
+
+  it('create_creative and update_creative with a video queue no job and start no agent; the same from the app does', async () => {
+    const s = await setup();
+    videos(s, 'a.mp4', 'b.mp4', 'c.mp4', 'd.mp4');
+    const m = await connect(s.mia.token);
+    const slug = await make(s, m, ['assets/a.mp4']);
+    const upd = await call(m, 'update_creative', { ...s.where, creative: slug, assets: ['assets/a.mp4', 'assets/b.mp4'] });
+    expect(upd.isError, text(upd)).toBeFalsy();
+    expect(stored(s, slug).assets).toEqual(['assets/a.mp4', 'assets/b.mp4']);
+    // The app's edit comes after them: were theirs queued, they would be there by then.
+    await appAdds(s, slug, ['assets/a.mp4', 'assets/b.mp4', 'assets/c.mp4']);
+    await vi.waitFor(async () => expect(await labels(s)).toEqual(['c.mp4']), { timeout: 10_000 });
+    const made = await s.ui(s.mia, 'POST', '/projects/acme/creatives', { title: 'App', brief: { ...stored(s, slug), assets: ['assets/d.mp4'] }, generate: false });
+    expect(made.statusCode, made.body).toBe(201);
+    await vi.waitFor(async () => expect(await labels(s)).toEqual(['c.mp4', 'd.mp4']), { timeout: 10_000 });
+    await runner.next(0);
+    expect(runner.runs).toHaveLength(1); // c's: one analysis at a time, and nothing else
+  });
+
+  it('a variant group: the change reaches every variant, and a working one at the end of its turn, with no analysis', async () => {
+    const s = await setup();
+    videos(s, 'a.mp4', 'b.mp4', 'c.mp4');
+    const m = await connect(s.mia.token);
+    const slug = await make(s, m, []);
+    const group = await call(m, 'create_variant', { ...s.where, creative: slug, count: 3 });
+    expect(group.isError, text(group)).toBeFalsy();
+    const sister = `${slug}~b`;
+    // Variant B works (a turn from the app) while the MCP and then the app change the group's brief.
+    const turn = await s.ui(s.mia, 'POST', `/projects/acme/creatives/${encodeURIComponent(sister)}/turns`, {});
+    expect(turn.statusCode, turn.body).toBe(202);
+    const run = await runner.next(0);
+    const upd = await call(m, 'update_creative', { ...s.where, creative: slug, assets: ['assets/a.mp4'] });
+    expect(upd.isError, text(upd)).toBeFalsy();
+    expect(stored(s, slug).assets).toEqual(['assets/a.mp4']);
+    expect(stored(s, sister).assets).toEqual([]);
+    await appAdds(s, slug, ['assets/a.mp4', 'assets/c.mp4']);
+    await vi.waitFor(async () => expect(await labels(s)).toEqual(['c.mp4']), { timeout: 10_000 });
+    run.finish({ write: false, ok: false, error: 'stopped by the test' });
+    await vi.waitFor(() => expect(stored(s, sister).assets).toEqual(['assets/a.mp4', 'assets/c.mp4']), { timeout: 20_000 });
+    // After it: an edit of the app, so anything the late one queued is there by now.
+    await appAdds(s, slug, ['assets/a.mp4', 'assets/c.mp4', 'assets/b.mp4']);
+    await vi.waitFor(async () => expect(await labels(s)).toEqual(['b.mp4', 'c.mp4']), { timeout: 10_000 });
+  });
+
+  it('a variant the app adds while the first one works on a brief the MCP changed: no analysis for it', async () => {
+    const s = await setup();
+    videos(s, 'a.mp4', 'b.mp4');
+    const m = await connect(s.mia.token);
+    const slug = await make(s, m, []);
+    expect((await call(m, 'create_variant', { ...s.where, creative: slug, count: 2 })).isError).toBeFalsy();
+    expect((await s.ui(s.mia, 'POST', `/projects/acme/creatives/${slug}/turns`, {})).statusCode).toBe(202);
+    await runner.next(0);
+    expect((await call(m, 'update_creative', { ...s.where, creative: slug, assets: ['assets/a.mp4'] })).isError).toBeFalsy();
+    const added = await s.ui(s.mia, 'POST', `/projects/acme/creatives/${slug}/variants`, { count: 1 });
+    expect(added.statusCode, added.body).toBeLessThan(300);
+    expect(stored(s, `${slug}~c`).assets).toEqual(['assets/a.mp4']);
+    await appAdds(s, `${slug}~b`, ['assets/a.mp4', 'assets/b.mp4']);
+    await vi.waitFor(async () => expect(await labels(s)).toEqual(['b.mp4']), { timeout: 10_000 });
+  });
+
+  it('the first turn in the app of a creative made through the MCP analyses its video, and waits for it', async () => {
+    const s = await setup();
+    videos(s, 'a.mp4');
+    const m = await connect(s.mia.token);
+    const slug = await make(s, m, ['assets/a.mp4']);
+    expect(await labels(s)).toEqual([]);
+    expect((await s.ui(s.mia, 'POST', `/projects/acme/creatives/${slug}/turns`, {})).statusCode).toBe(202);
+    const first = await runner.next(0);
+    expect(first.req.prompt).toContain('write_video_analysis');
+    expect(await labels(s)).toEqual(['a.mp4']);
+  });
+
+  it('the files that enter Assets and a saved draft start no job', async () => {
+    const s = await setup();
+    videos(s, 'a.mp4');
+    const m = await connect(s.mia.token);
+    const all = async () => ((await s.ui(s.mia, 'GET', '/jobs')).json() as JobSummary[]);
+    expect((await call(m, 'register_assets', { ...s.where, files: ['a.mp4'] })).isError).toBeFalsy();
+    const link = json<{ url: string }>(await call(m, 'upload_link', s.where)).url;
+    const form = new FormData();
+    form.append('file', new Blob([Buffer.from('fake upload')]), 'up.mp4');
+    expect((await fetch(link, { method: 'POST', body: form })).status).toBeLessThan(300);
+    for (const [name, args] of [['open_brand_draft', {}], ['write_file', { path: 'brand/guidelines.md', text: '# Tone\n\nWarm.\n' }], ['save_draft', { message: 'tone' }]] as const) {
+      const r = await call(m, name, { ...s.where, ...args });
+      expect(r.isError, `${name}: ${text(r)}`).toBeFalsy();
+    }
+    expect(await all()).toEqual([]);
+    expect(runner.runs).toEqual([]);
+  });
+
+  it('the two tools say that a video in assets is not analysed by itself', () => {
+    for (const name of ['create_creative', 'update_creative']) {
+      const d = builtInMcpTools().find((t) => t.name === name)!.description;
+      expect(d, name).toMatch(/not analysed by itself/);
+      expect(d, name).toContain('analyze_video');
+    }
   });
 });
 
