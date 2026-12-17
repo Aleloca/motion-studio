@@ -488,7 +488,7 @@ export function registerUploadLinkRoutes(
     const role = ctx.workspaces.roleOf(s.user, id);
     if (role === null) throw notFound();
     try { ctx.workspaces.get(id); } catch { throw notFound(); }
-    return { user: s.user, connectionId: plugin.tokenId, role: pluginRole(role, 'mcp') };
+    return { user: s.user, connectionId: plugin.tokenId, role: pluginRole(role) };
   };
   type Req = { Params: { id: string; slug: string } };
 

@@ -67,6 +67,11 @@ export interface McpEndpointDeps {
   rateLimit?: RateLimit;
 }
 
+/** The names of the remote tools, in the order tools/list shows them (the plugin's skill and commands name only these). */
+export function mcpToolNames(): string[] {
+  return collectTools([]).map((t) => t.name);
+}
+
 /** Every tool, collected once; a name used twice fails the build. */
 function collectTools(extra: Array<(add: AddMcpTool) => void>): McpTool[] {
   const tools: McpTool[] = [];

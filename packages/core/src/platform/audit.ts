@@ -4,8 +4,8 @@ import type { PlatformDb } from './db.ts';
 const DAY = 86_400_000;
 
 /**
- * The audit's `client` of a request: the plugin for a local Claude Code, a person's own Claude through the remote MCP
- * (`via`), the desktop app (Electron's user agent) or a browser.
+ * The audit's `client` of a request: a person's own Claude through the remote MCP (`via`; `plugin` for the local plugin's
+ * rows, before 0.3.0), the desktop app (Electron's user agent) or a browser.
  */
 export function clientOf(userAgent: string | undefined, via?: 'plugin' | 'mcp'): 'browser' | 'desktop' | 'plugin' | 'mcp' {
   if (via) return via;
@@ -13,8 +13,8 @@ export function clientOf(userAgent: string | undefined, via?: 'plugin' | 'mcp'):
 }
 
 /**
- * The plugin's mark an actor carries when its request signed in with a plugin token (phase 7), or the remote MCP's
- * (`via: 'mcp'`, `tokenName` the connector's client name).
+ * The remote MCP's mark an actor carries (`via: 'mcp'`, `tokenName` the connector's client name). `plugin`: an actor of
+ * the local plugin, retired at 0.3.0 (no request carries it any more; older records still read).
  */
 export interface PluginVia {
   via?: 'plugin' | 'mcp';

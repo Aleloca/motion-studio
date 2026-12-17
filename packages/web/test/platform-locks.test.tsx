@@ -173,18 +173,6 @@ describe('the creative screen', () => {
     expect(await screen.findByRole('button', { name: /Rinomina/ })).toBeTruthy();
   });
 
-  it('a lock held from Claude Code names it on the holder line: "Ada (Claude Code)"', async () => {
-    const ADA = { userId: 'u-ada', name: 'Ada' };
-    onLock = (method, path, body) => (method === 'GET' ? reply(200, [lockOf(ADA, { via: 'plugin' })])
-      : path === '/locks' && method === 'POST' ? reply(423, { code: 'locked', error: 'locked', lock: lockOf(ADA, { scope: String(body.scope), via: 'plugin' }) })
-        : reply(200, { ok: true }));
-    const v = view(canvas(), 'member');
-    await banner('La sta modificando Ada (Claude Code) · da 12 min');
-    // Back in the app: the label goes.
-    v.push({ 'acme/lancio': lockOf(ADA) });
-    await banner('La sta modificando Ada · da 12 min');
-  });
-
   it('a lock held through the remote MCP reads "Ada (via Claude)"', async () => {
     const ADA = { userId: 'u-ada', name: 'Ada' };
     onLock = (method, path, body) => (method === 'GET' ? reply(200, [lockOf(ADA, { via: 'mcp' })])

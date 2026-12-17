@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { messages, PROJECT_LOCK_SCOPE, type PlatformActor } from '@motion-studio/shared';
 import { DraftService, IMAGE_MAX_SIDE, type DraftOwner } from '../creatives/drafts.ts';
-import type { PluginSync, ProjectRef } from '../creatives/local-sync.ts';
+import type { DraftPlatform, ProjectRef } from '../creatives/local-sync.ts';
 import type { PreviewService } from '../creatives/previews.ts';
 import { currentLocale, t } from '../i18n.ts';
 import { CodedError, type WorkspaceStore } from '../workspace-store.ts';
@@ -22,7 +22,7 @@ import { CodedError, type WorkspaceStore } from '../workspace-store.ts';
  *
  * The owner is always the request's actor: nobody reaches another person's draft. The lock is the platform's: its gate
  * takes (or refuses) the creative's (`@project`'s) for every change, and a save or a discard releases it. Registered only
- * behind the platform (`ServerDeps.pluginSync`, which names the person).
+ * behind the platform (`ServerDeps.draftPlatform`, which names the person).
  */
 
 const MiB = 1024 * 1024;
@@ -53,7 +53,7 @@ export interface DraftRoutesCtx {
   requireWorkspace: () => WorkspaceStore;
   drafts: DraftService;
   previews: PreviewService;
-  plugin: PluginSync;
+  platform: DraftPlatform;
   actor: (req: FastifyRequest) => PlatformActor | null;
 }
 
@@ -66,7 +66,7 @@ export function registerDraftRoutes(app: FastifyInstance, ctx: DraftRoutesCtx): 
     if (!actor) throw new CodedError(403, t().platform.roleTooLow, 'role');
     const ws = ctx.requireWorkspace();
     await ws.getProject(req.params.slug); // 404 for unknown projects
-    const person = ctx.plugin.person();
+    const person = ctx.platform.person();
     return {
       p: { root: ws.root, projectSlug: req.params.slug, projectDir: ws.projectDir(req.params.slug) },
       owner: { userId: actor.userId, name: person.name, email: person.email },
@@ -74,7 +74,7 @@ export function registerDraftRoutes(app: FastifyInstance, ctx: DraftRoutesCtx): 
     };
   };
   /** The person's lock on the target is freed (a saved or discarded draft). */
-  const release = (p: ProjectRef, target: string) => ctx.plugin.released(p.projectSlug, [target]);
+  const release = (p: ProjectRef, target: string) => ctx.platform.released(p.projectSlug, [target]);
 
   for (const base of ['/api/projects/:slug/creatives/:c/draft', '/api/projects/:slug/brand/draft']) {
     app.post<{ Params: Params }>(base, async (req) => {

@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -359,6 +359,14 @@ const MIGRATIONS: Record<number, string> = {
       files_json TEXT NOT NULL DEFAULT '[]'
     );
     CREATE INDEX upload_links_expires ON upload_links(expires_at);
+  `,
+  // 0.3.0 (spec §5.10, the user's decision): the local plugin is retired. Every plugin token still live is revoked (the rows
+  // stay, for the history), the plugin's one-minute codes go, and a lock last held from the plugin is released (nothing
+  // can keep it any more). The audit rows the plugin wrote stay as they are.
+  15: `
+    UPDATE api_tokens SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE revoked_at IS NULL;
+    DROP TABLE IF EXISTS oauth_codes;
+    DELETE FROM creative_locks WHERE via = 'plugin';
   `,
 };
 

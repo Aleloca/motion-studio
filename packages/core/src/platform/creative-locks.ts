@@ -41,17 +41,17 @@ interface Row {
   workspace_id: string; project: string; scope: string; holder_id: string; since: number;
   last_seen_at: number; last_active_at: number; takeover_by: string | null; takeover_at: number | null;
   /**
-   * Phase 7: 'plugin' when the holder's last take or heartbeat came from Claude Code; 'mcp' when it came from the remote
-   * MCP (its own expiry, MCP_LOCK_EXPIRY_MS).
+   * 'mcp' when the holder's last take or heartbeat came from the remote MCP (its own expiry, MCP_LOCK_EXPIRY_MS). The
+   * local plugin's 'plugin' locks were released at 0.3.0 (migration 15).
    */
   via: LockVia;
 }
 
-type LockVia = 'plugin' | 'mcp' | null;
+type LockVia = 'mcp' | null;
 
 type Actor = Pick<PlatformActor, 'userId' | 'label' | 'via' | 'tokenName'> | null;
 
-const viaOf = (a: Pick<PlatformActor, 'via'>): LockVia => a.via ?? null;
+const viaOf = (a: Pick<PlatformActor, 'via'>): LockVia => (a.via === 'mcp' ? 'mcp' : null);
 
 /** How long the row lives without a heartbeat (and with no agent running there). */
 const expiryOf = (row: Pick<Row, 'via'>): number => (row.via === 'mcp' ? MCP_LOCK_EXPIRY_MS : LOCK_EXPIRY_MS);

@@ -26,7 +26,6 @@ function open() {
     if (url === '/api/auth/me') return reply(200, me);
     if (method === 'GET' && url === '/api/auth/connections') return reply(200, connections);
     if (method === 'DELETE' && url === '/api/auth/connections/c1') return reply(204);
-    if (method === 'GET' && url === '/api/auth/plugin-tokens') return reply(200, []);
     if (url.endsWith('/doctor')) return reply(200, [{ id: 'git', label: 'Git', ok: true, required: true, message: 'ok' }]);
     if (url.endsWith('/workspace')) return reply(200, { path: '/w', settings, error: null });
     return reply(200, []);
@@ -56,5 +55,12 @@ describe('connections in Account', () => {
     const url = `${location.origin}/mcp`;
     expect(screen.getByText(url)).toBeTruthy();
     expect(screen.getByText(`claude mcp add --transport http motion-studio ${url}`)).toBeTruthy();
+  });
+
+  it('Account has no plugin tokens section any more (0.3.0)', async () => {
+    const calls = open();
+    await screen.findByText('Claude');
+    expect(calls.some((c) => c.includes('plugin-tokens'))).toBe(false);
+    expect(screen.queryByText('Computer collegati con Claude Code')).toBeNull();
   });
 });

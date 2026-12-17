@@ -301,11 +301,10 @@ export function useLockedByOther(): boolean {
 }
 /**
  * "La sta modificando Marco · da 12 min", or for the project lock "Sta modificando il brand: Marco · da 12 min"; «Marco
- * (Claude Code)» from the plugin, «Marco (via Claude)» from the remote MCP.
+ * (via Claude)» from the remote MCP.
  */
 function heldText(l: ReturnType<typeof useT>['web']['platform']['lock'], lock: LockView): string {
-  const name = lock.via === 'plugin' ? l.holderViaPlugin({ name: lock.holder.name })
-    : lock.via === 'mcp' ? l.holderViaMcp({ name: lock.holder.name }) : lock.holder.name;
+  const name = lock.via === 'mcp' ? l.holderViaMcp({ name: lock.holder.name }) : lock.holder.name;
   const p = { name, min: minutesSince(lock.since) };
   return lock.scope === PROJECT_LOCK_SCOPE ? l.heldByBrand(p) : l.heldBy(p);
 }

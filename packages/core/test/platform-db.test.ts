@@ -59,7 +59,8 @@ describe('platform db', () => {
     expect(() => p.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'other', 'u1', 1, 2, 3, NULL, NULL, 'mcp')`)).toThrow();
     p.close();
     const again = openPlatformDb(dir);
-    expect(again.db.prepare('SELECT scope, via, last_active_at FROM creative_locks').all()).toEqual([{ scope: 'promo', via: 'plugin', last_active_at: 3 }]);
+    // Kept by v13; v15 (0.3.0) then releases the lock the retired plugin held.
+    expect(again.db.prepare('SELECT scope, via, last_active_at FROM creative_locks').all()).toEqual([]);
     again.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'other', 'u1', 1, 2, 3, NULL, NULL, 'mcp')`);
     expect(() => again.db.exec(`INSERT INTO creative_locks VALUES ('w', 'acme', 'third', 'u1', 1, 2, 3, NULL, NULL, 'x')`)).toThrow();
     again.close();

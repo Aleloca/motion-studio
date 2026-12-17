@@ -9,11 +9,11 @@ export const platformActorSchema = z.object({
   label: z.string(),
   role: z.union([workspaceRoleSchema, z.literal('server-admin')]),
   /**
-   * Set when the request came from the plugin for a local Claude Code (phase 7: signed in with its token), or from a
-   * person's own Claude through the remote MCP (`mcp`: a connector's connection).
+   * `mcp`: the request came from a person's own Claude through the remote MCP (a connector's connection). `plugin`: the
+   * local plugin of 0.2.0 and earlier, retired at 0.3.0 (no request carries it any more; kept so older records still read).
    */
   via: z.enum(['plugin', 'mcp']).optional(),
-  /** With `via`: the name of the plugin token, or the connector's client, the request signed in with (the audit names it). */
+  /** With `via`: the connector's client (or the old plugin token's name) the request signed in with (the audit names it). */
   tokenName: z.string().optional(),
 });
 export type PlatformActor = z.infer<typeof platformActorSchema>;
@@ -121,25 +121,9 @@ export type LoginResponse = z.infer<typeof loginResponseSchema>;
 export const totpCodeRequestSchema = z.strictObject({ code: z.string().regex(/^\d{6}$/) });
 export type TotpCodeRequest = z.infer<typeof totpCodeRequestSchema>;
 
-// ---- plugin for local Claude Code (phase 7) ----
+// ---- connector consent ----
 
-/** A plugin token of the signed-in user, as the account page lists it (never the token itself). */
-export const pluginTokenViewSchema = z.object({
-  id: z.string(), name: z.string(), createdAt: z.number(), expiresAt: z.number(), lastUsedAt: z.number().nullable(),
-});
-export type PluginTokenView = z.infer<typeof pluginTokenViewSchema>;
-
-/** The consent screen's approval: the plugin's loopback redirect, its PKCE challenge and state, and a fresh 2FA code. */
-export const oauthAuthorizeRequestSchema = z.strictObject({
-  redirectUri: z.string().max(200),
-  codeChallenge: z.string().regex(/^[\w-]{43}$/),
-  state: z.string().max(200),
-  clientName: z.string().trim().min(1).max(100),
-  code: z.string().regex(/^\d{6}$/),
-});
-export type OAuthAuthorizeRequest = z.infer<typeof oauthAuthorizeRequestSchema>;
-
-/** Where the consent screen sends the browser: the plugin's redirect with `code` and `state`. */
+/** Where the consent screen sends the browser: the connector's redirect with `code` and `state`. */
 export const oauthAuthorizeResponseSchema = z.object({ redirect: z.string() });
 export type OAuthAuthorizeResponse = z.infer<typeof oauthAuthorizeResponseSchema>;
 
@@ -482,11 +466,8 @@ export interface LockView {
   lastActiveAt: number;
   agentRunning: boolean;
   takeover: { userId: string; name: string; askedAt: number } | null;
-  /**
-   * Phase 7: the holder holds it from Claude Code (their last take or heartbeat came from the plugin); `mcp`: from their
-   * own Claude through the remote MCP.
-   */
-  via?: 'plugin' | 'mcp';
+  /** `mcp`: the holder holds it from their own Claude through the remote MCP (their last take or heartbeat came from it). */
+  via?: 'mcp';
 }
 
 /** `POST /api/w/:id/locks`, `DELETE /api/w/:id/locks`, `POST /api/w/:id/locks/takeover`. */

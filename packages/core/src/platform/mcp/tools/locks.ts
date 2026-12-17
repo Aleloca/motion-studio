@@ -14,7 +14,7 @@ const L = '/api/w/:ws/locks';
 const scopeArg = z.string().describe('the creative slug, or @project for the brand kit');
 type Target = AtProject & { scope: string };
 
-const lockLine = (l: LockView) => `- ${l.project}/${l.scope}: ${l.holder.name}${l.via === 'mcp' ? ' (via Claude)' : l.via === 'plugin' ? ' (via plugin)' : ''}`
+const lockLine = (l: LockView) => `- ${l.project}/${l.scope}: ${l.holder.name}${l.via === 'mcp' ? ' (via Claude)' : ''}`
   + `, since ${new Date(l.since).toISOString()}${l.agentRunning ? ', the server\'s agent is running' : ''}`
   + `${l.takeover ? `; ${l.takeover.name} asked for it at ${new Date(l.takeover.askedAt).toISOString()}` : ''}`;
 

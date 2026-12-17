@@ -1,12 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
-import {
-  mcpAuthorizeRequestSchema, oauthAuthorizeRequestSchema, type McpConnectionView, type OAuthAuthorizeResponse,
-} from '@motion-studio/shared';
+import { mcpAuthorizeRequestSchema, type McpConnectionView, type OAuthAuthorizeResponse } from '@motion-studio/shared';
 import { t } from '../../i18n.ts';
 import { codeCheck, parseBody, userActor as actor, type PlatformContext } from '../auth-routes.ts';
 import { PlatformError, requireTotpIfNeeded } from '../guards.ts';
-import { PLUGIN_CLIENT_ID, pluginAuthorize, pluginToken } from '../oauth-routes.ts';
 import { MCP_RESOURCE_PATH } from './connections.ts';
 import { isAllowedRedirect, isCimdClientId, OAuthError, type OAuthClients } from './oauth-clients.ts';
 
@@ -14,9 +10,6 @@ const MINUTE = 60_000;
 const SCOPE = 'projects';
 const CHALLENGE = /^[\w-]{43}$/;
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
-
-/** The plugin's approval in the consent screen's new body shape (its client name is optional there). */
-const pluginAuthorizeSchema = mcpAuthorizeRequestSchema.extend({ clientName: z.string().trim().min(1).max(100).optional() });
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -36,7 +29,7 @@ function parseForm(body: string): Record<string, string | string[]> {
 /**
  * The OAuth 2.1 authorization server of the connectors (claude.ai, the Claude apps, Claude Code), spec §5.2: discovery
  * documents, DCR, the authorize redirect to the consent screen, the consent itself, the token endpoint, and the account's
- * connections. The plugin's own sign-in (`client_id` `motion-studio-mcp`, or none) still goes through oauth-routes.ts.
+ * connections. (The local plugin's loopback sign-in ended at 0.3.0: a link without a known client is an error page.)
  */
 export async function registerOAuthServerRoutes(
   app: FastifyInstance, ctx: PlatformContext, deps: { clients: OAuthClients; origin?: string | undefined },
@@ -88,7 +81,6 @@ export async function registerOAuthServerRoutes(
     const query = q < 0 ? '' : req.url.slice(q + 1);
     const params = req.query as Record<string, unknown>;
     const clientId = str(params, 'client_id');
-    if (params.client_id === undefined || clientId === PLUGIN_CLIENT_ID) return reply.redirect(`/#/connect${query ? `?${query}` : ''}`, 302);
     ctx.rateLimit(`oauth-authorize-page:${req.ip}`, 30, MINUTE);
     // The client and its redirect are checked before anything is sent back there: a bad one is a page, never a redirect.
     const client = clientId ? await clients.resolve(clientId) : null;
@@ -131,18 +123,12 @@ export async function registerOAuthServerRoutes(
   app.post('/api/auth/oauth/authorize', async (req): Promise<OAuthAuthorizeResponse> => {
     const s = requireTotpIfNeeded(req);
     ctx.rateLimit(`oauth-authorize:${s.userId}`, 20, MINUTE);
-    const raw = (req.body ?? {}) as Record<string, unknown>;
-    if (raw.clientId === undefined) return pluginAuthorize(ctx, req, s, parseBody(oauthAuthorizeRequestSchema, raw));
-    if (raw.clientId === PLUGIN_CLIENT_ID) {
-      const b = parseBody(pluginAuthorizeSchema, raw);
-      return pluginAuthorize(ctx, req, s, { ...b, clientName: b.clientName ?? 'Claude Code' });
-    }
-    const body = parseBody(mcpAuthorizeRequestSchema, raw);
+    const body = parseBody(mcpAuthorizeRequestSchema, req.body ?? {});
     const client = await clients.resolve(body.clientId);
     if (!client) throw new PlatformError(400, 'invalid-request', t().platform.connectorUnknownClient);
     if (!isAllowedRedirect(body.redirectUri, client.redirectUris)) throw new PlatformError(400, 'invalid-redirect', t().platform.connectorInvalidRedirect);
     if (!resourceOk(req, body.resource)) throw new PlatformError(400, 'invalid-request', t().platform.invalidRequest);
-    if (!s.user.totpEnabled) throw new PlatformError(403, 'totp-required', t().platform.pluginTotpRequired);
+    if (!s.user.totpEnabled) throw new PlatformError(403, 'totp-required', t().platform.connectorTotpRequired);
     const given = body.code;
     const fresh = given !== undefined && await codeCheck(audit, s.user, req, () => accounts.verifyUserTotp(s.userId, given));
     if (!fresh) {
@@ -189,7 +175,6 @@ export async function registerOAuthServerRoutes(
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
       const grant = str(body, 'grant_type');
       const clientId = str(body, 'client_id');
-      if ((body.client_id === undefined || clientId === PLUGIN_CLIENT_ID) && grant === 'authorization_code') return pluginToken(ctx, req, reply, body);
       if (grant === undefined) return oauthError(reply, 'invalid_request');
       if (grant !== 'authorization_code' && grant !== 'refresh_token') return oauthError(reply, 'unsupported_grant_type');
       if (!clientId) return oauthError(reply, 'invalid_request');

@@ -25,7 +25,6 @@ WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/composition-runtime/package.json packages/composition-runtime/
 COPY packages/core/package.json packages/core/
-COPY packages/mcp/package.json packages/mcp/
 COPY packages/mcp-studio/package.json packages/mcp-studio/
 COPY packages/shared/package.json packages/shared/
 COPY packages/web/package.json packages/web/
@@ -43,7 +42,6 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/composition-runtime/package.json packages/composition-runtime/
 COPY packages/core/package.json packages/core/
-COPY packages/mcp/package.json packages/mcp/
 COPY packages/mcp-studio/package.json packages/mcp-studio/
 COPY packages/shared/package.json packages/shared/
 COPY packages/web/package.json packages/web/

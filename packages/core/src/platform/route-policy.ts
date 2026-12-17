@@ -85,7 +85,6 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`DELETE ${P}`]: 'workspace-admin',
   [`GET ${P}/codebases`]: 'viewer',
   [`POST ${P}/turns`]: 'member',
-  [`POST ${P}/sync`]: 'member', // phase 7: a push from the person's own Claude Code becomes a version
   [`GET ${P}/integrity`]: 'viewer',
   [`POST ${P}/integrity/accept`]: 'member',
   [`GET ${P}/permissions`]: 'viewer',

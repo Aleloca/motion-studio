@@ -64,13 +64,13 @@ describe('projectBusy', () => {
 });
 
 describe('LocalSyncService.isSyncing', () => {
-  it('is true from the call to the end of a sync, and false after', async () => {
+  it('is true from the call to the end of a draft save, and false after', async () => {
     let release!: () => void;
     const held = new Promise<string | null>((res) => { release = () => res(null); });
-    const done = vi.fn(async () => {});
-    const svc = new LocalSyncService({ git: { headOf: () => held }, plugin: { done } } as unknown as LocalSyncDeps);
-    const sha = 'a'.repeat(40);
-    const p = svc.sync({ root: '/r', projectSlug: 's', projectDir: '/r/s' }, { base: sha, commit: sha, ref: 'refs/incoming/12345678-1234-4234-8234-123456789abc', message: 'm', dryRun: true }, 'en').catch(() => {});
+    const svc = new LocalSyncService({ git: { headOf: () => held } } as unknown as LocalSyncDeps);
+    const p = svc.applyVersion({ root: '/r', projectSlug: 's', projectDir: '/r/s' }, {
+      creative: null, targets: [], staged: null, files: [], message: 'm', origin: 'mcp', person: { name: 'A', email: 'a@x' }, locale: 'en', dryRun: true,
+    }).catch(() => {});
     expect(svc.isSyncing('/r/s')).toBe(true);
     expect(svc.isSyncing('/r/other')).toBe(false);
     release();
@@ -171,9 +171,9 @@ describe('DELETE /api/projects/:slug', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(held).toBe(true);
   });
-  it('refuses the plugin with 403 plugin-not-allowed on delete, archive and unarchive', async () => {
+  it('refuses a person\'s Claude (the remote MCP) with 403 plugin-not-allowed on delete, archive and unarchive', async () => {
     await build({ remove });
-    actor = { userId: 'u', label: 'U', role: 'admin', via: 'plugin', tokenName: 'laptop' };
+    actor = { userId: 'u', label: 'U', role: 'admin', via: 'mcp', tokenName: 'Claude' };
     for (const [method, url] of [['DELETE', '/api/projects/acme'], ['POST', '/api/projects/acme/archive'], ['POST', '/api/projects/acme/unarchive']] as const) {
       const r = await app.inject({ method, url });
       expect(r.statusCode, url).toBe(403);

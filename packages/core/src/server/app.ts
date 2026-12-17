@@ -22,7 +22,7 @@ import { BrandService } from '../brand/brand-analysis.ts';
 import { UPLOAD_LIMITS } from '../library/upload.ts';
 import { CreativeTurnService, type CreativeRef } from '../creatives/creative-turns.ts';
 import { DirectEditService } from '../creatives/direct-edit.ts';
-import { LocalSyncService, type PluginSync } from '../creatives/local-sync.ts';
+import { LocalSyncService, type DraftPlatform } from '../creatives/local-sync.ts';
 import { FormatCatalog } from '../formats/format-catalog.ts';
 import { NoMediaTools, type MediaTools } from '../media/media-tools.ts';
 import { shownSizeReader } from '../library/shown-size.ts';
@@ -52,7 +52,6 @@ import { JsonFileError } from '../json-file.ts';
 import { MemoryVault, type SecretsVault } from '../secrets/vault.ts';
 import { ApprovalBroker } from '../approvals/broker.ts';
 import { registerSettingsRoutes } from './settings-routes.ts';
-import { registerSyncRoutes } from './sync-routes.ts';
 import { registerDraftRoutes } from './draft-routes.ts';
 import { DraftService } from '../creatives/drafts.ts';
 import { defaultChromeInstaller, registerRenderEngineRoutes, type ChromeInstaller } from './render-engine-routes.ts';
@@ -281,11 +280,10 @@ export interface ServerDeps {
   paidGate?: (e: { provider: PaidProvider; operation: string; estimatedUsd: number | null; actor: PlatformActor | null; jobId?: string }) =>
     { ok: true; warn?: string; release?: () => void } | { ok: false; code: 'budget-exceeded'; message: string };
   /**
-   * Server phase 7: the platform's side of `POST /api/projects/:slug/sync` (a push from a person's own Claude Code becomes a
-   * version): the quarantine repository, the person, their locks, the pushed ref's removal and the audit. Bound per workspace
-   * by the WorkspaceHost (the actor is the request's). Absent: no sync route.
+   * Remote MCP (spec §5.5): the platform's side of a draft save (the person, their locks). Bound per workspace by the
+   * WorkspaceHost (the actor is the request's). Absent: no draft routes.
    */
-  pluginSync?: PluginSync;
+  draftPlatform?: DraftPlatform;
   /** Told every route this core registers (method and pattern as registered), HEAD routes included. Absent: nothing. */
   onRoute?: (route: { method: string; url: string }) => void;
   /**
@@ -1154,15 +1152,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   });
   registerBriefRoutes(app, { requireWorkspace, briefs, configDir });
-  if (deps.pluginSync) {
+  if (deps.draftPlatform) {
     const sync = localSync = new LocalSyncService({
-      turns, queue, git: deps.git, plugin: deps.pluginSync,
+      turns, queue, git: deps.git,
       presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
     });
-    registerSyncRoutes(app, { requireWorkspace, sync });
-    // Remote MCP (spec §5.5): the people's drafts, saved through the same steps as a push (`origin: 'mcp'`).
+    // Remote MCP (spec §5.5): the people's drafts, saved as versions (`origin: 'mcp'`).
     const drafts = new DraftService({ applyVersion: (p, input) => sync.applyVersion(p, input), now: Date.now, media });
-    registerDraftRoutes(app, { requireWorkspace, drafts, previews, plugin: deps.pluginSync, actor: (req) => front.actor(req) ?? null });
+    registerDraftRoutes(app, { requireWorkspace, drafts, previews, platform: deps.draftPlatform, actor: (req) => front.actor(req) ?? null });
   }
   registerAnalysisRoutes(app, { requireWorkspace, analyses, media, git: deps.git });
   registerSubtitlesRoutes(app, {

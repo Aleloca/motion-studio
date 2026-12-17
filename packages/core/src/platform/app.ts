@@ -1,5 +1,5 @@
 import { STATUS_CODES, type IncomingMessage } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
@@ -22,7 +22,6 @@ import { UploadLinks } from './mcp/upload-links.ts';
 import { fetchClientMetadata, OAuthClients } from './mcp/oauth-clients.ts';
 import { registerOAuthServerRoutes } from './mcp/oauth-server-routes.ts';
 import type { AddMcpTool } from './mcp/tools/registry.ts';
-import { PluginTokens } from './plugin-tokens.ts';
 import { WhisperAdmin, registerWhisperRoutes, type WhisperAdminDeps } from './whisper-admin.ts';
 import { registerBudgetRoutes } from './budget-routes.ts';
 import { registerLockRoutes } from './lock-routes.ts';
@@ -39,10 +38,9 @@ import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
 import { randomToken } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
-import { registerGitRoutes } from './git-routes.ts';
 import { registerImportRoutes } from './import-routes.ts';
 import {
-  createRateLimit, isTotpRequired, originAllowed, originCheck, PlatformError, pluginMayReach, pluginRole, pluginSignIn,
+  createRateLimit, isTotpRequired, originAllowed, originCheck, PLUGIN_TOKEN_PREFIX, PlatformError,
   pluginWorkspaceActor, readBearer, readSessionCookie, requestActor, requireTotpIfNeeded, totpRefusal,
 } from './guards.ts';
 import type { StorageService } from './storage/storage-service.ts';
@@ -217,9 +215,25 @@ export function platformErrorReply(logError: (err: unknown) => void) {
   };
 }
 
+/**
+ * 0.3.0 (spec §5.10): the local plugin's quarantine repositories (`<dataDir>/plugin-git/`) are no longer used. The first
+ * start that finds them deletes them, and says so; a failure is logged and left for the next start.
+ */
+export function retirePluginGit(dataDir: string, log: (line: string) => void): void {
+  const dir = join(dataDir, 'plugin-git');
+  if (!existsSync(dir)) return;
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    log(`plugin: the retired plugin's git repositories (${dir}) were deleted`);
+  } catch (err) {
+    log(`plugin: the retired plugin's git repositories (${dir}) could not be deleted: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInstance> {
   const now = deps.now ?? Date.now;
   const store = deps.store ?? openPlatformDb(deps.dataDir);
+  retirePluginGit(deps.dataDir, deps.log ?? ((line: string) => console.log(line)));
   // Workspaces and memberships live only in the database: a change asks for a backup soon (no-op with storage off or held).
   const backupSoon = () => deps.storage?.scheduleBackup();
   const ctx: PlatformContext = {
@@ -227,7 +241,6 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     accounts: new Accounts(store, deps.secretKey, now, backupSoon),
     workspaces: new Workspaces(store, deps.dataDir, now, backupSoon),
     audit: new AuditLog(store, now),
-    pluginTokens: new PluginTokens(store, now),
     mcpConnections: new McpConnections(store, now),
     rateLimit: createRateLimit(now),
     now,
@@ -331,18 +344,16 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       };
       return;
     }
-    // Phase 7: the plugin's token signs in instead of the cookie (it wins over one sent with it), and only where the plugin
-    // may go. WebSocket upgrades never come here: they take the cookie alone.
+    // A Bearer token signs in nowhere but the MCP endpoint, which checks whatever token it is sent by itself (a bad one gets
+    // its 401 with the metadata pointer). WebSocket upgrades never come here: they take the cookie alone.
     const bearer = readBearer(req.headers.authorization);
     if (bearer !== undefined) {
-      // A connector's token reaches the MCP endpoint alone, which signs in whatever token it is sent by itself (a bad one
-      // gets its 401 with the metadata pointer).
       if (pathOf(req.url) === MCP_RESOURCE_PATH) return;
       if (/^ms[ar]_/.test(bearer)) throw new PlatformError(403, 'connector-not-allowed', t().platform.connectorNotAllowed);
-      const { user, plugin, expiresAt } = pluginSignIn(ctx.pluginTokens, bearer);
-      if (!pluginMayReach(req.method, pathOf(req.url))) throw new PlatformError(403, 'plugin-not-allowed', t().platform.pluginNotAllowed);
-      req.platform = { session: { userId: user.id, user, totpVerified: true, expiresAt }, sessionId: null, totpRequired: isTotpRequired(store), plugin };
-      return;
+      // 0.3.0 (spec §5.10): the local plugin's tokens all ended; its Claude Code adds the connector instead. Any other
+      // token signs in nowhere (as before: a Bearer header always won over the cookie).
+      if (bearer.startsWith(PLUGIN_TOKEN_PREFIX)) throw new PlatformError(401, 'plugin-retired', t().platform.pluginRetired);
+      throw new PlatformError(401, 'signed-out', t().platform.signedOut);
     }
     const raw = readSessionCookie(req.headers.cookie);
     const session = raw ? ctx.accounts.session(raw) : null;
@@ -435,13 +446,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       // Any workspace id that is not a UUID: 404 before the guards.
       const id = workspaceIdOf(req);
       if (!UUID.test(id)) throw notFound();
-      const s = requireTotpIfNeeded(req);
-      // Phase 7: a viewer cannot work from Claude Code, on the platform's own routes as on the core's (403 `plugin-viewer`);
-      // through the remote MCP they stay a viewer (pluginRole).
-      if (req.platform.plugin) {
-        const role = ctx.workspaces.roleOf(s.user, id);
-        if (role !== null) pluginRole(role, req.platform.plugin.via);
-      }
+      requireTotpIfNeeded(req);
     });
     // Tripwire: whatever the path parsing above, a handler never sees an `:id` that is not a UUID.
     scope.addHook('preHandler', async (req) => {
@@ -474,8 +479,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
           const id = req.params.id;
           // The route policy needs the core's own router (the pattern it matches is what decides): it runs inside the core,
           // before any body or handler (WorkspaceHost.authorize). A server admin keeps that reach as a member too, except
-          // from the plugin (phase 7) and the remote MCP: there the membership role counts, and a server admin who is no member
-          // is a workspace admin.
+          // through the remote MCP: there the membership role counts, and a server admin who is no member is a workspace admin.
           const plugin = req.platform.plugin;
           const { actor, policyRole } = plugin
             ? pluginWorkspaceActor(ctx.workspaces, s.user, id, plugin)
@@ -532,9 +536,6 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
         }
       });
     });
-
-    // Phase 7: the plugin's git (`/git/<ws>/<slug>.git`), outside the guarded scopes: it signs in by itself (plugin token only).
-    await registerGitRoutes(app, ctx, { host, gateway: host.gitGateway });
 
     // The events WebSocket of a workspace (`/api/w/<id>/events`): the core skips its own checks behind the platform, so the
     // upgrade is authenticated here like an HTTP request — Origin, session cookie, second factor, membership.

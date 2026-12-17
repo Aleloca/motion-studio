@@ -1,9 +1,9 @@
 // @vitest-environment node
 /**
  * Remote MCP, Task 4 (spec §5.5): a person's draft on the server (`.studio/drafts/<userId>/<creative|@project>/`), seeded
- * from the latest version, edited file by file, and saved as a version with `origin: 'mcp'` through the same steps as a
- * plugin's push (`LocalSyncService.applyVersion`). The service on its own for the file rules; the core's draft routes for
- * saves, on a real project (a creative at v1 written by the fake agent). The platform's side (`pluginSync`) is a fake: the
+ * from the latest version, edited file by file, and saved as a version with `origin: 'mcp'`
+ * (`LocalSyncService.applyVersion`). The service on its own for the file rules; the core's draft routes for saves, on a
+ * real project (a creative at v1 written by the fake agent). The platform's side (`draftPlatform`) is a fake: the
  * person is the request's actor, every lock is free.
  */
 import { execFile } from 'node:child_process';
@@ -20,7 +20,7 @@ import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { AgentBridge } from '../src/bridge/bridge.ts';
 import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { DraftError, DraftService, type DraftView } from '../src/creatives/drafts.ts';
-import type { PluginSync } from '../src/creatives/local-sync.ts';
+import type { DraftPlatform } from '../src/creatives/local-sync.ts';
 import { Git } from '../src/git.ts';
 import { hardenedGitEnv } from '../src/git-safety.ts';
 import { currentLocale } from '../src/i18n.ts';
@@ -61,20 +61,15 @@ beforeEach(async () => {
   ws = join(base, 'ws');
   actor = ADA;
   released = [];
-  const plugin: PluginSync = {
-    incomingDir: () => join(base, 'no-git'),
+  const platform: DraftPlatform = {
     person: () => ({ name: NAMES[actor.userId]!, email: actor.label }),
-    assertWritable: () => {},
-    assertNotLocked: () => {},
     released: (p, scopes) => { released.push([p, scopes]); },
-    done: async () => {},
-    synced: () => {},
   };
   app = await buildTestCore({ requireSandbox: false, workspace: ws, downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }),
     appConfig: new AppConfigStore(join(base, 'config')), git: new Git(),
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
-    uiOrigins: () => [], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''], pluginSync: plugin,
+    uiOrigins: () => [], bridge: new AgentBridge(), mcpCommand: [process.execPath, '-e', ''], draftPlatform: platform,
     trustedFront: { publicApiBase: '/api', actor: () => actor, authorize: () => undefined },
   });
   await app.inject({ method: 'POST', url: '/api/projects', headers: H, payload: { name: 'Acme' } });

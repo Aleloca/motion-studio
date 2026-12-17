@@ -1,10 +1,10 @@
-import type { McpConnectionView, PluginTokenView } from '@motion-studio/shared';
+import type { McpConnectionView } from '@motion-studio/shared';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatDateTime, useLocale, useT } from '../i18n.tsx';
 import { Button, Input } from '../ui/index.ts';
 import { Page, Section, useConfirm, useErrorText } from './common.tsx';
 import { QrCode } from './QrCode.tsx';
-import { PlatformError, beginTotp, call, confirmTotp, listConnections, listPluginTokens, revokeConnection, revokePluginToken, useSession } from './session.ts';
+import { PlatformError, beginTotp, call, confirmTotp, listConnections, revokeConnection, useSession } from './session.ts';
 
 type Note = { ok: boolean; text: string } | null;
 const Notice = ({ note }: { note: Note }) => (note ? <p role={note.ok ? 'status' : 'alert'} className={note.ok ? 'ms-platform-note' : 'ms-platform-error'}>{note.text}</p> : null);
@@ -20,7 +20,6 @@ export function AccountScreen() {
       <PasswordSection />
       <TotpSection />
       <ConnectionsSection />
-      <PluginTokensSection />
     </Page>
   );
 }
@@ -150,41 +149,6 @@ function DisableTotp() {
       <Button type="submit" variant="danger">{p.account.disable}</Button>
       <Notice note={note} />
     </form>
-  );
-}
-
-/** The computers a person connected with Claude Code (plugin tokens): name, last use, expiry, and Revoke. */
-function PluginTokensSection() {
-  const p = useT().web.platform.account;
-  const locale = useLocale();
-  const errorText = useErrorText();
-  const [tokens, setTokens] = useState<PluginTokenView[] | null>(null);
-  const [note, setNote] = useState<Note>(null);
-  useEffect(() => {
-    let live = true;
-    // A list that cannot be read shows nothing (not "no computer"); the rest of the page is unaffected.
-    listPluginTokens().then((t) => { if (live) setTokens(t); }, () => undefined);
-    return () => { live = false; };
-  }, []);
-  const revoke = async (id: string) => {
-    try { await revokePluginToken(id); setTokens((old) => (old ?? []).filter((t) => t.id !== id)); setNote(null); }
-    catch (err) { setNote({ ok: false, text: errorText(err) }); }
-  };
-  const when = (ms: number) => formatDateTime(locale, new Date(ms).toISOString());
-  return (
-    <Section title={p.computers}>
-      {tokens && tokens.length === 0 ? <p className="ms-platform-note">{p.computersEmpty}</p> : null}
-      <ul className="ms-pf-list">
-        {(tokens ?? []).map((t) => (
-          <li key={t.id}>
-            <strong>{t.name}</strong>{' '}
-            <span className="ms-platform-note">{t.lastUsedAt === null ? p.neverUsed : p.lastUsed({ when: when(t.lastUsedAt) })} · {p.expires({ when: when(t.expiresAt) })}</span>{' '}
-            <Button variant="danger" onClick={() => void revoke(t.id)}>{p.revoke}</Button>
-          </li>
-        ))}
-      </ul>
-      <Notice note={note} />
-    </Section>
   );
 }
 

@@ -12,7 +12,7 @@ export default defineConfig({
     // Builds the composition runtime's dist/ when missing or stale: the core serves it by default (test-support/build-runtime.ts).
     globalSetup: ['./test-support/build-runtime.ts'],
     projects: [
-      'packages/shared', 'packages/composition-runtime', 'packages/mcp', 'packages/mcp-studio', 'packages/web', 'apps/*',
+      'packages/shared', 'packages/composition-runtime', 'packages/mcp-studio', 'packages/web', 'apps/*',
       { extends: './packages/core/vitest.config.ts', test: { name: '@motion-studio/core', root: './packages/core', exclude: [...configDefaults.exclude, CHROME] } },
       { extends: './packages/core/vitest.config.ts', test: { name: '@motion-studio/core (chrome, serial)', root: './packages/core', include: ['test/**/*.chrome.test.ts'], fileParallelism: false } },
     ],
