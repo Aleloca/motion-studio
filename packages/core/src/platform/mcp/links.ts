@@ -39,7 +39,7 @@ export interface PreviewLinksDeps {
   preview?: { origin: () => string; server: () => Promise<CompositionServer> } | undefined;
 }
 
-const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+export const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 /** Strings put into the page's script: JSON, with `<` escaped so nothing closes the script element. */
 const scriptJson = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
@@ -137,10 +137,14 @@ export function previewPageHtml(o: { frameUrl: string; nonce: string; lang: stri
 `;
 }
 
-/** The page's headers: `frameSrc` only on a page that hosts a preview; `formSelf` on the upload page (its form posts to itself). */
-function pageHeaders(reply: FastifyReply, nonce: string | null, frameSrc: string | null, formSelf = false): FastifyReply {
+/**
+ * The page's headers: `frameSrc` only on a page that hosts a preview; `formSelf` on the upload page (its form posts to itself);
+ * `mediaSelf` on a video's analysis page (its player reads this origin).
+ */
+export function pageHeaders(reply: FastifyReply, nonce: string | null, frameSrc: string | null, formSelf = false, mediaSelf = false): FastifyReply {
   const csp = [
     "default-src 'none'", "style-src 'unsafe-inline'", nonce ? `script-src 'nonce-${nonce}'` : null, frameSrc ? `frame-src ${frameSrc}` : null,
+    mediaSelf ? "media-src 'self'" : null,
     "base-uri 'none'", formSelf ? "form-action 'self'" : "form-action 'none'", "frame-ancestors 'none'",
   ].filter(Boolean).join('; ');
   return reply
@@ -375,22 +379,28 @@ export async function registerTransferLinks(app: FastifyInstance, deps: Transfer
    * own downloads are audited; never the signature nor a path of the server. The actor is the link (no session).
    */
   function auditDownload(req: FastifyRequest, reply: FastifyReply, target: DownloadKey, name: string): void {
-    let written = false;
-    const write = () => {
-      if (written) return;
-      written = true;
-      const status = reply.raw.statusCode;
-      if (status !== 200 && !(status === 206 && /^bytes=0-/.test(String(req.headers.range ?? '').trim()))) return;
+    whenServed(req, reply, (status) => {
       try {
         deps.audit.append({
           actorType: 'client', actorLabel: DOWNLOAD_ACTOR.label, workspaceId: target.ws, action: 'export.downloaded', target: target.id,
           details: { project: target.project, download: target.id, file: name, status, via: 'mcp' }, ip: req.ip, client: 'mcp',
         });
       } catch (err) { deps.logError(err); }
-    };
-    reply.raw.once('finish', write);
-    reply.raw.once('close', write);
+    });
   }
+}
+
+/** Calls `write` once, when a file was answered from its start (200, or 206 from byte 0: a later range is not a new download). */
+export function whenServed(req: FastifyRequest, reply: FastifyReply, write: (status: number) => void): void {
+  let written = false;
+  const once = () => {
+    if (written) return;
+    written = true;
+    const status = reply.raw.statusCode;
+    if (status === 200 || (status === 206 && /^bytes=0-/.test(String(req.headers.range ?? '').trim()))) write(status);
+  };
+  reply.raw.once('finish', once);
+  reply.raw.once('close', once);
 }
 
 // ---- Download signatures ----
@@ -398,7 +408,7 @@ export async function registerTransferLinks(app: FastifyInstance, deps: Transfer
 /** Who a signed download acts as in the core: the link itself, with a member's reach (the download routes' own need). */
 const DOWNLOAD_ACTOR: PlatformActor = { userId: 'mcp-download-link', label: 'download link', role: 'member', via: 'mcp', tokenName: 'download link' };
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DOWNLOAD_ID_RE = /^[0-9a-f]{16}$/;
 const SIG_RE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -451,8 +461,13 @@ export function signDownload(ws: string, project: string, downloadId: string, na
  */
 function verifyDownload(ws: string, project: string, downloadId: string, name: string, expiresAt: number, sig: string): boolean {
   if (!SIG_RE.test(sig)) return false;
+  return sameSignature(sig, downloadMac(ws, project, downloadId, name, expiresAt));
+}
+
+/** Whether `sig` is `mac` as base64url, in its canonical spelling, compared in constant time. */
+export function sameSignature(sig: string, mac: Buffer): boolean {
   const given = Buffer.from(sig, 'utf8');
-  const want = Buffer.from(downloadMac(ws, project, downloadId, name, expiresAt).toString('base64url'), 'utf8');
+  const want = Buffer.from(mac.toString('base64url'), 'utf8');
   return given.length === want.length && timingSafeEqual(given, want);
 }
 

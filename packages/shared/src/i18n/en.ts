@@ -5061,6 +5061,17 @@ export const en = {
       ended: 'This upload link has ended (links last 15 minutes): ask Claude for a new one.',
       full: (p: { files: number }) => `This link has already received ${p.files} files, the most it takes: ask Claude for a new one.`,
     },
+    /** Remote MCP: the `/v/<token>` page of a video's analysis (no login: the link is the capability, 24 hours). */
+    videoLink: {
+      title: 'Video analysis',
+      downloads: 'Downloads',
+      files: { txt: 'Transcript (.txt)', srt: 'Subtitles (.srt)', vtt: 'Subtitles (.vtt)', analysis: 'Analysis (.md)', video: 'Original video' },
+      noSummary: 'No summary.',
+      noScenes: 'No scenes.',
+      ended: 'This link has ended: it lasts 24 hours, and stops when the video or its analysis changes or is deleted. Ask Claude for a new one.',
+      invalid: 'This link is not valid: ask Claude for a new one.',
+      noFile: 'This file does not exist: go back to the analysis page.',
+    },
     /** Remote MCP (spec §5.8): a signed download link that was changed or is not one. */
     downloadLinkInvalid: 'This download link is not valid: ask Claude for a new one.',
     downloadLinkExpired: 'This download link has expired: ask Claude for a new one.',

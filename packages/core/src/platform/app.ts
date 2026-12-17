@@ -18,6 +18,7 @@ import { createMcpCaller, MCP_INTERNAL_HEADER, mcpInternalSignIn } from './mcp/c
 import { McpConnections, MCP_RESOURCE_PATH } from './mcp/connections.ts';
 import { registerMcpEndpoint } from './mcp/endpoint.ts';
 import { registerPreviewLinks, registerTransferLinks, registerUploadLinkRoutes, setDownloadKey } from './mcp/links.ts';
+import { registerVideoLinks, setVideoLinkKey } from './mcp/video-links.ts';
 import { UploadLinks } from './mcp/upload-links.ts';
 import { fetchClientMetadata, OAuthClients } from './mcp/oauth-clients.ts';
 import { registerOAuthServerRoutes } from './mcp/oauth-server-routes.ts';
@@ -377,13 +378,17 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   registerPreviewLinks(app, { origin: deps.origin, preview });
   // Spec §5.7, §5.8: the upload and signed download links (no session either), through the cores' own routes.
   setDownloadKey(deps.secretKey);
+  setVideoLinkKey(deps.secretKey);
   const uploads = new UploadLinks(store, now);
+  const workspaceExists = (id: string) => { try { ctx.workspaces.get(id); return true; } catch { return false; } };
   if (host) {
     await registerTransferLinks(app, {
       origin: deps.origin, now, uploads, host, audit: ctx.audit, logError,
       callerFor: (connectionId, req) => createMcpCaller(app, { secret: mcpSecret, connectionId, ip: req.ip, host: req.headers.host }),
-      workspaceExists: (id) => { try { ctx.workspaces.get(id); return true; } catch { return false; } },
+      workspaceExists,
     });
+    // A video's analysis: its signed page and files.
+    registerVideoLinks(app, { now, host, audit: ctx.audit, logError, workspaceExists });
   }
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
   if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
