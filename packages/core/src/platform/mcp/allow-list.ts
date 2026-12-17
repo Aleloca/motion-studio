@@ -51,6 +51,86 @@ export const MCP_ROUTES: readonly McpRoute[] = [
   { method: 'GET', path: '/api/w/:ws/projects/:slug/upload-links/:token' }, // upload_status
   { method: 'POST', path: '/api/w/:ws/projects/:slug/assets' }, // the upload link's POST (/u/<token>), as the person
   { method: 'POST', path: '/api/w/:ws/projects/:slug/assets/import-url' }, // import_from_url
+  // Task 7: the project work (spec §5.4, §5.8, §5.9). Projects.
+  { method: 'GET', path: '/api/w/:ws/projects/:slug' }, // get_project
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug' }, // update_project
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/integrity' }, // get_integrity
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/integrity/accept' }, // accept_integrity
+  { method: 'GET', path: '/api/w/:ws/recent-creatives' }, // recent_creatives
+  // Creatives (never `/turns`, `/messages`, `/variants/run`: the server's agent stays out).
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/creatives' }, // list_creatives
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives' }, // create_creative (always `generate: false`)
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/creatives/:c' }, // get_creative, update_creative, list_versions, export, share_with_client
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/creatives/:c' }, // update_creative
+  { method: 'DELETE', path: '/api/w/:ws/projects/:slug/creatives/:c' }, // delete_creative
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/creatives/:c/links' }, // set_format_links
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/creatives/:c/export-picks' }, // set_export_picks
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/archive' }, // archive_creative
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/unarchive' }, // unarchive_creative
+  // Formats.
+  { method: 'GET', path: '/api/w/:ws/formats' }, // list_formats
+  { method: 'POST', path: '/api/w/:ws/formats/custom' }, // create_custom_format
+  { method: 'PUT', path: '/api/w/:ws/formats/custom/:id' }, // update_custom_format
+  { method: 'DELETE', path: '/api/w/:ws/formats/custom/:id' }, // delete_custom_format
+  // Variants.
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/variants' }, // create_variant
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/variants/:l/discard' }, // discard_variant
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/variants/:l/restore' }, // restore_variant
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/variants/:l/use-for-all' }, // use_variant_for_all
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/creatives/:c/variants/picks/:formatId' }, // set_variant_pick
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/creatives/:c/variants/layout' }, // set_variant_layout
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/creatives/:c/variants/:l/direction' }, // set_variant_direction
+  // Versions.
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/creatives/:c/versions/:n/compositions/:format' }, // read_version
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/versions/:n/restore' }, // restore_version
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/versions/:n/duplicate-format' }, // duplicate_format
+  // Library.
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/assets' }, // list_assets, read_asset, the paid services
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/references' }, // list_assets
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/files/*' }, // read_asset
+  { method: 'PATCH', path: '/api/w/:ws/projects/:slug/assets/item/*' }, // update_asset
+  { method: 'DELETE', path: '/api/w/:ws/projects/:slug/assets/item/*' }, // delete_asset
+  { method: 'PATCH', path: '/api/w/:ws/projects/:slug/references/item/*' }, // update_asset (a reference)
+  { method: 'DELETE', path: '/api/w/:ws/projects/:slug/references/item/*' }, // delete_asset (a reference)
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/assets/register' }, // register_assets
+  // Brand (its changes go through the brand draft, Task 4).
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/brand' }, // get_brand
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/fonts/google' }, // fonts_fetch
+  // Services: the paid ones keep the estimate → the person's OK → `confirmedUsd` protocol and the budget gate.
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/generate' }, // generate_image, tts, sound_effect, music
+  { method: 'GET', path: '/api/w/:ws/voices' }, // list_voices
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/stock/search' }, // stock_search
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/stock/download' }, // stock_download
+  // Subtitles.
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/creatives/:c/subtitles' }, // start_subtitles, get_subtitles
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/subtitles' }, // start_subtitles
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/subtitles/transcription-choice' }, // start_subtitles (the person's method)
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/creatives/:c/subtitles/:lang' }, // get_subtitles
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/creatives/:c/subtitles/:lang' }, // update_subtitles
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/subtitles/:lang/timing-checked' }, // mark_subtitles_timing_checked
+  // Exports (their files come back as signed links, `/d/…`).
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/export' }, // export (background: true)
+  // Review.
+  { method: 'GET', path: '/api/w/:ws/review/:project/:scope' }, // share_with_client
+  { method: 'GET', path: '/api/w/:ws/review/:project/:scope/feedback' }, // check_feedback
+  { method: 'POST', path: '/api/w/:ws/review/:project/:scope/link' }, // create_review_link
+  { method: 'PATCH', path: '/api/w/:ws/review/:project/:scope/link' }, // set_review_link_status
+  { method: 'POST', path: '/api/w/:ws/review/:project/:scope/link/regenerate' }, // regenerate_review_link
+  { method: 'POST', path: '/api/w/:ws/review/:project/:scope/notes/:note/replies' }, // reply
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/review/publish' }, // share_with_client
+  // Locks.
+  { method: 'GET', path: '/api/w/:ws/locks' }, // list_locks
+  { method: 'POST', path: '/api/w/:ws/locks' }, // lock
+  { method: 'DELETE', path: '/api/w/:ws/locks' }, // unlock
+  { method: 'POST', path: '/api/w/:ws/locks/takeover' }, // request_takeover
+  { method: 'POST', path: '/api/w/:ws/locks/takeover/answer' }, // answer_takeover
+  // Jobs.
+  { method: 'GET', path: '/api/w/:ws/jobs' }, // wait_job, and every tool that waits for its job
+  { method: 'POST', path: '/api/w/:ws/jobs/:id/cancel' }, // cancel_job, start_subtitles
+  // Read-outs (the budget is read only: its caps stay with the workspace admins, in the app).
+  { method: 'GET', path: '/api/w/:ws/budget' }, // get_budget
+  { method: 'GET', path: '/api/w/:ws/usage' }, // get_usage
+  { method: 'GET', path: '/api/w/:ws/render-engine' }, // render_engine_status
 ];
 
 /**
@@ -64,19 +144,43 @@ function badSegment(raw: string): boolean {
   return decoded === '.' || decoded === '..';
 }
 
-const compiled = MCP_ROUTES.map((r) => ({ method: r.method, segments: r.path.split('/').slice(1) }));
+/** A route's key, `METHOD path` (as a tool's `routes` names it). */
+export const routeKey = (r: McpRoute): string => `${r.method} ${r.path}`;
+
+/** The route a key names (`METHOD path`). */
+export function routeOf(key: string): McpRoute {
+  const space = key.indexOf(' ');
+  return { method: key.slice(0, space) as McpMethod, path: key.slice(space + 1) };
+}
+
+type Compiled = { method: string; segments: string[] };
+const compile = (r: McpRoute): Compiled => ({ method: r.method, segments: r.path.split('/').slice(1) });
+const compiled = MCP_ROUTES.map(compile);
+
+/** The path's segments as the router reads them (decoded), or null when it would never be reached. */
+function segmentsOf(path: string): string[] | null {
+  const raw = path.split('?', 1)[0]!.split('/');
+  if (raw.shift() !== '' || raw.some(badSegment)) return null;
+  // Compared decoded, as the router matches (an encoded `/` stays inside its segment).
+  return raw.map((s) => decodeURIComponent(s));
+}
+
+function matches(r: Compiled, method: string, segments: string[]): boolean {
+  if (r.method !== method) return false;
+  const rest = r.segments.at(-1) === '*';
+  const fixed = rest ? r.segments.slice(0, -1) : r.segments;
+  if (rest ? segments.length <= fixed.length : segments.length !== fixed.length) return false;
+  return fixed.every((p, i) => p.startsWith(':') || p === segments[i]);
+}
 
 /** Whether a tool's in-process call may reach `method path` (a platform path; a query string is ignored). */
 export function mcpMayReach(method: string, path: string): boolean {
-  const raw = path.split('?', 1)[0]!.split('/');
-  if (raw.shift() !== '' || raw.some(badSegment)) return false;
-  // Compared decoded, as the router matches (an encoded `/` stays inside its segment).
-  const segments = raw.map((s) => decodeURIComponent(s));
-  return compiled.some((r) => {
-    if (r.method !== method) return false;
-    const rest = r.segments.at(-1) === '*';
-    const fixed = rest ? r.segments.slice(0, -1) : r.segments;
-    if (rest ? segments.length <= fixed.length : segments.length !== fixed.length) return false;
-    return fixed.every((p, i) => p.startsWith(':') || p === segments[i]);
-  });
+  const segments = segmentsOf(path);
+  return segments !== null && compiled.some((r) => matches(r, method, segments));
+}
+
+/** Whether `method path` (a platform path, with its query) is one of `routes` (keys, `METHOD pattern`). */
+export function routeIn(routes: readonly string[], method: string, path: string): boolean {
+  const segments = segmentsOf(path);
+  return segments !== null && routes.some((k) => matches(compile(routeOf(k)), method, segments));
 }

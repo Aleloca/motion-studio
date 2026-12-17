@@ -131,6 +131,8 @@ export function registerReviewRoutes(scope: FastifyInstance, ctx: PlatformContex
     const hooks = hooksOf(req.params.id);
     // Final review A-M3: a name may be up to 200 characters, a reply's label 80: cut it (as the agent's label is).
     const label = user.name.slice(0, REVIEW_MAX_NAME).trim() || user.email.slice(0, REVIEW_MAX_NAME);
-    return hooks.reply(req.params.project, req.params.scope, { type: 'user', label, userId: user.id }, [{ note: req.params.note, status, text }]);
+    // Remote MCP: the audit names the person through their connector (client `mcp`), as the link's other changes do.
+    const audit = pluginVia(req).via ? { audit: requestActor(req, user) } : {};
+    return hooks.reply(req.params.project, req.params.scope, { type: 'user', label, userId: user.id, ...audit }, [{ note: req.params.note, status, text }]);
   });
 }

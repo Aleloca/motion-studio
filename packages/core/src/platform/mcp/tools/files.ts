@@ -2,6 +2,7 @@ import type { AssetEntry } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { ReceivedFile } from '../upload-links.ts';
 import { workspaceId } from './account.ts';
+import { routes } from './common.ts';
 import { McpToolError, textResult, type AddMcpTool, type McpContext } from './registry.ts';
 
 /**
@@ -33,6 +34,7 @@ function tokenOf(link: string): string {
 export function registerFileTools(add: AddMcpTool): void {
   add({
     name: 'upload_link',
+    routes: routes('POST /api/w/:ws/projects/:slug/upload-links'),
     description: 'A link for the person to send files from their computer into the project: opened in a browser it shows a file picker; '
       + 'from a terminal, `curl -F file=@<path> <url>` (one -F per file). Valid 15 minutes, up to 50 files of 200 MB each. '
       + 'Then call upload_status to see what arrived.',
@@ -49,6 +51,7 @@ export function registerFileTools(add: AddMcpTool): void {
 
   add({
     name: 'upload_status',
+    routes: routes('GET /api/w/:ws/projects/:slug/upload-links/:token'),
     description: 'The files an upload link (from upload_link) has received so far: their names, sizes and project paths (assets/…).',
     input: { ...at, link: z.string().describe('the upload link (its URL)') },
     run: async (ctx, a: At & { link: string }) => {
@@ -63,6 +66,7 @@ export function registerFileTools(add: AddMcpTool): void {
 
   add({
     name: 'import_from_url',
+    routes: routes('POST /api/w/:ws/projects/:slug/assets/import-url'),
     description: 'Stores a file that is already online (an http(s) address) into the project, as an upload: at most 200 MB; '
       + 'addresses of private networks are refused.',
     input: { ...at, url: z.string().describe('the file\'s http(s) address'), scope },

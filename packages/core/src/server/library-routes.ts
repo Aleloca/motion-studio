@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { extname, join, posix } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { isCreativeReference, webUrlSchema, type AssetEntry, type ServerMessage } from '@motion-studio/shared';
@@ -19,6 +20,7 @@ import { assetWaveform } from '../library/asset-meta.ts';
 import type { MediaTools } from '../media/media-tools.ts';
 import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { CreativeStore } from '../creatives/creative-store.ts';
+import { downscaledImage } from '../creatives/drafts.ts';
 import { listCreativeReferences } from '../library/creative-references.ts';
 import { sendConfinedFile } from './serve-file.ts';
 import { t } from '../i18n.ts';
@@ -57,6 +59,8 @@ function importName(url: URL, contentType: string): string {
   const ext = EXT_OF_TYPE[contentType.split(';', 1)[0]!.trim().toLowerCase()];
   return extname(name) === '' && ext ? `${name}${ext}` : name;
 }
+/** The images `?max=` brings down (as `downscaledImage`). */
+const SCALABLE_EXT = /\.(png|jpe?g|webp|gif)$/;
 const refPatch = z.object({ note: z.string().max(2000).optional(), useForBrand: z.boolean().optional() });
 const filesBody = z.object({ files: z.array(z.string()).min(1).max(500) });
 const describeBody = z.object({ files: z.array(z.string()).max(500).optional() });
@@ -275,11 +279,22 @@ export function registerLibraryRoutes(app: FastifyInstance, ctx: LibraryRoutesCo
     return { ok: true };
   });
 
-  app.get<{ Params: { slug: string; '*': string } }>('/api/projects/:slug/files/*', async (req, reply) => {
-    const { projectDir } = await project(req.params.slug);
+  // Remote MCP (spec §5.4, `read_asset`): `?max=<px>` answers a PNG, JPEG, WebP or GIF of the library larger than that on its
+  // long side brought down to it, as JPEG (when the media tools are there; otherwise, and for any other file, as it is).
+  app.get<{ Params: { slug: string; '*': string }; Querystring: { max?: string } }>('/api/projects/:slug/files/*', async (req, reply) => {
+    const { projectDir, lib } = await project(req.params.slug);
     const rel = posix.normalize(req.params['*'] ?? '.');
     const lower = rel.toLowerCase();
     if (lower === 'assets/assets.json' || lower === 'references/references.json') return reply.status(404).send({ error: t().errors.fileNotFoundShort });
+    const max = req.query.max === undefined ? null : Number(req.query.max);
+    if (max !== null && Number.isInteger(max) && max >= 64 && max <= 4096 && lower.startsWith('assets/') && SCALABLE_EXT.test(lower)) {
+      const file = await lib.existingFile('assets', rel.slice('assets/'.length)).catch(() => null);
+      const small = file ? await downscaledImage(ctx.media, file, max, tmpdir()) : null;
+      if (small) {
+        return reply.header('Content-Type', 'image/jpeg').header('X-Content-Type-Options', 'nosniff').header('Content-Security-Policy', 'sandbox')
+          .header('Cross-Origin-Resource-Policy', 'same-origin').send(small);
+      }
+    }
     return sendConfinedFile(reply, projectDir, req.params['*'] ?? '', ['assets/', 'references/']);
   });
 }

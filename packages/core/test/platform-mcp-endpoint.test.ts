@@ -262,7 +262,8 @@ describe('/mcp tools', () => {
     const client = await connect(admin.token);
     const members = await callProbe(client, 'GET', `/api/w/${a.id}/members`);
     expect(members).toMatchObject({ ok: false, error: 'McpToolError', status: 403, code: 'mcp-not-allowed' });
-    for (const path of ['/api/admin/users', '/api/auth/connections', `/api/w/${a.id}/budget`]) {
+    // Task 7: the budget is read (get_budget); its caps (PUT) and the queue limits stay with the admins, in the app.
+    for (const path of ['/api/admin/users', '/api/auth/connections', `/api/w/${a.id}/queue-limits`]) {
       expect(await callProbe(client, 'GET', path), path).toMatchObject({ ok: false, status: 403 });
     }
     expect(mcpMayReach('GET', '/api/w/x/members')).toBe(false);

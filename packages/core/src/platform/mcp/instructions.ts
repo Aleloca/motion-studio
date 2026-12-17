@@ -20,7 +20,13 @@ If a colleague changed the creative meanwhile, \`save_draft\` names the conflict
 
 Paid services (images, voices, sound effects, music, paid transcription) spend the workspace's budget. Called without \`confirm\` they only answer the estimated cost: tell the person and ask. Call again with \`confirm: true\` and the \`max_usd\` the estimate gave only after they say yes. Never confirm a paid call by yourself.
 
-New creatives, briefs and formats are made with the project tools, never by writing files. Translations, variants' creation and the server's own agent stay in the app. Motion Studio renders compositions itself: never render media or install renderers.
+New creatives, briefs and formats are made with the project tools, never by writing files:
+- projects and creatives: \`create_project\`, \`get_project\`, \`list_creatives\`, \`create_creative\` (no version yet: write it with \`open_draft\`), \`get_creative\`, \`update_creative\`, \`list_formats\`, \`create_variant\`;
+- versions: \`list_versions\`, \`read_version\`, \`preview_version\`, \`duplicate_format\`;
+- library and brand: \`list_assets\`, \`read_asset\`, \`upload_link\` (files from the person's computer), \`import_from_url\`, \`get_brand\` (edit it with \`open_brand_draft\`);
+- \`export\` answers download links; review: \`check_feedback\`, \`share_with_client\`, \`reply\`; locks: \`list_locks\`, \`request_takeover\`;
+- long work answers \`{ job, done: false }\` when not done in about 200 s: \`wait_job\`.
+Translations and the server's own agent stay in the app. Motion Studio renders compositions itself: never render media or install renderers.
 
 When the person works with a client review link, reply to every client note in the link's language (\`guide\` topic \`review\`).
 
@@ -51,11 +57,25 @@ Motion Studio is a server a team shares. **Workspaces** hold **projects**; you r
 - The lock tells colleagues the person is editing. Each draft tool keeps it; after 15 minutes without a call it lapses (the draft is kept). A colleague may take it after 10 idle minutes, or 2 minutes after asking with no answer. The next call tells you; \`open_draft\` takes it again when it is free.
 - A file you changed that also changed on the server since your draft was seeded is a conflict: \`save_draft\` and \`rebase_draft\` refuse and name each file. Either drop your edit to it (the server's stays), or \`rebase_draft\` and re-apply your change on the new content. \`overwrite\` (format ids or draft paths) forces only the files you name, after the person agrees.
 
+## The other tools
+- Projects: \`create_project\`, \`get_project\`, \`update_project\`, \`get_integrity\` and \`accept_integrity\` (only after the person confirms), \`recent_creatives\`.
+- Creatives: \`list_creatives\`, \`create_creative\` (title and brief; no version and nothing generated: write v1 with \`open_draft\`), \`get_creative\`, \`update_creative\`, \`set_format_links\`, \`set_export_picks\`, \`archive_creative\`, \`unarchive_creative\`, \`delete_creative\` (ask first).
+- Formats: \`list_formats\`, \`create_custom_format\`, \`update_custom_format\`, \`delete_custom_format\`.
+- Variants: \`create_variant\` (nothing generated: draft each variant on its own slug), \`discard_variant\`, \`restore_variant\`, \`use_variant_for_all\`, \`set_variant_pick\`, \`set_variant_layout\`, \`set_variant_direction\`.
+- Versions: \`list_versions\`, \`read_version\` (paged), \`preview_version\`, \`restore_version\`, \`duplicate_format\`.
+- Library: \`list_assets\`, \`read_asset\`, \`update_asset\`, \`delete_asset\`, \`register_assets\`, \`upload_link\` and \`upload_status\` (files from the person's computer), \`import_from_url\`.
+- Brand: \`get_brand\`, \`fonts_fetch\`; edit the kit with \`open_brand_draft\`.
+- Services: \`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` (paid: \`guide\` topic \`paid\`), \`list_voices\`, \`stock_search\`, \`stock_download\`.
+- Subtitles: \`start_subtitles\`, \`get_subtitles\`, \`update_subtitles\`, \`mark_subtitles_timing_checked\`.
+- \`export\`: download links for the person (24 h). Review: \`create_review_link\`, \`set_review_link_status\`, \`regenerate_review_link\`, \`share_with_client\`, \`check_feedback\`, \`reply\`.
+- Locks: \`list_locks\`, \`lock\`, \`unlock\`, \`request_takeover\`, \`answer_takeover\`. Jobs: \`wait_job\`, \`cancel_job\`. Read-outs: \`get_budget\`, \`get_usage\`, \`render_engine_status\`.
+- Long work (exports, generations, subtitles, a review round) waits about 200 s; if it is not done the answer is \`{ job, done: false }\`: call \`wait_job\`.
+
 ## Rules that are never broken
 - Never confirm a paid call by yourself (\`guide\` topic \`paid\`).
 - Reply to every client note in the review link's language (\`guide\` topic \`review\`).
 - Never render media and never install renderers: Motion Studio renders the compositions itself.
-- Translations, the creation of variants and the server's own agent stay in the app.
+- Translations, video analyses, brief sessions and the server's own agent stay in the app: no tool starts the server's Claude.
 
 Answer in the person's language. Name things as the app does: creative, version, format, brand kit, review link.`;
 

@@ -2,6 +2,7 @@ import type { PreviewSessionInfo } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { DraftFile, DraftView, Problem } from '../../../creatives/drafts.ts';
 import { workspaceId } from './account.ts';
+import { previewLinkResult, routes } from './common.ts';
 import { errorResult, McpToolError, textResult, type AddMcpTool, type McpContext, type McpResult } from './registry.ts';
 
 /**
@@ -24,6 +25,10 @@ async function draftPath(ctx: McpContext, w: Where): Promise<string> {
   const p = `/api/w/${ws}/projects/${encodeURIComponent(w.project)}`;
   return w.creative !== undefined ? `${p}/creatives/${encodeURIComponent(w.creative)}/draft` : `${p}/brand/draft`;
 }
+
+/** The draft routes (allow-list keys), of a creative's draft and of the brand's. */
+const D = '/api/w/:ws/projects/:slug/creatives/:c/draft';
+const B = '/api/w/:ws/projects/:slug/brand/draft';
 
 /** What the person's Claude reads when the lock went to someone else (spec §5.5). */
 const LOCK_LOST = 'Your draft is kept. When the creative is free again, open_draft (or open_brand_draft) takes the lock back; '
@@ -56,18 +61,6 @@ function viewText(v: DraftView): string {
   ].join('\n');
 }
 
-/**
- * Spec §5.6: a live preview session as a link on the platform origin (`/p/<token>`, no login; the token is the capability,
- * valid 30 minutes). The answer's JSON is `{ url, expiresAt }`.
- */
-export function previewLinkResult(ctx: McpContext, s: PreviewSessionInfo, what: string): McpResult {
-  const link = { url: `${ctx.origin}/p/${s.token}`, expiresAt: s.expiresAt };
-  return textResult([
-    `Preview of ${what} (${s.width}×${s.height}, ${s.duration} s). Give the person this link: it plays in any browser, no login, until ${s.expiresAt}.`,
-    JSON.stringify(link),
-  ].join('\n'));
-}
-
 const problemLines = (problems: Problem[]) => problems.map((p) => `- ${p.where ? `${p.where}: ` : ''}${p.text}`);
 const conflictText = (conflicts: string[]) => [
   'These changed on the server since the draft was opened and in the draft too:',
@@ -79,6 +72,7 @@ const conflictText = (conflicts: string[]) => [
 export function registerDraftTools(add: AddMcpTool): void {
   add({
     name: 'open_draft',
+    routes: routes(`POST ${D}`),
     description: 'Opens your private draft of a creative: a copy of its latest version\'s compositions (`compositions/<format>/…`) and its `work/` folder, to edit with the file tools and save as the next version. Takes the creative\'s lock for the person. Re-opening returns the same draft. `formats`: only these main formats (default: all).',
     input: {
       workspace: where.workspace, project: where.project, creative: z.string().describe('the creative slug'),
@@ -92,6 +86,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'open_brand_draft',
+    routes: routes(`POST ${B}`),
     description: 'Opens your private draft of the project\'s brand: `brand/brand-kit.json` and `brand/guidelines.md`, to edit and save. Takes the project\'s brand lock for the person. Re-opening returns the same draft.',
     input: { workspace: where.workspace, project: where.project },
     run: guarded(async (ctx, a: Where) => {
@@ -102,6 +97,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'list_files',
+    routes: routes(`GET ${D}/files`, `GET ${B}/files`),
     description: 'The files of your draft (path, size, whether you changed it since it was opened or rebased).',
     input: where,
     run: guarded(async (ctx, a: Where) => {
@@ -112,6 +108,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'read_file',
+    routes: routes(`GET ${D}/file`, `GET ${B}/file`),
     description: 'Reads a file of your draft. Text comes as text; images as an image (at most 1568 px on the long side); other files as base64. For a large file give `offset` and `length` (bytes, at most 5 MiB).',
     input: {
       ...where, path: z.string().describe('the path in the draft, e.g. compositions/<format>/composition.json'),
@@ -133,6 +130,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'write_file',
+    routes: routes(`PUT ${D}/file`, `PUT ${B}/file`),
     description: 'Writes a whole file of your draft (created or replaced): `text`, or `base64` for a small binary (at most 5 MiB). Writable: compositions/<format>/**, work/** (not work/editor, work/tmp); in the brand draft brand/brand-kit.json and brand/guidelines.md. Read the guide (topic `contract`) before writing a composition.',
     input: { ...where, path: z.string(), text: z.string().optional(), base64: z.string().optional() },
     run: guarded(async (ctx, a: Where & { path: string; text?: string; base64?: string }) => {
@@ -145,6 +143,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'edit_file',
+    routes: routes(`PATCH ${D}/file`, `PATCH ${B}/file`),
     description: 'Replaces one exact piece of a text file of your draft: `old_text` must appear exactly once (spaces and line breaks included); otherwise nothing changes and you are told how many times it appears.',
     input: { ...where, path: z.string(), old_text: z.string(), new_text: z.string() },
     run: guarded(async (ctx, a: Where & { path: string; old_text: string; new_text: string }) => {
@@ -155,6 +154,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'delete_file',
+    routes: routes(`DELETE ${D}/file`, `DELETE ${B}/file`),
     description: 'Deletes a file of your draft. On save the file is deleted from the creative too (unless it changed on the server meanwhile: then it is a conflict).',
     input: { ...where, path: z.string() },
     run: guarded(async (ctx, a: Where & { path: string }) => {
@@ -165,6 +165,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'copy_from_assets',
+    routes: routes(`POST ${D}/copy-asset`, `POST ${B}/copy-asset`),
     description: 'Copies a file of the project\'s Assets (its path under assets/, as the Assets list shows it) into your draft, usually into compositions/<format>/assets/ so a composition can use it.',
     input: { ...where, asset: z.string().describe('the Assets file, e.g. logos/logo.svg'), to: z.string().describe('the draft path, e.g. compositions/<format>/assets/logo.svg') },
     run: guarded(async (ctx, a: Where & { asset: string; to: string }) => {
@@ -175,6 +176,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'validate_draft',
+    routes: routes(`POST ${D}/validate`, `POST ${B}/validate`),
     description: 'Checks what your draft changed with the same checks a version gets (the composition contract, the brief\'s duration, the brand kit\'s schema) and lists every problem.',
     input: where,
     run: guarded(async (ctx, a: Where) => {
@@ -185,6 +187,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'rebase_draft',
+    routes: routes(`POST ${D}/rebase`, `POST ${B}/rebase`),
     description: 'Moves your draft onto the latest version: what only the server changed comes in, what only you changed stays. A file or format changed on both sides is a conflict and nothing moves. `overwrite` (format ids or draft paths) keeps your side for those: pass it only after asking the person.',
     input: { ...where, overwrite: z.array(z.string()).optional() },
     run: guarded(async (ctx, a: Where & { overwrite?: string[] }) => {
@@ -195,6 +198,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'save_draft',
+    routes: routes(`POST ${D}/save`, `POST ${B}/save`),
     description: 'Saves your draft as the next version of the creative (shown as «Claude · <person>» with `message`), or the brand files for a brand draft; then the draft is deleted and the lock released. It checks first: problems or conflicts refuse and nothing is saved. `overwrite` as in rebase_draft, only after asking the person.',
     input: { ...where, message: z.string().describe('what changed, in a short sentence the team reads in the version list'), overwrite: z.array(z.string()).optional() },
     run: guarded(async (ctx, a: Where & { message: string; overwrite?: string[] }) => {
@@ -210,6 +214,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'preview_draft',
+    routes: routes(`POST ${D}/preview-session`),
     description: 'A link to watch your draft of one format play, as it is now: give it to the person (any browser, no login, valid 30 minutes). The page reads the draft live: after more edits, reloading it shows them. The composition must be valid (validate_draft).',
     input: { workspace: where.workspace, project: where.project, creative: z.string().describe('the creative slug'), format: z.string().describe('the main format id, as in compositions/<format>/') },
     run: async (ctx, a: Where & { creative: string; format: string }) => {
@@ -220,6 +225,7 @@ export function registerDraftTools(add: AddMcpTool): void {
 
   add({
     name: 'discard_draft',
+    routes: routes(`DELETE ${D}`, `DELETE ${B}`),
     description: 'Throws your draft away (nothing of it is saved) and releases the lock.',
     input: where,
     run: async (ctx, a: Where) => {

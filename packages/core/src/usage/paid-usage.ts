@@ -100,7 +100,7 @@ const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
  * One ledger line for a paid call that succeeded: kind `paid` (`transcription` for a transcription, the kind older lines
  * have), no Claude tokens, the measure in `paid`. The image tokens go in the model's token counts (input/output).
  */
-export function paidRecord(i: { jobId: string; creativeSlug?: string | null; bill: PaidBill; at?: Date; confirmedBy?: 'plugin' }): UsageRecord {
+export function paidRecord(i: { jobId: string; creativeSlug?: string | null; bill: PaidBill; at?: Date; confirmedBy?: 'plugin' | 'mcp' }): UsageRecord {
   const { costUsd, inputTokens, outputTokens, ...paid } = i.bill;
   return {
     at: (i.at ?? new Date()).toISOString(), jobId: i.jobId, kind: paid.service === 'transcription' ? 'transcription' : 'paid',
@@ -115,7 +115,7 @@ export function paidRecord(i: { jobId: string; creativeSlug?: string | null; bil
  * Appends the paid call's line; a failed write is logged through the ledger's `logError` and swallowed (recording never
  * fails the call it measures). Behind the platform a line not written is a call the workspace's budget does not count.
  */
-export async function recordPaidUsage(ledger: UsageLedger, projectDir: string, i: { jobId: string; creativeSlug?: string | null; bill: PaidBill; confirmedBy?: 'plugin' }): Promise<void> {
+export async function recordPaidUsage(ledger: UsageLedger, projectDir: string, i: { jobId: string; creativeSlug?: string | null; bill: PaidBill; confirmedBy?: 'plugin' | 'mcp' }): Promise<void> {
   try { await ledger.append(projectDir, paidRecord(i)); }
   catch (err) {
     const b = i.bill;

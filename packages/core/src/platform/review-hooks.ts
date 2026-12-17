@@ -92,7 +92,7 @@ export function reviewHooksFor(ws: string, deps: ReviewHooksDeps): ReviewHooks {
       changed();
       try {
         audit.append({
-          actorType: actor.type, actorId: actor.userId ?? null, actorLabel: actor.label, workspaceId: ws, action: 'review.replied',
+          ...(actor.audit ?? { actorType: actor.type, actorId: actor.userId ?? null, actorLabel: actor.label }), workspaceId: ws, action: 'review.replied',
           target: `${project}/${link.scope}`, details: { link: link.id, round: round.number, replies: replies.length },
         });
         tell(project, link.scope, 'replied');

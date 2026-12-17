@@ -67,8 +67,11 @@ export const usageRecordSchema = z.object({
   cumulativeModels: z.array(modelUsageSchema).default([]),
   /** Report 66: present on a paid service's record (kind `paid` or `transcription`); older transcription lines lack it. */
   paid: paidUsageSchema.optional(),
-  /** Server phase 7: a paid call the person confirmed in their Claude Code (no approval card was shown). */
-  confirmedBy: z.literal('plugin').optional(),
+  /**
+   * Server phase 7: a paid call the person confirmed in their Claude Code (no approval card was shown); remote MCP: `mcp`,
+   * confirmed in their Claude through the connector.
+   */
+  confirmedBy: z.enum(['plugin', 'mcp']).optional(),
 });
 export type UsageRecord = z.infer<typeof usageRecordSchema>;
 

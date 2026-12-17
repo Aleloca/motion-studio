@@ -130,6 +130,17 @@ describe('generate from Claude Code', () => {
     expect(records.filter((x) => x.kind === 'paid')).toEqual([expect.objectContaining({ confirmedBy: 'plugin' })]);
   });
 
+  it('the remote MCP with confirmedUsd ≥ the estimate: no approval card, the usage line says mcp', async () => {
+    await boot({ ...PLUGIN, via: 'mcp', tokenName: 'Claude' });
+    const ask = vi.spyOn(broker, 'request');
+    const { estimatedUsd } = (await post({ ...IMAGE, estimate: true })).json();
+    const r = await post({ ...IMAGE, confirmedUsd: estimatedUsd });
+    expect(r.statusCode).toBe(202);
+    expect((await settle(r.json().jobId)).state).toBe('succeeded');
+    expect(ask).not.toHaveBeenCalled();
+    expect(records.filter((x) => x.kind === 'paid')).toEqual([expect.objectContaining({ confirmedBy: 'mcp' })]);
+  });
+
   it('the plugin with confirmedUsd < the estimate: the approval card is asked, as today', async () => {
     await boot(PLUGIN);
     const { estimatedUsd } = (await post({ ...IMAGE, estimate: true })).json();

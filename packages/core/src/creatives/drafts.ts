@@ -642,21 +642,10 @@ export class DraftService {
   }
 
   /** `file` brought down to `maxSide` on its long side as JPEG, or null (small enough, or no media tools). */
-  private async smaller(file: string, maxSide: number): Promise<Buffer | null> {
-    const media = this.deps.media;
-    if (!media?.available) return null;
-    const info = await media.probe(file).catch(() => null);
-    if (!info || Math.max(info.width, info.height) <= maxSide) return null;
-    const width = Math.max(2, Math.round(info.width * Math.min(1, maxSide / Math.max(info.width, info.height))));
-    const tmp = await mkdtemp(join(file, '..', '.preview-'));
-    try {
-      const out = join(tmp, 'image.jpg');
-      if (!(await media.frame(file, out, 0, { width }).catch(() => false))) return null;
-      return await readFile(out);
-    } finally {
-      await rm(tmp, { recursive: true, force: true }).catch(() => {});
-    }
+  private smaller(file: string, maxSide: number): Promise<Buffer | null> {
+    return downscaledImage(this.deps.media, file, maxSide);
   }
+
 }
 
 /**
@@ -753,4 +742,24 @@ function problemsOf(err: unknown): Problem[] {
   const items = (err as ApplyRefusal).items;
   if (items && items.length > 0) return items;
   return (err.problems ?? []).map((text) => ({ where: '', text }));
+}
+
+/**
+ * Remote MCP: an image (PNG, JPEG, WebP or GIF) larger than `maxSide` on its long side, brought down to it as JPEG bytes
+ * (for a model to look at); null when it is not larger, or when the media tools are missing or fail. The JPEG is made in a
+ * temporary folder under `tmpParent` (default: beside the file), removed after.
+ */
+export async function downscaledImage(media: MediaTools | undefined, file: string, maxSide: number, tmpParent: string = join(file, '..')): Promise<Buffer | null> {
+  if (!media?.available) return null;
+  const info = await media.probe(file).catch(() => null);
+  if (!info || Math.max(info.width, info.height) <= maxSide) return null;
+  const width = Math.max(2, Math.round(info.width * Math.min(1, maxSide / Math.max(info.width, info.height))));
+  const tmp = await mkdtemp(join(tmpParent, '.preview-'));
+  try {
+    const out = join(tmp, 'image.jpg');
+    if (!(await media.frame(file, out, 0, { width }).catch(() => false))) return null;
+    return await readFile(out);
+  } finally {
+    await rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
 }

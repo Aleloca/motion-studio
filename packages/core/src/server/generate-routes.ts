@@ -90,8 +90,9 @@ const asWorkspaceError = (e: unknown): never => {
  * confirmation as the agent tools, can be cancelled, and registers its result in the library (then commits it).
  * Server phase 7 (the plugin): `estimate: true` runs the checks, the key and the budget gate and answers
  * `{ estimatedUsd, provider, title, detail, warn? }` (`warn`: the budget gate's warning, from 80%) with no job;
- * `confirmedUsd` (only from a plugin request, else 400 `invalid-request`) skips the approval card when the estimate is
- * within it (the budget gate still runs), and the usage line and its audit say `confirmedBy: 'plugin'`.
+ * `confirmedUsd` (only from a plugin or remote MCP request, else 400 `invalid-request`) skips the approval card when the
+ * estimate is within it (the budget gate still runs), and the usage line and its audit say who confirmed it
+ * (`confirmedBy: 'plugin'` or `'mcp'`).
  */
 export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutesContext) {
   const keyChecks = ctx.keyChecks;
@@ -129,7 +130,9 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const b = parsed.data;
     const actor = ctx.queue.currentActor();
     const confirmed = extra.data.confirmedUsd;
-    if (confirmed !== undefined && actor?.via !== 'plugin') throw new CodedError(400, t().errors.invalidRequest, 'invalid-request');
+    // Confirmed in the person's own Claude: Claude Code's plugin, or the remote MCP (whose tools never confirm by themselves).
+    const confirmer = actor?.via === 'plugin' || actor?.via === 'mcp' ? actor.via : null;
+    if (confirmed !== undefined && !confirmer) throw new CodedError(400, t().errors.invalidRequest, 'invalid-request');
     const ws = ctx.requireWorkspace();
     await ws.getProject(req.params.slug);
     const projectDir = ws.projectDir(req.params.slug);
@@ -149,7 +152,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
       // Spec §16: the person who launches is warned from 80% of a budget (the plugin shows it with the estimate).
       return reply.send({ estimatedUsd: cost.estimatedUsd, provider: cost.provider, title: card.title, detail: card.detail, ...(pass.warn ? { warn: pass.warn } : {}) });
     }
-    const preConfirmed = confirmed !== undefined && cost.estimatedUsd !== null && cost.estimatedUsd <= confirmed;
+    const preConfirmed = confirmed !== undefined && cost.estimatedUsd !== null && cost.estimatedUsd <= confirmed ? confirmer : null;
 
     try {
       const job = ctx.queue.enqueue({
@@ -163,7 +166,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     }
   });
 
-  interface Run { b: Body; checked: { prompt: string; size: { width: number; height: number } | null }; apiKey: string; projectSlug: string; projectDir: string; signal: AbortSignal; jobId: string; preConfirmed: boolean }
+  interface Run { b: Body; checked: { prompt: string; size: { width: number; height: number } | null }; apiKey: string; projectSlug: string; projectDir: string; signal: AbortSignal; jobId: string; preConfirmed: 'plugin' | 'mcp' | null }
 
   async function run(r: Run): Promise<void | 'cancelled'> {
     const { b, checked, apiKey, projectSlug, projectDir, signal } = r;
@@ -173,7 +176,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     let release = () => {};
     const card = cardOf(b, checked);
     const paid = async () => {
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed });
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed !== null });
     };
     const http = { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}), apiKey };
     /** A 401/403 from the provider means the key lacks this capability: remembered in memory, then the error goes on. */
@@ -194,7 +197,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const paidCall = async <T extends { bill: PaidBill }>(provider: Provider, capability: KeyCapability, call: () => Promise<T>): Promise<T> => {
       try {
         const out = await checkedCall(provider, capability, call);
-        await recordPaidUsage(ctx.ledger, projectDir, { jobId: r.jobId, creativeSlug: null, bill: out.bill, ...(r.preConfirmed ? { confirmedBy: 'plugin' as const } : {}) });
+        await recordPaidUsage(ctx.ledger, projectDir, { jobId: r.jobId, creativeSlug: null, bill: out.bill, ...(r.preConfirmed ? { confirmedBy: r.preConfirmed } : {}) });
         return out;
       } finally { release(); }
     };

@@ -360,7 +360,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   });
   // Remote MCP (spec §5.1): the one place a connector's access token signs in.
   registerMcpEndpoint(app, {
-    conns: ctx.mcpConnections, origin: deps.origin, secret: mcpSecret, version, logError, extraTools: deps.mcpExtraTools,
+    conns: ctx.mcpConnections, origin: deps.origin, secret: mcpSecret, version, logError, extraTools: deps.mcpExtraTools, rateLimit: ctx.rateLimit,
   });
   // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
   registerPreviewLinks(app, { origin: deps.origin, preview });

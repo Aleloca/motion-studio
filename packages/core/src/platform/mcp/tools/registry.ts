@@ -65,6 +65,12 @@ export interface McpTool {
   /** For a model that has never seen Motion Studio: one or two sentences, plus the rule it must not miss. */
   description: string;
   input: z.ZodRawShape;
+  /**
+   * Every route the tool calls, as keys of the allow-list (`METHOD /api/…/:param`, see allow-list.ts). A call to any other
+   * route fails the tool; a test checks that each key is allow-listed and that every allow-listed route is some tool's.
+   * Only a test's extra tool may leave it out.
+   */
+  routes?: readonly string[];
   /** `args`: the parsed `input` (each tool names their type itself). */
   run: (ctx: McpContext, args: any) => Promise<McpResult>;
 }

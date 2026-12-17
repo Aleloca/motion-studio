@@ -27,6 +27,7 @@ export async function workspaceId(ctx: McpContext, wanted: string): Promise<stri
 export function registerAccountTools(add: AddMcpTool): void {
   add({
     name: 'whoami',
+    routes: ['GET /api/auth/me'],
     description: 'Who you act for on this Motion Studio server: the person\'s name and email, and every workspace they belong to with their role there (admin, member or viewer; a viewer can only read).',
     input: {},
     run: async (ctx) => {
@@ -40,6 +41,7 @@ export function registerAccountTools(add: AddMcpTool): void {
 
   add({
     name: 'list_projects',
+    routes: ['GET /api/auth/me', 'GET /api/w/:ws/projects'],
     description: 'The projects of every workspace the person belongs to (or of one: `workspace`, its name or id), with the person\'s role in each workspace. Other tools take the workspace id and the project slug listed here.',
     input: { workspace: z.string().optional().describe('workspace name or id; omitted: every workspace') },
     run: async (ctx, { workspace }: { workspace?: string }) => {
@@ -63,6 +65,7 @@ export function registerAccountTools(add: AddMcpTool): void {
 
   add({
     name: 'guide',
+    routes: [],
     description: 'How to work with Motion Studio. Call it first with topic `start`. `contract`: the composition contract, to read before writing a composition. `schema`: the JSON Schema of composition.json, by `section` (without one: the list of sections). `review`: the client review loop. `paid`: the paid-service protocol (never confirm a paid call by yourself).',
     input: {
       topic: z.enum(GUIDE_TOPICS),
