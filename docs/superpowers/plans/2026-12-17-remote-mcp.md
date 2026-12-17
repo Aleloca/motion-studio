@@ -373,7 +373,7 @@ Spec §5.7 and §5.8.
 **Files:**
 - Modify:
   - `packages/core/src/platform/mcp/links.ts`: `/u/:token` page and `POST /u/:token` multipart; `GET /d/:id/:name` and `GET /d/:id/zip` signed downloads;
-  - `platform/db.ts`: the `upload_links` table is added to migration v12 if Task 1 is not merged yet, otherwise as v13 (Task 8 then uses v14);
+  - `platform/db.ts`: migration v13, table `upload_links(token_hash TEXT PRIMARY KEY, user_id, workspace_id, project, scope, expires_at, created_at)`;
   - core: `POST P/assets/import-url`, which fetches with `providers/safe-url.ts` `downloadBytes`, the upload limits and the same registration as uploads;
   - route-policy and allow-list.
 - Create: `packages/core/src/platform/mcp/tools/files.ts`
@@ -446,7 +446,7 @@ Spec §5.4 and §5.9. Each tool is a thin wrapper over existing routes through `
 Spec §5.10 and §5.11, and the user's decision that old plugin tokens stop at 0.3.0.
 
 **Files:**
-- Modify: `platform/db.ts`, the next migration, which runs `UPDATE api_tokens SET revoked_at = <now> WHERE revoked_at IS NULL` and drops `oauth_codes` (the plugin codes). Keep `api_tokens` for history.
+- Modify: `platform/db.ts`, migration v14, which runs `UPDATE api_tokens SET revoked_at = <now> WHERE revoked_at IS NULL` and drops `oauth_codes` (the plugin codes). Keep `api_tokens` for history.
 - Delete:
   - `platform/plugin-tokens.ts`, `platform/oauth-routes.ts`, `platform/git-routes.ts`, `platform/git-gateway.ts`;
   - their tests: `platform-plugin-*.test.ts`, `platform-oauth.test.ts`, `platform-git-gateway.test.ts`;
