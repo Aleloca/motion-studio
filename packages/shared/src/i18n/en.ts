@@ -5068,7 +5068,7 @@ export const en = {
       files: { txt: 'Transcript (.txt)', srt: 'Subtitles (.srt)', vtt: 'Subtitles (.vtt)', analysis: 'Analysis (.md)', video: 'Original video' },
       noSummary: 'No summary.',
       noScenes: 'No scenes.',
-      ended: 'This link has ended: it lasts 24 hours, and stops when the video or its analysis changes or is deleted. Ask Claude for a new one.',
+      ended: 'This link has ended: it lasts 24 hours, and stops when the video changes, or when the video or its analysis is deleted. Ask Claude for a new one.',
       invalid: 'This link is not valid: ask Claude for a new one.',
       noFile: 'This file does not exist: go back to the analysis page.',
     },

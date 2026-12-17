@@ -4994,7 +4994,7 @@ export const it: Messages = {
       files: { txt: 'Trascrizione (.txt)', srt: 'Sottotitoli (.srt)', vtt: 'Sottotitoli (.vtt)', analysis: 'Analisi (.md)', video: 'Video originale' },
       noSummary: 'Nessun riassunto.',
       noScenes: 'Nessuna scena.',
-      ended: 'Questo link non è più attivo: dura 24 ore e termina se il video o la sua analisi cambiano o vengono eliminati. Chiedine uno nuovo a Claude.',
+      ended: 'Questo link non è più attivo: dura 24 ore e termina se il video cambia, o se il video o la sua analisi vengono eliminati. Chiedine uno nuovo a Claude.',
       invalid: 'Questo link non è valido: chiedine uno nuovo a Claude.',
       noFile: 'Questo file non esiste: torna alla pagina dell\'analisi.',
     },

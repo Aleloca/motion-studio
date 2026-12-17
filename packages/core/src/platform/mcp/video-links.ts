@@ -7,10 +7,10 @@ import {
 } from '@motion-studio/shared';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { formatTime } from '../../analysis/sidecar.ts';
+import { FRAMES_ROOT, formatTime } from '../../analysis/sidecar.ts';
 import { hashVideo } from '../../analysis/video-hash.ts';
 import { currentLocale, t } from '../../i18n.ts';
-import { attachment } from '../../server/download-routes.ts';
+import { attachment, attachmentDisposition } from '../../server/download-routes.ts';
 import { SLUG_RE } from '../../workspace-store.ts';
 import type { AuditLog } from '../audit.ts';
 import type { WorkspaceHost } from '../workspace-host.ts';
@@ -81,10 +81,12 @@ function filesOf(page: string, hasTranscript: boolean): Omit<VideoLinks, 'expire
   };
 }
 
+/** A path in the frames' cache, as the core writes it: not the end of a web address (`acme.studio/…`), up to a quote or a space. */
+const FRAME_PATH = `(?<![\\w-])${FRAMES_ROOT.replace(/\./g, '\\.')}/[\\w./-]*`;
+const FRAME_LINE = new RegExp(`^[ \\t]*-[ \\t]+Frame:[ \\t]*${FRAME_PATH}[ \\t\\r]*(?:\\n|$)`, 'gim');
+const FRAME_PATHS = new RegExp(FRAME_PATH, 'g');
 /** The analysis as it may leave the server: without its frames, whose files are in the project's cache. */
-const publicBody = (body: string) => body
-  .replace(/^[ \t]*-[ \t]+Frame:[^\n]*\.studio\/[^\n]*(?:\n|$)/gim, '')
-  .replace(/\.studio\/\S*/g, '');
+const publicBody = (body: string) => body.replace(FRAME_LINE, '').replace(FRAME_PATHS, '');
 
 const TRANSCRIPTS = {
   'transcript.txt': { ext: 'txt', type: 'text/plain; charset=utf-8', of: transcriptTxt },
@@ -103,7 +105,14 @@ export interface VideoLinksDeps {
   logError: (err: unknown) => void;
 }
 
-/** `GET /v/<token>[/video | /analysis.md | /transcript.txt | .srt | .vtt]`, on the root app (no session, no cookie). */
+/** An opening of the page is audited at most once per link in this time. */
+const VIEW_AUDIT_MS = 10 * 60_000;
+
+/**
+ * `GET /v/<token>[/video | /analysis.md | /transcript.txt | .srt | .vtt]`, on the root app (no session, no cookie), and
+ * `/v/<token>/player`: the page's player, the same video to watch. Saving a file is audited `analysis.downloaded`; a player
+ * asks for its video again and again, so watching is the page's `analysis.viewed`.
+ */
 export function registerVideoLinks(app: FastifyInstance, deps: VideoLinksDeps): void {
   const asLink = (req: FastifyRequest) => {
     deps.host.actors.set(req.raw, LINK_ACTOR);
@@ -157,14 +166,16 @@ export function registerVideoLinks(app: FastifyInstance, deps: VideoLinksDeps): 
     const transcript = parsed?.transcript ?? [];
 
     if (rest.length === 0) {
+      auditView(req, reply, claims, token);
       const nonce = randomBytes(18).toString('base64url');
       const html = videoPageHtml({ name, files: filesOf(`/v/${token}`, transcript.length > 0), header: live.header, body: live.body, parsed, nonce });
       return pageHeaders(reply, nonce, null, false, true).code(200).send(html);
     }
     if (file === 'video') {
       auditDownload(req, reply, claims, file);
-      return streamVideo(req, reply, claims);
+      return streamVideo(req, reply, claims, name);
     }
+    if (file === 'player') return streamVideo(req, reply, claims, null);
     const download = (ext: string, type: string, content: string) => {
       auditDownload(req, reply, claims, file);
       return attachment(reply, `${name.replace(/\.[^.]+$/, '')}.${ext}`).header('Referrer-Policy', 'no-referrer').type(type).send(content);
@@ -175,14 +186,15 @@ export function registerVideoLinks(app: FastifyInstance, deps: VideoLinksDeps): 
     return download(kind.ext, kind.type, kind.of(transcript));
   });
 
-  /** The video, from the core's file route (Range as there). */
-  async function streamVideo(req: FastifyRequest, reply: FastifyReply, c: Claims): Promise<void> {
+  /** The video, from the core's file route (Range as there): a file to save as `saveAs`, or (null) to watch. */
+  async function streamVideo(req: FastifyRequest, reply: FastifyReply, c: Claims, saveAs: string | null): Promise<void> {
     const { raw } = req;
     const res = reply.raw;
     raw.url = `/api/w/${c.ws}/projects/${c.project}/files/${c.file.split('/').map(encodeURIComponent).join('/')}`;
     asLink(req);
     reply.hijack();
     res.setHeader('Referrer-Policy', 'no-referrer');
+    if (saveAs !== null) res.setHeader('Content-Disposition', attachmentDisposition(saveAs));
     // The core's route lets a file be cached and revalidated: what a link shows must not outlive it.
     const writeHead = res.writeHead.bind(res) as (...args: unknown[]) => ServerResponse;
     res.writeHead = ((...args: unknown[]) => {
@@ -199,14 +211,31 @@ export function registerVideoLinks(app: FastifyInstance, deps: VideoLinksDeps): 
   /** `analysis.downloaded` (`via: 'mcp'`), as the signed downloads' `export.downloaded`: never the token. */
   function auditDownload(req: FastifyRequest, reply: FastifyReply, c: Claims, download: string): void {
     if (req.method !== 'GET') return;
-    whenServed(req, reply, (status) => {
-      try {
-        deps.audit.append({
-          actorType: 'client', actorLabel: LINK_ACTOR.label, workspaceId: c.ws, action: 'analysis.downloaded', target: c.file,
-          details: { project: c.project, download, status, via: 'mcp' }, ip: req.ip, client: 'mcp',
-        });
-      } catch (err) { deps.logError(err); }
+    whenServed(req, reply, (status) => audit(req, c, 'analysis.downloaded', { download, status }));
+  }
+
+  /** When each link's page was last audited as opened (links we signed only; those past `VIEW_AUDIT_MS` are dropped). */
+  const viewed = new Map<string, number>();
+
+  /** `analysis.viewed`: the page was opened, once per link in `VIEW_AUDIT_MS`. */
+  function auditView(req: FastifyRequest, reply: FastifyReply, c: Claims, token: string): void {
+    if (req.method !== 'GET') return;
+    whenServed(req, reply, () => {
+      const now = deps.now();
+      for (const [k, at] of viewed) if (now - at >= VIEW_AUDIT_MS) viewed.delete(k);
+      if (viewed.has(token)) return;
+      viewed.set(token, now);
+      audit(req, c, 'analysis.viewed', {});
     });
+  }
+
+  function audit(req: FastifyRequest, c: Claims, action: string, details: Record<string, unknown>): void {
+    try {
+      deps.audit.append({
+        actorType: 'client', actorLabel: LINK_ACTOR.label, workspaceId: c.ws, action, target: c.file,
+        details: { project: c.project, ...details, via: 'mcp' }, ip: req.ip, client: 'mcp',
+      });
+    } catch (err) { deps.logError(err); }
   }
 }
 
@@ -263,15 +292,14 @@ ${a.usableMoments.length ? `<h2>${escapeHtml(v.moments)}</h2>${rows(a.usableMome
   };
 
   const { files } = o;
-  const link = (href: string, label: string, saveAs?: string) =>
-    `<li><a href="${escapeHtml(href)}"${saveAs === undefined ? '' : ` download="${escapeHtml(saveAs)}"`}>${escapeHtml(label)}</a></li>`;
+  const link = (href: string, label: string) => `<li><a href="${escapeHtml(href)}">${escapeHtml(label)}</a></li>`;
   return shell(`${o.name} · ${x.title}`, `<h1>${escapeHtml(o.name)}</h1>
-<div class="player"><video id="video" src="${escapeHtml(files.video)}" controls playsinline preload="metadata"></video></div>
+<div class="player"><video id="video" src="${escapeHtml(`${files.page}/player`)}" controls controlslist="nodownload" playsinline preload="metadata"></video></div>
 ${o.parsed ? analysis(o.parsed) : `<h2>${escapeHtml(v.section)}</h2><pre>${escapeHtml(o.body)}</pre>`}
 <h2>${escapeHtml(x.downloads)}</h2><ul class="files">
 ${files.transcript ? [link(files.transcript.txt, x.files.txt), link(files.transcript.srt, x.files.srt), link(files.transcript.vtt, x.files.vtt)].join('\n') : ''}
 ${link(files.analysis, x.files.analysis)}
-${link(files.video, x.files.video, o.name)}
+${link(files.video, x.files.video)}
 </ul>
 <script nonce="${escapeHtml(o.nonce)}">
 (() => {

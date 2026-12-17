@@ -24,11 +24,14 @@ export const DOWNLOAD_ROUTES = {
   zip: '/api/projects/:slug/downloads/:id/zip',
 } as const;
 
-/** `attachment; filename*=UTF-8''<name>` (RFC 5987/6266), and the headers that keep a browser from running or caching it. */
+/** `attachment; filename*=UTF-8''<name>` (RFC 5987/6266). */
+export const attachmentDisposition = (name: string): string =>
+  `attachment; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+
+/** `attachmentDisposition`, and the headers that keep a browser from running or caching it. */
 export function attachment(reply: FastifyReply, name: string): FastifyReply {
-  const encoded = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return reply
-    .header('Content-Disposition', `attachment; filename*=UTF-8''${encoded}`)
+    .header('Content-Disposition', attachmentDisposition(name))
     .header('X-Content-Type-Options', 'nosniff')
     .header('Content-Security-Policy', 'sandbox')
     .header('Cache-Control', 'private, no-store');

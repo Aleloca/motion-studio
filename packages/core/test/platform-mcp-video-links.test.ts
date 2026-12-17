@@ -88,13 +88,13 @@ const header = (o: Partial<SidecarHeader> = {}): SidecarHeader => ({
 const SPEECH: TranscriptSegment[] = [{ from: 0, to: 2.5, text: 'Ciao a tutti' }, { from: 12.4, to: 14, text: 'Ecco il prodotto' }];
 
 /** The video and its analysis on disk, as the app's job leaves them; the links to them. */
-function analysed(o: { transcript?: TranscriptSegment[]; file?: string; summary?: string; header?: Partial<SidecarHeader> } = {}) {
+function analysed(o: { transcript?: TranscriptSegment[]; onScreenText?: string[]; file?: string; summary?: string; header?: Partial<SidecarHeader> } = {}) {
   const file = o.file ?? FILE;
   const transcript = o.transcript ?? SPEECH;
   put(file, VIDEO);
   put(sidecarPathOf(file), renderSidecar(header({ asset: file, ...o.header }), {
     summary: o.summary ?? 'A summer spot.',
-    timeline: [{ from: 0, to: 12, onScreen: 'A beach', onScreenText: ['Estate'], frame: 'f-00001000.jpg', speech: transcript }],
+    timeline: [{ from: 0, to: 12, onScreen: 'A beach', onScreenText: o.onScreenText ?? ['Estate'], frame: 'f-00001000.jpg', speech: transcript }],
     usableMoments: [{ from: 3, to: 5, why: 'clean shot' }], look: null, transcript, tags: ['beach'],
   }));
   return linksTo(file, transcript.length > 0);
@@ -111,7 +111,7 @@ async function expectEnded(url: string, status = 410) {
   expect(said((m) => m.platform.videoLink.ended).some((s) => html.includes(s))).toBe(true);
   expect(html).not.toContain('<video');
 }
-const allOf = (l: ReturnType<typeof videoLinks>) => [l.page, l.video, l.analysis, ...Object.values(l.transcript ?? {})];
+const allOf = (l: ReturnType<typeof videoLinks>) => [l.page, `${l.page}/player`, l.video, l.analysis, ...Object.values(l.transcript ?? {})];
 
 describe('video links', { timeout: 60_000 }, () => {
   it('the links: one token, 24 hours, no transcript files without a transcript', () => {
@@ -140,7 +140,7 @@ describe('video links', { timeout: 60_000 }, () => {
     expect(html.match(/<script/g)).toHaveLength(1);
     expect(html).toContain(`<script nonce="${nonce}">`);
     const path = new URL(l.page).pathname;
-    for (const f of ['video', 'analysis.md', 'transcript.txt', 'transcript.srt', 'transcript.vtt']) expect(html).toContain(`"${path}/${f}"`);
+    for (const f of ['player', 'video', 'analysis.md', 'transcript.txt', 'transcript.srt', 'transcript.vtt']) expect(html).toContain(`"${path}/${f}"`);
     for (const s of ['Spot d&#39;estate.mp4', 'A summer spot.', 'A beach', 'Estate', 'clean shot', 'Ecco il prodotto', 'data-t="12.4"']) expect(html).toContain(s);
     // Nothing of the server: no frame, no cache folder, no project path.
     for (const s of ['.studio', 'f-00001000', 'assets/', dir, sha(VIDEO)]) expect(html).not.toContain(s);
@@ -163,6 +163,13 @@ describe('video links', { timeout: 60_000 }, () => {
     expect(part.status).toBe(206);
     expect(part.headers.get('content-range')).toBe(`bytes 5-9/${VIDEO.length}`);
     expect(Buffer.from(await part.arrayBuffer())).toEqual(VIDEO.subarray(5, 10));
+    // `/video` is the file to save, under its own name; the page's player reads the same bytes to show them.
+    expect(whole.headers.get('content-disposition')).toBe("attachment; filename*=UTF-8''Spot%20d%27estate.mp4");
+    const shown = await fetch(`${l.page}/player`, { headers: { range: 'bytes=5-9' } });
+    expect(shown.status).toBe(206);
+    expect(shown.headers.get('content-disposition')).toBeNull();
+    expect(shown.headers.get('cache-control')).toBe('no-store');
+    expect(Buffer.from(await shown.arrayBuffer())).toEqual(VIDEO.subarray(5, 10));
   });
 
   it("downloads carry attachment names from the video's name", async () => {
@@ -269,6 +276,27 @@ describe('video links', { timeout: 60_000 }, () => {
     expect(md).not.toContain('.studio');
   });
 
+  it('a .studio web address in the speech or on screen is kept everywhere', async () => {
+    const said = 'vai su acme.studio/promo adesso, o su acme.studio/cache/analysis/x';
+    const l = analysed({ transcript: [{ from: 1, to: 2, text: said }], onScreenText: ['acme.studio/promo', 'Estate'] });
+    const html = await (await fetch(l.page)).text();
+    expect(html).toContain(`<p>${said}</p>`);
+    expect(html).toContain('acme.studio/promo · Estate');
+    expect(html).not.toContain('f-00001000');
+    const md = await (await fetch(l.analysis)).text();
+    expect(md).toContain(`] ${said}\n`);
+    expect(md).toContain('  - On-screen text: "acme.studio/promo", "Estate"\n');
+    expect(md).not.toContain('Frame:');
+    for (const url of Object.values(l.transcript!)) expect(await (await fetch(url)).text()).toContain(said);
+  });
+
+  it("the server's cache path is taken out up to the quote that closes it, the words around it kept", async () => {
+    const l = analysed({ summary: `The frame ".studio/cache/analysis/${sha(VIDEO)}/f-00001000.jpg", then the logo.` });
+    const md = await (await fetch(l.analysis)).text();
+    expect(md).toContain('The frame "", then the logo.');
+    expect(md).not.toContain('.studio');
+  });
+
   it('a video with no speech: the reason, and no transcript downloads', async () => {
     const l = analysed({ transcript: [], header: { transcript: 'none-no-speech' } });
     const html = await (await fetch(l.page)).text();
@@ -294,5 +322,32 @@ describe('video links', { timeout: 60_000 }, () => {
       expect(e).toMatchObject({ workspaceId: ws, target: FILE, client: 'mcp', actorType: 'client', details: { project: 'acme', status: 200, via: 'mcp' } });
     }
     expect(JSON.stringify(entries)).not.toContain(new URL(l.page).pathname.slice(3));
+  });
+
+  it('opening the page is one `analysis.viewed` per link in 10 minutes; its player writes nothing', async () => {
+    const l = analysed();
+    const rows = () => new AuditLog(p).query({}).entries.filter((e) => e.action.startsWith('analysis.'));
+    const open = async () => {
+      await (await fetch(l.page)).arrayBuffer();
+      for (const range of ['bytes=0-', 'bytes=0-1', 'bytes=0-']) await (await fetch(`${l.page}/player`, { headers: { range } })).arrayBuffer();
+    };
+    await fetch(l.page, { method: 'HEAD' });
+    expect(rows()).toHaveLength(0);
+    await open();
+    await open();
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ action: 'analysis.viewed', workspaceId: ws, target: FILE, client: 'mcp', actorType: 'client', details: { project: 'acme', via: 'mcp' } });
+    expect(JSON.stringify(rows())).not.toContain(new URL(l.page).pathname.slice(3));
+    clock += 10 * 60_000 - 1;
+    await open();
+    expect(rows()).toHaveLength(1);
+    // Another link to the same video is another opening.
+    await (await fetch(linksTo().page)).arrayBuffer();
+    expect(rows()).toHaveLength(2);
+    clock += 1;
+    await open();
+    expect(rows()).toHaveLength(3);
+    await (await fetch(l.video)).arrayBuffer();
+    expect(rows().filter((e) => e.action === 'analysis.downloaded')).toHaveLength(1);
   });
 });
