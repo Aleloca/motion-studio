@@ -88,5 +88,6 @@ test('the READMEs say how to let Claude upload a video: the server domain under 
     assert.match(md, /Settings → Capabilities|Impostazioni → Capabilities/, f);
     assert.match(md, /studio\.example\.com/, f);
     assert.match(md, /Team/, f);
+    assert.match(md, /network egress/, f);
   }
 });

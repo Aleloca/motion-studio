@@ -47,8 +47,8 @@ If a colleague changed the creative meanwhile, `save_draft` names the conflictin
 
 - The brief (from `get_creative`) lists the formats (preset ids such as `instagram-post-1x1`) and their links. Use the brand from `get_brand`: colors, fonts and logos from the brand kit, the tone from the guidelines.
 - `fonts_fetch` adds a Google Fonts family to the project's Assets and brand kit; copy the font file into the composition with `copy_from_assets`.
-- Files from the user's computer: `upload_link` gives a page where they drop them (15 minutes), `upload_status` tells what arrived. `import_from_url` takes a file from a public address.
-- A video: `analyze_video` has the server's Claude describe and transcribe it (the one thing that starts the server's Claude) and `get_video_analysis` reads the saved result; both answer links to watch it and download the transcript. If it asks about a paid transcription, ask the user.
+- Files from the user's computer: `upload_link` gives a link (15 minutes). When you can read the file here, send it yourself: `curl -F file=@<path> <url>`, one `-F` per file; otherwise the user opens the link and drops it there. `upload_status` tells what arrived. `import_from_url` takes a file from a public address.
+- A video: `analyze_video` has the server's Claude describe and transcribe it (the one thing that starts the server's Claude) and `get_video_analysis` reads the saved result; both answer links to watch it and download the transcript. It may stop on a question: for a video over 20 minutes, the full or the lighter analysis; for the speech, how to transcribe it (some methods cost money). Ask the user, then call it again with their answer. If they no longer want it, `cancel_job` drops it.
 
 ### A brand from a local codebase
 
