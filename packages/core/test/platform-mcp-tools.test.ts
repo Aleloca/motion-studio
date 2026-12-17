@@ -273,6 +273,23 @@ describe('the project tools through the MCP', { timeout: 120_000 }, () => {
     const got = await app.inject({ method: 'GET', url: links.files[0]!.url.slice(origin.length) });
     expect(got.statusCode).toBe(200);
     expect(got.rawPayload.equals(VIDEO)).toBe(true);
+
+    // Every role reads the job list, but the links are the UI's downloads: a viewer waiting on Mia's export job gets the
+    // route policy's refusal, and no link.
+    const v = await connect(s.vic.token);
+    const uiRefusal = await s.ui(s.vic, 'GET', `/projects/acme/downloads/${links.files[0]!.url.split('/d/')[1]!.split('/')[0]!.split('.').at(-1)}`);
+    expect(uiRefusal.statusCode).toBe(403);
+    expect(uiRefusal.json().code).toBe('role');
+    const refused = await call(v, 'wait_job', { workspace: s.ws.id, job: pending.job, project: 'acme' });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toBe(uiRefusal.json().error);
+    expect(text(refused)).not.toContain('/d/');
+    // Nor through another project's name (Bob, a member, waiting on it with a project the download is not in).
+    expect((await s.ui(s.mia, 'POST', '/projects', { name: 'Other' })).statusCode).toBeLessThan(300);
+    const b = await connect(s.bob.token);
+    const wrong = await call(b, 'wait_job', { workspace: s.ws.id, job: pending.job, project: 'other' });
+    expect(wrong.isError).toBe(true);
+    expect(text(wrong)).not.toContain('/d/');
   });
 
   it('share_with_client, check_feedback and reply reach the review routes and audit via mcp', async () => {

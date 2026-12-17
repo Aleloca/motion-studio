@@ -110,6 +110,7 @@ export const MCP_ROUTES: readonly McpRoute[] = [
   { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/subtitles/:lang/timing-checked' }, // mark_subtitles_timing_checked
   // Exports (their files come back as signed links, `/d/…`).
   { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/export' }, // export (background: true)
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/downloads/:id' }, // export, wait_job: the person's own check before signing links
   // Review.
   { method: 'GET', path: '/api/w/:ws/review/:project/:scope' }, // share_with_client
   { method: 'GET', path: '/api/w/:ws/review/:project/:scope/feedback' }, // check_feedback

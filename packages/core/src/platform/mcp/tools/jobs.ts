@@ -68,11 +68,19 @@ export function downloadLinks(ctx: McpContext, ws: string, project: string, d: E
   };
 }
 
-/** A finished export job: its links (or the reason there are none). */
-export function exportDone(ctx: McpContext, ws: string, project: string, job: JobView): McpResult {
+/** The download route `exportDone` asks first, as the person (members only, as the app's downloads). */
+export const DOWNLOAD_ROUTE = 'GET /api/w/:ws/projects/:slug/downloads/:id';
+
+/**
+ * A finished export job: its links (or the reason there are none). The job list is every role's and every job's, so the
+ * links are signed only after the person's own request for that download, in that project, passes: the core's route
+ * policy (members only, as the app's downloads: a viewer gets the UI's 403) and its project/download check.
+ */
+export async function exportDone(ctx: McpContext, ws: string, project: string, job: JobView): Promise<McpResult> {
   if (job.state !== 'succeeded') return jobFailed(job);
   const d = job.export?.download;
   if (!d) return textResult('The export finished but made no download: check it in the app.');
+  await ctx.call('GET', `/api/w/${encodeURIComponent(ws)}/projects/${encodeURIComponent(project)}/downloads/${encodeURIComponent(d.id)}`);
   const links = downloadLinks(ctx, ws, project, d);
   const notes = [...(job.export?.skipped ?? []).map((s) => `Left out: ${s}`), ...(job.export?.excluded ?? []).map((x) => `Not copied (render problems): ${x.format} v${x.version}: ${x.problems.join('; ')}`)];
   return jsonResult([
@@ -86,7 +94,7 @@ export function registerJobTools(add: AddMcpTool): void {
     name: 'wait_job',
     description: 'Waits again (up to about 200 s) for a job a tool answered with `done: false` (an export, a render, a generation, subtitles). '
       + 'Pass `project` for an export: its answer then carries the download links.',
-    routes: routes(JOBS_ROUTE),
+    routes: routes(JOBS_ROUTE, DOWNLOAD_ROUTE),
     input: {
       workspace: wsArg, job: z.string().describe('the job id the tool answered'),
       project: projectArg.optional().describe('the project slug (for an export: to sign its download links)'),

@@ -2,7 +2,7 @@ import { effectiveLinks, type CreativeDetail, type JobSummary } from '@motion-st
 import { z } from 'zod';
 import { workspaceId } from './account.ts';
 import { creativeArg, creativePath, projectArg, routes, wsArg, type AtCreative } from './common.ts';
-import { exportDone, JOBS_ROUTE, stillRunning, waitForJob } from './jobs.ts';
+import { DOWNLOAD_ROUTE, exportDone, JOBS_ROUTE, stillRunning, waitForJob } from './jobs.ts';
 import { errorResult, type AddMcpTool } from './registry.ts';
 
 /**
@@ -19,7 +19,7 @@ export function registerExportTools(add: AddMcpTool): void {
     description: 'Exports a creative\'s files (rendering first what is not rendered yet: this can take minutes) and answers download links for the person '
       + '(any browser, no login, valid 24 hours), one per file and a zip. `version` defaults to the latest, `formats` to every format of that version. '
       + 'If it is not done in about 200 s the answer is `{ job, done: false }`: call wait_job with it and `project`.',
-    routes: routes(`GET ${C}`, `POST ${C}/export`, JOBS_ROUTE),
+    routes: routes(`GET ${C}`, `POST ${C}/export`, JOBS_ROUTE, DOWNLOAD_ROUTE),
     input: {
       workspace: wsArg, project: projectArg, creative: creativeArg, version: z.number().int().min(1).optional(),
       formats: z.array(z.string().min(1)).min(1).optional().describe('format ids (default: every format of that version)'),
