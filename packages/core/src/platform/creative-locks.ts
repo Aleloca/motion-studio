@@ -162,12 +162,13 @@ export class CreativeLocks {
 
   /**
    * The route policy's check of a change to the scope: free → taken for `user` (implicitly) and null; `user`'s → null (a
-   * change counts as activity); someone else's → their view (the change is refused).
+   * change counts as activity); someone else's → their view (the change is refused). `o.uiExpiry`: a free lock is taken
+   * with the UI's expiry even for an MCP actor (an MCP change outside a draft: no 15-minute lock left behind, M1).
    */
-  check(ws: string, project: string, rawScope: string, user: PlatformActor): LockView | null {
+  check(ws: string, project: string, rawScope: string, user: PlatformActor, o: { uiExpiry?: boolean } = {}): LockView | null {
     const scope = lockScopeOf(rawScope);
     const row = this.current(ws, project, scope);
-    if (!row) { this.take(ws, project, scope, user, true); return null; }
+    if (!row) { this.take(ws, project, scope, user, true, o.uiExpiry ? null : viaOf(user)); return null; }
     if (row.holder_id !== user.userId) return this.view(row);
     this.touch(row, true);
     return null;
@@ -263,11 +264,11 @@ export class CreativeLocks {
     return { row, changed: false };
   }
 
-  private take(ws: string, project: string, scope: string, user: PlatformActor, implicit: boolean): LockView {
+  private take(ws: string, project: string, scope: string, user: PlatformActor, implicit: boolean, via: LockVia = viaOf(user)): LockView {
     const now = this.now();
     const row: Row = {
       workspace_id: ws, project, scope, holder_id: user.userId, since: now, last_seen_at: now, last_active_at: now, takeover_by: null, takeover_at: null,
-      via: viaOf(user),
+      via,
     };
     this.store.db.prepare(
       `INSERT INTO creative_locks (workspace_id, project, scope, holder_id, since, last_seen_at, last_active_at, takeover_by, takeover_at, via)

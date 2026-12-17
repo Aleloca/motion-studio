@@ -193,12 +193,18 @@ describe('DCR', () => {
     expect(bad.statusCode).toBe(400);
     expect(bad.headers.location).toBeUndefined();
 
+    // R2: another auth method or grant type asked is replaced (RFC 7591 §3.2.1): a public client, the supported grants.
     const secret = await app.inject({
       method: 'POST', url: '/oauth/register',
-      payload: { redirect_uris: [CLAUDE_AI_REDIRECT], client_name: 'Claude', token_endpoint_auth_method: 'client_secret_basic' },
+      payload: { redirect_uris: [CLAUDE_AI_REDIRECT], client_name: 'Claude', token_endpoint_auth_method: 'client_secret_basic', grant_types: ['authorization_code', 'client_credentials'] },
     });
-    expect(secret.statusCode).toBe(400);
-    expect(secret.json().error).toBe('invalid_client_metadata');
+    expect(secret.statusCode, secret.body).toBe(201);
+    expect(secret.json()).toMatchObject({ token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'] });
+    const odd = await app.inject({
+      method: 'POST', url: '/oauth/register', payload: { redirect_uris: [CLAUDE_AI_REDIRECT], token_endpoint_auth_method: 'private_key_jwt', grant_types: 'nope' },
+    });
+    expect(odd.statusCode, odd.body).toBe(201);
+    expect(odd.json().token_endpoint_auth_method).toBe('none');
 
     const evil = await app.inject({ method: 'POST', url: '/oauth/register', payload: { redirect_uris: ['https://evil.example/cb'] } });
     expect(evil.statusCode).toBe(400);

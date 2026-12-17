@@ -134,6 +134,20 @@ describe('serverDenyPaths', () => {
     expect(dirs).not.toContain(join(project, '.studio'));
   });
 
+  it('I3: the drafts folder is made as a real folder before the run (a sandbox may skip a missing deny path); a link there fails closed', async () => {
+    const { project } = layout();
+    expect(existsSync(join(project, '.studio', 'drafts'))).toBe(false);
+    const { dirs } = await serverDenyPaths(dataDir, WS, 'acme');
+    expect(lstatSync(join(project, '.studio', 'drafts')).isDirectory()).toBe(true);
+    expect(dirs).toContain(join(project, '.studio', 'drafts'));
+    // A link in its place is never followed: the run does not start.
+    rmSync(join(project, '.studio', 'drafts'), { recursive: true });
+    mkdirSync(join(dir, 'elsewhere'));
+    symlinkSync(join(dir, 'elsewhere'), join(project, '.studio', 'drafts'));
+    await expect(serverDenyPaths(dataDir, WS, 'acme')).rejects.toThrow();
+    expect(readdirSync(join(dir, 'elsewhere'))).toEqual([]);
+  });
+
   it('phase 8a: names the workspace\'s short temp parent and denies the other workspaces\' (created 0700 so the deny covers them)', async () => {
     layout();
     const { dirs, runTmpParent } = await serverDenyPaths(dataDir, WS, 'acme');

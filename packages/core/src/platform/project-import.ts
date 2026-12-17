@@ -180,6 +180,9 @@ export async function importProject(deps: ImportDeps, ws: string, input: ImportI
     const { removed: protectedRemoved } = await sanitizeProjectFolder(root, deps.git, { commitMessage: null, exec }).catch((e: unknown) => {
       throw e instanceof MirrorError && e.code === 'unsafe' ? unsafeGit(e.message) : e;
     });
+    // Remote MCP (M6): the people's drafts are each person's own on the server, never something a zip brings. The
+    // sanitize above left `.studio` a real folder; a `drafts` entry of any kind (a link too) is removed as an entry.
+    if ((await lstat(join(root, '.studio')).catch(() => null))?.isDirectory()) await rm(join(root, '.studio', 'drafts'), { recursive: true, force: true });
 
     const base = slugify(folderName ?? project.name);
     if (!SLUG_RE.test(base)) throw notAProject();

@@ -62,11 +62,13 @@ export function isCimdClientId(id: string): boolean {
     && u.hash === '' && (u.port === '' || u.port === '443') && id.length <= 500;
 }
 
+/**
+ * A DCR body. `token_endpoint_auth_method` and `grant_types` are taken whatever they ask (RFC 7591 §3.2.1 lets the server
+ * replace them): the answer says `none` and the grant types the server supports. The redirects stay strict.
+ */
 const registrationSchema = z.looseObject({
   redirect_uris: z.array(z.string().max(500)).min(1).max(10),
   client_name: z.string().trim().min(1).max(100).optional(),
-  token_endpoint_auth_method: z.literal('none').optional(),
-  grant_types: z.array(z.enum(['authorization_code', 'refresh_token'])).optional(),
   response_types: z.array(z.literal('code')).optional(),
 });
 

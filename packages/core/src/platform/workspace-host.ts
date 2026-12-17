@@ -484,8 +484,12 @@ export class WorkspaceHost {
       // Final review B1: "Use as brand logo" writes the brand kit too: the project lock is checked (and taken) first.
       const scopes = scope === undefined ? [] : BRAND_WRITE_UNDER_CREATIVE.has(`${req.method} ${pattern}`) ? [PROJECT_LOCK_SCOPE, scope] : [scope];
       for (const s of params.slug !== undefined ? scopes : []) {
-        // Remote MCP: a change made through the MCP holds the lock `via: 'mcp'` (its 15-minute expiry, spec §5.5).
-        const held = viaMcp ? this.touchMcp(workspaceId, params.slug!, s, actor) : this.locks.check(workspaceId, params.slug!, s, actor);
+        // Remote MCP: a draft change holds the lock `via: 'mcp'` (its 15-minute expiry, spec §5.5); any other change made
+        // through the MCP (export, update_creative, a review, variants, subtitles…) takes or checks it like the UI, with the
+        // UI's short expiry, so it leaves no 15-minute lock behind (M1).
+        const held = viaMcp && DRAFT_ROUTE.test(pattern)
+          ? this.touchMcp(workspaceId, params.slug!, s, actor)
+          : this.locks.check(workspaceId, params.slug!, s, actor, { uiExpiry: true });
         // Task 9: with the holder's view (`lock`), so the page names who edits and since when (as the lock routes' 423).
         if (held) return refuse(423, 'locked', t().platform.lockedBy({ name: held.holder.name }), { lock: held });
       }

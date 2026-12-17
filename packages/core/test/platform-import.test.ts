@@ -151,6 +151,21 @@ describe('project import', { timeout: 60_000 }, () => {
     expect(s.importsLeft()).toEqual([]);
   });
 
+  it('M6: the people\'s drafts (.studio/drafts) never come along: dropped on import', async () => {
+    const s = await setup();
+    const folder = await localProject('Copy', (f) => {
+      mkdirSync(join(f, '.studio', 'drafts', 'u-x', 'promo', 'work'), { recursive: true });
+      writeFileSync(join(f, '.studio', 'drafts', 'u-x', 'promo', 'draft.json'), '{}');
+      writeFileSync(join(f, '.studio', 'drafts', 'u-x', 'promo', 'work', 'a.md'), 'a\n');
+    });
+    const res = await s.upload(zipOf(folder, 'copy/'));
+    expect(res.statusCode, res.body).toBe(201);
+    const placed = join(s.projectsDir, 'copy');
+    expect(existsSync(join(placed, '.studio', 'drafts'))).toBe(false);
+    expect(existsSync(join(placed, '.studio', 'context.md'))).toBe(true);
+    expect(git(placed, 'status', '--porcelain').trim()).toBe('');
+  });
+
   it('the same zip twice: the second is a copy, slug -2 and name " (2)", committed', async () => {
     const s = await setup();
     const zip = zipOf(await localProject('Copy'), 'copy/');
