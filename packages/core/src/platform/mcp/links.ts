@@ -213,7 +213,7 @@ const uploadShell = (lang: string, title: string, body: string) => `<!doctype ht
 export function uploadPageHtml(o: { url: string; scope: UploadScope; lang: string; text: UploadText }): string {
   const x = o.text;
   return uploadShell(o.lang, x.title, `<h1>${escapeHtml(x.title)}</h1>
-<p>${escapeHtml(x.intro({ scope: o.scope }))}</p>
+<p>${escapeHtml(x.intro({ reference: o.scope === 'reference' }))}</p>
 <p class="muted">${escapeHtml(x.limits({ files: UPLOAD_LINK_MAX_FILES, mb: UPLOAD_LIMITS.fileSize / 1024 / 1024 }))}</p>
 <form method="post" enctype="multipart/form-data">
 <label for="files">${escapeHtml(x.pick)}</label>

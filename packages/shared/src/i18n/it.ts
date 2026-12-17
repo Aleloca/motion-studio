@@ -4975,9 +4975,9 @@ export const it: Messages = {
     },
     uploadLink: {
       title: 'Invia file a Motion Studio',
-      intro: (p: { scope: 'library' | 'reference' }) => (p.scope === 'reference'
+      intro: (p: { reference: boolean }) => (p.reference
         ? 'I file che scegli vengono aggiunti al progetto come riferimenti per un brief.'
-        : 'I file che scegli vengono aggiunti alla libreria del progetto.'),
+        : 'I file che scegli vengono aggiunti agli Asset del progetto.'),
       limits: (p: { files: number; mb: number }) => `Fino a ${p.files} file, ${p.mb} MB ciascuno. Questo link funziona per 15 minuti.`,
       pick: 'File',
       send: 'Invia',

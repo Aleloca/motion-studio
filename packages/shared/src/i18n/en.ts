@@ -5048,9 +5048,9 @@ export const en = {
     /** Remote MCP (spec §5.7): the `/u/<token>` upload page (no login: the link is the capability, 15 minutes). */
     uploadLink: {
       title: 'Send files to Motion Studio',
-      intro: (p: { scope: 'library' | 'reference' }): string => (p.scope === 'reference'
+      intro: (p: { reference: boolean }): string => (p.reference
         ? 'The files you pick are added to the project as references for a brief.'
-        : "The files you pick are added to the project's library."),
+        : "The files you pick are added to the project's Assets."),
       limits: (p: { files: number; mb: number }) => `Up to ${p.files} files, ${p.mb} MB each. This link works for 15 minutes.`,
       pick: 'Files',
       send: 'Send',
