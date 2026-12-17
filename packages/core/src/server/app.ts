@@ -1160,7 +1160,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     registerSyncRoutes(app, { requireWorkspace, sync });
     // Remote MCP (spec §5.5): the people's drafts, saved through the same steps as a push (`origin: 'mcp'`).
     const drafts = new DraftService({ applyVersion: (p, input) => sync.applyVersion(p, input), now: Date.now, media });
-    registerDraftRoutes(app, { requireWorkspace, drafts, plugin: deps.pluginSync, actor: (req) => front.actor(req) ?? null });
+    registerDraftRoutes(app, { requireWorkspace, drafts, previews, plugin: deps.pluginSync, actor: (req) => front.actor(req) ?? null });
   }
   registerAnalysisRoutes(app, { requireWorkspace, analyses, media, git: deps.git });
   registerSubtitlesRoutes(app, {

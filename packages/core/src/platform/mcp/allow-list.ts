@@ -43,6 +43,9 @@ export const MCP_ROUTES: readonly McpRoute[] = [
   { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/draft/validate' }, // validate_draft
   { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/draft/rebase' }, // rebase_draft
   { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/draft/save' }, // save_draft
+  // Task 5: preview links (spec §5.6).
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/preview-session' }, // preview_draft
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/versions/:n/preview-session' }, // preview_version
 ];
 
 /**

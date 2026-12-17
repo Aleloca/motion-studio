@@ -1,7 +1,7 @@
 import type { MeResponse, ProjectListItem } from '@motion-studio/shared';
 import { z } from 'zod';
 import { GUIDE_TOPICS, guideText, schemaSections, type GuideTopic } from '../instructions.ts';
-import { errorResult, textResult, type AddMcpTool, type McpContext } from './registry.ts';
+import { errorResult, McpToolError, textResult, type AddMcpTool, type McpContext } from './registry.ts';
 
 type MeWorkspace = MeResponse['workspaces'][number];
 
@@ -11,6 +11,16 @@ const me = (ctx: McpContext) => ctx.call<MeResponse>('GET', '/api/auth/me');
 export function pickWorkspace(workspaces: MeWorkspace[], wanted: string): MeWorkspace | string {
   const w = workspaces.find((x) => x.id === wanted || x.name.toLowerCase() === wanted.toLowerCase());
   return w ?? `No workspace "${wanted}". Yours: ${workspaces.map((x) => x.name).join(', ') || 'none'}.`;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The workspace's id: as given when it is one, else looked up by name among the person's (none: 404 naming theirs). */
+export async function workspaceId(ctx: McpContext, wanted: string): Promise<string> {
+  if (UUID.test(wanted)) return wanted;
+  const w = pickWorkspace((await me(ctx)).workspaces, wanted);
+  if (typeof w === 'string') throw new McpToolError(404, 'not-found', w);
+  return w.id;
 }
 
 /** Remote MCP, Task 3: who the tools act for, their projects, and the guide (spec §5.3). */

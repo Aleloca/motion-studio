@@ -54,6 +54,8 @@ const LOCK_EXEMPT = new Set([
   // Remote MCP: discarding one's own draft changes nothing anyone else sees (the route frees the person's lock).
   'DELETE /api/projects/:slug/creatives/:c/draft',
   'DELETE /api/projects/:slug/brand/draft',
+  // Remote MCP (spec §5.6): previewing one's own draft only looks at it, like a version's live preview.
+  'POST /api/projects/:slug/creatives/:c/draft/preview-session',
 ]);
 /** Remote MCP (spec §5.5): a person's draft routes; their reads through the MCP count as the lock's heartbeat. */
 const DRAFT_ROUTE = /\/(?:creatives\/:c|brand)\/draft(?:\/|$)/;

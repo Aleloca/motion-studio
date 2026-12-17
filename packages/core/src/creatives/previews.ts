@@ -526,6 +526,61 @@ export class PreviewService {
   }
 
   /**
+   * Remote MCP (spec §5.6): a live preview session of `format` in a person's draft (`draftDir`, the draft's folder; its
+   * composition is `compositions/<format>`), read-only and live: the runtime page reads the draft's composition again at
+   * every load, so a write to the draft shows on reload with the same token. The composition must be valid now (409
+   * otherwise); its media are normalised now (a video clip added later plays its own file). `parentOrigin` as `mintPreview`.
+   */
+  async mintDraftPreview(ref: Pick<VersionFormatRef, 'projectDir' | 'creativeSlug'>, draftDir: string, format: string, parentOrigin: string, locale: Locale): Promise<PreviewSessionInfo> {
+    const m = messages(locale);
+    if (!this.deps.uiOrigins().includes(parentOrigin)) throw new CodedError(403, m.errors.previewOrigin, 'preview-origin');
+    const preset = findPreset(await this.deps.presets(), format);
+    // A folder of the draft, never through a link (the draft's own checks refuse links; this one does not trust them).
+    if (!preset || (await isRealDirChain(draftDir, ['compositions', format])) !== 'ok') {
+      throw new CodedError(404, m.drafts.previewMissing({ format }), 'composition-not-found');
+    }
+    const compDir = join(draftDir, 'compositions', format);
+    const loaded = await loadComposition(compDir, preset);
+    if (!loaded.ok) {
+      throw new CodedError(409, [m.drafts.previewInvalid({ format }), ...loaded.problems.map((p) => `- ${compositionProblemText(p, locale)}`)].join('\n'), 'composition-unusable');
+    }
+    const load = async () => {
+      const again = await loadComposition(compDir, preset);
+      if (!again.ok) throw new Error('the draft composition is not valid');
+      return again.composition;
+    };
+    const prepared = await this.deps.normalizer.prepare({ projectDir: ref.projectDir, compDir, composition: loaded.composition, signal: this.closing.signal });
+    try {
+      const server = await this.compositionServer();
+      const session = await server.mintSession({
+        creativeDir: draftDir, versionDir: '', projectDir: ref.projectDir, format, composition: loaded.composition, load,
+        mode: 'preview', parentOrigin, ...withMedia(prepared),
+      });
+      const ttl = Math.max(0, session.expiresAt - Date.now());
+      const timer = setTimeout(() => { this.endSession(session.token); }, ttl + 1000);
+      timer.unref();
+      const c = loaded.composition;
+      // n 0: never a version's (revokeVersion, revokePreview and the editor's staging name a version of the creative folder).
+      this.sessions.set(session.token, {
+        release: prepared.release, revoke: session.revoke, timer, creativeDir: draftDir, n: 0,
+        session, projectDir: ref.projectDir, creativeSlug: ref.creativeSlug, compDir, format, handedOver: true,
+        frame: { width: c.width, height: c.height, fps: c.fps }, staging: null, ended: new AbortController(),
+      });
+      while (this.sessions.size > MAX_PREVIEW_SESSIONS) {
+        const [token] = this.sessions.entries().next().value!;
+        this.endSession(token);
+      }
+      return {
+        url: session.url, token: session.token, origin: session.origin, expiresAt: new Date(Date.now() + ttl).toISOString(),
+        format, hash: loaded.hash, width: c.width, height: c.height, duration: c.duration, fps: c.fps,
+      };
+    } catch (err) {
+      prepared.release();
+      throw err;
+    }
+  }
+
+  /**
    * Report 41 (review E): ends every live preview session of version `ref.n` of this creative: a turn that showed it while
    * writing it ended without recording it. The number of sessions ended.
    */

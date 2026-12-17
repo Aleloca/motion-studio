@@ -222,6 +222,7 @@ export const ROUTE_POLICY: Record<string, Need> = {
 
   // ---- remote MCP drafts (spec §5.5): a person's own, private even from viewers' reads ----
   ...draftRoutes(`${C}/draft`),
+  [`POST ${C}/draft/preview-session`]: 'member', // spec §5.6: a live preview of one's own draft
   ...draftRoutes(`${P}/brand/draft`),
 };
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { messages, PROJECT_LOCK_SCOPE, type PlatformActor } from '@motion-studio/shared';
 import { DraftService, IMAGE_MAX_SIDE, type DraftOwner } from '../creatives/drafts.ts';
 import type { PluginSync, ProjectRef } from '../creatives/local-sync.ts';
+import type { PreviewService } from '../creatives/previews.ts';
 import { currentLocale, t } from '../i18n.ts';
 import { CodedError, type WorkspaceStore } from '../workspace-store.ts';
 
@@ -15,7 +16,9 @@ import { CodedError, type WorkspaceStore } from '../workspace-store.ts';
  * - `PUT …/draft/file` `{ path, text? | base64? }`, `PATCH …/draft/file` `{ path, oldText, newText }`,
  *   `DELETE …/draft/file?path=`, `POST …/draft/copy-asset` `{ assetPath, to }`;
  * - `POST …/draft/validate` → `{ ok, problems }`, `POST …/draft/rebase` `{ overwrite? }` → `{ conflicts }`,
- *   `POST …/draft/save` `{ message, overwrite? }` → `{ version } | { conflicts } | { problems }`.
+ *   `POST …/draft/save` `{ message, overwrite? }` → `{ version } | { conflicts } | { problems }`;
+ * - `POST P/creatives/:c/draft/preview-session` `{ format, parentOrigin }` → `PreviewSessionInfo` (spec §5.6): a live preview
+ *   of the person's own draft, read-only (it neither takes nor needs the lock).
  *
  * The owner is always the request's actor: nobody reaches another person's draft. The lock is the platform's: its gate
  * takes (or refuses) the creative's (`@project`'s) for every change, and a save or a discard releases it. Registered only
@@ -38,6 +41,7 @@ const readQuery = z.object({
   image: z.enum(['1']).optional(),
 });
 const pathQuery = z.object({ path: pathSchema });
+const previewSchema = z.strictObject({ format: z.string().min(1).max(200), parentOrigin: z.string().min(1).max(2048) });
 
 function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   const r = schema.safeParse(body ?? {});
@@ -48,6 +52,7 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
 export interface DraftRoutesCtx {
   requireWorkspace: () => WorkspaceStore;
   drafts: DraftService;
+  previews: PreviewService;
   plugin: PluginSync;
   actor: (req: FastifyRequest) => PlatformActor | null;
 }
@@ -143,4 +148,12 @@ export function registerDraftRoutes(app: FastifyInstance, ctx: DraftRoutesCtx): 
       return out;
     });
   }
+
+  // A creative draft's live preview (the brand draft has no composition). The draft must be open (404 `draft-missing`).
+  app.post<{ Params: Params }>('/api/projects/:slug/creatives/:c/draft/preview-session', async (req) => {
+    const { p, owner, target } = await scope(req);
+    const b = parse(previewSchema, req.body);
+    await ctx.drafts.list(p, owner, target);
+    return ctx.previews.mintDraftPreview({ projectDir: p.projectDir, creativeSlug: target }, ctx.drafts.dir(p, owner, target), b.format, b.parentOrigin, currentLocale());
+  });
 }

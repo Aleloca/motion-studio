@@ -17,6 +17,7 @@ import { mcpMayReach } from './mcp/allow-list.ts';
 import { MCP_INTERNAL_HEADER, mcpInternalSignIn } from './mcp/caller.ts';
 import { McpConnections, MCP_RESOURCE_PATH } from './mcp/connections.ts';
 import { registerMcpEndpoint } from './mcp/endpoint.ts';
+import { registerPreviewLinks } from './mcp/links.ts';
 import { fetchClientMetadata, OAuthClients } from './mcp/oauth-clients.ts';
 import { registerOAuthServerRoutes } from './mcp/oauth-server-routes.ts';
 import type { AddMcpTool } from './mcp/tools/registry.ts';
@@ -360,6 +361,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   registerMcpEndpoint(app, {
     conns: ctx.mcpConnections, origin: deps.origin, secret: mcpSecret, version, logError, extraTools: deps.mcpExtraTools,
   });
+  // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
+  registerPreviewLinks(app, { origin: deps.origin, preview });
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
   if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
 

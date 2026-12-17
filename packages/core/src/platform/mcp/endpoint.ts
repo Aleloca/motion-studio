@@ -8,12 +8,14 @@ import { MCP_RESOURCE_PATH, type McpConnections } from './connections.ts';
 import { GUIDE_TOPICS, guideText, MCP_INSTRUCTIONS } from './instructions.ts';
 import { registerAccountTools } from './tools/account.ts';
 import { registerDraftTools } from './tools/drafts.ts';
+import { registerVersionTools } from './tools/versions.ts';
 import { errorResult, McpToolError, type AddMcpTool, type McpContext, type McpTool } from './tools/registry.ts';
 
 /** The tool modules, in the order tools/list shows them. A task that adds a module appends it here. */
 const TOOL_MODULES: Array<(add: AddMcpTool) => void> = [
   registerAccountTools,
   registerDraftTools,
+  registerVersionTools,
 ];
 
 /** The largest MCP request body. */

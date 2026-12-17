@@ -5001,6 +5001,10 @@ export const en = {
     busy: 'The agent or a render is working on this creative: save again when it has finished.',
     behind: 'A newer version appeared while saving: save again (the draft is kept).',
     nothing: 'Nothing changed in the draft: there is nothing to save.',
+    /** Remote MCP (spec §5.6): a draft preview of a format the draft has no composition of. */
+    previewMissing: (p: { format: string }) => `The draft has no composition for ${p.format}: write compositions/${p.format}/composition.json first.`,
+    /** A draft preview of a composition with problems. */
+    previewInvalid: (p: { format: string }) => `The draft's composition of ${p.format} has problems (validate_draft lists them): fix them, then ask for the preview again.`,
   },
   platform: {
     inviteInvalid: 'This invitation is invalid, already used or expired.',
@@ -5050,6 +5054,16 @@ export const en = {
     mcpNotAllowed: 'Claude cannot do this through the Motion Studio connector: do it from the app.',
     /** Remote MCP: a tool failed for a reason of the server's own (logged); the person's Claude reads this. */
     mcpToolFailed: 'Motion Studio could not complete this request. Try again in a moment.',
+    /** Remote MCP (spec §5.6): the `/p/<token>` preview page (no login: the link is the capability). */
+    previewLink: {
+      title: 'Motion Studio preview',
+      loading: 'Loading…',
+      play: 'Play',
+      pause: 'Pause',
+      position: 'Position',
+      stuck: 'The preview did not start: if it is a draft, its composition may have problems (validate_draft lists them). Reload once fixed.',
+      ended: 'This preview link has ended (links last 30 minutes): ask Claude for a new one.',
+    },
     connectorUnknownClient: 'This sign-in request comes from an app Motion Studio does not recognise: start it again from Claude.',
     connectorInvalidRedirect: 'This sign-in request has a return address Motion Studio does not allow: start it again from Claude.',
     gitUnavailable: 'git is not installed on the server: Claude Code cannot clone or push (install git, or use the Docker image).',

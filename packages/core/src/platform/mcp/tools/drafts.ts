@@ -1,7 +1,7 @@
-import type { MeResponse } from '@motion-studio/shared';
+import type { PreviewSessionInfo } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { DraftFile, DraftView, Problem } from '../../../creatives/drafts.ts';
-import { pickWorkspace } from './account.ts';
+import { workspaceId } from './account.ts';
 import { errorResult, McpToolError, textResult, type AddMcpTool, type McpContext, type McpResult } from './registry.ts';
 
 /**
@@ -11,23 +11,12 @@ import { errorResult, McpToolError, textResult, type AddMcpTool, type McpContext
  * takes or refreshes the creative's lock (`@project` for the brand) `via: 'mcp'`; a lock lost meanwhile keeps the draft.
  */
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 const where = {
   workspace: z.string().describe('the workspace id (or name), from list_projects'),
   project: z.string().describe('the project slug, from list_projects'),
   creative: z.string().optional().describe('the creative slug; omit it for the brand draft (opened with open_brand_draft)'),
 };
 type Where = { workspace: string; project: string; creative?: string };
-
-/** The workspace's id: as given when it is one, else looked up by name among the person's. */
-async function workspaceId(ctx: McpContext, wanted: string): Promise<string> {
-  if (UUID.test(wanted)) return wanted;
-  const me = await ctx.call<MeResponse>('GET', '/api/auth/me');
-  const w = pickWorkspace(me.workspaces, wanted);
-  if (typeof w === 'string') throw new McpToolError(404, 'not-found', w);
-  return w.id;
-}
 
 /** The draft's platform path: the creative's, or the brand's without `creative`. */
 async function draftPath(ctx: McpContext, w: Where): Promise<string> {
@@ -65,6 +54,18 @@ function viewText(v: DraftView): string {
       ? 'Edit brand/brand-kit.json and brand/guidelines.md, then save_draft with a short message.'
       : 'Edit compositions/<format>/** and work/** (not work/editor, work/tmp) with write_file and edit_file, check with validate_draft, then save_draft with a short message: it becomes the next version.',
   ].join('\n');
+}
+
+/**
+ * Spec §5.6: a live preview session as a link on the platform origin (`/p/<token>`, no login; the token is the capability,
+ * valid 30 minutes). The answer's JSON is `{ url, expiresAt }`.
+ */
+export function previewLinkResult(ctx: McpContext, s: PreviewSessionInfo, what: string): McpResult {
+  const link = { url: `${ctx.origin}/p/${s.token}`, expiresAt: s.expiresAt };
+  return textResult([
+    `Preview of ${what} (${s.width}×${s.height}, ${s.duration} s). Give the person this link: it plays in any browser, no login, until ${s.expiresAt}.`,
+    JSON.stringify(link),
+  ].join('\n'));
 }
 
 const problemLines = (problems: Problem[]) => problems.map((p) => `- ${p.where ? `${p.where}: ` : ''}${p.text}`);
@@ -205,6 +206,16 @@ export function registerDraftTools(add: AddMcpTool): void {
       if (a.creative === undefined) return textResult('Saved the brand files. The draft is closed.');
       return textResult(`Saved as v${r.version}. The draft is closed.`);
     }),
+  });
+
+  add({
+    name: 'preview_draft',
+    description: 'A link to watch your draft of one format play, as it is now: give it to the person (any browser, no login, valid 30 minutes). The page reads the draft live: after more edits, reloading it shows them. The composition must be valid (validate_draft).',
+    input: { workspace: where.workspace, project: where.project, creative: z.string().describe('the creative slug'), format: z.string().describe('the main format id, as in compositions/<format>/') },
+    run: async (ctx, a: Where & { creative: string; format: string }) => {
+      const s = await ctx.call<PreviewSessionInfo>('POST', `${await draftPath(ctx, a)}/preview-session`, { format: a.format, parentOrigin: ctx.origin });
+      return previewLinkResult(ctx, s, `your draft of ${a.creative}, ${a.format}`);
+    },
   });
 
   add({
