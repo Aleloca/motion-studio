@@ -97,7 +97,7 @@ The invite link is for `ADMIN_EMAIL` only: open it, set the password, turn on 2F
 cd /opt/motion-studio && docker compose pull && docker compose up -d
 ```
 
-The `ms-data` volume (database, workspaces, Whisper models) stays. `MS_TAG` in `.env` pins a release (`0.2.0`, or `0.2` for its patches) instead of `latest`; on a shared host, pin a version, so an update happens when you choose it.
+The `ms-data` volume (database, workspaces, Whisper models) stays. `MS_TAG` in `.env` pins a release (`0.3.0`, or `0.3` for its patches) instead of `latest`; on a shared host, pin a version, so an update happens when you choose it.
 
 When a release changes `compose.yaml`, `docker/seccomp-bwrap.json` or `docker/apparmor-motion-studio-bwrap` (its notes say so), copy them again before `up -d`, and reload the AppArmor profile:
 

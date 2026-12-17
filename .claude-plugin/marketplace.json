@@ -6,7 +6,8 @@
     {
       "name": "motion-studio",
       "source": "./plugin",
-      "description": "Sign in to your Motion Studio server, clone a project, and push local work back as versions."
+      "version": "0.3.0",
+      "description": "The skill and commands for a Motion Studio server's remote MCP connector: open a creative's draft, save it as a version, export, and answer the client's review."
     }
   ]
 }
