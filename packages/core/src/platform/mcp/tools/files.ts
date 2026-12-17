@@ -6,9 +6,9 @@ import { routes } from './common.ts';
 import { McpToolError, textResult, type AddMcpTool, type McpContext } from './registry.ts';
 
 /**
- * Remote MCP, Task 6 (spec §5.7): files into a project's library. The person's own files come through an upload link
+ * Remote MCP, Task 6 (spec §5.7): files into a project's Assets. The person's own files come through an upload link
  * (`/u/<token>`: a page in their browser, or `curl -F` from Claude Code), checked with `upload_status`; a file already
- * online comes with `import_from_url`. Both are the library's uploads (registered, committed, in the app at once).
+ * online comes with `import_from_url`. Both are the app's uploads (registered, committed, in the app at once).
  */
 
 type At = { workspace: string; project: string };
@@ -17,7 +17,20 @@ const at = {
   project: z.string().describe('the project slug, from list_projects'),
 };
 const scope = z.enum(['library', 'reference']).default('library')
-  .describe("'library' (default): the project's library; 'reference': a reference for a brief, kept out of the library's list");
+  .describe("'library' (default): the project's Assets; 'reference': a reference for a brief, kept out of the Assets list");
+
+/** A scope as the person reads it. */
+const scopeName = (s: 'library' | 'reference') => (s === 'library' ? 'Assets' : 'references');
+
+/** How to let Claude's environment reach this server (`host`), for Claude to pass on as it is. */
+const allowSteps = (host: string): string => [
+  `If your network refuses ${host}, give the person the link and these steps:`,
+  '1. In a browser, open https://claude.ai/settings/capabilities (Settings → Capabilities).',
+  '2. Turn on code execution and, under it, network egress.',
+  `3. Under additional allowed domains add ${host} (without https://).`,
+  'On Team and Enterprise only an organization owner can do this, under Organization settings → Capabilities.',
+  'Until then, they open the link and pick the file.',
+].join('\n');
 
 /** The project's platform path. */
 async function projectPath(ctx: McpContext, a: At): Promise<string> {
@@ -35,15 +48,17 @@ export function registerFileTools(add: AddMcpTool): void {
   add({
     name: 'upload_link',
     routes: routes('POST /api/w/:ws/projects/:slug/upload-links'),
-    description: 'A link for the person to send files from their computer into the project: opened in a browser it shows a file picker; '
-      + 'from a terminal, `curl -F file=@<path> <url>` (one -F per file). Valid 15 minutes, up to 50 files of 200 MB each. '
+    description: 'A link to send files into the project. When the file is in your own environment (a file attached to the chat, a local path), send it yourself: '
+      + '`curl -F file=@<path> <url>` (one -F per file). If the network refuses this server\'s domain, pass on the answer\'s steps to allow it in claude.ai '
+      + '(Settings → Capabilities), and give them the link: opened in a browser it shows a file picker. Valid 15 minutes, up to 50 files of 200 MB each. '
       + 'Then call upload_status to see what arrived.',
     input: { ...at, scope },
     run: async (ctx, a: At & { scope: 'library' | 'reference' }) => {
       const r = await ctx.call<{ token: string; expiresAt: number }>('POST', `${await projectPath(ctx, a)}/upload-links`, { scope: a.scope });
       const link = { url: `${ctx.origin}/u/${r.token}`, expiresAt: new Date(r.expiresAt).toISOString() };
       return textResult([
-        `Upload link for ${a.project} (${a.scope}). Give it to the person (any browser, no login), or run curl -F file=@<path> with it, until ${link.expiresAt}.`,
+        `Upload link for ${a.project} (to ${scopeName(a.scope)}), until ${link.expiresAt}. If you have the file, send it yourself with curl -F file=@<path>; otherwise give the link to the person (any browser, no login).`,
+        allowSteps(new URL(ctx.origin).hostname),
         JSON.stringify(link),
       ].join('\n'));
     },
@@ -72,7 +87,7 @@ export function registerFileTools(add: AddMcpTool): void {
     input: { ...at, url: z.string().describe('the file\'s http(s) address'), scope },
     run: async (ctx, a: At & { url: string; scope: 'library' | 'reference' }) => {
       const r = await ctx.call<{ asset: AssetEntry }>('POST', `${await projectPath(ctx, a)}/assets/import-url`, { url: a.url, scope: a.scope });
-      return textResult([`Stored as assets/${r.asset.file} (${a.scope}).`, JSON.stringify({ asset: r.asset })].join('\n'));
+      return textResult([`Stored as assets/${r.asset.file} (in ${scopeName(a.scope)}).`, JSON.stringify({ asset: r.asset })].join('\n'));
     },
   });
 }

@@ -16,8 +16,12 @@ export interface AnalysisBody {
   timeline: AnalysisBodyScene[];
   usableMoments: Array<{ from: number; to: number; why: string }>;
   transcript: Array<{ from: number; to: number; text: string }>;
+  /** How the video looks, the parts that were described; absent when none was. Read by the remote MCP's page only. */
+  look?: Partial<Record<LookPart, string>>;
   tags: string[];
 }
+export const LOOK_PARTS = ['colours', 'typography', 'framing', 'audio'] as const;
+export type LookPart = (typeof LOOK_PARTS)[number];
 
 /** `mm:ss`, `hh:mm:ss`, each with optional tenths (`01:15.4`) → seconds; null when it is not a time. */
 export function parseClock(text: string): number | null {
@@ -58,6 +62,17 @@ function spans(lines: string[]): Array<{ from: number; to: number; text: string 
   return out;
 }
 
+function lookOf(lines: string[]): AnalysisBody['look'] {
+  const look: NonNullable<AnalysisBody['look']> = {};
+  for (const line of lines) {
+    const m = /^-\s+(\w+):\s*(.*)$/.exec(line);
+    const part = LOOK_PARTS.find((p) => p === m?.[1]!.toLowerCase());
+    const text = m?.[2]!.trim();
+    if (part && text && text !== '-') look[part] = text;
+  }
+  return Object.keys(look).length ? look : undefined;
+}
+
 export function parseAnalysisBody(body: string): AnalysisBody | null {
   const sec = sections(body);
   const timelineLines = sec.get('timeline');
@@ -85,8 +100,10 @@ export function parseAnalysisBody(body: string): AnalysisBody | null {
   }
   const summary = (sec.get('summary') ?? []).map((l) => l.trim()).filter((l) => l && l !== '-').join('\n');
   const tags = (sec.get('tags') ?? []).join(',').split(',').map((x) => x.trim()).filter((x) => x && x !== '-');
+  const look = lookOf(sec.get('look') ?? []);
   return {
     summary,
+    ...(look ? { look } : {}),
     timeline,
     usableMoments: spans(sec.get('usable moments') ?? []).map((m) => ({ from: m.from, to: m.to, why: m.text })),
     transcript: spans(sec.get('transcript') ?? []),

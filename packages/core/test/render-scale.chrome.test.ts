@@ -7,7 +7,10 @@
  * The capture at scale 2 is compared with its ground truth: the same layer laid out twice as large (CSS zoom) in a
  * composition twice as large, at scale 1 (squared gradient energy of the text block), and the layer reads its own
  * devicePixelRatio (a bar `20 × devicePixelRatio` CSS pixels wide). Report 38's camera rig is checked at scale 2 too.
- * Below 1 (a 720p export of a 1080p composition) nothing changes (decision 1346): the layer draws at 1x, the page shrinks it.
+ * Below 1 (a 720p export of a 1080p composition) the browser gets no flag (decision 1346). What the layer then sees is Chrome's
+ * own choice: devicePixelRatio 1, the page shrinking it (older Chrome), or the output scale itself, the layer rasterised
+ * directly at it (since Chrome 159). Both are right: the layout is the same, and the text must be about as sharp as the
+ * scale-1 capture shrunk by ffmpeg.
  * Skipped without Chrome or ffmpeg, unless MS_REQUIRE_CHROME=1. `MS_CFT_EXE` (a chrome-headless-shell) runs the scale-2
  * case with it too (decision 1340).
  */
@@ -88,10 +91,18 @@ describe.skipIf(!tools.ok)('renderer: an html layer is rasterised at the render 
     }
   });
 
-  it('below 1 (a 720p export of a 1080p composition) nothing changes: the layer draws at 1x, the capture is the scaled size', async () => {
+  it('below 1 (a 720p export of a 1080p composition): the capture is the scaled size, the layer at 1x or at the scale, its text as sharp as a shrunk 1x capture', async () => {
     const half = await capture('text', 1, 0.5);
     expect(half.width).toBe(160);
-    expect(barDpr(half.px, half.width, 0.5)).toBe(1);
+    expect([1, 0.5]).toContain(barDpr(half.px, half.width, 0.5));
+    const full = await capture('text', 1, undefined);
+    const shrunk = new Uint8Array(execFileSync(tools.ffmpeg!.path, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${full.width}x${full.px.length / full.width}`, '-i', '-',
+      '-vf', `scale=${half.width}:-1`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { input: full.px, maxBuffer: 1 << 26 }));
+    expect(shrunk.length).toBe(half.px.length);
+    const e = { half: gradientEnergy(half.px, half.width, TEXT_BOX, 0.5), shrunk: gradientEnergy(shrunk, half.width, TEXT_BOX, 0.5) };
+    console.info(`[scale] chrome text energy at scale 0.5: ${e.half.toFixed(1)}, the scale-1 capture shrunk ${e.shrunk.toFixed(1)}, ratio ${(e.half / e.shrunk).toFixed(3)}`);
+    expect(e.shrunk).toBeGreaterThan(100);
+    expect(e.half / e.shrunk).toBeGreaterThanOrEqual(0.9);
   });
 
   it.skipIf(!process.env.MS_CFT_EXE)('chrome-headless-shell (kind cft): the same at scale 2', async () => {

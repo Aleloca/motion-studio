@@ -107,7 +107,8 @@ export function pagePixels(o: Pick<OpenPageOptions, 'width' | 'height' | 'device
 
 /**
  * Whether the html layers get the page's raster scale (report 51, decisions 1340, 1346): only above 1. Below 1 (a 720p
- * export of a 1080p composition) they keep drawing at 1x and the page shrinks them, as before.
+ * export of a 1080p composition) the browser gets no flag and Chrome decides: older ones draw the layer at 1x and the page
+ * shrinks it, since Chrome 159 it is rasterised directly at the scale (its devicePixelRatio is the scale). Same layout.
  */
 export function layersAtScale(scale: number): boolean {
   return Number.isFinite(scale) && scale > 1;
@@ -116,7 +117,7 @@ export function layersAtScale(scale: number): boolean {
 /**
  * The launch flag of a browser whose pages are rasterised at `scale` (report 51, decision 1340): the html layers are
  * sandboxed iframes in their own processes, and `Emulation.setDeviceMetricsOverride` reaches the top-level page only (the
- * iframe's own session refuses it: "only top-level targets"), so at another scale the layer drew at 1x and the page
+ * iframe's own session refuses it: "only top-level targets"), so above 1 the layer drew at 1x and the page
  * stretched it. `--force-device-scale-factor` is the screen's scale, which every frame of every process gets. Only above 1
  * (`layersAtScale`).
  */

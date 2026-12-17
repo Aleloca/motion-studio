@@ -81,3 +81,13 @@ test('deploy/README.md tells the standalone setup to copy its Caddyfile', () => 
   const md = text('deploy/README.md');
   assert.match(md, /cp <repo>\/deploy\/caddy\/Caddyfile\.standalone/);
 });
+
+test('the READMEs say how to let Claude upload a video: the server domain under Capabilities', () => {
+  for (const f of READMES) {
+    const md = text(f);
+    assert.match(md, /Settings → Capabilities|Impostazioni → Capabilities/, f);
+    assert.match(md, /studio\.example\.com/, f);
+    assert.match(md, /Team/, f);
+    assert.match(md, /network egress/, f);
+  }
+});

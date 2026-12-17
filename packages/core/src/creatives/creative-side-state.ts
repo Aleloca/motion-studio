@@ -29,6 +29,8 @@ const pendingBriefSchema = z.object({
   brief: briefSchema,
   title: z.string().trim().min(1).optional(),
   linkedCodebases: z.array(linkedCodebaseSchema).optional(),
+  /** The assets of `brief` added through the remote MCP: applying it, whoever's scope that runs in, starts no analysis of them. */
+  mcpAssets: z.array(z.string()).optional(),
   at: z.iso.datetime(),
 });
 export type PendingBrief = z.infer<typeof pendingBriefSchema>;

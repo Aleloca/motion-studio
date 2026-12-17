@@ -78,6 +78,8 @@ claude mcp add --transport http motion-studio https://studio.example.com/mcp
 
 La prima volta il browser si apre sul tuo server: approvi con un codice nuovo della verifica in due passaggi (che deve essere attiva). Claude poi agisce come te, con il tuo ruolo in ogni spazio di lavoro: apre la bozza di una creatività, la salva come nuova versione, esporta e risponde alla revisione del cliente; i servizi a pagamento ti chiedono sempre prima. **Il mio account → App collegate a Motion Studio** elenca i collegamenti e li scollega. Vedi [Connect Claude](https://aleloca.github.io/motion-studio/guide.html#connect-claude) (in inglese).
 
+**Analizzare un video dalla chat:** allegalo e chiedi, per esempio, «analizza e trascrivi questo video nel progetto X». Il lavoro lo fanno il Claude e Whisper del server; Claude ti riporta il riassunto, la trascrizione e i link (senza accesso, 24 ore) per guardarlo e scaricare TXT, SRT e VTT. Perché Claude carichi il file da solo, apri claude.ai nel browser, **Settings → Capabilities**: attiva l'esecuzione di codice (code execution) e, al suo interno, l'accesso alla rete (network egress), poi aggiungi il dominio del server (`studio.example.com`, senza `https://`) ai domini aggiuntivi consentiti; con un piano Team o Enterprise lo fa il proprietario dell'organizzazione, in **Organization settings → Capabilities**. Senza, Claude ti dà un link per caricarlo a mano. Nel progetto il video è in Asset.
+
 Per Claude Code c'è anche un plugin con la skill e i comandi (`/motion-studio:open`, `/motion-studio:export`, `/motion-studio:feedback`):
 
 ```

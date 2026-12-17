@@ -238,7 +238,7 @@ describe('the project tools through the MCP', { timeout: 120_000 }, () => {
 
     const ok = await call(m, 'generate_image', { ...args, confirm: true, max_usd: estimate });
     expect(ok.isError, text(ok)).toBeFalsy();
-    expect(text(ok)).toMatch(/New files in the library:\n- assets\/generated\/.+\.png/);
+    expect(text(ok)).toMatch(/New files in Assets:\n- assets\/generated\/.+\.png/);
     expect(providerCalls).toHaveLength(1);
     const [asset] = await new LibraryStore(s.projectDir, media).listAssets();
     expect(asset!.file).toMatch(/^generated\/.+\.png$/);
@@ -471,6 +471,15 @@ describe('the allow-list and the tools', () => {
     expect(mcpMayReach('PUT', '/api/w/x/secrets/openai')).toBe(false);
     expect(mcpMayReach('POST', '/api/w/x/projects/p/archive')).toBe(false);
     expect(mcpMayReach('DELETE', '/api/w/x/projects/p')).toBe(false);
+  });
+
+  it('no tool description, argument description, instruction or guide text says "library" (argument values excepted)', () => {
+    const texts: Array<[string, string]> = [['instructions', MCP_INSTRUCTIONS], ...GUIDE_TOPICS.filter((t) => t !== 'contract' && t !== 'schema').map((t): [string, string] => [`guide ${t}`, guideText(t)!])];
+    for (const t of builtInMcpTools()) {
+      texts.push([`${t.name} description`, t.description]);
+      for (const [arg, schema] of Object.entries(t.input ?? {})) texts.push([`${t.name}.${arg}`, (schema as { description?: string }).description ?? '']);
+    }
+    for (const [where, text] of texts) expect(text.replace(/'library'/g, ''), where).not.toMatch(/librar/i);
   });
 
   it('the instructions and the guide name only tools that exist; the instructions stay within 4096 characters', () => {

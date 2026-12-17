@@ -167,6 +167,27 @@ describe('upload links', { timeout: 60_000 }, () => {
     expect(mcpMayReach('POST', '/api/w/x/projects/p/references')).toBe(false);
   });
 
+  it('the answer has the whole step to allow this server in claude.ai, ready to pass on', async () => {
+    const { ws, m } = await setup();
+    const t = text(await call(m, 'upload_link', { workspace: ws.id, project: 'acme' }));
+    for (const part of ['https://claude.ai/settings/capabilities', 'code execution', 'network egress', 'additional allowed domains', `add ${new URL(origin).hostname} `,
+      'without https://', 'Team and Enterprise', 'organization owner', 'Organization settings → Capabilities', 'pick the file']) expect(t).toContain(part);
+    expect(t).not.toContain('studio.example.com');
+  });
+
+  it('a result that names the scope says Assets or references, never library', async () => {
+    const { ws, m } = await setup();
+    site.set('https://cdn.example.com/a.png', { body: PNG, type: 'image/png' });
+    for (const [scope, name] of [['library', 'Assets'], ['reference', 'references']] as const) {
+      for (const [tool, args] of [['upload_link', {}], ['import_from_url', { url: 'https://cdn.example.com/a.png' }]] as const) {
+        const r = await call(m, tool, { workspace: ws.id, project: 'acme', scope, ...args });
+        expect(r.isError, text(r)).toBeFalsy();
+        expect(text(r).split('\n')[0], `${tool} ${scope}`).toContain(name);
+        expect(text(r), `${tool} ${scope}`).not.toMatch(/librar/i);
+      }
+    }
+  });
+
   it('upload link: browser page renders; multipart POST stores two files in the library; status lists them', async () => {
     const { ws, m, assets } = await setup();
     const link = jsonOf<{ url: string; expiresAt: string }>(await call(m, 'upload_link', { workspace: ws.id, project: 'acme', scope: 'library' }));

@@ -266,6 +266,118 @@ describe.skipIf(!hasFfmpeg)('transcription in the analysis', () => {
   }, 60_000);
 });
 
+describe.skipIf(!hasFfmpeg)('askPaid: a paid transcription only with the person\'s choice (remote MCP)', () => {
+  /** A copy of the tone video with its own content. */
+  const tone = async (t: AnalysisApp, name: string, salt = 0) => {
+    const { appendFile } = await import('node:fs/promises');
+    await copyFile(fx.tone, join(t.projectDir, 'assets', name));
+    await appendFile(join(t.projectDir, 'assets', name), Buffer.alloc(salt));
+    return `assets/${name}`;
+  };
+  const checked = async (t: AnalysisApp, file: string) => {
+    await vi.waitFor(async () => {
+      const jobs = (await t.app.inject('/api/jobs')).json() as JobSummary[];
+      expect(jobs.some((j) => j.kind === 'video-analysis' && j.waitReason === 'transcription-check')).toBe(false);
+    }, { timeout: 10_000 });
+    return t.analyses.view(t.ref, file);
+  };
+  const paid = async (o: { precheckMaxMs?: number } = {}) => {
+    const net = fakeNet();
+    const t = await analysisApp({ ...o, transcription: { method: 'openai', fetch: net.fetchImpl } });
+    await t.vault.set('openai', 'sk-test');
+    return { t, net, h: analysisHelpers(t) };
+  };
+
+  it('the start route with askPaid: the saved paid method is asked; without it, it runs', async () => {
+    const { t, net, h } = await paid();
+    const a = await tone(t, 'a.mp4'), b = await tone(t, 'b.mp4', 1);
+    const start = (payload: object) => t.app.inject({ method: 'POST', url: '/api/projects/acme/video-analyses', payload });
+    expect((await start({ file: a, askPaid: true })).statusCode).toBe(202);
+    expect((await checked(t, a)).pending).toMatchObject({ kind: 'transcription', openai: { costUsd: estimateSttCost('openai', 8) } });
+    expect((await start({ file: b })).statusCode).toBe(202);
+    const v = await checked(t, b);
+    expect(v.pending).toBeNull();
+    await finishRun(t, h, v.jobId!);
+    expect(net.calls).toHaveLength(1);
+    expect((await t.analyses.view(t.ref, a)).state).toBe('waiting');
+  }, 60_000);
+
+  it('the app joining an askPaid job does not release it, nor does "remember" on another video', async () => {
+    const { t, net } = await paid();
+    const a = await tone(t, 'a.mp4');
+    await t.analyses.ensure(t.ref, [a], { from: 'library', overwrite: true, askPaid: true });
+    await checked(t, a);
+    await t.analyses.ensure(t.ref, [a], { from: 'library', overwrite: true });
+    expect((await t.analyses.view(t.ref, a)).pending?.kind).toBe('transcription');
+    const b = await tone(t, 'b.mp4', 1);
+    await t.analyses.ensure(t.ref, [b], { from: 'library', overwrite: true, askPaid: true });
+    await checked(t, b);
+    expect((await choose(t, { file: b, choice: 'openai', remember: true })).statusCode).toBe(200);
+    expect((await t.analyses.view(t.ref, a)).pending?.kind).toBe('transcription');
+    await t.runner.next(0);
+    expect(net.calls).toHaveLength(1); // b's alone
+  }, 60_000);
+
+  it('askPaid joining a job the app started leaves it as it is: one transcription, as the app asked', async () => {
+    const { t, net, h } = await paid();
+    const a = await tone(t, 'a.mp4');
+    await t.analyses.ensure(t.ref, [a], { from: 'library', overwrite: true });
+    await t.analyses.ensure(t.ref, [a], { from: 'library', overwrite: true, askPaid: true });
+    const v = await checked(t, a);
+    expect(v.pending).toBeNull();
+    await finishRun(t, h, v.jobId!);
+    expect(net.calls).toHaveLength(1);
+    expect(await h.analysisJobs()).toHaveLength(1);
+  }, 60_000);
+
+  it('a paid method saved while the job is queued is not run', async () => {
+    const net = fakeNet();
+    const dir = await mkdtemp(join(tmpdir(), 'ms-tf-'));
+    const program = await fakeWhisper(dir, 'whisper', { fixture: fixturePath('openai-whisper.json') });
+    const t = await analysisApp({ transcription: { method: 'whisper', fetch: net.fetchImpl } });
+    const h = analysisHelpers(t);
+    await t.vault.set('openai', 'sk-test');
+    expect((await t.app.inject({ method: 'PUT', url: '/api/transcription', payload: { custom: { program, engine: 'openai-whisper' } } })).statusCode).toBe(200);
+    // Another analysis of the project runs: `b` waits for its turn (one at a time), its audio checked.
+    const a = await tone(t, 'a.mp4'), b = await tone(t, 'b.mp4', 1);
+    const [first] = await t.analyses.ensure(t.ref, [a], { from: 'library', overwrite: true, askPaid: true });
+    await t.runner.next(0);
+    const [second] = await t.analyses.ensure(t.ref, [b], { from: 'library', overwrite: true, askPaid: true });
+    expect((await checked(t, b)).pending).toBeNull();
+    expect((await t.app.inject({ method: 'PUT', url: '/api/transcription', payload: { method: 'openai' } })).statusCode).toBe(200);
+    await finishRun(t, h, first!.jobId!);
+    await finishRun(t, h, second!.jobId!, 1);
+    expect((await sidecarOf(t, 'a.mp4'))!.header.transcript).toBe('whisper-small');
+    expect((await sidecarOf(t, 'b.mp4'))!.header.transcript).toBe('none-skipped');
+    expect(net.calls).toEqual([]);
+  }, 60_000);
+
+  it('a video replaced during the analysis is analysed again, and asks again', async () => {
+    const { t, net, h } = await paid();
+    const a = await tone(t, 'a.mp4');
+    const [v] = await t.analyses.ensure(t.ref, [a], { from: 'library', overwrite: true, askPaid: true });
+    await checked(t, a);
+    await choose(t, { file: a, choice: 'none', remember: false });
+    const run = await t.runner.next(0);
+    await tone(t, 'a.mp4', 5);
+    await h.tool(run, 'write_video_analysis', wholeWrite(8));
+    run.finish({ write: false });
+    await t.analyses.settled(v!.jobId!);
+    await vi.waitFor(async () => expect((await t.analyses.view(t.ref, a)).pending?.kind).toBe('transcription'), { timeout: 10_000 });
+    expect(net.calls).toEqual([]);
+  }, 60_000);
+
+  it('an audio check out of time: no question, and the paid method is not run', async () => {
+    const { t, net, h } = await paid({ precheckMaxMs: -1600 }); // plus 0.2 s per second of the 8 s video: no time at all
+    const a = await tone(t, 'a.mp4');
+    const [v] = await t.analyses.ensure(t.ref, [a], { from: 'library', overwrite: true, askPaid: true });
+    expect((await checked(t, a)).pending).toBeNull();
+    await finishRun(t, h, v!.jobId!);
+    expect((await sidecarOf(t, 'a.mp4'))!.header.transcript).toBe('none-skipped');
+    expect(net.calls).toEqual([]);
+  }, 60_000);
+});
+
 describe('transcription settings routes', () => {
   it('PUT a custom program that fails its test-run → 400 naming the problem; nothing saved', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ms-tf-'));

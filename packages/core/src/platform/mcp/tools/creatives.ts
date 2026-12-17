@@ -20,7 +20,7 @@ const briefFields = {
   formats: z.array(z.string().min(1)).min(1).describe('format ids from list_formats (an id may be followed by @2, @3… for a second instance)'),
   format_labels: z.record(z.string(), z.string().min(1).max(60)).optional().describe('a label per format id, e.g. { "instagram-story-9x16": "Teaser" }'),
   duration_sec: z.number().int().min(1).max(600).nullable().optional().describe('target duration in seconds (null: none)'),
-  assets: z.array(z.string()).optional().describe('library files (paths under assets/) the creative should use'),
+  assets: z.array(z.string()).optional().describe('Assets files (paths under assets/) the creative should use'),
   notes: z.string().optional(),
 };
 type BriefArgs = { goal: string; message?: string; formats: string[]; format_labels?: Record<string, string>; duration_sec?: number | null; assets?: string[]; notes?: string };
@@ -69,7 +69,7 @@ export function registerCreativeTools(add: AddMcpTool): void {
   add({
     name: 'create_creative',
     description: 'Creates a creative from a title and a brief, with no version yet: nothing is generated and the server\'s agent does not start. '
-      + 'Write its first version yourself with open_draft. Formats come from list_formats.',
+      + 'Write its first version yourself with open_draft. Formats come from list_formats. Writing the brief here starts no analysis of a video in `assets`: the app analyses it, by its own rules, at the creative\'s first turn in the app, or analyze_video does it when the person asks.',
     routes: routes(`POST ${P}/creatives`, `GET ${C}`),
     input: { workspace: wsArg, project: projectArg, title: z.string().min(1).max(200), ...briefFields },
     run: async (ctx, a: AtProject & BriefArgs & { title: string }) => {
@@ -94,7 +94,8 @@ export function registerCreativeTools(add: AddMcpTool): void {
 
   add({
     name: 'update_creative',
-    description: 'Changes a creative\'s title or brief. Only the fields given change; `formats` replaces the list (add formats from list_formats, reorder or remove).',
+    description: 'Changes a creative\'s title or brief. Only the fields given change; `formats` replaces the list (add formats from list_formats, reorder or remove). '
+      + 'Writing the brief here starts no analysis of a video added to `assets`: the app analyses it, by its own rules, at the creative\'s first turn in the app (one with no version yet), or analyze_video does it when the person asks.',
     routes: routes(`GET ${C}`, `PUT ${C}`),
     input: {
       workspace: wsArg, project: projectArg, creative: creativeArg, title: z.string().min(1).max(200).optional(),

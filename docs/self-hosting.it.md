@@ -41,7 +41,7 @@ Due record `A` (e, con IPv6, `AAAA`) verso l'host:
 
 L'anteprima deve stare su un host suo (un'altra porta non basta): così il browser tiene le composizioni in anteprima lontane dalla sessione dell'app. Entrambi gli host vanno allo stesso container, e il proxy deve passare `Host` invariato, perché il server riconosce da lì le richieste dell'anteprima. Caddy fa entrambe le cose da sé; il file nginx imposta `proxy_set_header Host $host`.
 
-Il proxy manda al server ogni percorso dell'host dell'app, non solo `/api`: il connettore di Claude ha bisogno di `/mcp`, `/.well-known/` (i suoi documenti di scoperta) e `/oauth/` (il suo accesso), e i link che Claude dà alle persone di `/p/` (anteprime delle bozze), `/u/` (caricamenti, fino a 200 MB a file) e `/d/` (download). I file Caddy e nginx qui passano tutto; un proxy che filtra i percorsi deve lasciar passare questi.
+Il proxy manda al server ogni percorso dell'host dell'app, non solo `/api`: il connettore di Claude ha bisogno di `/mcp`, `/.well-known/` (i suoi documenti di scoperta) e `/oauth/` (il suo accesso), e i link che Claude dà alle persone di `/p/` (anteprime delle bozze), `/u/` (caricamenti, fino a 200 MB a file), `/d/` (download) e `/v/` (la pagina dell'analisi di un video). I file Caddy e nginx qui passano tutto; un proxy che filtra i percorsi deve lasciar passare questi.
 
 ## Opzioni di sicurezza del container
 
@@ -179,7 +179,7 @@ Quando un rilascio cambia `compose.yaml` o `seccomp-bwrap.json`, ricopiateli acc
 
 ## Collegare Claude
 
-I membri collegano il proprio Claude (claude.ai, le app di Claude, Claude Code) al server come connettore MCP remoto. Il suo indirizzo è l'host dell'app seguito da `/mcp`, `PLATFORM_ORIGIN` + `/mcp` (per esempio `https://studio.example.com/mcp`), mai l'host dell'anteprima. In claude.ai e nelle app di Claude si aggiunge da **Impostazioni → Connettori → Aggiungi connettore personalizzato**; in Claude Code con `claude mcp add --transport http motion-studio https://studio.example.com/mcp`. Il membro approva sul server con un codice della verifica in due passaggi; **Il mio account → App collegate a Motion Studio** elenca i collegamenti e li scollega. Il proxy deve passare al server `/mcp`, `/.well-known/`, `/oauth/`, `/p/`, `/u/` e `/d/` (vedi [DNS](#dns)).
+I membri collegano il proprio Claude (claude.ai, le app di Claude, Claude Code) al server come connettore MCP remoto. Il suo indirizzo è l'host dell'app seguito da `/mcp`, `PLATFORM_ORIGIN` + `/mcp` (per esempio `https://studio.example.com/mcp`), mai l'host dell'anteprima. In claude.ai e nelle app di Claude si aggiunge da **Impostazioni → Connettori → Aggiungi connettore personalizzato**; in Claude Code con `claude mcp add --transport http motion-studio https://studio.example.com/mcp`. Il membro approva sul server con un codice della verifica in due passaggi; **Il mio account → App collegate a Motion Studio** elenca i collegamenti e li scollega. Il proxy deve passare al server `/mcp`, `/.well-known/`, `/oauth/`, `/p/`, `/u/`, `/d/` e `/v/` (vedi [DNS](#dns)).
 
 Il plugin di Claude Code della 0.2.0 (il suo accesso, `/git` e i push da una cartella locale) è stato ritirato con la 0.3.0: l'aggiornamento revoca i suoi accessi, e il server cancella i repository git del plugin (`plugin-git/` nel volume dei dati) al primo avvio. Le versioni inviate con lui tengono l'etichetta "Claude Code". Il plugin della 0.3.0 aggiunge solo una skill e dei comandi, e lavora tramite il connettore.
 

@@ -11,8 +11,10 @@ import type { MediaTools } from '../media/media-tools.ts';
 import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 
 const fileSchema = z.string().min(1).max(1024);
-const startSchema = z.object({ file: fileSchema, overwrite: z.boolean().optional() }).strict();
-const confirmSchema = z.object({ file: fileSchema, density: z.enum(['full', 'reduced']) }).strict();
+/** The remote MCP's: a paid transcription waits for the person's choice, even when it is the saved method. The app never sends it. */
+const askPaidSchema = z.literal(true).optional();
+const startSchema = z.object({ file: fileSchema, overwrite: z.boolean().optional(), askPaid: askPaidSchema }).strict();
+const confirmSchema = z.object({ file: fileSchema, density: z.enum(['full', 'reduced']), askPaid: askPaidSchema }).strict();
 const fileOnlySchema = z.object({ file: fileSchema }).strict();
 const bodySchema = z.object({ file: fileSchema, body: z.string().max(1024 * 1024) }).strict();
 
@@ -64,13 +66,13 @@ export function registerAnalysisRoutes(app: FastifyInstance, ctx: { requireWorks
     const file = await videoOf(ref, body.file);
     const sidecar = await readSidecar(ref.projectDir, file);
     if (sidecar?.header.edited && !body.overwrite) throw new CodedError(409, t().errors.analysisEdited, 'analysis-edited');
-    const [view] = await ctx.analyses.ensure(ref, [file], { from: 'library', overwrite: true });
+    const [view] = await ctx.analyses.ensure(ref, [file], { from: 'library', overwrite: true, ...(body.askPaid ? { askPaid: true } : {}) });
     return reply.status(202).send(view);
   });
   app.post<P>('/api/projects/:slug/video-analyses/confirm-long', async (req) => {
     const ref = await refOf(req.params.slug);
     const body = parse(confirmSchema, req.body);
-    return ctx.analyses.confirmLong(ref, await videoOf(ref, body.file), body.density);
+    return ctx.analyses.confirmLong(ref, await videoOf(ref, body.file), body.density, body.askPaid ? { askPaid: true } : {});
   });
   // Spec §6: the answer to the transcription dialog (409 when nothing asks, or the choice cannot be honoured).
   app.post<P>('/api/projects/:slug/video-analyses/transcription-choice', async (req) => {

@@ -22,6 +22,7 @@ import { registerReviewTools } from './tools/review.ts';
 import { registerServiceTools } from './tools/services.ts';
 import { registerSubtitleTools } from './tools/subtitles.ts';
 import { registerVersionTools } from './tools/versions.ts';
+import { registerVideoTools } from './tools/video.ts';
 import { errorResult, McpToolError, type AddMcpTool, type McpCaller, type McpContext, type McpTool } from './tools/registry.ts';
 
 /** The tool modules, in the order tools/list shows them. A task that adds a module appends it here. */
@@ -33,6 +34,7 @@ const TOOL_MODULES: Array<(add: AddMcpTool) => void> = [
   registerVersionTools,
   registerFileTools,
   registerLibraryTools,
+  registerVideoTools,
   registerBrandTools,
   registerServiceTools,
   registerSubtitleTools,

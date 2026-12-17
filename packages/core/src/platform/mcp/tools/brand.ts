@@ -30,7 +30,7 @@ export function registerBrandTools(add: AddMcpTool): void {
 
   add({
     name: 'fonts_fetch',
-    description: 'Downloads a Google Fonts family into the project\'s library and adds it to the brand kit (free). Then a composition can use it.',
+    description: 'Downloads a Google Fonts family into the project\'s Assets and adds it to the brand kit (free). Then a composition can use it.',
     routes: routes(`POST ${P}/brand/fonts/google`),
     input: {
       workspace: wsArg, project: projectArg, family: z.string().min(1).max(60),

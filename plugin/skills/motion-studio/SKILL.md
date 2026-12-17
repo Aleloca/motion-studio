@@ -34,7 +34,7 @@ New projects, creatives and variants are made with the project tools (`create_pr
 ## The draft loop
 
 1. `open_draft` takes the creative's lock for the person (colleagues see them as its editor, "via Claude") and gives you their private draft on the server, seeded from the latest version's compositions and the creative's `work/`. `open_brand_draft` does the same for the brand kit.
-2. Work in the draft with `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`, and `copy_from_assets` to copy a library file into a composition's `assets/`.
+2. Work in the draft with `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`, and `copy_from_assets` to copy an Assets file into a composition's `assets/`.
    - Writable: `compositions/<main format>/**` and `work/**` (not `work/editor/**` nor `work/tmp/**`); in the brand draft only `brand/brand-kit.json` and `brand/guidelines.md`.
    - Write only the formats you change: the others are carried over from the latest version. A format linked to another follows its main format: never write it.
 3. `validate_draft` until it reports no problem.
@@ -46,12 +46,13 @@ If a colleague changed the creative meanwhile, `save_draft` names the conflictin
 ## Formats and brand
 
 - The brief (from `get_creative`) lists the formats (preset ids such as `instagram-post-1x1`) and their links. Use the brand from `get_brand`: colors, fonts and logos from the brand kit, the tone from the guidelines.
-- `fonts_fetch` adds a Google Fonts family to the project's library and brand kit; copy the font file into the composition with `copy_from_assets`.
-- Files from the user's computer: `upload_link` gives a page where they drop them (15 minutes), `upload_status` tells what arrived. `import_from_url` takes a file from a public address.
+- `fonts_fetch` adds a Google Fonts family to the project's Assets and brand kit; copy the font file into the composition with `copy_from_assets`.
+- Files from the user's computer: `upload_link` gives a link (15 minutes). When you can read the file here, send it yourself: `curl -F file=@<path> <url>`, one `-F` per file; otherwise the user opens the link and drops it there. `upload_status` tells what arrived. `import_from_url` takes a file from a public address.
+- A video: `analyze_video` has the server's Claude describe and transcribe it (the one thing that starts the server's Claude) and `get_video_analysis` reads the saved result; both answer links to watch it and download the transcript. It may stop on a question: for a video over 20 minutes, the full or the lighter analysis; for the speech, how to transcribe it (some methods cost money). Ask the user, then call it again with their answer. If they no longer want it, `cancel_job` drops it.
 
 ### A brand from a local codebase
 
-When the user points you at a folder on this computer (a website or app codebase) to take the brand from: read it (colors, fonts, logos, tone, dos and don'ts), then `open_brand_draft`, write `brand/brand-kit.json` (keep its schema) and, if useful, `brand/guidelines.md`, `validate_draft`, `save_draft`. Logo files go to the library through `upload_link`.
+When the user points you at a folder on this computer (a website or app codebase) to take the brand from: read it (colors, fonts, logos, tone, dos and don'ts), then `open_brand_draft`, write `brand/brand-kit.json` (keep its schema) and, if useful, `brand/guidelines.md`, `validate_draft`, `save_draft`. Logo files go to Assets through `upload_link`.
 
 ## Languages and subtitles
 
@@ -59,7 +60,7 @@ Translations stay in the app. `start_subtitles` transcribes the latest version's
 
 ## Paid services
 
-`generate_image`, `tts`, `sound_effect` and `music` run on the workspace's provider keys and budget. Called without `confirm` they only answer the estimated cost: tell the user and ask. Call again with `confirm: true` and the `max_usd` the estimate gave only after they say yes. Never set `confirm: true` on your own. The files land in the project's library: copy what a composition uses into the draft with `copy_from_assets`.
+`generate_image`, `tts`, `sound_effect` and `music` run on the workspace's provider keys and budget. Called without `confirm` they only answer the estimated cost: tell the user and ask. Call again with `confirm: true` and the `max_usd` the estimate gave only after they say yes. Never set `confirm: true` on your own. The files land in the project's Assets: copy what a composition uses into the draft with `copy_from_assets`.
 
 Free: `list_voices`, `stock_search` and `stock_download` (keep the attribution), `fonts_fetch`.
 

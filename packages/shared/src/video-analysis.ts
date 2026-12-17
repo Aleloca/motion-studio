@@ -131,6 +131,8 @@ export interface TranscriptionPending {
   elevenlabs: { costUsd: number } | null;
   /** The last attempt of this dialog failed (a model download): shown above the choices. */
   error?: string;
+  /** Whisper was chosen and its model is being downloaded: the question is answered (a video's analysis only). */
+  downloading?: true;
 }
 
 // ---------- transcription (Phase 2, spec §6–§7) ----------
@@ -223,6 +225,8 @@ export interface VideoAnalysisView {
   header: SidecarHeader | null;
   /** The sidecar's body (markdown, after the front matter). */
   body: string | null;
+  /** While an analysis is queued, held or running: the saved one (`header`, `body`) is of the video as it is now. */
+  savedCurrent?: true;
 }
 
 /** Key of a video's analysis job: one per content (sha256) and project, so the same content is never analysed twice at once. */
