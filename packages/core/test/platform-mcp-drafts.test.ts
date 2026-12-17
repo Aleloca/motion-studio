@@ -6,7 +6,7 @@
  * Focus 2), and a lock that lapsed and went to a colleague keeps the draft.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +21,7 @@ import { Git } from '../src/git.ts';
 import { currentLocale } from '../src/i18n.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
-import { MCP_LOCK_EXPIRY_MS } from '../src/platform/creative-locks.ts';
+import { LOCK_EXPIRY_MS, MCP_LOCK_EXPIRY_MS } from '../src/platform/creative-locks.ts';
 import { totpCode } from '../src/platform/crypto.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { mcpMayReach } from '../src/platform/mcp/allow-list.ts';
@@ -188,6 +188,27 @@ describe('the draft tools through the MCP', { timeout: 120_000 }, () => {
     expect(big.isError, text(big)).toBeFalsy();
   });
 
+  it('M1: an MCP change outside a draft takes the lock like the UI (short expiry); only a draft holds the 15-minute one', async () => {
+    const { at, m, lockOf } = await setup();
+    const upd = await call(m, 'update_creative', { ...at, title: 'Promo 2' });
+    expect(upd.isError, text(upd)).toBeFalsy();
+    const taken = lockOf();
+    expect(taken).toMatchObject({ holder: { name: 'Mia' } });
+    expect(taken?.via).toBeUndefined();
+    clock += LOCK_EXPIRY_MS + 1_000;
+    expect(lockOf()).toBeUndefined();
+    // A draft: held via mcp, still there after the UI's expiry, gone after 15 minutes without a call.
+    expect((await call(m, 'open_draft', at)).isError).toBeFalsy();
+    expect(lockOf()).toMatchObject({ holder: { name: 'Mia' }, via: 'mcp' });
+    clock += LOCK_EXPIRY_MS + 1_000;
+    expect(lockOf()).toMatchObject({ via: 'mcp' });
+    // An MCP change outside the draft while the draft holds the lock keeps it as it is.
+    expect((await call(m, 'update_creative', { ...at, title: 'Promo 3' })).isError).toBeFalsy();
+    expect(lockOf()).toMatchObject({ via: 'mcp' });
+    clock += MCP_LOCK_EXPIRY_MS + 1_000;
+    expect(lockOf()).toBeUndefined();
+  });
+
   it('a viewer cannot open a draft', async () => {
     const { vic, at } = await setup();
     const v = await connect(vic.token);
@@ -230,6 +251,34 @@ describe('the draft tools through the MCP', { timeout: 120_000 }, () => {
     const versions = await new CreativeStore(projectDir).readVersions(slug);
     expect(versions.map((x) => x.n)).toEqual([1, 2]);
     expect(versions[1]!.origin).toBe('editor');
+  });
+
+  it('a conflict on a work/ file: take_server drops my edit, I re-apply it, and the work-only save says no version was made', async () => {
+    const { at, m, slug, projectDir } = await setup();
+    const work = join(new CreativeStore(projectDir).dir(slug), 'work');
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, 'notes.md'), 'one\n');
+    expect((await call(m, 'open_draft', at)).isError).toBeFalsy();
+    expect((await call(m, 'write_file', { ...at, path: 'work/notes.md', text: 'one\nmine\n' })).isError).toBeFalsy();
+    // The server's copy changes meanwhile (a colleague, or the app).
+    writeFileSync(join(work, 'notes.md'), 'one\ntheirs\n');
+    const conflict = await call(m, 'save_draft', { ...at, message: 'notes' });
+    expect(conflict.isError).toBe(true);
+    expect(text(conflict)).toContain('- work/notes.md');
+    expect(text(conflict)).toContain('take_server');
+    const both = await call(m, 'rebase_draft', { ...at, overwrite: ['work/notes.md'], take_server: ['work/notes.md'] });
+    expect(both.isError).toBe(true);
+    expect(text(both)).toContain(messages(currentLocale()).drafts.bothSides({ unit: 'work/notes.md' }));
+    const taken = await call(m, 'rebase_draft', { ...at, take_server: ['work/notes.md'] });
+    expect(taken.isError, text(taken)).toBeFalsy();
+    expect(text(await call(m, 'read_file', { ...at, path: 'work/notes.md' }))).toBe('one\ntheirs\n');
+    expect((await call(m, 'edit_file', { ...at, path: 'work/notes.md', old_text: 'theirs\n', new_text: 'theirs\nmine\n' })).isError).toBeFalsy();
+    const saved = await call(m, 'save_draft', { ...at, message: 'notes' });
+    expect(saved.isError, text(saved)).toBeFalsy();
+    expect(text(saved)).not.toContain('Saved as v');
+    expect(text(saved)).toContain('no new version');
+    expect(readFileSync(join(work, 'notes.md'), 'utf8')).toBe('one\ntheirs\nmine\n');
+    expect((await new CreativeStore(projectDir).readVersions(slug)).map((v) => v.n)).toEqual([1]);
   });
 
   it('lock lapsed and taken by a colleague: the draft is kept, re-open takes the lock when free', async () => {

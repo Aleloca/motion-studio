@@ -15,8 +15,9 @@ import { CodedError, type WorkspaceStore } from '../workspace-store.ts';
  * - `GET …/draft/files` → `DraftFile[]`; `GET …/draft/file?path=&offset=&length=&image=1` → `{ text? | base64?, mime, size }`;
  * - `PUT …/draft/file` `{ path, text? | base64? }`, `PATCH …/draft/file` `{ path, oldText, newText }`,
  *   `DELETE …/draft/file?path=`, `POST …/draft/copy-asset` `{ assetPath, to }`;
- * - `POST …/draft/validate` → `{ ok, problems }`, `POST …/draft/rebase` `{ overwrite? }` → `{ conflicts }`,
- *   `POST …/draft/save` `{ message, overwrite? }` → `{ version } | { conflicts } | { problems }`;
+ * - `POST …/draft/validate` → `{ ok, problems }`, `POST …/draft/rebase` `{ overwrite?, takeServer? }` → `{ conflicts }`,
+ *   `POST …/draft/save` `{ message, overwrite?, takeServer? }` → `{ version, created } | { conflicts } | { problems }`
+ *   (`created`: false when only `work/` or brand files changed, no new version);
  * - `POST P/creatives/:c/draft/preview-session` `{ format, parentOrigin }` → `PreviewSessionInfo` (spec §5.6): a live preview
  *   of the person's own draft, read-only (it neither takes nor needs the lock).
  *
@@ -32,8 +33,8 @@ const writeSchema = z.strictObject({ path: pathSchema, text: z.string().optional
 const editSchema = z.strictObject({ path: pathSchema, oldText: z.string().min(1), newText: z.string() });
 const copySchema = z.strictObject({ assetPath: pathSchema, to: pathSchema });
 const overwriteSchema = z.array(z.string().min(1).max(1024)).max(500).optional();
-const rebaseSchema = z.strictObject({ overwrite: overwriteSchema });
-const saveSchema = z.strictObject({ message: z.string().trim().min(1).max(500), overwrite: overwriteSchema });
+const rebaseSchema = z.strictObject({ overwrite: overwriteSchema, takeServer: overwriteSchema });
+const saveSchema = z.strictObject({ message: z.string().trim().min(1).max(500), overwrite: overwriteSchema, takeServer: overwriteSchema });
 const readQuery = z.object({
   path: pathSchema,
   offset: z.coerce.number().int().min(0).optional(),
@@ -137,13 +138,14 @@ export function registerDraftRoutes(app: FastifyInstance, ctx: DraftRoutesCtx): 
 
     app.post<{ Params: Params }>(`${base}/rebase`, async (req) => {
       const { p, owner, target } = await scope(req);
-      return ctx.drafts.rebase(p, owner, target, parse(rebaseSchema, req.body).overwrite ?? []);
+      const b = parse(rebaseSchema, req.body);
+      return ctx.drafts.rebase(p, owner, target, b.overwrite ?? [], b.takeServer ?? []);
     });
 
     app.post<{ Params: Params }>(`${base}/save`, async (req) => {
       const { p, owner, target } = await scope(req);
       const b = parse(saveSchema, req.body);
-      const out = await ctx.drafts.save(p, owner, target, b.message, b.overwrite ?? []);
+      const out = await ctx.drafts.save(p, owner, target, b.message, b.overwrite ?? [], b.takeServer ?? []);
       if ('version' in out) release(p, target);
       return out;
     });

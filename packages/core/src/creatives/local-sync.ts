@@ -208,7 +208,7 @@ export class LocalSyncService {
    * Locks are the caller's (the route's lock gate took the creative's or `@project`'s for the person). Answers the new
    * version's number, or the latest one when only files changed (0: no version, or a brand-only save).
    */
-  applyVersion(project: ProjectRef, input: ApplyInput): Promise<{ version: number }> {
+  applyVersion(project: ProjectRef, input: ApplyInput): Promise<{ version: number; created: boolean }> {
     const dir = project.projectDir;
     this.syncing.set(dir, (this.syncing.get(dir) ?? 0) + 1);
     return this.projects.run(dir, () => {
@@ -221,7 +221,7 @@ export class LocalSyncService {
     });
   }
 
-  private async applyVersionLocked(project: ProjectRef, input: ApplyInput): Promise<{ version: number }> {
+  private async applyVersionLocked(project: ProjectRef, input: ApplyInput): Promise<{ version: number; created: boolean }> {
     const m = messages(input.locale);
     const store = new CreativeStore(project.projectDir);
     const slug = input.creative;
@@ -266,7 +266,9 @@ export class LocalSyncService {
       throw err;
     }
     const version = planned[0]?.n ?? latestN;
-    if (input.dryRun) return { version };
+    // A version is made only when compositions changed; `work/` or brand files alone are committed without one.
+    const created = planned.length > 0;
+    if (input.dryRun) return { version, created };
     if (slug !== null && creativeBusy(this.deps.turns, this.deps.queue, { ...project, creativeSlug: slug })) {
       throw new CodedError(409, m.drafts.busy, 'draft-busy');
     }
@@ -274,7 +276,7 @@ export class LocalSyncService {
       planned, presets,
       writes: input.files.map((f) => ({ path: f.path, deleted: f.from === null, write: (temp: string) => copyFileNoFollow(f.from!, temp) })),
     });
-    return { version };
+    return { version, created };
   }
 
   /**

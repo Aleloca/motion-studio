@@ -416,8 +416,11 @@ describe('the project tools through the MCP', { timeout: 120_000 }, () => {
     await ok('get_budget', ws);
     await ok('get_usage', ws);
     await ok('render_engine_status', ws);
-    // The changes made through the connector took the creative's lock for Mia, held via Claude.
-    expect(text(await ok('list_locks', ws))).toContain(`acme/${slug}: Mia (via Claude)`);
+    // The changes made through the connector took the creative's lock for Mia like the app does (M1: only a draft holds
+    // it via Claude, with the 15-minute expiry).
+    const locks = text(await ok('list_locks', ws));
+    expect(locks).toContain(`acme/${slug}: Mia`);
+    expect(locks).not.toContain('(via Claude)');
     // Review link status and address.
     await ok('create_review_link', { ...at, locale: 'en' });
     await ok('set_review_link_status', { ...at, status: 'read-only' });
@@ -473,11 +476,13 @@ describe('the allow-list and the tools', () => {
   it('the instructions and the guide name only tools that exist; the instructions stay within 4096 characters', () => {
     const names = new Set(builtInMcpTools().map((t) => t.name));
     expect(MCP_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
-    const words = ['confirm', 'max_usd', 'start', 'contract', 'schema', 'review', 'paid', 'message', 'overwrite', 'method', 'project', 'creative', 'resolved', 'answered', 'none'];
+    const words = ['confirm', 'max_usd', 'start', 'contract', 'schema', 'review', 'paid', 'message', 'overwrite', 'take_server', 'method', 'project', 'creative', 'resolved', 'answered', 'none'];
     for (const text of [MCP_INSTRUCTIONS, ...GUIDE_TOPICS.filter((t) => t !== 'contract' && t !== 'schema').map((t) => guideText(t)!)]) {
       for (const [, name] of text.matchAll(/`([a-z_]+)`/g)) if (!words.includes(name!)) expect(names.has(name!), name).toBe(true);
     }
     // The tools the instructions point to for the project work.
     for (const name of ['create_creative', 'open_draft', 'export', 'wait_job', 'share_with_client', 'upload_link']) expect(MCP_INSTRUCTIONS).toContain(`\`${name}\``);
+    // I2: a conflict has a way out that keeps the colleague's change (the server's side), not only overwrite.
+    for (const text of [MCP_INSTRUCTIONS, guideText('start')!]) expect(text).toContain('`take_server`');
   });
 });

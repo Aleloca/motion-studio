@@ -7,7 +7,7 @@
  * person is the request's actor, every lock is free.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +27,13 @@ import { currentLocale } from '../src/i18n.ts';
 import { sweepServerDrafts } from '../src/platform/main.ts';
 import { buildTestCore } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
+
+/** A hook run before each `copyFileNoFollow` (I1: a folder swapped for a link between the walk and the copy). */
+const copyHook = vi.hoisted(() => ({ before: null as null | ((src: string) => void) }));
+vi.mock('../src/creatives/core-files.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/creatives/core-files.ts')>();
+  return { ...real, copyFileNoFollow: async (src: string, dest: string) => { copyHook.before?.(src); return real.copyFileNoFollow(src, dest); } };
+});
 
 const exec = promisify(execFile);
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
@@ -78,6 +85,7 @@ beforeEach(async () => {
   process.env.FAKE_CLAUDE_SCENARIO = 'composition';
 });
 afterEach(async () => {
+  copyHook.before = null;
   vi.restoreAllMocks();
   for (const k of ENV) delete process.env[k];
   await app?.close();
@@ -135,7 +143,7 @@ async function saveAs(a: PlatformActor, slug: string, message: string, overwrite
 }
 /** The service on its own (its saves are not used here). */
 const service = (o: { now?: () => number; maxTotalBytes?: number } = {}) => new DraftService({
-  applyVersion: vi.fn(async () => ({ version: 0 })), now: o.now ?? Date.now,
+  applyVersion: vi.fn(async () => ({ version: 0, created: false })), now: o.now ?? Date.now,
   ...(o.maxTotalBytes !== undefined ? { limits: { maxTotalBytes: o.maxTotalBytes } } : {}),
 });
 const refusal = async (p: Promise<unknown>): Promise<string> => {
@@ -220,6 +228,55 @@ describe('the file rules', { timeout: 120_000 }, () => {
     expect(await refusal(svc.write(project(), me, '@project', 'work/notes.md', { text: 'x' }))).toBe('path-refused');
     await svc.write(project(), me, '@project', 'brand/guidelines.md', { text: '# Voice\n' });
     expect(await svc.read(project(), me, '@project', 'brand/guidelines.md')).toMatchObject({ text: '# Voice\n', mime: 'text/markdown' });
+  });
+
+  /**
+   * I1: `work/` is the agent's to write, so a folder of it may be swapped for a link between the walk that lists the files
+   * and the copy that opens them (O_NOFOLLOW guards the last component only). The swap is made right before the first copy.
+   */
+  function swapOnFirstCopy(work: string, outside: string) {
+    copyHook.before = (src) => {
+      if (!src.endsWith(join('work', 'a.txt'))) return;
+      copyHook.before = null;
+      renameSync(join(work, 'sub'), join(work, 'sub-moved'));
+      symlinkSync(outside, join(work, 'sub'));
+    };
+  }
+  function outsideDir(): string {
+    const outside = join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, 'x.txt'), 'SECRET');
+    return outside;
+  }
+
+  it('open: a work/ folder swapped for a link after the walk is refused, nothing from outside lands in the draft', async () => {
+    const slug = await create(['test-wide']);
+    const work = join(store().dir(slug), 'work');
+    mkdirSync(join(work, 'sub'), { recursive: true });
+    writeFileSync(join(work, 'a.txt'), 'a');
+    writeFileSync(join(work, 'sub', 'x.txt'), 'inside');
+    swapOnFirstCopy(work, outsideDir());
+    const svc = service();
+    expect(await refusal(svc.open(project(), owner(ADA), slug))).toBe('path-refused');
+    const leaked = join(draftDir(ADA, slug), 'work', 'sub', 'x.txt');
+    expect(existsSync(leaked) ? readFileSync(leaked, 'utf8') : null).toBeNull();
+  });
+
+  it('rebase: a work/ folder swapped for a link before a followed file is copied is refused, nothing from outside lands', async () => {
+    const slug = await create(['test-wide']);
+    const work = join(store().dir(slug), 'work');
+    mkdirSync(join(work, 'sub'), { recursive: true });
+    writeFileSync(join(work, 'a.txt'), 'a');
+    writeFileSync(join(work, 'sub', 'x.txt'), 'inside');
+    const svc = service();
+    await svc.open(project(), owner(ADA), slug);
+    // The server changes both files; the draft did not touch them, so a rebase follows them.
+    writeFileSync(join(work, 'a.txt'), 'a2');
+    writeFileSync(join(work, 'sub', 'x.txt'), 'inside2');
+    swapOnFirstCopy(work, outsideDir());
+    expect(await refusal(svc.rebase(project(), owner(ADA), slug))).toBe('path-refused');
+    const leaked = join(draftDir(ADA, slug), 'work', 'sub', 'x.txt');
+    expect(existsSync(leaked) ? readFileSync(leaked, 'utf8') : null).not.toBe('SECRET');
   });
 
   it('size caps: one write over 5 MiB, and a draft over its total, are refused', async () => {
@@ -352,7 +409,7 @@ describe('saving a draft', { timeout: 120_000 }, () => {
     const slug = await create();
     await openAs(ADA, slug);
     await writeAs(ADA, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#ff0000'));
-    expect(await saveAs(ADA, slug, 'tighter intro')).toEqual({ version: 2 });
+    expect(await saveAs(ADA, slug, 'tighter intro')).toEqual({ version: 2, created: true });
     const all = await versions(slug);
     const v1 = all.find((v) => v.n === 1)!;
     const v2 = all.find((v) => v.n === 2)!;
@@ -390,8 +447,8 @@ describe('saving a draft', { timeout: 120_000 }, () => {
     await writeAs(ADA, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#ff0000'));
     await openAs(BOB, slug);
     await writeAs(BOB, slug, 'compositions/test-tall/composition.json', edited(slug, 'test-tall', '#00ff00'));
-    expect(await saveAs(BOB, slug, 'bob tall')).toEqual({ version: 2 });
-    expect(await saveAs(ADA, slug, 'ada wide')).toEqual({ version: 3 });
+    expect(await saveAs(BOB, slug, 'bob tall')).toEqual({ version: 2, created: true });
+    expect(await saveAs(ADA, slug, 'ada wide')).toEqual({ version: 3, created: true });
     const v3 = (await versions(slug)).find((v) => v.n === 3)!;
     expect(v3.basedOn).toBe(2);
     expect(comp(slug, 3, 'test-tall').tracks[0]!.clips[0]!.props.fill).toBe('#00ff00');
@@ -404,12 +461,12 @@ describe('saving a draft', { timeout: 120_000 }, () => {
     await writeAs(ADA, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#ff0000'));
     await openAs(BOB, slug);
     await writeAs(BOB, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#0000ff'));
-    expect(await saveAs(BOB, slug, 'bob wide')).toEqual({ version: 2 });
+    expect(await saveAs(BOB, slug, 'bob wide')).toEqual({ version: 2, created: true });
     expect(await saveAs(ADA, slug, 'ada wide')).toEqual({ conflicts: ['test-wide'] });
     expect((await versions(slug)).map((v) => v.n)).toEqual([1, 2]);
     actor = ADA;
     expect((await route('POST', `${D(slug)}/rebase`, {})).json()).toEqual({ conflicts: ['test-wide'] });
-    expect(await saveAs(ADA, slug, 'ada wide', ['test-wide'])).toEqual({ version: 3 });
+    expect(await saveAs(ADA, slug, 'ada wide', ['test-wide'])).toEqual({ version: 3, created: true });
     expect(comp(slug, 3, 'test-wide').tracks[0]!.clips[0]!.props.fill).toBe('#ff0000');
   });
 
@@ -426,14 +483,75 @@ describe('saving a draft', { timeout: 120_000 }, () => {
     actor = ADA;
     expect((await route('DELETE', `${D(slug)}/file?path=${encodeURIComponent('work/old.md')}`)).statusCode).toBe(200);
     await writeAs(BOB, slug, 'work/notes.md', 'bob\n');
-    // Only work/: no new version.
-    expect(await saveAs(BOB, slug, 'bob notes')).toEqual({ version: 1 });
+    // Only work/: no new version (M4: `created: false`).
+    expect(await saveAs(BOB, slug, 'bob notes')).toEqual({ version: 1, created: false });
     expect(readFileSync(join(work, 'notes.md'), 'utf8')).toBe('bob\n');
     expect(await saveAs(ADA, slug, 'ada notes')).toEqual({ conflicts: ['work/notes.md'] });
-    expect(await saveAs(ADA, slug, 'ada notes', ['work/notes.md'])).toEqual({ version: 1 });
+    expect(await saveAs(ADA, slug, 'ada notes', ['work/notes.md'])).toEqual({ version: 1, created: false });
     expect(readFileSync(join(work, 'notes.md'), 'utf8')).toBe('ada\n');
     expect(existsSync(join(work, 'old.md'))).toBe(false);
     expect(await gitP(['log', '-1', '--format=%an'])).toBe('Ada');
+  });
+
+  it('take_server on a conflict: the draft takes the server\'s side, is no longer conflicting, and saves after a new edit', async () => {
+    const slug = await create(['test-wide']);
+    const work = join(store().dir(slug), 'work');
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, 'notes.md'), 'one\n');
+    await gitP(['add', '-A']);
+    await openAs(ADA, slug);
+    await openAs(BOB, slug);
+    await writeAs(ADA, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#ff0000'));
+    await writeAs(ADA, slug, 'work/notes.md', 'ada\n');
+    await writeAs(BOB, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#0000ff'));
+    await writeAs(BOB, slug, 'work/notes.md', 'bob\n');
+    expect(await saveAs(BOB, slug, 'bob wide')).toEqual({ version: 2, created: true });
+    expect(await saveAs(ADA, slug, 'ada wide')).toEqual({ conflicts: ['test-wide', 'work/notes.md'] });
+    // The server's side, by format id and by draft path (a composition file names its format).
+    actor = ADA;
+    const r = await route('POST', `${D(slug)}/rebase`, { takeServer: ['compositions/test-wide/composition.json', 'work/notes.md'] });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toEqual({ conflicts: [] });
+    const dir = draftDir(ADA, slug);
+    expect(readFileSync(join(dir, 'work', 'notes.md'), 'utf8')).toBe('bob\n');
+    expect(readFileSync(join(dir, 'compositions', 'test-wide', 'composition.json'), 'utf8'))
+      .toBe(readFileSync(join(store().dir(slug), 'outputs', 'v2', 'compositions', 'test-wide', 'composition.json'), 'utf8'));
+    expect((await route('GET', `${D(slug)}/files`)).json().every((f: { changed: boolean }) => !f.changed)).toBe(true);
+    expect((await route('POST', `${D(slug)}/rebase`, {})).json()).toEqual({ conflicts: [] });
+    // Re-applied on the new content, then saved.
+    const v2 = comp(slug, 2, 'test-wide');
+    v2.tracks[0]!.clips[0]!.props.fill = '#ff00ff';
+    await writeAs(ADA, slug, 'compositions/test-wide/composition.json', JSON.stringify(v2, null, 2));
+    expect(await saveAs(ADA, slug, 'ada wide again')).toEqual({ version: 3, created: true });
+    expect(comp(slug, 3, 'test-wide').tracks[0]!.clips[0]!.props.fill).toBe('#ff00ff');
+    expect(readFileSync(join(work, 'notes.md'), 'utf8')).toBe('bob\n');
+  });
+
+  it('take_server on save, and a unit named both in overwrite and take_server is refused', async () => {
+    const slug = await create(['test-wide']);
+    const work = join(store().dir(slug), 'work');
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, 'notes.md'), 'one\n');
+    await gitP(['add', '-A']);
+    await openAs(ADA, slug);
+    await openAs(BOB, slug);
+    await writeAs(ADA, slug, 'work/notes.md', 'ada\n');
+    await writeAs(ADA, slug, 'work/mine.md', 'mine\n');
+    await writeAs(BOB, slug, 'work/notes.md', 'bob\n');
+    expect(await saveAs(BOB, slug, 'bob notes')).toEqual({ version: 1, created: false });
+    actor = ADA;
+    for (const [url, extra] of [[`${D(slug)}/rebase`, {}], [`${D(slug)}/save`, { message: 'x' }]] as const) {
+      const both = await route('POST', url, { ...extra, overwrite: ['work/notes.md'], takeServer: ['work/notes.md'] });
+      expect(both.statusCode, both.body).toBe(400);
+      expect(both.json().code).toBe('draft-both-sides');
+    }
+    expect(readFileSync(join(draftDir(ADA, slug), 'work', 'notes.md'), 'utf8')).toBe('ada\n');
+    // On save: the conflicting file follows the server, the rest of the draft is saved.
+    const r = await route('POST', `${D(slug)}/save`, { message: 'ada mine', takeServer: ['work/notes.md'] });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toEqual({ version: 1, created: false });
+    expect(readFileSync(join(work, 'notes.md'), 'utf8')).toBe('bob\n');
+    expect(readFileSync(join(work, 'mine.md'), 'utf8')).toBe('mine\n');
   });
 
   it('brand draft saves brand-kit.json after schema check', async () => {
@@ -449,7 +567,7 @@ describe('saving a draft', { timeout: 120_000 }, () => {
     expect((await put(JSON.stringify(kit, null, 2))).statusCode).toBe(200);
     const ok = await route('POST', '/api/projects/acme/brand/draft/save', { message: 'kit' });
     expect(ok.statusCode, ok.body).toBe(200);
-    expect(ok.json()).toEqual({ version: 0 });
+    expect(ok.json()).toEqual({ version: 0, created: false });
     expect(JSON.parse(readFileSync(join(projectDir(), 'brand', 'brand-kit.json'), 'utf8'))).toEqual(kit);
     expect(await gitP(['log', '-1', '--format=%an %s'])).toBe('Ada Claude (Ada): kit');
     expect(existsSync(draftDir(ADA, '@project'))).toBe(false);

@@ -25,8 +25,10 @@ import type { ApplyProblem, ApplyRefusal, LocalSyncService, ProjectRef } from '.
  *   brand draft. A link anywhere on the path (planted in the draft) refuses the call. One write ≤ 5 MiB; the draft ≤ 500 MiB.
  * - Conflicts (`rebase`, `save`): a unit (a format's composition as a whole, or one `work/` or brand file) the person changed
  *   since the seed **and** that changed on the server since the seed is a conflict, unless `overwrite` names it (a format id
- *   or a draft path) or both sides made the same change. A unit only the server changed follows the server; one only the
- *   draft changed is kept. A rebase records the server's state as the new seed.
+ *   or a draft path: the draft's side is kept), `takeServer` names it (same units: the server's side replaces the draft's,
+ *   the person's edit to it is dropped) or both sides made the same change. A unit in both lists is refused
+ *   (`draft-both-sides`). A unit only the server changed follows the server; one only the draft changed is kept. A rebase
+ *   records the server's state as the new seed.
  * - `save` makes the version through `LocalSyncService.applyVersion` (`origin: 'mcp'`), then deletes the draft. Drafts untouched
  *   for 14 days are deleted by the daily sweep.
  */
@@ -65,12 +67,13 @@ interface DraftMeta { base: number; seeded: Record<string, string>; formats: str
 
 export type DraftCode =
   | 'path-refused' | 'not-found' | 'draft-missing' | 'draft-file-missing' | 'draft-file-too-large' | 'draft-too-large'
-  | 'edit-not-unique' | 'draft-not-text' | 'draft-content' | 'format-not-primary' | 'draft-asset-missing' | 'draft-nothing';
+  | 'edit-not-unique' | 'draft-not-text' | 'draft-content' | 'format-not-primary' | 'draft-asset-missing' | 'draft-nothing'
+  | 'draft-both-sides';
 
 const STATUS: Record<DraftCode, 400 | 404 | 409 | 413 | 422> = {
   'path-refused': 400, 'not-found': 404, 'draft-missing': 404, 'draft-file-missing': 404, 'draft-file-too-large': 413,
   'draft-too-large': 413, 'edit-not-unique': 422, 'draft-not-text': 422, 'draft-content': 400, 'format-not-primary': 400,
-  'draft-asset-missing': 404, 'draft-nothing': 409,
+  'draft-asset-missing': 404, 'draft-nothing': 409, 'draft-both-sides': 400,
 };
 
 /** A draft's refusal: its code is the answer's `code`, its text translated. */
@@ -92,6 +95,7 @@ export class DraftError extends CodedError {
       'format-not-primary': () => d.notPrimary({ format: p.format ?? '' }),
       'draft-asset-missing': () => d.assetMissing({ path }),
       'draft-nothing': () => d.nothing,
+      'draft-both-sides': () => d.bothSides({ unit: path }),
     };
     super(STATUS[code], text[code](), code);
     this.name = 'DraftError';
@@ -370,9 +374,9 @@ export class DraftService {
   }
 
   /** Moves the draft onto the latest version (see the module comment): `{ conflicts }`, empty once done. */
-  rebase(p: ProjectRef, owner: DraftOwner, target: string, overwrite: string[] = []): Promise<{ conflicts: string[] }> {
+  rebase(p: ProjectRef, owner: DraftOwner, target: string, overwrite: string[] = [], takeServer: string[] = []): Promise<{ conflicts: string[] }> {
     return this.withDraft(p, owner, target, async (dir, meta) => {
-      const plan = await this.plan(p, dir, target, meta, overwrite);
+      const plan = await this.plan(p, dir, target, meta, overwrite, takeServer);
       if (plan.conflicts.length > 0) return { conflicts: plan.conflicts };
       await this.follow(p, dir, target, meta, plan);
       return { conflicts: [] };
@@ -382,20 +386,22 @@ export class DraftService {
   /**
    * Saves the draft as the next version (spec §5.5): moved onto the latest version first (conflicts refuse, nothing
    * changes), checked, then made by `applyVersion` (`origin: 'mcp'`, by the person); the draft is then deleted. A brand
-   * draft makes no version: `{ version: 0 }`. Nothing changed: `draft-nothing`.
+   * draft makes no version: `{ version: 0, created: false }`; nor does a draft that changed `work/` files only
+   * (`{ version: <latest>, created: false }`). Nothing changed: `draft-nothing`.
    */
-  save(p: ProjectRef, owner: DraftOwner, target: string, message: string, overwrite: string[] = []):
-    Promise<{ version: number } | { conflicts: string[] } | { problems: Problem[] }> {
+  save(p: ProjectRef, owner: DraftOwner, target: string, message: string, overwrite: string[] = [], takeServer: string[] = []):
+    Promise<{ version: number; created: boolean } | { conflicts: string[] } | { problems: Problem[] }> {
     return this.withDraft(p, owner, target, async (dir, meta) => {
-      const plan = await this.plan(p, dir, target, meta, overwrite);
+      const plan = await this.plan(p, dir, target, meta, overwrite, takeServer);
       if (plan.conflicts.length > 0) return { conflicts: plan.conflicts };
       await this.follow(p, dir, target, meta, plan);
       const draft = await this.draftHashes(dir);
       const units = [...new Set([...plan.server.keys(), ...draft.keys()].map(unitOf))].filter((u) => !same(pick(plan.server, u), pick(draft, u)));
       if (units.length === 0) throw new DraftError('draft-nothing');
-      const out = await this.withStaging(p, dir, target, units, draft, async (input) => {
+      const out = await this.withStaging(p, dir, target, units, draft, async (input): Promise<{ version: number; created: boolean } | { problems: Problem[] }> => {
         try {
-          return await this.deps.applyVersion(p, { ...input, message, person: { name: owner.name, email: emailOf(owner) }, expectLatest: plan.latest });
+          const made = await this.deps.applyVersion(p, { ...input, message, person: { name: owner.name, email: emailOf(owner) }, expectLatest: plan.latest });
+          return { version: made.version, created: made.created === true };
         } catch (err) {
           const problems = problemsOf(err);
           if (problems.length > 0) return { problems };
@@ -469,13 +475,18 @@ export class DraftService {
     return out;
   }
 
-  /** Copies the regular files under `src` to `<dir>/<into…>/`, through real folders only (links skipped). */
+  /**
+   * Copies the regular files under `src` to `<dir>/<into…>/`, through real folders only (links skipped). The source's
+   * folders are checked again right before each copy (`O_NOFOLLOW` guards the last component only): a folder swapped for a
+   * link since the walk (`work/` is the agent's to write) refuses the copy, so nothing outside `src` is ever read.
+   */
   private async copyTree(src: string, dir: string, into: string[], skip?: (rel: string) => boolean): Promise<void> {
     for (const rel of (await walk(src, skip)).keys()) {
       const segs = rel.split('/');
-      const dest = await realDirChain(dir, [...into, ...segs.slice(0, -1)]);
-      if (!dest) continue;
-      await copyFileNoFollow(join(src, ...segs), join(dest, segs.at(-1)!));
+      await copyChecked(src, segs, async () => {
+        const dest = await realDirChain(dir, [...into, ...segs.slice(0, -1)]);
+        return dest ? join(dest, segs.at(-1)!) : null;
+      });
     }
   }
 
@@ -567,8 +578,12 @@ export class DraftService {
   }
 
   /** The conflicts and the units to take from the server (see the module comment). */
-  private async plan(p: ProjectRef, dir: string, target: string, meta: DraftMeta, overwrite: string[]): Promise<RebasePlan> {
-    const forced = new Set((Array.isArray(overwrite) ? overwrite : []).filter((x) => typeof x === 'string').map(unitOf));
+  private async plan(p: ProjectRef, dir: string, target: string, meta: DraftMeta, overwrite: string[], takeServer: string[] = []): Promise<RebasePlan> {
+    const unitSet = (xs: unknown) => new Set((Array.isArray(xs) ? xs : []).filter((x): x is string => typeof x === 'string').map(unitOf));
+    const forced = unitSet(overwrite);
+    const taken = unitSet(takeServer);
+    const both = [...forced].find((u) => taken.has(u));
+    if (both !== undefined) throw new DraftError('draft-both-sides', { path: shown(both) });
     const { latest, files: server } = await this.serverState(p, target, meta);
     const draft = await this.draftHashes(dir);
     const seeded = new Map(Object.entries(meta.seeded));
@@ -581,13 +596,14 @@ export class DraftService {
       const d = pick(draft, u);
       const serverChanged = !same(s, sv);
       const draftChanged = !same(s, d);
+      if (taken.has(u)) { if (!same(d, sv)) follow.push(u); continue; }
       if (serverChanged && draftChanged && !same(d, sv) && !forced.has(u)) conflicts.push(u);
       else if (serverChanged && !draftChanged) follow.push(u);
     }
     return { conflicts, follow, server, latest: latest?.n ?? 0, latestEntry: latest };
   }
 
-  /** Takes the units only the server changed into the draft, then records the server's state as the seed. */
+  /** Takes the units only the server changed (and those `takeServer` named) into the draft, then records the server's state as the seed. */
   private async follow(p: ProjectRef, dir: string, target: string, meta: DraftMeta, plan: RebasePlan): Promise<void> {
     for (const u of plan.follow) {
       if (isFormatUnit(u)) {
@@ -599,9 +615,11 @@ export class DraftService {
       const draftFile = join(dir, ...segs);
       await rm(draftFile, { force: true });
       if (!plan.server.has(u)) continue;
-      const from = target === PROJECT_LOCK_SCOPE ? join(p.projectDir, ...segs) : join(new CreativeStore(p.projectDir).dir(target), ...segs);
-      const parent = await realDirChain(dir, segs.slice(0, -1));
-      if (parent) await copyFileNoFollow(from, join(parent, segs.at(-1)!));
+      const root = target === PROJECT_LOCK_SCOPE ? p.projectDir : new CreativeStore(p.projectDir).dir(target);
+      await copyChecked(root, segs, async () => {
+        const parent = await realDirChain(dir, segs.slice(0, -1));
+        return parent ? join(parent, segs.at(-1)!) : null;
+      });
     }
     meta.base = plan.latest;
     meta.seeded = Object.fromEntries(plan.server);
@@ -718,6 +736,18 @@ function countAll(text: string, sub: string): number {
   let n = 0;
   for (let at = text.indexOf(sub); at >= 0; at = text.indexOf(sub, at + 1)) n++;
   return n;
+}
+
+/**
+ * Copies `<root>/<segs…>` to the path `dest()` answers (null: skipped), only when every folder on the way under `root` is
+ * still a real one: a folder swapped for a link refuses (`path-refused`), a folder gone meanwhile skips the file.
+ */
+async function copyChecked(root: string, segs: string[], dest: () => Promise<string | null>): Promise<void> {
+  const chain = await isRealDirChain(root, segs.slice(0, -1));
+  if (chain === 'unsafe') throw new DraftError('path-refused', { path: shown(segs.join('/')) });
+  if (chain === 'missing') return;
+  const to = await dest();
+  if (to) await copyFileNoFollow(join(root, ...segs), to);
 }
 
 /** Reads `length` bytes at `offset` of a regular file, never through a link. */

@@ -41,7 +41,7 @@ New projects, creatives and variants are made with the project tools (`create_pr
 4. `preview_draft` gives a link (30 minutes, no sign-in) the user opens to watch the draft play.
 5. `save_draft` with a short message saying what changed: it becomes the next version, labelled «Claude · <name>» in the app; the lock is released and the draft deleted. `discard_draft` drops the draft instead.
 
-If a colleague changed the creative meanwhile, `save_draft` names the conflicting files: `rebase_draft`, re-apply your change, save again. Nothing a colleague made is overwritten silently; force a file only after the user agrees. The lock lapses after 15 minutes without a call; the draft is kept, and `open_draft` takes the lock again. `list_locks` and `request_takeover` show and ask for a colleague's lock.
+If a colleague changed the creative meanwhile, `save_draft` names the conflicting files (or formats). For each one: `rebase_draft` with `take_server` naming it puts the server's version in the draft and drops your edit to it; read it again, re-apply your change on that content, then `save_draft`. Only after the user agrees, `overwrite` naming it keeps your side over the colleague's instead. Nothing a colleague made is overwritten silently. The lock lapses after 15 minutes without a call; the draft is kept, and `open_draft` takes the lock again. `list_locks` and `request_takeover` show and ask for a colleague's lock.
 
 ## Formats and brand
 

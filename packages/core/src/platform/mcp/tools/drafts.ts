@@ -65,9 +65,17 @@ const problemLines = (problems: Problem[]) => problems.map((p) => `- ${p.where ?
 const conflictText = (conflicts: string[]) => [
   'These changed on the server since the draft was opened and in the draft too:',
   ...conflicts.map((c) => `- ${c}`),
-  'Nothing was saved. For each one, either drop your edit (make your copy match the latest version again, then re-apply your change on that content),',
-  'or, only after asking the person, pass overwrite with these names to keep your side over the colleague\'s.',
+  'Nothing moved and nothing was saved. For each one, either:',
+  '- rebase_draft with take_server naming it: your draft takes the server\'s version (your edit to it is dropped); read it again, re-apply your change on that content, then save_draft;',
+  '- or, only after asking the person, pass overwrite naming it to keep your side over the colleague\'s.',
 ].join('\n');
+
+const sides = {
+  overwrite: z.array(z.string()).optional().describe('format ids or draft paths whose conflicting change keeps YOUR side over the colleague\'s: only after asking the person'),
+  take_server: z.array(z.string()).optional().describe('format ids or draft paths that take the SERVER\'s side: your edit to them is dropped, re-apply it after'),
+};
+type Sides = { overwrite?: string[]; take_server?: string[] };
+const sidesBody = (a: Sides) => ({ ...(a.overwrite ? { overwrite: a.overwrite } : {}), ...(a.take_server ? { takeServer: a.take_server } : {}) });
 
 export function registerDraftTools(add: AddMcpTool): void {
   add({
@@ -188,10 +196,10 @@ export function registerDraftTools(add: AddMcpTool): void {
   add({
     name: 'rebase_draft',
     routes: routes(`POST ${D}/rebase`, `POST ${B}/rebase`),
-    description: 'Moves your draft onto the latest version: what only the server changed comes in, what only you changed stays. A file or format changed on both sides is a conflict and nothing moves. `overwrite` (format ids or draft paths) keeps your side for those: pass it only after asking the person.',
-    input: { ...where, overwrite: z.array(z.string()).optional() },
-    run: guarded(async (ctx, a: Where & { overwrite?: string[] }) => {
-      const r = await ctx.call<{ conflicts: string[] }>('POST', `${await draftPath(ctx, a)}/rebase`, a.overwrite ? { overwrite: a.overwrite } : {});
+    description: 'Moves your draft onto the latest version: what only the server changed comes in, what only you changed stays. A file or format changed on both sides is a conflict and nothing moves. For each conflict: `take_server` (format ids or draft paths) takes the server\'s version into your draft (your edit to it is dropped: re-read it and re-apply your change), or `overwrite` keeps your side, only after asking the person. A name in both is refused.',
+    input: { ...where, ...sides },
+    run: guarded(async (ctx, a: Where & Sides) => {
+      const r = await ctx.call<{ conflicts: string[] }>('POST', `${await draftPath(ctx, a)}/rebase`, sidesBody(a));
       return r.conflicts.length > 0 ? errorResult(conflictText(r.conflicts)) : textResult('The draft is on the latest version now.');
     }),
   });
@@ -199,15 +207,16 @@ export function registerDraftTools(add: AddMcpTool): void {
   add({
     name: 'save_draft',
     routes: routes(`POST ${D}/save`, `POST ${B}/save`),
-    description: 'Saves your draft as the next version of the creative (shown as «Claude · <person>» with `message`), or the brand files for a brand draft; then the draft is deleted and the lock released. It checks first: problems or conflicts refuse and nothing is saved. `overwrite` as in rebase_draft, only after asking the person.',
-    input: { ...where, message: z.string().describe('what changed, in a short sentence the team reads in the version list'), overwrite: z.array(z.string()).optional() },
-    run: guarded(async (ctx, a: Where & { message: string; overwrite?: string[] }) => {
-      const r = await ctx.call<{ version?: number; conflicts?: string[]; problems?: Problem[] }>('POST', `${await draftPath(ctx, a)}/save`, {
-        message: a.message, ...(a.overwrite ? { overwrite: a.overwrite } : {}),
+    description: 'Saves your draft as the next version of the creative (shown as «Claude · <person>» with `message`), or the brand files for a brand draft; a draft that changed only work/ files saves them without a new version. Then the draft is deleted and the lock released. It checks first: problems or conflicts refuse and nothing is saved. `take_server` and `overwrite` as in rebase_draft (`overwrite` only after asking the person).',
+    input: { ...where, message: z.string().describe('what changed, in a short sentence the team reads in the version list'), ...sides },
+    run: guarded(async (ctx, a: Where & Sides & { message: string }) => {
+      const r = await ctx.call<{ version?: number; created?: boolean; conflicts?: string[]; problems?: Problem[] }>('POST', `${await draftPath(ctx, a)}/save`, {
+        message: a.message, ...sidesBody(a),
       });
       if (r.conflicts) return errorResult(conflictText(r.conflicts));
       if (r.problems) return errorResult(['Not saved. Problems to fix:', ...problemLines(r.problems)].join('\n'));
       if (a.creative === undefined) return textResult('Saved the brand files. The draft is closed.');
+      if (r.created === false) return textResult(`Saved the work/ files; no new version was made (no composition changed): the creative stays at v${r.version}. The draft is closed.`);
       return textResult(`Saved as v${r.version}. The draft is closed.`);
     }),
   });

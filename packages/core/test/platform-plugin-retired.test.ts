@@ -169,7 +169,7 @@ describe('the plugin 0.3.0', () => {
       const text = readFileSync(file, 'utf8');
       // Every `snake_case` name in backticks that is not a known argument is a tool.
       const named = [...text.matchAll(/`([a-z]+(?:_[a-z]+)+|[a-z]+)`/g)].map((m) => m[1]!)
-        .filter((n) => !['confirm', 'max_usd', 'message', 'overwrite', 'resolved', 'answered', 'method', 'motion-studio', 'job', 'done'].includes(n) && /_/.test(n));
+        .filter((n) => !['confirm', 'max_usd', 'message', 'overwrite', 'take_server', 'resolved', 'answered', 'method', 'motion-studio', 'job', 'done'].includes(n) && /_/.test(n));
       for (const n of named) expect(names.has(n), `${file}: ${n}`).toBe(true);
     }
   });

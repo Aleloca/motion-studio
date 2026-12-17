@@ -16,7 +16,7 @@ How you change a creative (the draft loop):
 2. Change it with \`list_files\`, \`read_file\`, \`write_file\`, \`edit_file\`, \`delete_file\`, \`copy_from_assets\`.
 3. \`validate_draft\` until it reports no problem; \`preview_draft\` gives a link the person can open to watch it.
 4. \`save_draft\` with a short message: it becomes a new version, labelled "Claude" in the app. \`discard_draft\` drops the draft instead.
-If a colleague changed the creative meanwhile, \`save_draft\` names the conflicting files: \`rebase_draft\`, re-apply your change, save again. Nothing a colleague made is ever overwritten silently. The lock lapses after 15 minutes without a call; the draft is kept, and \`open_draft\` takes the lock again.
+If a colleague changed the creative meanwhile, \`save_draft\` names the conflicting files. For each: \`rebase_draft\` with \`take_server\` (your draft takes the server's version), re-read it, re-apply your change, save again; or, only after asking the person, \`overwrite\` it. Nothing a colleague made is ever overwritten silently. The lock lapses after 15 minutes without a call; the draft is kept, and \`open_draft\` takes the lock again.
 
 Paid services (images, voices, sound effects, music, paid transcription) spend the workspace's budget. Called without \`confirm\` they only answer the estimated cost: tell the person and ask. Call again with \`confirm: true\` and the \`max_usd\` the estimate gave only after they say yes. Never confirm a paid call by yourself.
 
@@ -55,7 +55,7 @@ Motion Studio is a server a team shares. **Workspaces** hold **projects**; you r
 
 ### When colleagues work too
 - The lock tells colleagues the person is editing. Each draft tool keeps it; after 15 minutes without a call it lapses (the draft is kept). A colleague may take it after 10 idle minutes, or 2 minutes after asking with no answer. The next call tells you; \`open_draft\` takes it again when it is free.
-- A file you changed that also changed on the server since your draft was seeded is a conflict: \`save_draft\` and \`rebase_draft\` refuse and name each file. Either drop your edit to it (the server's stays), or \`rebase_draft\` and re-apply your change on the new content. \`overwrite\` (format ids or draft paths) forces only the files you name, after the person agrees.
+- A file you changed that also changed on the server since your draft was seeded is a conflict: \`save_draft\` and \`rebase_draft\` refuse, move nothing and name each one. For each: \`rebase_draft\` with \`take_server\` (format ids or draft paths) puts the server's version in your draft and drops your edit to it; read it again, re-apply your change on that content, then \`save_draft\`. Or, only after asking the person, \`overwrite\` (same names) keeps your side over the colleague's. A name in both is refused.
 
 ## The other tools
 - Projects: \`create_project\`, \`get_project\`, \`update_project\`, \`get_integrity\` and \`accept_integrity\` (only after the person confirms), \`recent_creatives\`.

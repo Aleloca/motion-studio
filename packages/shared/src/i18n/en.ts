@@ -4982,6 +4982,8 @@ export const en = {
     busy: 'The agent or a render is working on this creative: save again when it has finished.',
     behind: 'A newer version appeared while saving: save again (the draft is kept).',
     nothing: 'Nothing changed in the draft: there is nothing to save.',
+    /** Remote MCP (spec §5.5): a unit named both in `overwrite` and in `take_server`. */
+    bothSides: (p: { unit: string }) => `${p.unit}: named both in overwrite and in take_server: choose one side for it.`,
     /** Remote MCP (spec §5.6): a draft preview of a format the draft has no composition of. */
     previewMissing: (p: { format: string }) => `The draft has no composition for ${p.format}: write compositions/${p.format}/composition.json first.`,
     /** A draft preview of a composition with problems. */
