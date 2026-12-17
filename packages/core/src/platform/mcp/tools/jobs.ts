@@ -107,7 +107,7 @@ export function registerJobTools(add: AddMcpTool): void {
       const ws = await workspaceId(ctx, a.workspace);
       const { done, job } = await waitForJob(ctx, ws, a.job, jobWait.maxMs, analysisAsks);
       if (!done && analysisAsks(job)) {
-        return jsonResult(`${job.label}: it waits for the person's answer (or for the Whisper model they chose to download). Call analyze_video with the same video, without redo: it gives the question, or with their answer continues this job.`, { job: job.id, done: false, state: job.state });
+        return jsonResult(`${job.label}: it is on hold. If the person already chose transcription "whisper", its model is being downloaded: do not ask again, call analyze_video with the same video, without redo, and the same transcription value. Otherwise it waits for their answer: call analyze_video with the same video, without redo, to read the question.`, { job: job.id, done: false, state: job.state });
       }
       if (!done) return stillRunning(job, job.label);
       if (job.kind === 'export' && a.project !== undefined) return exportDone(ctx, ws, a.project, job);

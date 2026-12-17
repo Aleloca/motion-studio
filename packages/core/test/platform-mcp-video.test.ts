@@ -33,6 +33,7 @@ import { JOB_WAIT_MS, jobWait } from '../src/platform/mcp/tools/jobs.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { WorkspaceVault } from '../src/platform/workspace-vault.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
+import { WHISPER_MODELS, type WhisperModelManifest } from '../src/transcription/models.ts';
 import { estimateSttCost } from '../src/transcription/pricing.ts';
 import { wholeWrite } from './helpers/analysis-app.ts';
 import { ControlledRunner } from './helpers/controlled-runner.ts';
@@ -58,6 +59,11 @@ let providerCalls: string[];
 /** The videos as the stub tools see them: their length and whether someone speaks; the audio extractions that still fail. */
 let video: { durationSec: number; audio: boolean; failAudio: number; audioGate: Promise<void> | null };
 let found: WhisperFound[];
+/** The Whisper model's download: what it waits for, and its bytes. */
+let download: { gate: Promise<void> | null; bytes: Buffer };
+const MODEL = randomBytes(64);
+const MODEL_URL = 'https://huggingface.co/fake/small.bin';
+const MODELS: WhisperModelManifest = { ...WHISPER_MODELS, small: { file: 'ggml-small.bin', sizeBytes: MODEL.length, sha256: createHash('sha256').update(MODEL).digest('hex'), url: MODEL_URL } };
 const clients: Client[] = [];
 
 /** `sec` seconds of a 16 kHz mono 16-bit WAV. */
@@ -86,6 +92,10 @@ const ffExec: CommandExec = async (cmd, args): Promise<CommandResult> => {
   return ok();
 };
 const fakeFetch = (async (url: string) => {
+  if (String(url) === MODEL_URL) {
+    if (download.gate) await download.gate;
+    return new Response(new Uint8Array(download.bytes), { status: 200, headers: { 'content-length': String(download.bytes.length) } });
+  }
   providerCalls.push(String(url));
   if (String(url) === OPENAI) return new Response(JSON.stringify({ language: 'italian', segments: [{ start: 0.5, end: 2.5, text: ' Ciao a tutti.' }] }), { status: 200 });
   return new Response('no', { status: 404 });
@@ -99,7 +109,7 @@ async function build(o: { accounts?: boolean; precheckMaxMs?: number } = {}) {
     baseDeps: {
       git: new Git(), runner, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [],
       media, analysisFfExec: ffExec, mcpCommand: [process.execPath, join(dir, 'never-started-mcp.mjs')],
-      transcriptionHttp: { fetch: fakeFetch }, whisperDetect: async () => found,
+      transcriptionHttp: { fetch: fakeFetch }, whisperDetect: async () => found, whisperModels: MODELS, whisperRedirectHosts: ['huggingface.co'],
       ...(o.precheckMaxMs !== undefined ? { analysisPrecheckMaxMs: o.precheckMaxMs } : {}),
     },
   });
@@ -117,6 +127,7 @@ beforeEach(async () => {
   providerCalls = [];
   video = { durationSec: 8, audio: true, failAudio: 0, audioGate: null };
   found = [];
+  download = { gate: null, bytes: MODEL };
   jobWait.pollMs = 20;
   jobWait.maxMs = 15_000;
   runner = new ControlledRunner();
@@ -387,6 +398,9 @@ describe('video analysis through the MCP', { timeout: 120_000 }, () => {
     expect(providerCalls).toEqual([]);
     expect(s.header().transcript).toBe('none-skipped');
     expect(json<Done>(r).links.transcript).toBeNull();
+    expect(text(r)).toContain('redo: true');
+    // As it says: a redo asks.
+    expect(json<Question>(await call(m, 'analyze_video', { ...s.at, redo: true }))).toMatchObject({ done: false, question: 'transcription' });
   });
 
   it('without askPaid the app behaves as before: the saved paid method runs', async () => {
@@ -451,6 +465,96 @@ describe('video analysis through the MCP', { timeout: 120_000 }, () => {
     expect(text(waited)).toContain('analyze_video');
     expect(json<{ done: boolean }>(waited)).toMatchObject({ job, done: false });
     expect(json<Question>(await call(m, 'analyze_video', s.at))).toMatchObject({ question: 'transcription', job });
+  });
+
+  it('a video replaced after its analysis: while the new one is held or running, neither the old text nor its links', async () => {
+    const s = await setup();
+    const m = await connect(s.mia.token);
+    const first = call(m, 'analyze_video', s.at);
+    await finishRun(s, 0);
+    await first;
+    const noOld = async (state: string, job: string) => {
+      const r = await call(m, 'get_video_analysis', s.at);
+      expect(r.isError, text(r)).toBeFalsy();
+      expect(text(r)).not.toContain('A short demo.');
+      expect(text(r)).not.toContain('/v/');
+      expect(json<{ state: string }>(r)).toEqual({ done: false, state, job });
+    };
+    const file = join(s.projectDir, 'assets', 'spot.mp4');
+    writeFileSync(file, 'another video, longer');
+    video.durationSec = 1500;
+    const { job } = json<Question>(await call(m, 'analyze_video', s.at));
+    await noOld('waiting', job);
+    expect((await s.ui(s.mia, 'POST', `${s.A}/confirm-long`, { file: s.at.video, density: 'reduced' })).statusCode).toBe(200);
+    await runner.next(1);
+    await noOld('running', job);
+  });
+
+  it('a redo held on a question: the saved analysis is read, saying that the new one needs an answer; not once the video is replaced', async () => {
+    const s = await setup();
+    const m = await connect(s.mia.token);
+    const first = call(m, 'analyze_video', s.at);
+    await finishRun(s, 0);
+    await first;
+    video.durationSec = 1500;
+    const { job } = json<Question>(await call(m, 'analyze_video', { ...s.at, redo: true }));
+    const read = await call(m, 'get_video_analysis', s.at);
+    expect(text(read)).toContain('A short demo.');
+    expect(text(read)).toContain('waits for an answer');
+    expect(json<{ done: boolean; job: string; links: Links }>(read)).toMatchObject({ done: false, job });
+    expect((await fetch(json<{ links: Links }>(read).links.page)).status).toBe(200);
+    writeFileSync(join(s.projectDir, 'assets', 'spot.mp4'), 'another video, longer');
+    const after = await call(m, 'get_video_analysis', s.at);
+    expect(text(after)).not.toContain('A short demo.');
+    expect(json<{ state: string }>(after)).toEqual({ done: false, state: 'waiting', job });
+  });
+
+  it('a Whisper download is not an unanswered question: nobody is asked twice, and the same answer goes on', async () => {
+    await freeWhisper();
+    rmSync(join(dir, 'whisper', 'ggml-small.bin'));
+    const s = await setup('ask');
+    let open!: () => void;
+    download.gate = new Promise<void>((r) => { open = r; });
+    const m = await connect(s.mia.token);
+    const { job, options } = json<Question>(await call(m, 'analyze_video', s.at));
+    expect(options).toContainEqual({ transcription: 'whisper', costUsd: 0, downloadBytes: MODEL.length });
+    jobWait.maxMs = 200;
+    // The answer, then a call that forgot it, then a read: each says that the download runs.
+    for (const [name, args] of [['analyze_video', { transcription: 'whisper' }], ['analyze_video', {}], ['get_video_analysis', {}]] as const) {
+      const r = await call(m, name, { ...s.at, ...args });
+      expect(r.isError, text(r)).toBeFalsy();
+      expect(text(r), name).toContain('is being downloaded');
+      expect(text(r), name).toContain('transcription "whisper"');
+      expect(text(r), name).not.toContain('Ask the person');
+      expect(json<{ done: boolean; job: string; question?: string }>(r)).toMatchObject({ done: false, job });
+      expect(json<{ question?: string }>(r).question).toBeUndefined();
+    }
+    const waited = await call(m, 'wait_job', { workspace: s.ws.id, job });
+    expect(text(waited)).toMatch(/do not ask again/);
+    expect(text(waited)).toContain('transcription');
+    jobWait.maxMs = 15_000;
+    const rest = call(m, 'analyze_video', { ...s.at, transcription: 'whisper' });
+    open();
+    await finishRun(s, 0);
+    const r = await rest;
+    expect(r.isError, text(r)).toBeFalsy();
+    expect(s.header().transcript).toBe('whisper-small');
+    expect((await s.jobs()).map((j) => j.id)).toEqual([job]);
+  });
+
+  it('a failed Whisper download says why, with the choices', async () => {
+    await freeWhisper();
+    rmSync(join(dir, 'whisper', 'ggml-small.bin'));
+    download.bytes = randomBytes(MODEL.length);
+    const s = await setup('ask');
+    const m = await connect(s.mia.token);
+    const r = await call(m, 'analyze_video', { ...s.at, transcription: 'whisper' });
+    expect(r.isError).toBe(true);
+    const pending = (await s.view()).pending as { error?: string };
+    expect(pending.error).toBeTruthy();
+    expect(text(r)).toContain(pending.error!);
+    expect(text(r)).toContain('transcription "none"');
+    expect(json<Question>(r)).toMatchObject({ done: false, question: 'transcription' });
   });
 
   it('a viewer is refused analyze_video with the UI\'s message and can read get_video_analysis, links included', async () => {
@@ -638,7 +742,8 @@ describe('what the tools say and reach', () => {
     expect(analysis.sort()).toEqual([`GET ${A}/view`, `POST ${A}`, `POST ${A}/confirm-long`, `POST ${A}/transcription-choice`].sort());
     const starters = builtInMcpTools().filter((t) => t.routes!.some((r) => r.startsWith(`POST ${A}`))).map((t) => t.name);
     expect(starters).toEqual(['analyze_video']);
-    for (const path of ['turns', 'creatives/c/turns', 'creatives/c/messages', 'creatives/c/variants/run', 'brand/analyze', 'brief-session', 'video-analyses/transcription-recheck']) {
+    for (const path of ['turns', 'creatives/c/turns', 'creatives/c/messages', 'creatives/c/variants/run', 'brand/analyze', 'brief-session', 'brief-session/x/messages',
+      'creatives/c/queue/run-next', 'creatives/c/subtitles/it/retranslate', 'creatives/c/versions/1/localize', 'assets/describe', 'video-analyses/transcription-recheck']) {
       expect(mcpMayReach('POST', `/api/w/x/projects/p/${path}`), path).toBe(false);
     }
     expect(mcpMayReach('PUT', '/api/w/x/projects/p/video-analyses/body')).toBe(false);
@@ -653,6 +758,12 @@ describe('what the tools say and reach', () => {
     }
     expect(MCP_INSTRUCTIONS).toContain('`analyze_video`');
     expect(MCP_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
+    expect((tool('analyze_video').input.transcription as { description?: string }).description).toMatch(/only/);
+    // The paid guide: analyze_video is not one of the tools whose call without `confirm` runs nothing.
+    const paid = guideText('paid')!;
+    expect(paid.slice(0, paid.indexOf('The protocol'))).not.toContain('analyze_video');
+    expect(paid).toMatch(/`analyze_video` is the exception/);
+    expect(MCP_INSTRUCTIONS).toMatch(/`analyze_video` is the exception/);
     expect(guideText('start')).not.toContain('no tool starts the server\'s Claude');
   });
 });

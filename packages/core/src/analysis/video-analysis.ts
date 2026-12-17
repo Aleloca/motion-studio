@@ -347,13 +347,16 @@ export class VideoAnalysisService {
     };
     if (wait) {
       const { error: _old, ...rest } = a.pending;
-      a.pending = rest;
+      a.pending = { ...rest, downloading: true };
       void wait.then(async () => {
         if (this.active.get(shaKey(a.ref, a.sha)) === a && a.pending?.kind === 'transcription') release(a, 'whisper');
         sayAll(a);
         await replanOthers();
       }, (err: Error) => {
-        if (a.pending?.kind === 'transcription') a.pending = { ...a.pending, error: err.message };
+        if (a.pending?.kind === 'transcription') {
+          const { downloading: _over, ...asking } = a.pending;
+          a.pending = { ...asking, error: err.message };
+        }
         sayAll(a);
       });
     } else {
@@ -378,7 +381,7 @@ export class VideoAnalysisService {
     const offer = await tr.recheck(asked.audioSec);
     // The question changed meanwhile (answered elsewhere, a download started or failed with its error, decision 1603): it
     // stands as it is now.
-    if (a.pending === asked) a.pending = offer;
+    if (a.pending === asked) a.pending = asked.downloading ? { ...offer, downloading: true } : offer;
     for (const f of a.files) if (f !== file) void this.view(a.ref, f).then((v) => this.say(a.ref, f, v), () => {});
     const v = await this.view(ref, file);
     this.say(ref, file, v);
@@ -424,7 +427,11 @@ export class VideoAnalysisService {
     const base = { file, header: sidecar?.header ?? null, body: sidecar?.body ?? null, pending: null, error: null, jobId: null };
     if (a) {
       const state = this.jobState(a.jobId);
-      if (state) return { ...base, jobId: a.jobId, pending: a.pending, state: a.pending ? 'waiting' : state };
+      if (state) {
+        // The job's content first (nothing to read); then the file, which may have been replaced since the job was queued.
+        const current = sidecar?.header.sha256 === a.sha && (await hashVideo(join(ref.projectDir, file)).catch(() => null))?.sha256 === a.sha;
+        return { ...base, jobId: a.jobId, pending: a.pending, state: a.pending ? 'waiting' : state, ...(current ? { savedCurrent: true as const } : {}) };
+      }
     }
     const failure = this.failures.get(fileKey(ref, file))?.message ?? null;
     if (sidecar) {

@@ -18,7 +18,7 @@ How you change a creative (the draft loop):
 4. \`save_draft\` with a short message: it becomes a new version, labelled "Claude" in the app. \`discard_draft\` drops the draft instead.
 If a colleague changed the creative meanwhile, \`save_draft\` names the conflicting files. For each: \`rebase_draft\` with \`take_server\` (your draft takes the server's version), re-read it, re-apply your change, save again; or, only after asking the person, \`overwrite\` it. Nothing a colleague made is ever overwritten silently. The lock lapses after 15 minutes without a call; the draft is kept, and \`open_draft\` takes the lock again.
 
-Paid services (images, voices, sound effects, music, paid transcription) spend the workspace's budget. Called without \`confirm\` they only answer the estimated cost: tell the person and ask. Call again with \`confirm: true\` and the \`max_usd\` the estimate gave only after they say yes. Never confirm a paid call by yourself.
+Paid services (images, voices, sound effects, music, paid transcription) spend the workspace's budget. Called without \`confirm\` they only answer the estimated cost: tell the person and ask. Call again with \`confirm: true\` and the \`max_usd\` the estimate gave only after they say yes. Never confirm a paid call by yourself. \`analyze_video\` is the exception: it starts at once on the workspace's Claude account, and asks before a paid transcription.
 
 New creatives, briefs and formats are made with the project tools, never by writing files:
 - projects and creatives: \`create_project\`, \`get_project\`, \`list_creatives\`, \`create_creative\` (no version yet: write it with \`open_draft\`), \`get_creative\`, \`update_creative\`, \`list_formats\`, \`create_variant\`;
@@ -96,7 +96,7 @@ Never leave a note without a reply, and never reply in another language than the
 
 const PAID = `# Paid services
 
-\`generate_image\`, \`tts\`, \`sound_effect\`, \`music\`, a paid \`start_subtitles\` and a paid transcription in \`analyze_video\` run on the workspace's provider keys and spend its budget.
+\`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` and a paid \`start_subtitles\` run on the workspace's provider keys and spend its budget.
 
 The protocol, always:
 1. Call the tool **without** \`confirm\`. It only answers the estimated cost (and the budget's warning when the workspace is at 80% or more). Nothing runs, nothing is spent.
@@ -110,7 +110,7 @@ The files land in the project's library (\`assets/\`): copy what a composition u
 
 Transcription: \`start_subtitles\` uses the workspace's saved method. When none is set it lists the choices (some cost money): ask the person, then call again with \`method\`. A saved paid method runs without an estimate, as in the app (the workspace budget still applies).
 
-A video's transcript: \`analyze_video\` always asks before a paid transcription, also when the workspace's saved method is a paid one. It answers the methods with their cost: ask the person, then call it again with their method, and for a paid one \`confirm: true\` and the \`max_usd\` it gave.
+Videos: \`analyze_video\` is the exception to step 1. Without \`confirm\` it starts the analysis at once, on the workspace's Claude account, with a free transcription when one is ready. It always asks before a paid transcription, also when the workspace's saved method is a paid one: the analysis waits, and the answer lists the methods with their cost. Ask the person, then call it again with their method, and for a paid one \`confirm: true\` and the \`max_usd\` it gave. The question has no budget warning: \`get_budget\` says how much is left, and a transcription over the budget fails the analysis.
 
 Free: \`list_voices\` (voice ids for \`tts\`), \`stock_search\` and \`stock_download\` (Pexels, Unsplash; keep the attribution), \`fonts_fetch\` (a Google Fonts family into the library and the brand kit).
 
