@@ -304,11 +304,12 @@ export const versionEntrySchema = z.object({
    */
   compositions: z.array(versionCompositionSchema).optional(),
   /**
-   * Who wrote the version: the agent (default when absent), a direct edit in the editor (Phase 10b), or a push from a
-   * person's own Claude Code through the plugin (server phase 7, `local`, with `author`).
+   * Who wrote the version: the agent (default when absent), a direct edit in the editor (Phase 10b), a push from a
+   * person's own Claude Code through the plugin (server phase 7, `local`, with `author`), or a draft saved by a person's
+   * own Claude through the remote MCP (`mcp`, with `author`).
    */
-  origin: z.enum(['agent', 'editor', 'local']).optional(),
-  /** Server phase 7: the name of the person whose push made the version (`origin: 'local'`). */
+  origin: z.enum(['agent', 'editor', 'local', 'mcp']).optional(),
+  /** Server phase 7: the name of the person whose push (`origin: 'local'`) or MCP draft (`origin: 'mcp'`) made the version. */
   author: z.string().max(200).optional(),
   /**
    * Localization overlays of this version (Phase 12): one per language and format instance. `hash` is the overlay file's hash;
@@ -354,8 +355,12 @@ export type VersionEntry = z.infer<typeof versionEntrySchema>;
 /** One localization row of a version (Phase 12). */
 export type LocalizationRow = NonNullable<VersionEntry['localizations']>[number];
 
-/** A version made without the server agent: a direct edit in the editor, or a push from a person's own Claude Code. */
-export const madeOutsideAgent = (v: Pick<VersionEntry, 'origin'> | null | undefined): boolean => v?.origin === 'editor' || v?.origin === 'local';
+/**
+ * A version made without the server agent: a direct edit in the editor, a push from a person's own Claude Code, or a draft
+ * saved by a person's own Claude through the remote MCP.
+ */
+export const madeOutsideAgent = (v: Pick<VersionEntry, 'origin'> | null | undefined): boolean =>
+  v?.origin === 'editor' || v?.origin === 'local' || v?.origin === 'mcp';
 
 export const versionsFileSchema = z.object({ schemaVersion: z.literal(1), versions: z.array(versionEntrySchema).default([]) });
 export type VersionsFile = z.infer<typeof versionsFileSchema>;

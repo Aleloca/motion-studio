@@ -23,7 +23,7 @@ import { reviewHooksFor } from './review-hooks.ts';
 import { ReviewStore } from './review-store.ts';
 import type { ClaudeAccounts } from './claude-accounts.ts';
 import { Budgets } from './budgets.ts';
-import { CreativeLocks, LOCK_SWEEP_MS } from './creative-locks.ts';
+import { CreativeLocks, LOCK_SWEEP_MS, LockError } from './creative-locks.ts';
 import type { PlatformDb } from './db.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
 import { GitGateway } from './git-gateway.ts';
@@ -51,7 +51,12 @@ const BRAND_WRITE_UNDER_CREATIVE = new Set([
 const LOCK_EXEMPT = new Set([
   'POST /api/projects/:slug/creatives/:c/versions/:n/preview-session',
   'DELETE /api/projects/:slug/creatives/:c/versions/:n/preview-session/:token',
+  // Remote MCP: discarding one's own draft changes nothing anyone else sees (the route frees the person's lock).
+  'DELETE /api/projects/:slug/creatives/:c/draft',
+  'DELETE /api/projects/:slug/brand/draft',
 ]);
+/** Remote MCP (spec §5.5): a person's draft routes; their reads through the MCP count as the lock's heartbeat. */
+const DRAFT_ROUTE = /\/(?:creatives\/:c|brand)\/draft(?:\/|$)/;
 
 /** A route a core registered: the method and the pattern, as Fastify's `onRoute` reports them. */
 export interface CoreRoute { method: string; url: string }
@@ -506,18 +511,40 @@ export class WorkspaceHost {
     // Task 8 (spec §11): a change to a creative, or to the brand kit, locked by someone else is refused; a free one is taken
     // by this change. The creative lock and the project lock never block each other. Bridge calls never get here: the agent
     // works under its starter's lock.
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !LOCK_EXEMPT.has(`${req.method} ${pattern}`)) {
+    const read = req.method === 'GET' || req.method === 'HEAD';
+    const viaMcp = actor.via === 'mcp';
+    if (!read && !LOCK_EXEMPT.has(`${req.method} ${pattern}`)) {
       const params = this.matched.get(raw)!.params;
       const scope = CREATIVE_ROUTE.test(pattern) ? params.c : BRAND_ROUTE.test(pattern) ? PROJECT_LOCK_SCOPE : undefined;
       // Final review B1: "Use as brand logo" writes the brand kit too: the project lock is checked (and taken) first.
       const scopes = scope === undefined ? [] : BRAND_WRITE_UNDER_CREATIVE.has(`${req.method} ${pattern}`) ? [PROJECT_LOCK_SCOPE, scope] : [scope];
       for (const s of params.slug !== undefined ? scopes : []) {
-        const held = this.locks.check(workspaceId, params.slug!, s, actor);
+        // Remote MCP: a change made through the MCP holds the lock `via: 'mcp'` (its 15-minute expiry, spec §5.5).
+        const held = viaMcp ? this.touchMcp(workspaceId, params.slug!, s, actor) : this.locks.check(workspaceId, params.slug!, s, actor);
         // Task 9: with the holder's view (`lock`), so the page names who edits and since when (as the lock routes' 423).
         if (held) return refuse(423, 'locked', t().platform.lockedBy({ name: held.holder.name }), { lock: held });
       }
+    } else if (read && viaMcp && DRAFT_ROUTE.test(pattern)) {
+      // Remote MCP: reading one's draft is activity on the lock one holds (a stateless MCP has no page to beat from). A read
+      // never takes a free lock, and someone else's does not stop a read of one's own draft: the next change says it.
+      const { slug, c } = this.matched.get(raw)!.params;
+      const scope = c ?? PROJECT_LOCK_SCOPE;
+      const mine = slug !== undefined
+        && this.locks.list(workspaceId).some((l) => l.project === slug && l.scope === scope && l.holder.userId === actor.userId);
+      if (mine) this.touchMcp(workspaceId, slug!, scope, actor);
     }
     return undefined;
+  }
+
+  /** The MCP's heartbeat on a scope (`CreativeLocks.touchMcp`): null when the person holds it now, else the holder's view. */
+  private touchMcp(workspaceId: string, project: string, scope: string, actor: PlatformActor): LockView | null {
+    try {
+      this.locks.touchMcp(workspaceId, project, scope, actor);
+      return null;
+    } catch (err) {
+      if (err instanceof LockError) return err.lock;
+      throw err;
+    }
   }
 
   /**

@@ -219,7 +219,28 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`GET ${V}/localizations`]: 'viewer',
   [`GET ${V}/localizations/:locale/:instanceId`]: 'viewer',
   [`PUT ${V}/localizations/:locale/:instanceId`]: 'member',
+
+  // ---- remote MCP drafts (spec §5.5): a person's own, private even from viewers' reads ----
+  ...draftRoutes(`${C}/draft`),
+  ...draftRoutes(`${P}/brand/draft`),
 };
+
+/** The draft routes under `base` (a creative's, or the brand's): all `member`, the reads too (a draft is its person's alone). */
+function draftRoutes(base: string): Record<string, Need> {
+  return {
+    [`POST ${base}`]: 'member',
+    [`DELETE ${base}`]: 'member',
+    [`GET ${base}/files`]: 'member',
+    [`GET ${base}/file`]: 'member',
+    [`PUT ${base}/file`]: 'member',
+    [`PATCH ${base}/file`]: 'member',
+    [`DELETE ${base}/file`]: 'member',
+    [`POST ${base}/copy-asset`]: 'member',
+    [`POST ${base}/validate`]: 'member',
+    [`POST ${base}/rebase`]: 'member',
+    [`POST ${base}/save`]: 'member',
+  };
+}
 
 /** What a route needs: HEAD follows its GET (Fastify adds one for every GET). Undefined: not classified. */
 export function needFor(method: string, pattern: string): Need | undefined {

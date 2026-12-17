@@ -53,6 +53,8 @@ import { MemoryVault, type SecretsVault } from '../secrets/vault.ts';
 import { ApprovalBroker } from '../approvals/broker.ts';
 import { registerSettingsRoutes } from './settings-routes.ts';
 import { registerSyncRoutes } from './sync-routes.ts';
+import { registerDraftRoutes } from './draft-routes.ts';
+import { DraftService } from '../creatives/drafts.ts';
 import { defaultChromeInstaller, registerRenderEngineRoutes, type ChromeInstaller } from './render-engine-routes.ts';
 import { assertAgentFolders, CodedError, WorkspaceError, WorkspaceStore } from '../workspace-store.ts';
 import { recoverWorkspace, registerCreativeRoutes, type RecoverOptions } from './creative-routes.ts';
@@ -1156,6 +1158,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
     });
     registerSyncRoutes(app, { requireWorkspace, sync });
+    // Remote MCP (spec §5.5): the people's drafts, saved through the same steps as a push (`origin: 'mcp'`).
+    const drafts = new DraftService({ applyVersion: (p, input) => sync.applyVersion(p, input), now: Date.now, media });
+    registerDraftRoutes(app, { requireWorkspace, drafts, plugin: deps.pluginSync, actor: (req) => front.actor(req) ?? null });
   }
   registerAnalysisRoutes(app, { requireWorkspace, analyses, media, git: deps.git });
   registerSubtitlesRoutes(app, {

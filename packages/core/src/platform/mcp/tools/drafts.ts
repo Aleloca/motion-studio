@@ -1,0 +1,219 @@
+import type { MeResponse } from '@motion-studio/shared';
+import { z } from 'zod';
+import type { DraftFile, DraftView, Problem } from '../../../creatives/drafts.ts';
+import { pickWorkspace } from './account.ts';
+import { errorResult, McpToolError, textResult, type AddMcpTool, type McpContext, type McpResult } from './registry.ts';
+
+/**
+ * Remote MCP, Task 4 (spec §5.5): the draft tools. A person's draft is their own copy of a creative's compositions and
+ * `work/` (or of the brand kit and guidelines) on the server: their Claude edits it file by file, validates it and saves it
+ * as the next version (`origin: 'mcp'`, «Claude · <name>»). Every call goes through the draft routes, whose lock gate
+ * takes or refreshes the creative's lock (`@project` for the brand) `via: 'mcp'`; a lock lost meanwhile keeps the draft.
+ */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const where = {
+  workspace: z.string().describe('the workspace id (or name), from list_projects'),
+  project: z.string().describe('the project slug, from list_projects'),
+  creative: z.string().optional().describe('the creative slug; omit it for the brand draft (opened with open_brand_draft)'),
+};
+type Where = { workspace: string; project: string; creative?: string };
+
+/** The workspace's id: as given when it is one, else looked up by name among the person's. */
+async function workspaceId(ctx: McpContext, wanted: string): Promise<string> {
+  if (UUID.test(wanted)) return wanted;
+  const me = await ctx.call<MeResponse>('GET', '/api/auth/me');
+  const w = pickWorkspace(me.workspaces, wanted);
+  if (typeof w === 'string') throw new McpToolError(404, 'not-found', w);
+  return w.id;
+}
+
+/** The draft's platform path: the creative's, or the brand's without `creative`. */
+async function draftPath(ctx: McpContext, w: Where): Promise<string> {
+  const ws = encodeURIComponent(await workspaceId(ctx, w.workspace));
+  const p = `/api/w/${ws}/projects/${encodeURIComponent(w.project)}`;
+  return w.creative !== undefined ? `${p}/creatives/${encodeURIComponent(w.creative)}/draft` : `${p}/brand/draft`;
+}
+
+/** What the person's Claude reads when the lock went to someone else (spec §5.5). */
+const LOCK_LOST = 'Your draft is kept. When the creative is free again, open_draft (or open_brand_draft) takes the lock back; '
+  + 'or ask the holder for it through Motion Studio. save_draft will tell you if anything changed meanwhile.';
+
+/** A tool's run, with a lost lock (423) explained instead of the bare refusal. */
+const guarded = <A>(run: (ctx: McpContext, args: A) => Promise<McpResult>) => async (ctx: McpContext, args: A): Promise<McpResult> => {
+  try {
+    return await run(ctx, args);
+  } catch (e) {
+    if (e instanceof McpToolError && e.code === 'locked') return errorResult(`${e.message}\n${LOCK_LOST}`);
+    throw e;
+  }
+};
+
+const fileLines = (files: DraftFile[]) => (files.length === 0
+  ? ['(no files yet)']
+  : files.map((f) => `- ${f.path} (${f.size} bytes${f.changed ? ', changed' : ''})`));
+
+function viewText(v: DraftView): string {
+  const what = v.target === '@project' ? 'the brand draft' : `the draft of ${v.target}`;
+  return [
+    `Opened ${what}${v.target === '@project' ? '' : `, based on v${v.base} (formats: ${v.formats.join(', ') || 'none'})`}.`,
+    'Files (paths relative to the draft):',
+    ...fileLines(v.files),
+    '',
+    v.target === '@project'
+      ? 'Edit brand/brand-kit.json and brand/guidelines.md, then save_draft with a short message.'
+      : 'Edit compositions/<format>/** and work/** (not work/editor, work/tmp) with write_file and edit_file, check with validate_draft, then save_draft with a short message: it becomes the next version.',
+  ].join('\n');
+}
+
+const problemLines = (problems: Problem[]) => problems.map((p) => `- ${p.where ? `${p.where}: ` : ''}${p.text}`);
+const conflictText = (conflicts: string[]) => [
+  'These changed on the server since the draft was opened and in the draft too:',
+  ...conflicts.map((c) => `- ${c}`),
+  'Nothing was saved. For each one, either drop your edit (make your copy match the latest version again, then re-apply your change on that content),',
+  'or, only after asking the person, pass overwrite with these names to keep your side over the colleague\'s.',
+].join('\n');
+
+export function registerDraftTools(add: AddMcpTool): void {
+  add({
+    name: 'open_draft',
+    description: 'Opens your private draft of a creative: a copy of its latest version\'s compositions (`compositions/<format>/…`) and its `work/` folder, to edit with the file tools and save as the next version. Takes the creative\'s lock for the person. Re-opening returns the same draft. `formats`: only these main formats (default: all).',
+    input: {
+      workspace: where.workspace, project: where.project, creative: z.string().describe('the creative slug'),
+      formats: z.array(z.string()).optional().describe('main format ids to include (default: all the brief\'s main formats)'),
+    },
+    run: guarded(async (ctx, a: Where & { creative: string; formats?: string[] }) => {
+      const v = await ctx.call<DraftView>('POST', await draftPath(ctx, a), a.formats ? { formats: a.formats } : {});
+      return textResult(viewText(v));
+    }),
+  });
+
+  add({
+    name: 'open_brand_draft',
+    description: 'Opens your private draft of the project\'s brand: `brand/brand-kit.json` and `brand/guidelines.md`, to edit and save. Takes the project\'s brand lock for the person. Re-opening returns the same draft.',
+    input: { workspace: where.workspace, project: where.project },
+    run: guarded(async (ctx, a: Where) => {
+      const v = await ctx.call<DraftView>('POST', await draftPath(ctx, { workspace: a.workspace, project: a.project }), {});
+      return textResult(viewText(v));
+    }),
+  });
+
+  add({
+    name: 'list_files',
+    description: 'The files of your draft (path, size, whether you changed it since it was opened or rebased).',
+    input: where,
+    run: guarded(async (ctx, a: Where) => {
+      const files = await ctx.call<DraftFile[]>('GET', `${await draftPath(ctx, a)}/files`);
+      return textResult(fileLines(files).join('\n'));
+    }),
+  });
+
+  add({
+    name: 'read_file',
+    description: 'Reads a file of your draft. Text comes as text; images as an image (at most 1568 px on the long side); other files as base64. For a large file give `offset` and `length` (bytes, at most 5 MiB).',
+    input: {
+      ...where, path: z.string().describe('the path in the draft, e.g. compositions/<format>/composition.json'),
+      offset: z.number().int().min(0).optional(), length: z.number().int().min(1).max(5 * 1024 * 1024).optional(),
+    },
+    run: guarded(async (ctx, a: Where & { path: string; offset?: number; length?: number }) => {
+      const q = new URLSearchParams({ path: a.path, image: '1' });
+      if (a.offset !== undefined) q.set('offset', String(a.offset));
+      if (a.length !== undefined) q.set('length', String(a.length));
+      const r = await ctx.call<{ text?: string; base64?: string; mime: string; size: number }>('GET', `${await draftPath(ctx, a)}/file?${q}`);
+      if (r.text !== undefined) return textResult(r.text);
+      if (r.base64 !== undefined && r.mime.startsWith('image/')) {
+        return { content: [{ type: 'image', data: r.base64, mimeType: r.mime }, { type: 'text', text: `${a.path}: ${r.mime}, ${r.size} bytes.` }] };
+      }
+      if (r.base64 !== undefined) return textResult(`${a.path}: ${r.mime}, ${r.size} bytes. base64:\n${r.base64}`);
+      return textResult(`${a.path}: ${r.mime}, ${r.size} bytes: too large to read at once. Read it in parts with offset and length.`);
+    }),
+  });
+
+  add({
+    name: 'write_file',
+    description: 'Writes a whole file of your draft (created or replaced): `text`, or `base64` for a small binary (at most 5 MiB). Writable: compositions/<format>/**, work/** (not work/editor, work/tmp); in the brand draft brand/brand-kit.json and brand/guidelines.md. Read the guide (topic `contract`) before writing a composition.',
+    input: { ...where, path: z.string(), text: z.string().optional(), base64: z.string().optional() },
+    run: guarded(async (ctx, a: Where & { path: string; text?: string; base64?: string }) => {
+      await ctx.call('PUT', `${await draftPath(ctx, a)}/file`, {
+        path: a.path, ...(a.text !== undefined ? { text: a.text } : {}), ...(a.base64 !== undefined ? { base64: a.base64 } : {}),
+      });
+      return textResult(`Wrote ${a.path}.`);
+    }),
+  });
+
+  add({
+    name: 'edit_file',
+    description: 'Replaces one exact piece of a text file of your draft: `old_text` must appear exactly once (spaces and line breaks included); otherwise nothing changes and you are told how many times it appears.',
+    input: { ...where, path: z.string(), old_text: z.string(), new_text: z.string() },
+    run: guarded(async (ctx, a: Where & { path: string; old_text: string; new_text: string }) => {
+      await ctx.call('PATCH', `${await draftPath(ctx, a)}/file`, { path: a.path, oldText: a.old_text, newText: a.new_text });
+      return textResult(`Edited ${a.path}.`);
+    }),
+  });
+
+  add({
+    name: 'delete_file',
+    description: 'Deletes a file of your draft. On save the file is deleted from the creative too (unless it changed on the server meanwhile: then it is a conflict).',
+    input: { ...where, path: z.string() },
+    run: guarded(async (ctx, a: Where & { path: string }) => {
+      await ctx.call('DELETE', `${await draftPath(ctx, a)}/file?${new URLSearchParams({ path: a.path })}`);
+      return textResult(`Deleted ${a.path}.`);
+    }),
+  });
+
+  add({
+    name: 'copy_from_assets',
+    description: 'Copies a file of the project\'s Assets (its path under assets/, as the Assets list shows it) into your draft, usually into compositions/<format>/assets/ so a composition can use it.',
+    input: { ...where, asset: z.string().describe('the Assets file, e.g. logos/logo.svg'), to: z.string().describe('the draft path, e.g. compositions/<format>/assets/logo.svg') },
+    run: guarded(async (ctx, a: Where & { asset: string; to: string }) => {
+      await ctx.call('POST', `${await draftPath(ctx, a)}/copy-asset`, { assetPath: a.asset, to: a.to });
+      return textResult(`Copied ${a.asset} to ${a.to}.`);
+    }),
+  });
+
+  add({
+    name: 'validate_draft',
+    description: 'Checks what your draft changed with the same checks a version gets (the composition contract, the brief\'s duration, the brand kit\'s schema) and lists every problem.',
+    input: where,
+    run: guarded(async (ctx, a: Where) => {
+      const r = await ctx.call<{ ok: boolean; problems: Problem[] }>('POST', `${await draftPath(ctx, a)}/validate`, {});
+      return textResult(r.ok ? 'No problems.' : ['Problems to fix:', ...problemLines(r.problems)].join('\n'));
+    }),
+  });
+
+  add({
+    name: 'rebase_draft',
+    description: 'Moves your draft onto the latest version: what only the server changed comes in, what only you changed stays. A file or format changed on both sides is a conflict and nothing moves. `overwrite` (format ids or draft paths) keeps your side for those: pass it only after asking the person.',
+    input: { ...where, overwrite: z.array(z.string()).optional() },
+    run: guarded(async (ctx, a: Where & { overwrite?: string[] }) => {
+      const r = await ctx.call<{ conflicts: string[] }>('POST', `${await draftPath(ctx, a)}/rebase`, a.overwrite ? { overwrite: a.overwrite } : {});
+      return r.conflicts.length > 0 ? errorResult(conflictText(r.conflicts)) : textResult('The draft is on the latest version now.');
+    }),
+  });
+
+  add({
+    name: 'save_draft',
+    description: 'Saves your draft as the next version of the creative (shown as «Claude · <person>» with `message`), or the brand files for a brand draft; then the draft is deleted and the lock released. It checks first: problems or conflicts refuse and nothing is saved. `overwrite` as in rebase_draft, only after asking the person.',
+    input: { ...where, message: z.string().describe('what changed, in a short sentence the team reads in the version list'), overwrite: z.array(z.string()).optional() },
+    run: guarded(async (ctx, a: Where & { message: string; overwrite?: string[] }) => {
+      const r = await ctx.call<{ version?: number; conflicts?: string[]; problems?: Problem[] }>('POST', `${await draftPath(ctx, a)}/save`, {
+        message: a.message, ...(a.overwrite ? { overwrite: a.overwrite } : {}),
+      });
+      if (r.conflicts) return errorResult(conflictText(r.conflicts));
+      if (r.problems) return errorResult(['Not saved. Problems to fix:', ...problemLines(r.problems)].join('\n'));
+      if (a.creative === undefined) return textResult('Saved the brand files. The draft is closed.');
+      return textResult(`Saved as v${r.version}. The draft is closed.`);
+    }),
+  });
+
+  add({
+    name: 'discard_draft',
+    description: 'Throws your draft away (nothing of it is saved) and releases the lock.',
+    input: where,
+    run: async (ctx, a: Where) => {
+      await ctx.call('DELETE', await draftPath(ctx, a));
+      return textResult('Draft discarded.');
+    },
+  });
+}

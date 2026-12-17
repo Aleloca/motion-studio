@@ -3978,6 +3978,7 @@ export const it: Messages = {
     conversation: {
       agentAction: 'Azione dell\'agente',
       localVersion: (p) => `Claude Code · ${p.author}`,
+      mcpVersion: (p) => `Claude · ${p.author}`,
       atSeconds: (p) => `@ ${p.time}s`,
       goal: 'Obiettivo',
       length: 'Durata',
@@ -4916,6 +4917,25 @@ export const it: Messages = {
     busy: "L'agente o un render sta lavorando su una creatività che questo push cambia: rifai il push quando ha finito.",
     commitMissing: 'Il commit inviato non è sul server: rifai il push.',
     stateCommit: 'registro delle versioni',
+  },
+  drafts: {
+    missing: 'Qui non c\'è una bozza aperta: aprine una prima (open_draft, oppure open_brand_draft per il brand).',
+    pathRefused: (p: { path: string }) => `${p.path}: questo percorso non si può usare in una bozza. Usa compositions/<formato principale>/…, work/… (non work/editor né work/tmp), oppure in una bozza del brand brand/brand-kit.json e brand/guidelines.md.`,
+    fileMissing: (p: { path: string }) => `${p.path}: questo file non c'è nella bozza`,
+    fileTooLarge: (p: { maxMb: number }) => `Un file scritto in una volta può essere al massimo di ${p.maxMb} MB.`,
+    tooLarge: (p: { maxMb: number }) => `La bozza supererebbe ${p.maxMb} MB in tutto: togli prima qualche file.`,
+    editNotUnique: (p: { path: string; count: number }) => (p.count === 0
+      ? `${p.path}: il testo da sostituire non c'è (deve corrispondere esattamente, spazi e a capo compresi)`
+      : `${p.path}: il testo da sostituire compare ${p.count} volte: indicane un pezzo più lungo che compaia una volta sola`),
+    notText: (p: { path: string }) => `${p.path} non è un file di testo: scrivilo intero, in base64`,
+    content: 'Indica il contenuto del file come testo oppure come base64.',
+    notPrimary: (p: { format: string }) => `${p.format}: non è un formato principale del brief della creatività (segue un altro formato, o il brief non lo ha)`,
+    assetMissing: (p: { path: string }) => `${p.path}: questo file non c'è negli Asset del progetto`,
+    problems: (p: { count: number }) => `La bozza non può diventare una versione: ${p.count === 1 ? 'un problema da correggere' : `${p.count} problemi da correggere`}, poi salva di nuovo.`,
+    brandKitMissing: 'Nella bozza manca brand/brand-kit.json',
+    busy: "L'agente o un render sta lavorando su questa creatività: salva di nuovo quando ha finito.",
+    behind: 'Mentre salvavi è comparsa una versione più recente: salva di nuovo (la bozza resta).',
+    nothing: 'Nella bozza non è cambiato niente: non c\'è niente da salvare.',
   },
   platform: {
     inviteInvalid: 'Questo invito non è valido, è già stato usato o è scaduto.',

@@ -20,6 +20,29 @@ export const MCP_ROUTES: readonly McpRoute[] = [
   { method: 'GET', path: '/api/auth/me' }, // whoami, list_projects
   { method: 'GET', path: '/api/w/:ws/projects' }, // list_projects
   { method: 'POST', path: '/api/w/:ws/projects' }, // create_project (Task 7)
+  // Task 4: the draft tools (spec §5.5), on a creative's draft and on the brand's.
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/draft' }, // open_draft
+  { method: 'DELETE', path: '/api/w/:ws/projects/:slug/creatives/:c/draft' }, // discard_draft
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/files' }, // list_files
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/file' }, // read_file
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/file' }, // write_file
+  { method: 'PATCH', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/file' }, // edit_file
+  { method: 'DELETE', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/file' }, // delete_file
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/copy-asset' }, // copy_from_assets
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/validate' }, // validate_draft
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/rebase' }, // rebase_draft
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/creatives/:c/draft/save' }, // save_draft
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/draft' }, // open_brand_draft
+  { method: 'DELETE', path: '/api/w/:ws/projects/:slug/brand/draft' }, // discard_draft
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/brand/draft/files' }, // list_files
+  { method: 'GET', path: '/api/w/:ws/projects/:slug/brand/draft/file' }, // read_file
+  { method: 'PUT', path: '/api/w/:ws/projects/:slug/brand/draft/file' }, // write_file
+  { method: 'PATCH', path: '/api/w/:ws/projects/:slug/brand/draft/file' }, // edit_file
+  { method: 'DELETE', path: '/api/w/:ws/projects/:slug/brand/draft/file' }, // delete_file
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/draft/copy-asset' }, // copy_from_assets
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/draft/validate' }, // validate_draft
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/draft/rebase' }, // rebase_draft
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/draft/save' }, // save_draft
 ];
 
 /**

@@ -55,7 +55,7 @@ import { BarMenu, BarMenuItem } from '../shell/BarMenu.tsx';
 import { IdentitySizes } from './identity/IdentitySizes.tsx';
 import { UseAsBrandLogo } from './identity/UseAsBrandLogo.tsx';
 import { FollowerChip, FormatBadge, useNewVersionNotice, useVersionActions, VersionTimeline } from './FormatVersions.tsx';
-import { boardSource, entryAt, followersOf, formatStates, isRendering, renderingOf, shownOf, versionSummaryOf, type FormatState } from './versionModel.ts';
+import { boardSource, entryAt, followersOf, formatStates, isRendering, renderingOf, shownOf, personVersionLabel, versionSummaryOf, type FormatState } from './versionModel.ts';
 import { compositionOf } from './renderModel.ts';
 import './canvas.css';
 import './format.css';
@@ -784,7 +784,7 @@ export function FormatView({ slug, creative, format, live, exportNamePattern, on
               pins={pins} onRemovePin={removePin} onEditPin={onEditChip} formatName={formatLabel}
               canGenerate={canGenerateChat({ versions: versions.length, job: chatJob, memberJobs: groupChat.memberJobs, statuses: [detail.creative.status], queued: detail.creative.queued?.length ?? 0 })} onSent={onSent} onSelectVersion={onSelectVersion} snapshots={live.snapshots} appliesTo={appliesTo}
               brief={detail.creative.brief} onBriefSaved={reload} queued={detail.creative.queued} onQueueChanged={reload}
-              versionSummary={(vn) => versionSummaryOf(versions.find((x) => x.n === vn), (author) => t.web.conversation.localVersion({ author }))} />
+              versionSummary={(vn) => versionSummaryOf(versions.find((x) => x.n === vn), personVersionLabel(t.web.conversation))} />
           ) : <div className="ms-cv-state"><Spinner size={16} label={c.loading} /></div>}
         </div>
       </aside>

@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
+import { lstat, readdir } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import type { LanguageSetting, StorageStatus, WhisperFound } from '@motion-studio/shared';
@@ -25,6 +26,7 @@ import { S3ObjectStore } from './storage/s3-object-store.ts';
 import { StorageService } from './storage/storage-service.ts';
 import { purgeTrash } from './server-trash.ts';
 import { sweepDownloads } from '../creatives/download-area.ts';
+import { sweepDrafts } from '../creatives/drafts.ts';
 import { WorkspaceHost } from './workspace-host.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -261,6 +263,7 @@ export async function startPlatformServer(
   let storage: StorageService | null = null;
   let purgeTimer: NodeJS.Timeout | null = null;
   let trashTimer: NodeJS.Timeout | null = null;
+  let draftsTimer: NodeJS.Timeout | null = null;
   let downloadsTimer: NodeJS.Timeout | null = null;
   let unsubscribeLanguage: (() => void) | null = null;
   let app: Awaited<ReturnType<typeof buildPlatformApp>> | null = null;
@@ -383,6 +386,11 @@ export async function startPlatformServer(
     sweepTrash();
     trashTimer = setInterval(sweepTrash, DAY);
     trashTimer.unref();
+    // Remote MCP (spec §5.5): the people's drafts untouched for 14 days, once now, then daily.
+    const sweepAllDrafts = () => { void sweepServerDrafts(opts.dataDir).catch((err) => console.error(err)); };
+    sweepAllDrafts();
+    draftsTimer = setInterval(sweepAllDrafts, DAY);
+    draftsTimer.unref();
     app = await buildPlatformApp({
       dataDir: opts.dataDir, secretKey, store, workspaceHost: host, storage, log, claudeAccounts,
       ...(origin ? { origin } : {}),
@@ -419,6 +427,7 @@ export async function startPlatformServer(
     const stop = () => {
       if (purgeTimer) clearInterval(purgeTimer);
       if (trashTimer) clearInterval(trashTimer);
+      if (draftsTimer) clearInterval(draftsTimer);
       if (downloadsTimer) clearInterval(downloadsTimer);
       unsubscribeLanguage?.();
       restoreTmp();
@@ -431,6 +440,7 @@ export async function startPlatformServer(
   } catch (err) {
     if (purgeTimer) clearInterval(purgeTimer);
     if (trashTimer) clearInterval(trashTimer);
+    if (draftsTimer) clearInterval(draftsTimer);
     if (downloadsTimer) clearInterval(downloadsTimer);
     unsubscribeLanguage?.();
     restoreTmp();
@@ -444,4 +454,20 @@ export async function startPlatformServer(
     await closeComposition();
     throw err;
   }
+}
+
+/** Remote MCP (spec §5.5): `sweepDrafts` on every project of every workspace (`<dataDir>/workspaces/<id>/projects/<slug>`). */
+export async function sweepServerDrafts(dataDir: string, o: { now?: number } = {}): Promise<number> {
+  let removed = 0;
+  const root = join(dataDir, 'workspaces');
+  for (const ws of await readdir(root).catch(() => [] as string[])) {
+    const projects = join(root, ws, 'projects');
+    if (!(await lstat(projects).catch(() => null))?.isDirectory()) continue;
+    for (const slug of await readdir(projects).catch(() => [] as string[])) {
+      const dir = join(projects, slug);
+      if (!(await lstat(dir).catch(() => null))?.isDirectory()) continue;
+      removed += await sweepDrafts(dir, o).catch(() => 0);
+    }
+  }
+  return removed;
 }

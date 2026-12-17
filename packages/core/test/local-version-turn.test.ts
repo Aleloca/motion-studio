@@ -91,6 +91,14 @@ describe('a local version as the base of an agent turn', { timeout: 120_000 }, (
     expect(prompt).toContain(`creatives/${slug}/work/editor/<format-id>/`);
   });
 
+  it('a version saved from a remote MCP draft (origin mcp) is named the same way, through the connector', async () => {
+    const slug = await create();
+    await record(slug, 2, { origin: 'mcp', author: 'Ada', request: 'tighter intro' });
+    const prompt = await turn(slug);
+    expect(existsSync(join(store().dir(slug), 'work', 'editor', 'test-wide', 'composition.json'))).toBe(true);
+    expect(prompt).toContain('v2 was made by Ada with their own Claude, through the Motion Studio connector: tighter intro. Build on v2; keep those changes unless the user asks to change them.');
+  });
+
   it('a chain mixing editor and local versions lists each line, oldest first', async () => {
     const slug = await create();
     await record(slug, 2, { origin: 'editor', request: 'bigger title' });

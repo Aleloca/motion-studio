@@ -4031,6 +4031,8 @@ export const en = {
       /** Decision 917: a chat line about something the agent did in the app. */
       agentAction: 'Agent action',
       localVersion: (p: { author: string }) => `Claude Code · ${p.author}`,
+      /** Remote MCP: a version saved from a person's draft by their own Claude. */
+      mcpVersion: (p: { author: string }) => `Claude · ${p.author}`,
       atSeconds: (p: { time: string }) => `@ ${p.time}s`,
       goal: 'Goal',
       length: 'Length',
@@ -4979,6 +4981,26 @@ export const en = {
     busy: 'The agent or a render is working on a creative this push changes: push again when it has finished.',
     commitMissing: 'The pushed commit is not on the server: push again.',
     stateCommit: 'version records',
+  },
+  /** Remote MCP (spec §5.5): a person's draft on the server, edited by their own Claude and saved as a version. */
+  drafts: {
+    missing: 'No draft is open here: open one first (open_draft, or open_brand_draft for the brand).',
+    pathRefused: (p: { path: string }) => `${p.path}: this path cannot be used in a draft. Use compositions/<main format>/…, work/… (not work/editor or work/tmp), or in a brand draft brand/brand-kit.json and brand/guidelines.md.`,
+    fileMissing: (p: { path: string }) => `${p.path}: no such file in the draft`,
+    fileTooLarge: (p: { maxMb: number }) => `One file written at once can be at most ${p.maxMb} MB.`,
+    tooLarge: (p: { maxMb: number }) => `The draft would be larger than ${p.maxMb} MB in all: remove some files first.`,
+    editNotUnique: (p: { path: string; count: number }) => (p.count === 0
+      ? `${p.path}: the text to replace is not there (it must match exactly, spaces and line breaks included)`
+      : `${p.path}: the text to replace is there ${p.count} times: give a longer piece that appears once`),
+    notText: (p: { path: string }) => `${p.path} is not a text file: write it whole, as base64`,
+    content: 'Give the file\'s content either as text or as base64.',
+    notPrimary: (p: { format: string }) => `${p.format}: not a main format of the creative's brief (a follower, or a format the brief does not have)`,
+    assetMissing: (p: { path: string }) => `${p.path}: no such file in the project's Assets`,
+    problems: (p: { count: number }) => `The draft cannot become a version: ${p.count} ${p.count === 1 ? 'problem' : 'problems'} to fix, then save again.`,
+    brandKitMissing: 'brand/brand-kit.json is missing from the draft',
+    busy: 'The agent or a render is working on this creative: save again when it has finished.',
+    behind: 'A newer version appeared while saving: save again (the draft is kept).',
+    nothing: 'Nothing changed in the draft: there is nothing to save.',
   },
   platform: {
     inviteInvalid: 'This invitation is invalid, already used or expired.',

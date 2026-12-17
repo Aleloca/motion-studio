@@ -8,7 +8,7 @@ type MeWorkspace = MeResponse['workspaces'][number];
 const me = (ctx: McpContext) => ctx.call<MeResponse>('GET', '/api/auth/me');
 
 /** `wanted` by id or name (any case); none: an error naming the person's workspaces. */
-function pickWorkspace(workspaces: MeWorkspace[], wanted: string): MeWorkspace | string {
+export function pickWorkspace(workspaces: MeWorkspace[], wanted: string): MeWorkspace | string {
   const w = workspaces.find((x) => x.id === wanted || x.name.toLowerCase() === wanted.toLowerCase());
   return w ?? `No workspace "${wanted}". Yours: ${workspaces.map((x) => x.name).join(', ') || 'none'}.`;
 }

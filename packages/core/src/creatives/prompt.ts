@@ -16,7 +16,8 @@ export interface CreativeContext {
 export type PromptKind = 'first' | 'iteration' | 'fix' | 'redirect';
 export type AgentContract = 'compositions' | 'media';
 /** One version made outside the agent in the base's line: a direct edit (no `author`) or a push from a person's Claude Code. */
-export interface DirectEditStep { n: number; request: string; author?: string }
+/** `via: 'mcp'`: the version is a draft saved by the person's own Claude through the remote MCP (else a push from Claude Code). */
+export interface DirectEditStep { n: number; request: string; author?: string; via?: 'mcp' }
 
 export interface PromptInput {
   slug: string; creative: CreativeFile; presets: FormatPreset[]; version: number; kind: PromptKind;
@@ -261,7 +262,7 @@ const oneLine = (s: string, max: number) => s.replace(/[\u0000-\u001f\u007f-\u00
 
 /**
  * The prompt lines for the versions made outside the agent, oldest first: consecutive editor versions are one line (their
- * summaries joined), each local version (a push from a person's Claude Code) has its own.
+ * summaries joined), each local version (a push from a person's Claude Code) and each MCP one has its own.
  */
 function directEditLines(d: NonNullable<PromptInput['directEdit']>): string[] {
   const steps = d.steps;
@@ -279,7 +280,8 @@ function directEditLines(d: NonNullable<PromptInput['directEdit']>): string[] {
   for (const s of steps) {
     if (s.author === undefined) { run.push(s); continue; }
     flush();
-    out.push(`v${s.n} was made by ${oneLine(s.author, 200) || 'a colleague'} with Claude Code on their computer: ${oneLine(s.request, 2000)}. Build on v${s.n}; keep those changes unless the user asks to change them.`);
+    const how = s.via === 'mcp' ? 'with their own Claude, through the Motion Studio connector' : 'with Claude Code on their computer';
+    out.push(`v${s.n} was made by ${oneLine(s.author, 200) || 'a colleague'} ${how}: ${oneLine(s.request, 2000)}. Build on v${s.n}; keep those changes unless the user asks to change them.`);
   }
   flush();
   return out;

@@ -7,12 +7,17 @@ import { createMcpCaller } from './caller.ts';
 import { MCP_RESOURCE_PATH, type McpConnections } from './connections.ts';
 import { GUIDE_TOPICS, guideText, MCP_INSTRUCTIONS } from './instructions.ts';
 import { registerAccountTools } from './tools/account.ts';
+import { registerDraftTools } from './tools/drafts.ts';
 import { errorResult, McpToolError, type AddMcpTool, type McpContext, type McpTool } from './tools/registry.ts';
 
 /** The tool modules, in the order tools/list shows them. A task that adds a module appends it here. */
 const TOOL_MODULES: Array<(add: AddMcpTool) => void> = [
   registerAccountTools,
+  registerDraftTools,
 ];
+
+/** The largest MCP request body. */
+export const MCP_BODY_LIMIT = 8 * 1024 * 1024;
 
 export interface McpEndpointDeps {
   conns: McpConnections;
@@ -106,5 +111,6 @@ export function registerMcpEndpoint(app: FastifyInstance, deps: McpEndpointDeps)
       reply.raw.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: t().platform.internal }, id: null }));
     }
   };
-  app.route({ method: ['GET', 'POST', 'DELETE'], url: MCP_RESOURCE_PATH, handler });
+  // 8 MiB: a `write_file` of a 5 MiB file as base64 (6.7 MiB) in its JSON-RPC body fits (Fastify's default is 1 MiB).
+  app.route({ method: ['GET', 'POST', 'DELETE'], url: MCP_RESOURCE_PATH, bodyLimit: MCP_BODY_LIMIT, handler });
 }
