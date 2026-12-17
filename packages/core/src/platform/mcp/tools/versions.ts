@@ -29,7 +29,7 @@ export function registerVersionTools(add: AddMcpTool): void {
       format: z.string().describe('the format id'),
     },
     run: async (ctx, a: At & { version: number; format: string }) => {
-      const s = await ctx.call<PreviewSessionInfo>('POST', `${await versionPath(ctx, a, a.version)}/preview-session`, { format: a.format, parentOrigin: ctx.origin });
+      const s = await ctx.call<PreviewSessionInfo>('POST', `${await versionPath(ctx, a, a.version)}/preview-session`, { format: a.format, parentOrigin: ctx.origin, link: true });
       return previewLinkResult(ctx, s, `v${a.version} of ${a.creative}, ${s.format}`);
     },
   });

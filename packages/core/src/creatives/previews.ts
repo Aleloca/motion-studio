@@ -48,6 +48,12 @@ export const AGENT_FRAME_MAX_TIMES = 6;
 /** Live preview sessions at once (a canvas with a few boards, Compare's two players); a new one ends the oldest. */
 export const MAX_PREVIEW_SESSIONS = 8;
 /**
+ * Remote MCP (spec §5.6): live sessions behind preview links (`/p/<token>`, `preview_draft`, `preview_version`) have a cap
+ * of their own. A link cannot renew itself as the UI's player does, so the UI's mints never evict one: past this many
+ * links, the oldest link ends first, and links never evict the UI's sessions.
+ */
+export const MAX_LINK_PREVIEW_SESSIONS = 8;
+/**
  * The poster frame's time: the frame at (or just before) the middle of the composition. Spec §2.2 had it at 1 s, but the first
  * second of every variant shows the same opening (user test 26, decision 1040): the middle is what tells them apart.
  */
@@ -190,6 +196,8 @@ interface LiveSession {
   staging: SessionStaging | null;
   /** Aborted when the session ends: a staged video's encode for it stops then (not only at app close). */
   ended: AbortController;
+  /** Behind a preview link: counted against {@link MAX_LINK_PREVIEW_SESSIONS}, never against the UI's cap. */
+  link: boolean;
 }
 
 /** How long an ended session's staging waits for a renewal of the same creative, version and format (decisions log 264). */
@@ -478,7 +486,7 @@ export class PreviewService {
    * for `parentOrigin` (one of the UI origins, else 403). The media lease ends when the session expires.
    */
   async mintPreview(ref: VersionFormatRef, version: Pick<VersionEntry, 'n' | 'compositions'>, format: string, parentOrigin: string, locale: Locale,
-    o: { renewFrom?: string; subtitles?: (c: Composition) => Promise<RuntimeSubtitles | null> } = {}): Promise<PreviewSessionInfo> {
+    o: { renewFrom?: string; subtitles?: (c: Composition) => Promise<RuntimeSubtitles | null>; link?: boolean } = {}): Promise<PreviewSessionInfo> {
     const e = messages(locale).errors;
     const entry = entryOf(version, format);
     if (!entry) throw new CodedError(404, e.compositionNotFound({ format, n: version.n }), 'composition-not-found');
@@ -504,15 +512,12 @@ export class PreviewService {
       this.sessions.set(session.token, {
         release: prepared.release, revoke: session.revoke, timer, creativeDir: ref.creativeDir, n: ref.n,
         session, projectDir: ref.projectDir, creativeSlug: ref.creativeSlug, compDir, format: entry.folder, handedOver: false,
-        frame: { width: c0.width, height: c0.height, fps: c0.fps }, staging: null, ended: new AbortController(),
+        frame: { width: c0.width, height: c0.height, fps: c0.fps }, staging: null, ended: new AbortController(), link: o.link === true,
       });
       // A renewal of the editor's session: its staged files move to this one (never re-staged, nor re-encoded).
       const staged = o.renewFrom !== undefined ? await this.handOverStaging(o.renewFrom, session.token) : null;
       // At most MAX_PREVIEW_SESSIONS live at once (each holds media leases): the oldest ends first (fix minor 5).
-      while (this.sessions.size > MAX_PREVIEW_SESSIONS) {
-        const [token] = this.sessions.entries().next().value!;
-        this.endSession(token);
-      }
+      this.capSessions(o.link === true);
       const c = loaded.composition;
       return {
         url: session.url, token: session.token, origin: session.origin, expiresAt: new Date(Date.now() + ttl).toISOString(),
@@ -564,12 +569,9 @@ export class PreviewService {
       this.sessions.set(session.token, {
         release: prepared.release, revoke: session.revoke, timer, creativeDir: draftDir, n: 0,
         session, projectDir: ref.projectDir, creativeSlug: ref.creativeSlug, compDir, format, handedOver: true,
-        frame: { width: c.width, height: c.height, fps: c.fps }, staging: null, ended: new AbortController(),
+        frame: { width: c.width, height: c.height, fps: c.fps }, staging: null, ended: new AbortController(), link: true,
       });
-      while (this.sessions.size > MAX_PREVIEW_SESSIONS) {
-        const [token] = this.sessions.entries().next().value!;
-        this.endSession(token);
-      }
+      this.capSessions(true);
       return {
         url: session.url, token: session.token, origin: session.origin, expiresAt: new Date(Date.now() + ttl).toISOString(),
         format, hash: loaded.hash, width: c.width, height: c.height, duration: c.duration, fps: c.fps,
@@ -578,6 +580,16 @@ export class PreviewService {
       prepared.release();
       throw err;
     }
+  }
+
+  /**
+   * Keeps the live sessions of one kind within its cap, the oldest of that kind ending first: the UI's within
+   * {@link MAX_PREVIEW_SESSIONS}, the preview links' within {@link MAX_LINK_PREVIEW_SESSIONS}. One kind never evicts the other.
+   */
+  private capSessions(link: boolean): void {
+    const max = link ? MAX_LINK_PREVIEW_SESSIONS : MAX_PREVIEW_SESSIONS;
+    const ofKind = [...this.sessions].filter(([, s]) => s.link === link).map(([token]) => token);
+    for (const token of ofKind.slice(0, Math.max(0, ofKind.length - max))) this.endSession(token);
   }
 
   /**

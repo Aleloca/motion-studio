@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { COMPOSITION_PLACEHOLDER } from '@motion-studio/composition-runtime/page';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
 import { startCompositionServer, type CompositionServer } from '../src/compositions/composition-server.ts';
+import { MAX_LINK_PREVIEW_SESSIONS, MAX_PREVIEW_SESSIONS } from '../src/creatives/previews.ts';
 import { Git } from '../src/git.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
@@ -159,7 +160,7 @@ async function setup() {
   expect((await call(m, 'write_file', { ...at, path: `compositions/${FORMAT}/composition.json`, text: composition('#2060c0') })).isError).toBeFalsy();
   expect(text(await call(m, 'save_draft', { ...at, message: 'first cut' }))).toBe('Saved as v1. The draft is closed.');
   expect((await call(m, 'open_draft', at)).isError).toBeFalsy();
-  return { mia, at, m };
+  return { mia, at, m, ui, slug };
 }
 
 /** The `{ url, expiresAt }` a preview tool answered. */
@@ -230,6 +231,31 @@ describe('preview links through the MCP', { timeout: 120_000 }, () => {
     expect(again.status).toBe(200);
     expect(again.body).toContain('#30a050');
     expect(again.body).not.toContain('#2060c0');
+  });
+
+  it('the UI\'s live sessions never evict a link: links have a cap of their own', async () => {
+    const { at, m, ui, slug } = await setup();
+    const draft = linkOf(await call(m, 'preview_draft', { ...at, format: FORMAT }));
+    const version = linkOf(await call(m, 'preview_version', { ...at, version: 1, format: FORMAT }));
+    // A colleague's player and hover previews: more than the UI's cap, all minted after the links.
+    const uiTokens: string[] = [];
+    for (let i = 0; i < MAX_PREVIEW_SESSIONS + 1; i++) {
+      const r = await ui('POST', `/projects/acme/creatives/${slug}/versions/1/preview-session`, { format: FORMAT, parentOrigin: origin });
+      expect(r.statusCode, r.body).toBe(200);
+      uiTokens.push((r.json() as { token: string }).token);
+    }
+    for (const l of [draft, version]) {
+      expect((await get(new URL(l.url).pathname)).status).toBe(200);
+      expect((await runtimePage(l.token)).status).toBe(200);
+    }
+    // The UI's own cap still holds: its oldest ended.
+    expect((await runtimePage(uiTokens[0]!)).status).toBe(404);
+    expect((await runtimePage(uiTokens.at(-1)!)).status).toBe(200);
+    // Past the links' cap, the oldest link ends first, and the UI's sessions stay.
+    for (let i = 0; i < MAX_LINK_PREVIEW_SESSIONS - 1; i++) linkOf(await call(m, 'preview_draft', { ...at, format: FORMAT }));
+    expect((await get(new URL(draft.url).pathname)).status).toBe(404);
+    expect((await get(new URL(version.url).pathname)).status).toBe(200);
+    expect((await runtimePage(uiTokens.at(-1)!)).status).toBe(200);
   });
 
   it('an unknown token gives a 404 page', async () => {
