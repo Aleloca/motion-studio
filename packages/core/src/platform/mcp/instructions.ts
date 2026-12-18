@@ -162,10 +162,19 @@ function schemaSection(section: string): string | null {
  * the project's folder turn by turn. The composition's own rules are CONTEXT_MD's text: its composition section, up to
  * its brand section.
  */
-const COMPOSITION_RULES = CONTEXT_MD.slice(CONTEXT_MD.indexOf('### The composition'), CONTEXT_MD.indexOf('## Brand and assets')).trimEnd()
-  .replace('The full JSON Schema is `.studio/composition.schema.json`.', 'The full JSON Schema is `guide` topic `schema` (by section).')
-  .replace('A version made in the editor names it in the next request, and an exact copy of its compositions is in `creatives/<slug>/work/editor/<format-id>/`.',
-    'A version made in the editor is the latest like any other: your draft starts from it, and `read_version` shows earlier ones.');
+/** The sentences of CONTEXT_MD's composition rules that speak of the server's agent, and what the connector says instead. */
+export const CONTRACT_EDITS: ReadonlyArray<readonly [string, string]> = [
+  ['The full JSON Schema is `.studio/composition.schema.json`.', 'The full JSON Schema is `guide` topic `schema` (by section).'],
+  ['A version made in the editor names it in the next request, and an exact copy of its compositions is in `creatives/<slug>/work/editor/<format-id>/`.',
+    'A version made in the editor is the latest like any other: your draft starts from it, and `read_version` shows earlier ones.'],
+  ['`edit_subtitles` corrects their text;', '`get_subtitles` and `update_subtitles` correct their text;'],
+  ['`add_subtitle_language` adds subtitles in another language (never `add_language`, which translates the video).',
+    'Subtitles in another language, and translations of the video, are made in the app.'],
+];
+const COMPOSITION_RULES = CONTRACT_EDITS.reduce(
+  (text, [from, to]) => text.replace(from, to),
+  CONTEXT_MD.slice(CONTEXT_MD.indexOf('### The composition'), CONTEXT_MD.indexOf('## Brand and assets')).trimEnd(),
+);
 const CONTRACT = `# The composition contract
 
 Motion Studio renders the final videos and images itself: you write **compositions**, never rendered media.

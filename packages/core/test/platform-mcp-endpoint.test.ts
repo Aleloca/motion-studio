@@ -23,7 +23,7 @@ import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { mcpMayReach } from '../src/platform/mcp/allow-list.ts';
 import { MCP_INTERNAL_HEADER, mcpInternalSignIn } from '../src/platform/mcp/caller.ts';
 import { McpConnections } from '../src/platform/mcp/connections.ts';
-import { MCP_INSTRUCTIONS } from '../src/platform/mcp/instructions.ts';
+import { CONTRACT_EDITS, MCP_INSTRUCTIONS } from '../src/platform/mcp/instructions.ts';
 import { McpToolError, type McpTool } from '../src/platform/mcp/tools/registry.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
@@ -290,11 +290,10 @@ describe('/mcp tools', () => {
     // Every composition rule is CONTEXT_MD's own text: from the line after the schema's to its brand section.
     const rules = (t: string) => t.slice(t.indexOf('\n', t.indexOf('The full JSON Schema is')) + 1, t.indexOf('## Brand and assets')).trimEnd();
     expect(rules(contract).length).toBeGreaterThan(2_000);
-    // One sentence changed: the editor's copy in work/editor/ is not in a draft.
-    const editorLine = 'A version made in the editor names it in the next request, and an exact copy of its compositions is in `creatives/<slug>/work/editor/<format-id>/`.';
-    expect(CONTEXT_MD).toContain(editorLine);
+    // The sentences for the server's agent are replaced, each one found in CONTEXT_MD; the rest is the same text.
+    for (const [from] of CONTRACT_EDITS) expect(CONTEXT_MD).toContain(from);
     expect(contract).not.toContain('work/editor');
-    expect(rules(contract)).toBe(rules(CONTEXT_MD).replace(editorLine, 'A version made in the editor is the latest like any other: your draft starts from it, and `read_version` shows earlier ones.'));
+    expect(rules(contract)).toBe(CONTRACT_EDITS.reduce((t, [from, to]) => t.replace(from, to), rules(CONTEXT_MD)));
     expect(contract).not.toMatch(/view_frames|preview_frames|validate_composition|report_progress/);
     const index = textOf(await client.callTool({ name: 'guide', arguments: { topic: 'schema' } }));
     expect(index.length).toBeLessThan(20_000);

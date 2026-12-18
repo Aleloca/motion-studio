@@ -489,6 +489,8 @@ describe('the allow-list and the tools', () => {
     for (const text of [MCP_INSTRUCTIONS, ...GUIDE_TOPICS.filter((t) => t !== 'contract' && t !== 'schema').map((t) => guideText(t)!)]) {
       for (const [, name] of text.matchAll(/`([a-z_]+)`/g)) if (!words.includes(name!)) expect(names.has(name!), name).toBe(true);
     }
+    // The contract guide carries the composition rules (schema field names, too): every name that looks like a tool is one.
+    for (const [, name] of guideText('contract')!.matchAll(/`([a-z]+_[a-z_]+)`/g)) if (!words.includes(name!)) expect(names.has(name!), `contract: ${name}`).toBe(true);
     // The tools the instructions point to for the project work.
     for (const name of ['create_creative', 'open_draft', 'export', 'wait_job', 'share_with_client', 'upload_link']) expect(MCP_INSTRUCTIONS).toContain(`\`${name}\``);
     // Which project: asked when the person has not said and more than one could fit, never guessed (decision 2240).
