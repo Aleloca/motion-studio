@@ -469,3 +469,39 @@ describe('rate limits by connector, not by address (decision 2243)', () => {
     expect((await register()).statusCode).toBe(429);
   });
 });
+
+describe('the hourly sweep (decision 2244)', () => {
+  const DAY = 86_400_000;
+  const count = (table: string) => (p.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+  const register = async () => (await app.inject({ method: 'POST', url: '/oauth/register', payload: { redirect_uris: [CLAUDE_AI_REDIRECT] } })).json().client_id as string;
+  const hasClient = (id: string) => p.db.prepare('SELECT 1 FROM oauth_clients WHERE id = ?').get(id) !== undefined;
+  const hasConn = (id: string) => p.db.prepare('SELECT 1 FROM mcp_connections WHERE id = ?').get(id) !== undefined;
+
+  it('removes what has ended and keeps what can still be used', async () => {
+    const unused = await register();
+    const idle = await connect();
+    const revoked = await connect(idle);
+    const [idleId, revokedId] = conns().list(idle.user.id).map((c) => c.id).reverse() as [string, string];
+    expect(conns().revoke(idle.user.id, revokedId)).toBe(true);
+    clock += 31 * DAY;
+    const back = async () => { const cookie = await signIn(idle.user.email, idle.secret); clock += STEP; return { ...idle, cookie }; };
+    const live = await connect(await back());
+    const fresh = await register();
+    const r1 = conns().sweep();
+    expect(r1.tokens).toBeGreaterThan(0);
+    expect(hasConn(revokedId)).toBe(false);
+    expect(hasConn(idleId)).toBe(true); // its refresh token just expired: kept another 30 days
+    expect(hasClient(unused)).toBe(false);
+    expect(hasClient(fresh)).toBe(true);
+    expect(hasClient(CC)).toBe(true); // used by live connections
+    clock += 30 * DAY;
+    const refreshed = await token({ grant_type: 'refresh_token', client_id: CC, refresh_token: live.pair.refresh_token });
+    expect(refreshed.statusCode).not.toBe(200); // expired after 30 days: a new sign-in is needed anyway
+    await connect(await back());
+    conns().sweep();
+    expect(hasConn(idleId)).toBe(false);
+    expect(conns().list(idle.user.id)).toHaveLength(1);
+    expect(count('mcp_tokens')).toBe(2); // the new connection's pair; every expired one is gone
+    void revoked;
+  });
+});

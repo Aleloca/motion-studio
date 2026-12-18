@@ -114,6 +114,9 @@ describe('folder mirror: snapshot and hydrate', () => {
     expect(rootExclude('settings.json', false)).toBe(false);
     expect(rootExclude('brand/node_modules', true)).toBe(true);
     expect(projectExclude('tmp', true)).toBe(false);
+    // Decision 2244: Claude's drafts are not mirrored; the rest of .studio is.
+    expect(projectExclude('.studio/drafts', true)).toBe(true);
+    expect(projectExclude('.studio/other', true)).toBe(false);
   });
 
   it('a second snapshot with no change uploads nothing and makes no put at all', async () => {

@@ -52,11 +52,12 @@ export interface Manifest { schema: typeof MANIFEST_SCHEMA; createdAt: string; f
 
 const ANYWHERE_DIRS = new Set(['node_modules', '.venv', '.cache']);
 
-/** The standard excludes of a project unit: caches and dependencies, which can be rebuilt. `outputs/` is mirrored. */
+/** The standard excludes of a project unit: caches and dependencies, which can be rebuilt, and drafts. `outputs/` is mirrored. */
 export function projectExclude(rel: string, isDir: boolean): boolean {
   const name = posix.basename(rel);
   if (isDir && ANYWHERE_DIRS.has(name)) return true;
-  if (isDir && (/^creatives\/[^/]+\/work\/tmp$/.test(rel) || rel === '.studio/cache')) return true;
+  // Decision 2244: Claude's drafts are temporary; a restore from the bucket loses the ones not saved yet.
+  if (isDir && (/^creatives\/[^/]+\/work\/tmp$/.test(rel) || rel === '.studio/cache' || rel === '.studio/drafts')) return true;
   if (name.endsWith('.tmp') || /^\..*\.part$/.test(name)) return true;
   if (!isDir && rel.startsWith('.git/') && name.endsWith('.lock')) return true;
   return false;

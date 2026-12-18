@@ -16,6 +16,8 @@ const CODE_SECONDS = 60;
 /** `last_used_at` is written at most once in this interval (an access token is verified on every call). */
 const LAST_USED_EVERY = 60_000;
 const DAY = 86_400_000;
+/** The sweep keeps a revoked connection, an idle one past its refresh token's life and an unused client this long. */
+const SWEEP_AFTER_DAYS = 30;
 const ACCESS_SHAPE = /^msa_[A-Za-z0-9_-]{43}$/;
 const REFRESH_SHAPE = /^msr_[A-Za-z0-9_-]{43}$/;
 
@@ -158,6 +160,28 @@ export class McpConnections {
     const ids = this.db.prepare('SELECT id FROM mcp_connections WHERE user_id = ? AND revoked_at IS NULL').all(userId) as { id: string }[];
     for (const { id } of ids) this.revokeConnection(id, at);
     return ids.length;
+  }
+
+  /**
+   * Decision 2244, hourly: the expired tokens and codes; the connections revoked more than 30 days ago, or not used for
+   * 60 days (their refresh token expired 30 days after its issue) and without a live refresh token, with their tokens and
+   * upload links (cascade); then the OAuth clients older than 30 days that no connection or pending code uses.
+   */
+  sweep(): { tokens: number; codes: number; connections: number; clients: number } {
+    const at = this.now();
+    const tokens = Number(this.db.prepare('DELETE FROM mcp_tokens WHERE expires_at <= ?').run(at).changes);
+    const codes = Number(this.db.prepare('DELETE FROM mcp_codes WHERE expires_at <= ?').run(at).changes);
+    const connections = Number(this.db.prepare(
+      `DELETE FROM mcp_connections WHERE (revoked_at IS NOT NULL AND revoked_at < ?)
+         OR (revoked_at IS NULL AND COALESCE(last_used_at, created_at) < ?
+             AND NOT EXISTS (SELECT 1 FROM mcp_tokens t WHERE t.connection_id = mcp_connections.id AND t.kind = 'refresh' AND t.expires_at > ?))`,
+    ).run(at - SWEEP_AFTER_DAYS * DAY, at - 2 * SWEEP_AFTER_DAYS * DAY, at).changes);
+    const clients = Number(this.db.prepare(
+      `DELETE FROM oauth_clients WHERE created_at < ?
+         AND NOT EXISTS (SELECT 1 FROM mcp_connections c WHERE c.client_id = oauth_clients.id)
+         AND NOT EXISTS (SELECT 1 FROM mcp_codes k WHERE k.client_id = oauth_clients.id)`,
+    ).run(at - SWEEP_AFTER_DAYS * DAY).changes);
+    return { tokens, codes, connections, clients };
   }
 
   /** A fresh pair for the connection; the connection's expired tokens are swept on the way. */

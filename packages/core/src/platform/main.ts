@@ -21,6 +21,7 @@ import { loadSecretKey } from './crypto.ts';
 import { openPlatformDb, type PlatformDb } from './db.ts';
 import { DbBackups, ensureBucketMarker, restoreDbIfMissing } from './storage/db-backups.ts';
 import { StorageError, type ObjectStore } from './storage/object-store.ts';
+import { McpConnections } from './mcp/connections.ts';
 import type { S3Config } from './storage/s3-config.ts';
 import { S3ObjectStore } from './storage/s3-object-store.ts';
 import { StorageService } from './storage/storage-service.ts';
@@ -265,6 +266,7 @@ export async function startPlatformServer(
   let trashTimer: NodeJS.Timeout | null = null;
   let draftsTimer: NodeJS.Timeout | null = null;
   let downloadsTimer: NodeJS.Timeout | null = null;
+  let connectionsTimer: NodeJS.Timeout | null = null;
   let unsubscribeLanguage: (() => void) | null = null;
   let app: Awaited<ReturnType<typeof buildPlatformApp>> | null = null;
   // Server phase 6: the live previews' one composition server, shared by every workspace core and started on first use
@@ -326,6 +328,12 @@ export async function startPlatformServer(
     sweepDl();
     downloadsTimer = setInterval(sweepDl, HOUR);
     downloadsTimer.unref();
+    // Decision 2244: the connectors' ended tokens, connections and unused clients, once now, then hourly.
+    const connections = new McpConnections(store, Date.now);
+    const sweepConnections = () => { try { connections.sweep(); } catch (err) { console.error(err); } };
+    sweepConnections();
+    connectionsTimer = setInterval(sweepConnections, HOUR);
+    connectionsTimer.unref();
 
     // Render work folders a killed render left in the OS temp folder.
     void sweepRenderTempDirs().catch(() => {});
@@ -429,6 +437,7 @@ export async function startPlatformServer(
       if (trashTimer) clearInterval(trashTimer);
       if (draftsTimer) clearInterval(draftsTimer);
       if (downloadsTimer) clearInterval(downloadsTimer);
+      if (connectionsTimer) clearInterval(connectionsTimer);
       unsubscribeLanguage?.();
       restoreTmp();
     };
@@ -442,6 +451,7 @@ export async function startPlatformServer(
     if (trashTimer) clearInterval(trashTimer);
     if (draftsTimer) clearInterval(draftsTimer);
     if (downloadsTimer) clearInterval(downloadsTimer);
+    if (connectionsTimer) clearInterval(connectionsTimer);
     unsubscribeLanguage?.();
     restoreTmp();
     // The app closes the store and the host with it; before it exists, they are closed here.
