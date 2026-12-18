@@ -9,8 +9,8 @@ import { isSelfCommondir } from '../git-safety.ts';
  * (`config.worktree`, `commondir`) and empty folders (`worktrees/`, `lfs/`, …). The integrity tripwire would take them for a
  * tamper and git-safety would refuse the repository. So the launcher lists `.git` before the run and, after it, removes only
  * what is new AND empty (a 0-byte regular file, a folder left empty), deepest first. Anything that existed before, has
- * content, or is a link is never touched, so a real change still reaches the tripwire. A `*.lock` file is left alone too: it
- * may belong to a git still running.
+ * content, or is a link is never touched, so a real change still reaches the tripwire. In `.git` a `*.lock` file is left
+ * alone too: it may belong to a git still running. (Elsewhere a lock file is the sandbox's: an empty `yarn.lock`.)
  *
  * One exception with content, measured live: on the server, `claude` itself writes a new top-level `.git/commondir` holding
  * only `.` within ~50 ms of starting (before any tool or git call). `.` names the `.git` folder itself, so for git that file
@@ -62,7 +62,7 @@ export async function listWorkingFolder(root: string, before: Set<string> | null
 }
 
 /** Removes the entries of `root` that are not in `before` and are empty (see above). Returns what it removed. */
-export async function removeNewEmptyEntries(root: string, before: Set<string> | null, alsoRemove: (rel: string, path: string) => Promise<boolean> = async () => false, list: (root: string) => Promise<Set<string> | null> = listEntries): Promise<string[]> {
+export async function removeNewEmptyEntries(root: string, before: Set<string> | null, alsoRemove: (rel: string, path: string) => Promise<boolean> = async () => false, list: (root: string) => Promise<Set<string> | null> = listEntries, keepLocks = false): Promise<string[]> {
   if (!before) return [];
   const now = await list(root);
   if (!now) return [];
@@ -74,7 +74,7 @@ export async function removeNewEmptyEntries(root: string, before: Set<string> | 
     const st = await lstat(p).catch(() => null);
     if (!st || st.isSymbolicLink()) continue;
     try {
-      if (st.isFile() && st.size === 0 && !rel.endsWith('.lock')) { await unlink(p); removed.push(rel); }
+      if (st.isFile() && st.size === 0 && !(keepLocks && rel.endsWith('.lock'))) { await unlink(p); removed.push(rel); }
       else if (st.isFile() && await alsoRemove(rel, p)) { await unlink(p); removed.push(rel); }
       // rmdir removes only an empty folder: one with anything left in it stays.
       else if (st.isDirectory()) { await rmdir(p); removed.push(rel); }
@@ -92,4 +92,4 @@ export const listGitEntries = (projectDir: string): Promise<Set<string> | null> 
 
 /** Removes what the sandbox left in `.git`: the new empty entries, and a new top-level `commondir` holding only `.`. */
 export const removeNewEmptyGitEntries = (projectDir: string, before: Set<string> | null): Promise<string[]> =>
-  removeNewEmptyEntries(join(projectDir, '.git'), before, async (rel, path) => rel === 'commondir' && isSelfCommondir(path));
+  removeNewEmptyEntries(join(projectDir, '.git'), before, async (rel, path) => rel === 'commondir' && isSelfCommondir(path), listEntries, true);

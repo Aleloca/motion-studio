@@ -453,11 +453,13 @@ describe('phase 8a: what the Linux sandbox leaves in .git', () => {
     writeFileSync(join(project, '.yarnrc'), '');
     const launcher = isolatedLauncher(writingRunner(() => {
       mountPoints(project);
+      // Seen live (2026-12-18): a lock file name is the sandbox's too, outside .git.
+      for (const n of ['yarn.lock', 'package-lock.json']) writeFileSync(join(project, n), '');
       mkdirSync(join(project, 'creatives', 'c1', 'work'), { recursive: true });
       writeFileSync(join(project, 'creatives', 'c1', 'work', '.gitkeep'), '');
     }), AVAILABLE);
     expect((await (await launcher.start(startInput(project))).done).status).toBe('succeeded');
-    for (const n of ['.npmrc', '.env', '.env.local', 'package.json', '.gitmodules', 'bunfig.toml', '.claude/commands', '.claude/agents', 'node_modules']) expect(existsSync(join(project, n)), n).toBe(false);
+    for (const n of ['.npmrc', '.env', '.env.local', 'package.json', '.gitmodules', 'bunfig.toml', 'yarn.lock', 'package-lock.json', '.claude/commands', '.claude/agents', 'node_modules']) expect(existsSync(join(project, n)), n).toBe(false);
     expect(existsSync(join(project, 'creatives', 'c1', 'work', '.gitkeep'))).toBe(true);
     expect(existsSync(join(project, '.yarnrc'))).toBe(true);
     expect((await launcher.integrity.status(project)).quarantined).toBe(false);
