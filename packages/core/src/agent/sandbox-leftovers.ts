@@ -19,6 +19,10 @@ import { isSelfCommondir } from '../git-safety.ts';
  * The same happens in the run's working folder (2.1.341: empty `.npmrc`, `.env`, `package.json`, `.claude/commands/`, …). A
  * video analysis works in its frames' folder (decision 1541), where a new `.claude` counts as agent configuration: on the
  * server every analysis failed and quarantined its project. That folder is cleaned after the run by the same rule.
+ *
+ * Every other run works in the project itself, where the same mount points stayed at its root (an empty `package.json`
+ * breaks a later `npm`). There only the root's own entries, `.claude` and the folders new at the root are looked at: the
+ * app writes empty files of its own elsewhere meanwhile (a creative's `work/.gitkeep`).
  */
 
 /** Every entry below `root` as a path relative to it; null when `root` is not a real folder. Links not followed. */
@@ -39,10 +43,28 @@ export async function listEntries(root: string): Promise<Set<string> | null> {
   return out;
 }
 
+/**
+ * A project used as the run's working folder: its root's entries, everything below `.claude`, and everything below a root
+ * folder that is not in `before` (so new). Null when `root` is not a real folder. Links not followed.
+ */
+export async function listWorkingFolder(root: string, before: Set<string> | null = null): Promise<Set<string> | null> {
+  const st = await lstat(root).catch(() => null);
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
+  const out = new Set<string>();
+  let top: Dirent[];
+  try { top = await readdir(root, { withFileTypes: true }); } catch { return out; }
+  for (const e of top) {
+    out.add(e.name);
+    if (!e.isDirectory() || (e.name !== '.claude' && (!before || before.has(e.name)))) continue;
+    for (const r of await listEntries(join(root, e.name)) ?? []) out.add(`${e.name}/${r}`);
+  }
+  return out;
+}
+
 /** Removes the entries of `root` that are not in `before` and are empty (see above). Returns what it removed. */
-export async function removeNewEmptyEntries(root: string, before: Set<string> | null, alsoRemove: (rel: string, path: string) => Promise<boolean> = async () => false): Promise<string[]> {
+export async function removeNewEmptyEntries(root: string, before: Set<string> | null, alsoRemove: (rel: string, path: string) => Promise<boolean> = async () => false, list: (root: string) => Promise<Set<string> | null> = listEntries): Promise<string[]> {
   if (!before) return [];
-  const now = await listEntries(root);
+  const now = await list(root);
   if (!now) return [];
   // Deepest first, so a new folder holding only new empty entries is empty by the time it is reached.
   const fresh = [...now].filter((r) => !before.has(r)).sort((a, b) => b.split('/').length - a.split('/').length || b.localeCompare(a));
@@ -60,6 +82,10 @@ export async function removeNewEmptyEntries(root: string, before: Set<string> | 
   }
   return removed;
 }
+
+/** Removes what the sandbox left in the project used as the working folder (see `listWorkingFolder`). */
+export const removeNewEmptyWorkingEntries = (projectDir: string, before: Set<string> | null): Promise<string[]> =>
+  removeNewEmptyEntries(projectDir, before, async () => false, (root) => listWorkingFolder(root, before));
 
 /** Every entry below `<projectDir>/.git`; null when `.git` is not a real folder. */
 export const listGitEntries = (projectDir: string): Promise<Set<string> | null> => listEntries(join(projectDir, '.git'));

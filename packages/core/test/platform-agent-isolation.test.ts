@@ -447,6 +447,22 @@ describe('phase 8a: what the Linux sandbox leaves in .git', () => {
     expect((await launcher.integrity.status(project)).quarantined).toBe(false);
   });
 
+  it('a run in the project: the mount points left at its root are removed; an empty file the app writes in a creative, and one there before, stay', async () => {
+    const { project } = layout();
+    gitLayout(project);
+    writeFileSync(join(project, '.yarnrc'), '');
+    const launcher = isolatedLauncher(writingRunner(() => {
+      mountPoints(project);
+      mkdirSync(join(project, 'creatives', 'c1', 'work'), { recursive: true });
+      writeFileSync(join(project, 'creatives', 'c1', 'work', '.gitkeep'), '');
+    }), AVAILABLE);
+    expect((await (await launcher.start(startInput(project))).done).status).toBe('succeeded');
+    for (const n of ['.npmrc', '.env', '.env.local', 'package.json', '.gitmodules', 'bunfig.toml', '.claude/commands', '.claude/agents', 'node_modules']) expect(existsSync(join(project, n)), n).toBe(false);
+    expect(existsSync(join(project, 'creatives', 'c1', 'work', '.gitkeep'))).toBe(true);
+    expect(existsSync(join(project, '.yarnrc'))).toBe(true);
+    expect((await launcher.integrity.status(project)).quarantined).toBe(false);
+  });
+
   it('a video analysis: agent configuration with content in the frames folder still quarantines', async () => {
     const { project } = layout();
     gitLayout(project);
