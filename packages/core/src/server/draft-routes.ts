@@ -74,8 +74,11 @@ export function registerDraftRoutes(app: FastifyInstance, ctx: DraftRoutesCtx): 
       target: req.params.c ?? PROJECT_LOCK_SCOPE,
     };
   };
-  /** The person's lock on the target is freed (a saved or discarded draft). */
-  const release = (p: ProjectRef, target: string) => ctx.platform.released(p.projectSlug, [target]);
+  /** The person's lock on the target is freed (a saved or discarded draft), and the draft's preview links end (decision 2245). */
+  const release = (p: ProjectRef, owner: DraftOwner, target: string) => {
+    ctx.previews.revokeVersion({ creativeDir: ctx.drafts.dir(p, owner, target), n: 0 });
+    ctx.platform.released(p.projectSlug, [target]);
+  };
 
   for (const base of ['/api/projects/:slug/creatives/:c/draft', '/api/projects/:slug/brand/draft']) {
     app.post<{ Params: Params }>(base, async (req) => {
@@ -87,7 +90,7 @@ export function registerDraftRoutes(app: FastifyInstance, ctx: DraftRoutesCtx): 
     app.delete<{ Params: Params }>(base, async (req) => {
       const { p, owner, target } = await scope(req);
       await ctx.drafts.discard(p, owner, target);
-      release(p, target);
+      release(p, owner, target);
       return { ok: true };
     });
 
@@ -146,7 +149,7 @@ export function registerDraftRoutes(app: FastifyInstance, ctx: DraftRoutesCtx): 
       const { p, owner, target } = await scope(req);
       const b = parse(saveSchema, req.body);
       const out = await ctx.drafts.save(p, owner, target, b.message, b.overwrite ?? [], b.takeServer ?? []);
-      if ('version' in out) release(p, target);
+      if ('version' in out) release(p, owner, target);
       return out;
     });
   }

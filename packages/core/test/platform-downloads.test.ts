@@ -170,6 +170,16 @@ describe('export downloads on the platform', () => {
     }
   });
 
+  it('a file with a long name downloads: no 414 (decision 2245)', async () => {
+    const { ws, member, exportUrl, dl } = await boot();
+    const { download } = (await member('POST', exportUrl, {})).json() as Answer;
+    const name = `${'spot-autunno-instagram-reel-'.repeat(8)}finale.png`;
+    writeFileSync(join(dir, 'downloads', ws.id, download.id, name), PNG);
+    const r = await member('GET', dl(download.id, `/files/${encodeURIComponent(name)}`));
+    expect(r.statusCode).toBe(200);
+    expect(r.rawPayload.equals(PNG)).toBe(true);
+  });
+
   it('a range outside the file is 416; HEAD on a file answers its headers only', async () => {
     const { member, exportUrl, dl } = await boot();
     const { download } = (await member('POST', exportUrl, {})).json() as Answer;

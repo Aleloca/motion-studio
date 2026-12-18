@@ -439,7 +439,8 @@ export function platformHooks(queue: Pick<JobQueue, 'actorOf'>, deps: Pick<Serve
 
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // requestTimeout 0: /api/bridge/approve stays pending while the user decides (up to 10 min); Node's default would cut it at 5.
-  const app = Fastify({ logger: false, requestTimeout: 0, connectionTimeout: 0 });
+  // Decision 2245: a file name in a route parameter may be long (encoded, past Fastify's default of 100 characters: 414).
+  const app = Fastify({ logger: false, requestTimeout: 0, connectionTimeout: 0, maxParamLength: 2048 });
   if (deps.onRoute) {
     const tell = deps.onRoute;
     app.addHook('onRoute', (r) => { for (const method of [r.method].flat()) tell({ method, url: r.url }); });

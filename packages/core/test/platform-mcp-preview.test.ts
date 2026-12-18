@@ -221,6 +221,23 @@ describe('preview links through the MCP', { timeout: 120_000 }, () => {
     expect((await get(new URL(version.url).pathname)).status).toBe(200);
   });
 
+  it('a draft\'s links end when it is saved or discarded; a version\'s link stays (decision 2245)', async () => {
+    const { at, m } = await setup();
+    expect((await call(m, 'write_file', { ...at, path: `compositions/${FORMAT}/composition.json`, text: composition('#c02060') })).isError).toBeFalsy();
+    const draft = linkOf(await call(m, 'preview_draft', { ...at, format: FORMAT }));
+    const version = linkOf(await call(m, 'preview_version', { ...at, version: 1, format: FORMAT }));
+    expect((await get(new URL(draft.url).pathname)).status).toBe(200);
+    const saved = await call(m, 'save_draft', { ...at, message: 'pink' });
+    expect(saved.isError, JSON.stringify(saved)).toBeFalsy();
+    expect((await get(new URL(draft.url).pathname)).status).toBe(404);
+    expect((await get(new URL(version.url).pathname)).status).toBe(200);
+    expect((await call(m, 'open_draft', at)).isError).toBeFalsy();
+    expect((await call(m, 'write_file', { ...at, path: `compositions/${FORMAT}/composition.json`, text: composition('#30a050') })).isError).toBeFalsy();
+    const second = linkOf(await call(m, 'preview_draft', { ...at, format: FORMAT }));
+    expect((await call(m, 'discard_draft', at)).isError).toBeFalsy();
+    expect((await get(new URL(second.url).pathname)).status).toBe(404);
+  });
+
   it('writing to the draft after minting is seen on renew', async () => {
     const { at, m } = await setup();
     const draft = linkOf(await call(m, 'preview_draft', { ...at, format: FORMAT }));
