@@ -157,11 +157,43 @@ function schemaSection(section: string): string | null {
   return def === undefined ? null : JSON.stringify({ [`#/$defs/${section}`]: def }, null, 2);
 }
 
+/**
+ * Guide topic `contract` (decision 2246): written for the person's Claude, who works in a draft through the tools, not in
+ * the project's folder turn by turn. The composition's own rules are CONTEXT_MD's text: its composition section, up to
+ * its brand section.
+ */
+const COMPOSITION_RULES = CONTEXT_MD.slice(CONTEXT_MD.indexOf('### The composition'), CONTEXT_MD.indexOf('## Brand and assets')).trimEnd()
+  .replace('The full JSON Schema is `.studio/composition.schema.json`.', 'The full JSON Schema is `guide` topic `schema` (by section).');
+const CONTRACT = `# The composition contract
+
+Motion Studio renders the final videos and images itself: you write **compositions**, never rendered media.
+
+## In your draft
+\`open_draft\` gives you one folder per main format of the creative:
+\`\`\`
+compositions/<format>/
+  composition.json          the composition (schema motion-studio/composition@1)
+  assets/...                every image, video, audio, font and SVG it uses (copies: never reference files outside the folder)
+  layers/*.html             optional html layers
+work/                       the creative's working folder: notes and sources, never rendered
+\`\`\`
+- Bring a file of the project's Assets into a composition with \`copy_from_assets\`; files from the person's computer arrive in Assets through \`upload_link\`.
+- Formats that follow another one (linked formats) are not in the draft: Motion Studio fills them in from the one they follow. Do not create them.
+- Each format is a dedicated **recomposition** (adapted layout, resized text, safe zones respected), never a crop of a master: width and height are the format's (\`list_formats\`).
+- **Never render media and never install renderers** (Remotion, Playwright, Puppeteer, headless browsers, animation libraries). The services (\`generate_image\`, \`tts\`, \`sound_effect\`, \`music\`, \`stock_search\`, \`fonts_fetch\`) prepare assets; the paid ones ask the person first.
+- \`validate_draft\` runs the server's own checks: fix every problem it lists before \`save_draft\`. Advisory warnings (a layer that looks like it uses the network) do not block. \`preview_draft\` gives the person a link to watch it.
+
+${COMPOSITION_RULES}
+
+## Brand and assets
+- \`get_brand\`: the brand kit (colors, fonts, logos, tone, dos and don'ts) and its guidelines. Brand rules take precedence over generic choices.
+- \`list_assets\`: the project's Assets with description and tags, and the brand references. Use them before generating new ones; keep the attribution of stock files.`;
+
 /** The text of a guide topic (`section`: the schema's, see schemaSections), or null for an unknown section. */
 export function guideText(topic: GuideTopic, section?: string): string | null {
   switch (topic) {
     case 'start': return START;
-    case 'contract': return CONTEXT_MD;
+    case 'contract': return CONTRACT;
     case 'schema': return section === undefined ? schemaIndex() : schemaSection(section);
     case 'review': return REVIEW;
     case 'paid': return PAID;

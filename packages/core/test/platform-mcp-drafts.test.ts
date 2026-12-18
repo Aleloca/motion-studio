@@ -162,6 +162,20 @@ describe('the draft tools through the MCP', { timeout: 120_000 }, () => {
     }
   });
 
+  it('open_draft from_version starts from an older version and saves as the next (decision 2246)', async () => {
+    const { at, m } = await setup();
+    expect((await call(m, 'open_draft', at)).isError).toBeFalsy();
+    expect((await call(m, 'write_file', { ...at, path: `compositions/${FORMAT}/composition.json`, text: composition('#30a050') })).isError).toBeFalsy();
+    expect(text(await call(m, 'save_draft', { ...at, message: 'green' }))).toBe('Saved as v2. The draft is closed.');
+    const opened = await call(m, 'open_draft', { ...at, from_version: 1 });
+    expect(opened.isError, text(opened)).toBeFalsy();
+    expect(text(opened)).toContain('based on v2');
+    expect(text(await call(m, 'read_file', { ...at, path: `compositions/${FORMAT}/composition.json` }))).toContain('#2060c0');
+    const twice = await call(m, 'open_draft', { ...at, from_version: 1 });
+    expect(twice.isError).toBe(true);
+    expect(text(await call(m, 'save_draft', { ...at, message: 'blue again' }))).toBe('Saved as v3. The draft is closed.');
+  });
+
   it('a version saved from a draft is origin mcp by the person, and the lock is released', async () => {
     const { ws, bob, at, slug, projectDir, lockOf } = await setup();
     const v1 = (await new CreativeStore(projectDir).readVersions(slug))[0]!;

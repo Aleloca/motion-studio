@@ -81,13 +81,17 @@ export function registerDraftTools(add: AddMcpTool): void {
   add({
     name: 'open_draft',
     routes: routes(`POST ${D}`),
-    description: 'Opens your private draft of a creative: a copy of its latest version\'s compositions (`compositions/<format>/…`) and its `work/` folder, to edit with the file tools and save as the next version. Takes the creative\'s lock for the person. Re-opening returns the same draft. `formats`: only these main formats (default: all).',
+    description: 'Opens your private draft of a creative: a copy of its latest version\'s compositions (`compositions/<format>/…`) and its `work/` folder, to edit with the file tools and save as the next version. Takes the creative\'s lock for the person. Re-opening returns the same draft. `formats`: only these main formats (default: all). '
+      + '`from_version`: start from an older version instead (only with no draft open: save or discard it first); saving makes the next version, and a colleague\'s change since is a conflict.',
     input: {
       workspace: where.workspace, project: where.project, creative: z.string().describe('the creative slug'),
       formats: z.array(z.string()).optional().describe('main format ids to include (default: all the brief\'s main formats)'),
+      from_version: z.number().int().min(1).optional().describe('an older version number to start from, as list_versions shows it (default: the latest)'),
     },
-    run: guarded(async (ctx, a: Where & { creative: string; formats?: string[] }) => {
-      const v = await ctx.call<DraftView>('POST', await draftPath(ctx, a), a.formats ? { formats: a.formats } : {});
+    run: guarded(async (ctx, a: Where & { creative: string; formats?: string[]; from_version?: number }) => {
+      const v = await ctx.call<DraftView>('POST', await draftPath(ctx, a), {
+        ...(a.formats ? { formats: a.formats } : {}), ...(a.from_version !== undefined ? { fromVersion: a.from_version } : {}),
+      });
       return textResult(viewText(v));
     }),
   });

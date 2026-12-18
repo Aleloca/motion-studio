@@ -4920,6 +4920,8 @@ export const it: Messages = {
     behind: 'Mentre salvavi è comparsa una versione più recente: salva di nuovo (la bozza resta).',
     nothing: 'Nella bozza non è cambiato niente: non c\'è niente da salvare.',
     bothSides: (p: { unit: string }) => `${p.unit}: è sia in overwrite sia in take_server: scegli una delle due parti.`,
+    exists: 'Hai già una bozza di questa creatività: salvala o scartala prima di partire da un\'altra versione.',
+    versionMissing: (p: { version: number }) => `Questa creatività non ha la versione ${p.version}.`,
     previewMissing: (p: { format: string }) => `La bozza non ha una composizione per ${p.format}: scrivi prima compositions/${p.format}/composition.json.`,
     previewInvalid: (p: { format: string }) => `La composizione di ${p.format} nella bozza ha dei problemi (validate_draft li elenca): correggili, poi chiedi di nuovo l'anteprima.`,
   },

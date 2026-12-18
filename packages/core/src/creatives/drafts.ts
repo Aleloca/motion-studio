@@ -68,12 +68,12 @@ interface DraftMeta { base: number; seeded: Record<string, string>; formats: str
 export type DraftCode =
   | 'path-refused' | 'not-found' | 'draft-missing' | 'draft-file-missing' | 'draft-file-too-large' | 'draft-too-large'
   | 'edit-not-unique' | 'draft-not-text' | 'draft-content' | 'format-not-primary' | 'draft-asset-missing' | 'draft-nothing'
-  | 'draft-both-sides';
+  | 'draft-both-sides' | 'draft-exists' | 'version-missing';
 
 const STATUS: Record<DraftCode, 400 | 404 | 409 | 413 | 422> = {
   'path-refused': 400, 'not-found': 404, 'draft-missing': 404, 'draft-file-missing': 404, 'draft-file-too-large': 413,
   'draft-too-large': 413, 'edit-not-unique': 422, 'draft-not-text': 422, 'draft-content': 400, 'format-not-primary': 400,
-  'draft-asset-missing': 404, 'draft-nothing': 409, 'draft-both-sides': 400,
+  'draft-asset-missing': 404, 'draft-nothing': 409, 'draft-both-sides': 400, 'draft-exists': 409, 'version-missing': 404,
 };
 
 /** A draft's refusal: its code is the answer's `code`, its text translated. */
@@ -96,6 +96,8 @@ export class DraftError extends CodedError {
       'draft-asset-missing': () => d.assetMissing({ path }),
       'draft-nothing': () => d.nothing,
       'draft-both-sides': () => d.bothSides({ unit: path }),
+      'draft-exists': () => d.exists,
+      'version-missing': () => d.versionMissing({ version: p.count ?? 0 }),
     };
     super(STATUS[code], text[code](), code);
     this.name = 'DraftError';
@@ -205,11 +207,17 @@ export class DraftService {
     return join(p.projectDir, '.studio', 'drafts', owner.userId, target);
   }
 
-  /** Opens the person's draft of `target`, seeding it when it does not exist (see the module comment). Re-opening returns it; `formats` it lacks are added, seeded from its base. */
-  open(p: ProjectRef, owner: DraftOwner, target: string, formats?: string[]): Promise<DraftView> {
+  /**
+   * Opens the person's draft of `target`, seeding it when it does not exist (see the module comment). Re-opening returns it;
+   * `formats` it lacks are added, seeded from its base. `fromVersion` (decision 2246, a new creative draft only): the
+   * compositions are that version's, while the base and the seeded hashes stay the latest version's, so the draft holds
+   * that version as the person's change: the save makes the next version, and a colleague's change since is a conflict.
+   */
+  open(p: ProjectRef, owner: DraftOwner, target: string, formats?: string[], fromVersion?: number): Promise<DraftView> {
     const dir = this.dir(p, owner, target);
     return this.mutex.run(dir, async () => {
       const existing = await this.readMeta(dir);
+      if (existing && fromVersion !== undefined) throw new DraftError('draft-exists');
       if (existing) {
         const extra = (formats ?? []).filter((f) => !existing.formats.includes(f));
         if (extra.length > 0 && target !== PROJECT_LOCK_SCOPE) {
@@ -243,7 +251,17 @@ export class DraftService {
           draftFormats = formats ? [...new Set(formats)] : primaries;
           const latest = versions.at(-1);
           base = latest?.n ?? 0;
-          for (const [k, v] of await this.seedFormats(p, target, dir, latest, draftFormats)) seeded.set(k, v);
+          const from = fromVersion === undefined ? latest : versions.find((v) => v.n === fromVersion);
+          if (fromVersion !== undefined && !from) throw new DraftError('version-missing', { count: fromVersion });
+          if (from && latest && from.n !== latest.n) {
+            // A format the older version lacks is seeded from the latest, so the draft never reads as its removal.
+            const has = (v: VersionEntry, f: string) => v.compositions?.some((c) => c.format === f && c.followsFormat === undefined) === true;
+            await this.seedFormats(p, target, dir, from, draftFormats.filter((f) => has(from, f)));
+            await this.seedFormats(p, target, dir, latest, draftFormats.filter((f) => !has(from, f)));
+            for (const [k, v] of await this.versionHashes(p, target, latest, draftFormats)) seeded.set(k, v);
+          } else {
+            for (const [k, v] of await this.seedFormats(p, target, dir, latest, draftFormats)) seeded.set(k, v);
+          }
           const work = new CreativeStore(p.projectDir).dir(target);
           if ((await isRealDirChain(work, ['work'])) === 'ok') {
             await this.copyTree(join(work, 'work'), dir, ['work'], workSkip);
@@ -460,6 +478,20 @@ export class DraftService {
   }
 
   /** `version`'s own compositions of `formats`, copied into the draft; their hashes (draft paths). */
+  /** The sha256 of every file of `version`'s compositions of `formats`, keyed as the draft names them (nothing copied). */
+  private async versionHashes(p: ProjectRef, slug: string, version: VersionEntry, formats: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const creativeDir = new CreativeStore(p.projectDir).dir(slug);
+    for (const f of formats) {
+      const entry = version.compositions?.find((c) => c.format === f && c.followsFormat === undefined);
+      if (!entry) continue;
+      const rels = ['outputs', `v${version.n}`, ...entry.dir.split('/')];
+      if ((await isRealDirChain(creativeDir, rels)) !== 'ok') continue;
+      for (const [k, v] of await hashes(join(creativeDir, ...rels), `compositions/${f}/`)) out.set(k, v);
+    }
+    return out;
+  }
+
   private async seedFormats(p: ProjectRef, slug: string, dir: string, version: VersionEntry | undefined, formats: string[]): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (!version) return out;

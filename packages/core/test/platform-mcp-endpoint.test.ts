@@ -280,10 +280,18 @@ describe('/mcp tools', () => {
     expect(mcpMayReach('HEAD', '/api/w/x/projects')).toBe(false);
   });
 
-  it('guide contract returns CONTEXT_MD; schema by section stays under 20 000 characters', async () => {
+  it('guide contract speaks of the draft and keeps CONTEXT_MD\'s composition rules (decision 2246); schema by section stays under 20 000 characters', async () => {
     const { admin } = await setup();
     const client = await connect(admin.token);
-    expect(textOf(await client.callTool({ name: 'guide', arguments: { topic: 'contract' } }))).toBe(CONTEXT_MD);
+    const contract = textOf(await client.callTool({ name: 'guide', arguments: { topic: 'contract' } }));
+    for (const word of ['validate_draft', 'copy_from_assets', 'compositions/<format>/', 'guide` topic `schema`']) expect(contract).toContain(word);
+    for (const word of ['outputs/vN', '.studio/composition.schema.json', 'This folder']) expect(contract).not.toContain(word);
+    expect(contract).not.toMatch(/\bturns?\b/);
+    // Every composition rule is CONTEXT_MD's own text: from the line after the schema's to its brand section.
+    const rules = (t: string) => t.slice(t.indexOf('\n', t.indexOf('The full JSON Schema is')) + 1, t.indexOf('## Brand and assets')).trimEnd();
+    expect(rules(contract).length).toBeGreaterThan(2_000);
+    expect(rules(contract)).toBe(rules(CONTEXT_MD));
+    expect(contract).not.toMatch(/view_frames|preview_frames|validate_composition|report_progress/);
     const index = textOf(await client.callTool({ name: 'guide', arguments: { topic: 'schema' } }));
     expect(index.length).toBeLessThan(20_000);
     const schema = JSON.parse(compositionSchemaFile()) as { $defs: Record<string, unknown> };

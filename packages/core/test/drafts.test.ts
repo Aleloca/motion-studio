@@ -197,6 +197,42 @@ describe('opening a draft', { timeout: 120_000 }, () => {
   });
 });
 
+describe('a draft from an older version (decision 2246)', { timeout: 120_000 }, () => {
+  it('starts from that version and saves as the next one; a colleague\'s change since is a conflict', async () => {
+    const slug = await create(['test-wide']);
+    const fill = (n: number) => comp(slug, n, 'test-wide').tracks[0]!.clips[0]!.props.fill;
+    const first = fill(1);
+    await openAs(ADA, slug);
+    await writeAs(ADA, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#111111'));
+    expect(await saveAs(ADA, slug, 'dark')).toMatchObject({ version: 2 });
+
+    actor = ADA;
+    const view = (await route('POST', D(slug), { fromVersion: 1 })).json() as DraftView;
+    expect(view.base).toBe(2);
+    expect(view.files.find((f) => f.path === 'compositions/test-wide/composition.json')).toMatchObject({ changed: true });
+    // A draft already open: save or discard it first.
+    const again = await route('POST', D(slug), { fromVersion: 1 });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().code).toBe('draft-exists');
+    expect(await saveAs(ADA, slug, 'back to the first')).toMatchObject({ version: 3 });
+    expect(fill(3)).toBe(first);
+
+    // From v2 while Bob saves v4 meanwhile: the composition is a conflict, never overwritten silently.
+    actor = ADA;
+    expect((await route('POST', D(slug), { fromVersion: 2 })).statusCode).toBe(200);
+    await openAs(BOB, slug);
+    await writeAs(BOB, slug, 'compositions/test-wide/composition.json', edited(slug, 'test-wide', '#222222'));
+    expect(await saveAs(BOB, slug, 'bob')).toMatchObject({ version: 4 });
+    expect(await saveAs(ADA, slug, 'ada')).toMatchObject({ conflicts: ['test-wide'] });
+
+    // A version that does not exist.
+    actor = BOB;
+    const missing = await route('POST', D(slug), { fromVersion: 9 });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json().code).toBe('version-missing');
+  });
+});
+
 describe('the file rules', { timeout: 120_000 }, () => {
   it('path rules: hostile paths, links planted in the draft, and paths outside the draft\'s kind are refused', async () => {
     const slug = await create(['test-wide']);

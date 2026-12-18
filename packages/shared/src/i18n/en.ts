@@ -4986,6 +4986,8 @@ export const en = {
     nothing: 'Nothing changed in the draft: there is nothing to save.',
     /** Remote MCP (spec §5.5): a unit named both in `overwrite` and in `take_server`. */
     bothSides: (p: { unit: string }) => `${p.unit}: named both in overwrite and in take_server: choose one side for it.`,
+    exists: 'You already have a draft of this creative: save it or discard it before starting one from another version.',
+    versionMissing: (p: { version: number }) => `This creative has no version ${p.version}.`,
     /** Remote MCP (spec §5.6): a draft preview of a format the draft has no composition of. */
     previewMissing: (p: { format: string }) => `The draft has no composition for ${p.format}: write compositions/${p.format}/composition.json first.`,
     /** A draft preview of a composition with problems. */

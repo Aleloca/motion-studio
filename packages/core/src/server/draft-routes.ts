@@ -28,7 +28,7 @@ import { CodedError, type WorkspaceStore } from '../workspace-store.ts';
 
 const MiB = 1024 * 1024;
 const pathSchema = z.string().min(1).max(1024);
-const openSchema = z.strictObject({ formats: z.array(z.string().min(1).max(200)).max(50).optional() });
+const openSchema = z.strictObject({ formats: z.array(z.string().min(1).max(200)).max(50).optional(), fromVersion: z.number().int().min(1).max(1_000_000).optional() });
 const writeSchema = z.strictObject({ path: pathSchema, text: z.string().optional(), base64: z.string().optional() });
 const editSchema = z.strictObject({ path: pathSchema, oldText: z.string().min(1), newText: z.string() });
 const copySchema = z.strictObject({ assetPath: pathSchema, to: pathSchema });
@@ -83,8 +83,9 @@ export function registerDraftRoutes(app: FastifyInstance, ctx: DraftRoutesCtx): 
   for (const base of ['/api/projects/:slug/creatives/:c/draft', '/api/projects/:slug/brand/draft']) {
     app.post<{ Params: Params }>(base, async (req) => {
       const { p, owner, target } = await scope(req);
-      const { formats } = parse(openSchema, req.body);
-      return ctx.drafts.open(p, owner, target, target === PROJECT_LOCK_SCOPE ? undefined : formats);
+      const { formats, fromVersion } = parse(openSchema, req.body);
+      if (target === PROJECT_LOCK_SCOPE) return ctx.drafts.open(p, owner, target);
+      return ctx.drafts.open(p, owner, target, formats, fromVersion);
     });
 
     app.delete<{ Params: Params }>(base, async (req) => {
