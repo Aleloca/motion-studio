@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { mcpAuthorizeRequestSchema, type McpConnectionView, type OAuthAuthorizeResponse } from '@motion-studio/shared';
 import { t } from '../../i18n.ts';
@@ -155,7 +156,8 @@ export async function registerOAuthServerRoutes(
     const oauthError = (reply: FastifyReply, error: string, status = 400) => reply.status(status).send({ error });
 
     scope.post('/oauth/register', async (req, reply) => {
-      ctx.rateLimit(`oauth-register:${req.ip}`, 10, 60 * MINUTE);
+      // Decision 2243: the people behind one address (an office, claude.ai's own) register as many connectors.
+      ctx.rateLimit(`oauth-register:${req.ip}`, 100, 60 * MINUTE);
       reply.header('Cache-Control', 'no-store');
       try {
         const c = clients.register(req.body);
@@ -170,11 +172,14 @@ export async function registerOAuthServerRoutes(
     });
 
     scope.post('/oauth/token', async (req, reply) => {
-      ctx.rateLimit(`oauth-token:${req.ip}`, 20, MINUTE);
+      // Decision 2243: tight per connector, only a wide cap per address (many people share one; a client id made up per
+      // request still meets the cap). Codes and tokens are long random values: the limits protect the server, not secrets.
+      ctx.rateLimit(`oauth-token-ip:${req.ip}`, 600, MINUTE);
       reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
       const grant = str(body, 'grant_type');
       const clientId = str(body, 'client_id');
+      if (clientId) ctx.rateLimit(`oauth-token:${createHash('sha256').update(clientId).digest('base64url')}`, 30, MINUTE);
       if (grant === undefined) return oauthError(reply, 'invalid_request');
       if (grant !== 'authorization_code' && grant !== 'refresh_token') return oauthError(reply, 'unsupported_grant_type');
       if (!clientId) return oauthError(reply, 'invalid_request');
