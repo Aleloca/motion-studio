@@ -48,7 +48,7 @@ Then create a workspace and a project, open **Creatives → New creative**, writ
 
 ## Server
 
-A team runs one server and everyone signs in to it from a browser or the desktop app. It is a single container (`ghcr.io/aleloca/motion-studio`, tags `0.3.0`, `0.3`, `latest`) with everything it runs inside: git, FFmpeg, Chrome, Whisper and Claude Code.
+A team runs one server and everyone signs in to it from a browser or the desktop app. It is a single container (`ghcr.io/aleloca/motion-studio`, tags `0.3.1`, `0.3`, `latest`) with everything it runs inside: git, FFmpeg, Chrome, Whisper and Claude Code.
 
 - **Where things run.** The app and the live preview are served on two hostnames of your own; the agents and the renders run in the container, in a sandbox, away from the database and other workspaces; projects live on the host's disk and are mirrored to an S3 bucket.
 - **Needs.** A Linux host with Docker Engine and Compose v2, Ubuntu 24.04 or later (AppArmor 4), about 4 vCPU and 8 GB of memory, two hostnames, HTTPS (your reverse proxy, or the standalone compose file with its own Caddy) and, recommended, an S3-compatible bucket for backups (the server also runs without one).

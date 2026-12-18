@@ -1,6 +1,6 @@
 {
   "name": "motion-studio",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "The skill and commands for working on your self-hosted Motion Studio server's projects from Claude Code, through the server's remote MCP connector (add it with: claude mcp add --transport http motion-studio https://<your server>/mcp).",
   "author": { "name": "Aleloca" },
   "homepage": "https://github.com/Aleloca/motion-studio",

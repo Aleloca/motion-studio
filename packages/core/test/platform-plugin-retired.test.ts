@@ -143,20 +143,20 @@ describe('the plugin routes', () => {
   });
 });
 
-describe('the plugin 0.3.0', () => {
+describe('the plugin since 0.3.0', () => {
   const plugin = join(REPO, 'plugin');
 
-  it('plugin.json is 0.3.0 and declares no mcpServers', () => {
+  it('plugin.json declares no mcpServers; the plugin, the marketplace and the desktop app share the root\'s version', () => {
+    const root = (JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')) as { version: string }).version;
+    expect(root).toMatch(/^0\.3\.\d+$/);
     const manifest = JSON.parse(readFileSync(join(plugin, '.claude-plugin', 'plugin.json'), 'utf8')) as Record<string, unknown>;
-    expect(manifest.version).toBe('0.3.0');
+    expect(manifest.version).toBe(root);
     expect(manifest).not.toHaveProperty('mcpServers');
     expect(existsSync(join(plugin, '.mcp.json'))).toBe(false);
     expect(existsSync(join(plugin, 'server'))).toBe(false);
     const market = JSON.parse(readFileSync(join(REPO, '.claude-plugin', 'marketplace.json'), 'utf8')) as { plugins: Array<{ version?: string }> };
-    expect(market.plugins[0]!.version).toBe('0.3.0');
-    for (const f of ['package.json', 'apps/desktop/package.json']) {
-      expect((JSON.parse(readFileSync(join(REPO, f), 'utf8')) as { version: string }).version, f).toBe('0.3.0');
-    }
+    expect(market.plugins[0]!.version).toBe(root);
+    expect((JSON.parse(readFileSync(join(REPO, 'apps/desktop/package.json'), 'utf8')) as { version: string }).version).toBe(root);
   });
 
   it('the skill and the commands name only the remote tools, and tell how to add the connector', () => {
