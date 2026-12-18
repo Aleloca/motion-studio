@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Composition } from '@motion-studio/shared';
-import type { CdpClient, CdpEvent } from '../src/render/cdp-pipe.ts';
+import { CdpError, type CdpClient, type CdpEvent } from '../src/render/cdp-pipe.ts';
 import { allowedPrefix, BASE_FLAGS, interceptRequests, isAllowedRequest, NETWORK_API_GUARD, networkLockdownFlags } from '../src/render/isolation.ts';
 import { imageSize, splitSegments } from '../src/render/capture.ts';
 import { mixClips, mixGraph } from '../src/render/audio-mix.ts';
@@ -220,6 +220,34 @@ describe('runtime warnings that never fail a render', () => {
     expect(readFileSync(out).equals(jpeg)).toBe(true);
     await expect(renderComposition({ dir, versionDir: 'outputs/v1', composition, format, out: join(dir, 'outputs', 'v1', 'g.jpg'), provider: providerWith('layerError'), signal: new AbortController().signal }))
       .rejects.toMatchObject({ code: 'runtimeErrors' });
+  });
+});
+
+describe('a renderer that crashes during a call', () => {
+  it('is reported as crashed when the crash arrives just after the call failed; a lost page with no crash stays loadFailed', async () => {
+    const dir = join(work, 'late-crash');
+    mkdirSync(join(dir, 'outputs', 'v1', 'compositions', 'f'), { recursive: true });
+    const composition = { $schema: 'motion-studio/composition@1', width: 320, height: 180, fps: 30, duration: 0, background: '#000000', fonts: [], scenes: [], tracks: [] } as unknown as Composition;
+    const format = { id: 'f', channel: 'Test', name: 'F', width: 320, height: 180, kind: 'image', extensions: ['jpg'] } as never;
+    const provider = (crashAfterMs: number | null): ChromiumProvider => {
+      const waiters: Array<() => void> = [];
+      const p: { failure: { code: 'crashed'; message: string } | null } & ChromiumProvider = {
+        kind: 'system', failure: null, close: async () => {},
+        settle: (ms) => new Promise<void>((r) => { waiters.push(r); setTimeout(r, Math.min(ms, 300)); }),
+        open: async () => ({
+          info: { duration: 0, fps: 30, width: 320, height: 180, frames: 1, errors: [] },
+          seek: async () => {}, errors: async () => [], close: async () => {},
+          capture: async () => {
+            if (crashAfterMs !== null) setTimeout(() => { p.failure = { code: 'crashed', message: 'a renderer crashed (inspector)' }; for (const w of waiters) w(); }, crashAfterMs);
+            throw new CdpError('Runtime.evaluate: Target closed', 'remote');
+          },
+        }),
+      };
+      return p;
+    };
+    const render = (pr: ChromiumProvider, name: string) => renderComposition({ dir, versionDir: 'outputs/v1', composition, format, out: join(dir, 'outputs', 'v1', name), provider: pr, signal: new AbortController().signal });
+    await expect(render(provider(50), 'a.jpg')).rejects.toMatchObject({ code: 'crashed' });
+    await expect(render(provider(null), 'b.jpg')).rejects.toMatchObject({ code: 'loadFailed' });
   });
 });
 

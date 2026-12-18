@@ -152,6 +152,9 @@ export function toRenderError(e: unknown): RenderError {
   return new RenderError('loadFailed', e instanceof Error ? e.message : String(e));
 }
 
+/** How long a failed render waits for the browser's crash report (see `reason`). */
+const CRASH_REPORT_MS = 1_000;
+
 const failing = (errors: RuntimeErrorInfo[]) => errors.filter((e) => !IGNORED_RUNTIME_ERRORS.has(e.code));
 const warningsOf = (lists: RuntimeErrorInfo[][]) => {
   const seen = new Set<string>();
@@ -198,8 +201,14 @@ export async function renderComposition(o: RenderCompositionOptions): Promise<Re
   const pages: RenderPage[] = [];
   let warnings: RuntimeErrorInfo[] = [];
   let overflows: RuntimeErrorInfo[] = [];
-  /** The error the render reports: the browser's own failure, a user cancel, the time limit, else the first error. */
-  const reason = (e: unknown): RenderError => {
+  /**
+   * The error the render reports: the browser's own failure, a user cancel, the time limit, else the first error. A call
+   * that failed on a page (not a timeout) may be a renderer that crashed: the crash report is waited for, up to
+   * CRASH_REPORT_MS, before the browser is closed and stops reporting.
+   */
+  const reason = async (e: unknown): Promise<RenderError> => {
+    const lost = (e instanceof CdpError && e.code !== 'timeout') || (e instanceof RenderError && e.code === 'loadFailed');
+    if (lost && !o.provider.failure && !o.signal.aborted && !ctl.signal.aborted) await o.provider.settle?.(CRASH_REPORT_MS);
     const f = o.provider.failure;
     if (f) return new RenderError(f.code, f.message);
     if (o.signal.aborted) return new RenderError('cancelled', 'cancelled');
@@ -290,7 +299,7 @@ export async function renderComposition(o: RenderCompositionOptions): Promise<Re
         try {
           await encodeSegment(page, seg, { fps: c.fps, encoded: qs.capture, ...capture, signal: ctl.signal, raw, start, onFrame: tick });
         } catch (e) {
-          ctl.abort(reason(e)); // stop the other segments at once
+          ctl.abort(await reason(e)); // stop the other segments at once
           throw e;
         }
         return file;
@@ -331,7 +340,7 @@ export async function renderComposition(o: RenderCompositionOptions): Promise<Re
     await rename(tempOut, o.out);
     return { file: o.out, sha256, width: c.width, height: c.height, durationSec: null, frames: 1, encoder: null, audio: false, warnings, ...(overflows.length ? { textOverflows: overflows } : {}) };
   } catch (e) {
-    const err = reason(e);
+    const err = await reason(e);
     // Failed: the browser goes first, as a whole group (a page may be stuck in a loop; closing it politely would wait).
     await o.provider.close().catch(() => {});
     throw err;

@@ -6,6 +6,7 @@ import { readRegularFile } from '../safe-read.ts';
 import { join } from 'node:path';
 import { imageSize, seekAndGrab } from './capture.ts';
 import { RenderError, type CaptureFormat, type ChromiumProvider, type RenderPage, type RuntimeErrorInfo } from './chromium-provider.ts';
+import { CdpError } from './cdp-pipe.ts';
 
 /**
  * A few frames of a composition, small, without encoding anything (Task 5b): the storyboard thumbnails (scene starts and
@@ -105,6 +106,9 @@ export async function renderFrames(o: RenderFramesOptions): Promise<RenderFrames
       .slice(0, 20);
     return { frames, errors };
   } catch (e) {
+    // As a render does (renderer.ts `reason`): a call that failed on a page may be a crash whose report is still coming.
+    const lost = (e instanceof CdpError && e.code !== 'timeout') || (e instanceof RenderError && e.code === 'loadFailed');
+    if (lost && !o.provider.failure && !o.signal.aborted && !ctl.signal.aborted) await o.provider.settle?.(1_000);
     const f = o.provider.failure;
     if (f) throw new RenderError(f.code, f.message);
     if (o.signal.aborted) throw new RenderError('cancelled', 'cancelled');

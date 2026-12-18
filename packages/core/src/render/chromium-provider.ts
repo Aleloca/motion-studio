@@ -130,6 +130,11 @@ export interface ChromiumProvider {
   open(o: OpenPageOptions): Promise<RenderPage>;
   /** Set once the browser failed on its own (watchdog, crash, an isolation failure): the render reports this reason. */
   readonly failure?: RenderFailure | null;
+  /**
+   * Waits up to `ms` for the browser to report a failure of its own. A call on a page whose renderer was killed can fail
+   * before the browser's crash event arrives: the render waits for it before naming its reason.
+   */
+  settle?(ms: number): Promise<void>;
   /** Ends every page and the browser, leaving no process behind. Idempotent. */
   close(): Promise<void>;
 }
@@ -349,9 +354,21 @@ export class ChromeProvider implements ChromiumProvider {
     return f ? new RenderError(f.code, f.message) : null;
   }
 
+  private failWaiters: Array<() => void> = [];
+
+  settle(ms: number): Promise<void> {
+    if (this.failure || this.closing || !this.launched) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); this.failWaiters = this.failWaiters.filter((w) => w !== done); resolve(); };
+      const timer = setTimeout(done, ms);
+      this.failWaiters.push(done);
+    });
+  }
+
   private fail(f: RenderFailure): void {
     if (this.failure || this.closing) return;
     this.failure = f;
+    for (const w of [...this.failWaiters]) w();
     if (this.launched) {
       this.killBrowser(this.launched);
       this.launched.cdp.close(new CdpError(f.message, 'closed'));
