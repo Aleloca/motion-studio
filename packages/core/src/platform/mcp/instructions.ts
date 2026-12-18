@@ -9,6 +9,8 @@ import { CONTEXT_MD, compositionSchemaFile } from '../../project-template.ts';
 
 export const MCP_INSTRUCTIONS = `Motion Studio is a server a team shares to make motion-graphics videos and images. Workspaces hold projects; a project holds a brand kit, Assets (its files) and **creatives**. A creative has one brief, several **formats** (sizes such as instagram-post-1x1) and a history of **versions**; each version holds one composition per format (\`composition.json\` plus its files). You act as the signed-in person, with their role in each workspace: viewers can read only.
 
+When the person has not said which workspace and project to work in and more than one could fit, ask them which one, naming the candidates, before uploading, creating or changing anything. Never guess from a name.
+
 Call \`guide\` first (topic \`start\`), and read \`guide\` topic \`contract\` before writing any composition.
 
 How you change a creative (the draft loop):

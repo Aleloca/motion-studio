@@ -491,6 +491,9 @@ describe('the allow-list and the tools', () => {
     }
     // The tools the instructions point to for the project work.
     for (const name of ['create_creative', 'open_draft', 'export', 'wait_job', 'share_with_client', 'upload_link']) expect(MCP_INSTRUCTIONS).toContain(`\`${name}\``);
+    // Which project: asked when the person has not said and more than one could fit, never guessed (decision 2240).
+    expect(MCP_INSTRUCTIONS).toContain('ask them which one, naming the candidates');
+    expect(builtInMcpTools().find((t) => t.name === 'upload_link')!.description).toContain('ask the person which project');
     // I2: a conflict has a way out that keeps the colleague's change (the server's side), not only overwrite.
     for (const text of [MCP_INSTRUCTIONS, guideText('start')!]) expect(text).toContain('`take_server`');
   });

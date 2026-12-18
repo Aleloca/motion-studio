@@ -48,7 +48,7 @@ export function registerFileTools(add: AddMcpTool): void {
   add({
     name: 'upload_link',
     routes: routes('POST /api/w/:ws/projects/:slug/upload-links'),
-    description: 'A link to send files into the project. When the file is in your own environment (a file attached to the chat, a local path), send it yourself: '
+    description: 'A link to send files into the project. If the person has not said which project and more than one could fit, ask the person which project first. When the file is in your own environment (a file attached to the chat, a local path), send it yourself: '
       + '`curl -F file=@<path> <url>` (one -F per file). If the network refuses this server\'s domain, pass on the answer\'s steps to allow it in claude.ai '
       + '(Settings → Capabilities), and give them the link: opened in a browser it shows a file picker. Valid 15 minutes, up to 50 files of 200 MB each. '
       + 'Then call upload_status to see what arrived.',
