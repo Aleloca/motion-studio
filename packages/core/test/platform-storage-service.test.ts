@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
 import { CLAUDE_MD, CONTEXT_MD, GITATTRIBUTES, GITIGNORE } from '../src/project-template.ts';
@@ -150,6 +150,9 @@ describe('storage service', () => {
   });
 
   it('at most one snapshot per unit at a time; a change during a running snapshot is picked up by one more run', async () => {
+    // Only the test's own runs: the project's creating commit would otherwise schedule one more after 30 ms, racing them on
+    // a slow machine. (It hung once on GitHub's macOS runner, never locally: a failure prints the service's state.)
+    onTestFailed(() => { console.error('storage state', JSON.stringify({ blocked, status: s.status(), logs })); });
     let release!: () => void;
     let blocked = 0;
     const gate = new Promise<void>((r) => { release = r; });
@@ -159,7 +162,7 @@ describe('storage service', () => {
       list: (p) => store.list(p), delete: (k) => store.delete(k),
       put: async (k, b) => { if (blocked++ === 0) await gate; return store.put(k, b); },
     };
-    const s = service({ store: gated });
+    const s = service({ store: gated, debounceMs: 3_600_000 });
     const dir = await newProject();
     const first = s.syncUnitNow(dir);
     await vi.waitFor(() => expect(blocked).toBe(1), { timeout: 5_000, interval: 5 });

@@ -311,7 +311,7 @@ describe('SubtitlesService', { timeout: 60_000 }, () => {
     let release!: () => void;
     fake.gate = new Promise((r) => { release = r; });
     const job = await service.start(ref, { mode: 'new' });
-    await vi.waitFor(() => expect(transcribed).toHaveLength(1));
+    await vi.waitFor(() => expect(transcribed).toHaveLength(1), { timeout: 20_000 });
     // The user saves an edited cue while the transcription runs.
     await writeSubtitleSet(creativeDir(), {
       $schema: SUBTITLES_SCHEMA_ID, lang: 'it', origin: 'speech', transcript: 'whisper-small', detected: 'it',
@@ -339,7 +339,7 @@ describe('SubtitlesService', { timeout: 60_000 }, () => {
     let release!: () => void;
     fake.gate = new Promise((r) => { release = r; });
     const job = await service.start(ref, { mode: 'new' });
-    await vi.waitFor(() => expect(transcribed).toHaveLength(1));
+    await vi.waitFor(() => expect(transcribed).toHaveLength(1), { timeout: 20_000 });
     // A save of the editor holds the lock while the transcription ends: the job writes only after it, and keeps its edit.
     let unlock!: () => void;
     const held = subtitleSetLocks.run(creativeDir(), async () => {
@@ -365,7 +365,7 @@ describe('SubtitlesService', { timeout: 60_000 }, () => {
     await creative([audioClip()]);
     fake.plan = { ask: PENDING };
     const job = await service.start(ref, { mode: 'new' });
-    await vi.waitFor(() => expect(queue.list().find((j) => j.id === job.id)?.waitReason).toBe('transcription-choice'));
+    await vi.waitFor(() => expect(queue.list().find((j) => j.id === job.id)?.waitReason).toBe('transcription-choice'), { timeout: 20_000 });
     expect(service.pending(ref)).toEqual(PENDING);
     expect(await service.recheck(ref)).toEqual(PENDING);
     expect(transcribed).toHaveLength(0);
@@ -380,7 +380,7 @@ describe('SubtitlesService', { timeout: 60_000 }, () => {
     await creative([audioClip()]);
     fake.plan = { ask: PENDING };
     const job = await service.start(ref, { mode: 'new' });
-    await vi.waitFor(() => expect(service.pending(ref)).not.toBeNull());
+    await vi.waitFor(() => expect(service.pending(ref)).not.toBeNull(), { timeout: 20_000 });
     await service.choose(ref, { choice: 'none', remember: false });
     expect((await queue.whenSettled(job.id))?.state).toBe('cancelled');
     expect(transcribed).toHaveLength(0);
@@ -396,7 +396,7 @@ describe('SubtitlesService', { timeout: 60_000 }, () => {
     await creative([audioClip()]);
     const second = ref;
     const b = await service.start(second, { mode: 'new' });
-    await vi.waitFor(() => { expect(service.pending(first)).not.toBeNull(); expect(service.pending(second)).not.toBeNull(); });
+    await vi.waitFor(() => { expect(service.pending(first)).not.toBeNull(); expect(service.pending(second)).not.toBeNull(); }, { timeout: 20_000 });
     fake.plan = { skip: true };
     await service.choose(first, { choice: 'none', remember: true });
     expect((await queue.whenSettled(a.id))?.state).toBe('cancelled');

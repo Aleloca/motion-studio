@@ -408,26 +408,26 @@ describe('a layer canvas that loses its GPU context', () => {
   });
 
   it('render: a lost canvas the layer removes (it builds a new one each seek) is not waited for (I2)', async () => {
+    // The loss and the restore are dispatched by the test between the seeks, not on timers: the order is the point, and a
+    // slow machine must not move the loss before the first reply.
     let lose = false;
+    let win!: Window & typeof globalThis;
+    let lost: HTMLCanvasElement | null = null;
     const { request } = renderLayer((w) => {
+      win = w;
       (w as unknown as { msSeek: unknown }).msSeek = () => {
         w.document.querySelectorAll('canvas').forEach((c) => c.remove()); // a chart library that rebuilds
         const c = canvasIn(w);
-        if (lose) {
-          lose = false;
-          // Lost after this seek's reply; the next seek removes it before its restore, which so never reaches the window.
-          setTimeout(() => c.dispatchEvent(new w.Event('contextlost')), 150);
-          setTimeout(() => c.dispatchEvent(new w.Event('contextrestored')), 400);
-        }
+        if (lose) { lose = false; lost = c; }
       };
     }, 2_000);
     lose = true;
     expect(await request({ op: 'seek', t: 1 })).toMatchObject({ ok: true, canvasLosses: 0 });
-    await new Promise((r) => setTimeout(r, 200));
-    let t0 = performance.now();
+    // Lost after this seek's reply; the next seek removes it before its restore, which so never reaches the window.
+    lost!.dispatchEvent(new win.Event('contextlost'));
     expect(await request({ op: 'seek', t: 2 })).toMatchObject({ ok: true, canvasLosses: 1 });
-    await new Promise((r) => setTimeout(r, 300)); // the restore went to the removed canvas
-    t0 = performance.now();
+    lost!.dispatchEvent(new win.Event('contextrestored')); // to the removed canvas
+    const t0 = performance.now();
     expect(await request({ op: 'seek', t: 3 })).toMatchObject({ ok: true, canvasLosses: 1 });
     expect(performance.now() - t0).toBeLessThan(1_000);
   });
