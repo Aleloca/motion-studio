@@ -163,7 +163,9 @@ function schemaSection(section: string): string | null {
  * its brand section.
  */
 const COMPOSITION_RULES = CONTEXT_MD.slice(CONTEXT_MD.indexOf('### The composition'), CONTEXT_MD.indexOf('## Brand and assets')).trimEnd()
-  .replace('The full JSON Schema is `.studio/composition.schema.json`.', 'The full JSON Schema is `guide` topic `schema` (by section).');
+  .replace('The full JSON Schema is `.studio/composition.schema.json`.', 'The full JSON Schema is `guide` topic `schema` (by section).')
+  .replace('A version made in the editor names it in the next request, and an exact copy of its compositions is in `creatives/<slug>/work/editor/<format-id>/`.',
+    'A version made in the editor is the latest like any other: your draft starts from it, and `read_version` shows earlier ones.');
 const CONTRACT = `# The composition contract
 
 Motion Studio renders the final videos and images itself: you write **compositions**, never rendered media.

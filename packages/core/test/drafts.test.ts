@@ -225,6 +225,14 @@ describe('a draft from an older version (decision 2246)', { timeout: 120_000 }, 
     expect(await saveAs(BOB, slug, 'bob')).toMatchObject({ version: 4 });
     expect(await saveAs(ADA, slug, 'ada')).toMatchObject({ conflicts: ['test-wide'] });
 
+    // A version whose composition folder is gone: that format starts from the latest, never as its removal.
+    actor = ADA;
+    expect((await route('DELETE', D(slug))).statusCode).toBe(200);
+    rmSync(join(store().dir(slug), 'outputs', 'v1', 'compositions', 'test-wide'), { recursive: true, force: true });
+    const gone = (await route('POST', D(slug), { fromVersion: 1 })).json() as DraftView;
+    expect(gone.files.find((f) => f.path === 'compositions/test-wide/composition.json')).toMatchObject({ changed: false });
+    expect((await route('DELETE', D(slug))).statusCode).toBe(200);
+
     // A version that does not exist.
     actor = BOB;
     const missing = await route('POST', D(slug), { fromVersion: 9 });

@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { mcpAuthorizeRequestSchema, type McpConnectionView, type OAuthAuthorizeResponse } from '@motion-studio/shared';
 import { t } from '../../i18n.ts';
 import { codeCheck, parseBody, userActor as actor, type PlatformContext } from '../auth-routes.ts';
-import { PlatformError, requireTotpIfNeeded } from '../guards.ts';
+import { createRateLimit, PlatformError, requireTotpIfNeeded } from '../guards.ts';
 import { MCP_RESOURCE_PATH } from './connections.ts';
 import { isAllowedRedirect, isCimdClientId, OAuthError, type OAuthClients } from './oauth-clients.ts';
 
@@ -149,6 +148,8 @@ export async function registerOAuthServerRoutes(
 
   // ---- registration and token: called by the clients, no session; form-encoded or JSON ----
 
+  // The unsigned OAuth endpoints count in a limiter of their own: a flood of them never evicts the sign-in windows.
+  const oauthLimit = createRateLimit(ctx.now);
   await app.register(async (scope) => {
     scope.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 16 * 1024 }, (_req, body, done) => {
       done(null, parseForm(body as string));
@@ -157,7 +158,7 @@ export async function registerOAuthServerRoutes(
 
     scope.post('/oauth/register', async (req, reply) => {
       // Decision 2243: the people behind one address (an office, claude.ai's own) register as many connectors.
-      ctx.rateLimit(`oauth-register:${req.ip}`, 100, 60 * MINUTE);
+      oauthLimit(`register:${req.ip}`, 100, 60 * MINUTE);
       reply.header('Cache-Control', 'no-store');
       try {
         const c = clients.register(req.body);
@@ -172,14 +173,14 @@ export async function registerOAuthServerRoutes(
     });
 
     scope.post('/oauth/token', async (req, reply) => {
-      // Decision 2243: tight per connector, only a wide cap per address (many people share one; a client id made up per
-      // request still meets the cap). Codes and tokens are long random values: the limits protect the server, not secrets.
-      ctx.rateLimit(`oauth-token-ip:${req.ip}`, 600, MINUTE);
+      // Decision 2243: only a wide cap per address. Many people share one (claude.ai's), and a CIMD client id is the same
+      // for all of them, so nothing is counted per client: anyone could spend it. Codes and tokens are long random values:
+      // the cap protects the server, not secrets.
+      oauthLimit(`token:${req.ip}`, 600, MINUTE);
       reply.header('Cache-Control', 'no-store').header('Pragma', 'no-cache');
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
       const grant = str(body, 'grant_type');
       const clientId = str(body, 'client_id');
-      if (clientId) ctx.rateLimit(`oauth-token:${createHash('sha256').update(clientId).digest('base64url')}`, 30, MINUTE);
       if (grant === undefined) return oauthError(reply, 'invalid_request');
       if (grant !== 'authorization_code' && grant !== 'refresh_token') return oauthError(reply, 'unsupported_grant_type');
       if (!clientId) return oauthError(reply, 'invalid_request');

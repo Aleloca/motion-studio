@@ -9,10 +9,13 @@ The connector is live and released (v0.3.0). The deferred items are the ones tha
 address blocking each other, rows and bucket copies that only grow, links that look alive when they are not, downloads
 that fail on long names, and a guide written for the server's own agent.
 
-## 1. OAuth rate limits by connector, not by address
+## 1. OAuth rate limits: a wide cap per address only
 
-- `/oauth/token`: the tight limit is per `client_id` (30 a minute); per IP only a wide cap (600 a minute).
+- `/oauth/token`: 600 a minute per IP; nothing per `client_id`. (Changed after the final review: a CIMD client id, such as
+  claude.ai's, is the same for every person, so a per-client limit could be spent by anyone and block them all; and made-up
+  ids would have filled the shared limiter.)
 - `/oauth/register`: per IP 100 an hour (was 10).
+- Both count in a limiter of their own, so a flood never evicts the sign-in windows (password, TOTP).
 - `/oauth/authorize` (page and consent) unchanged: the person's own browser, already per user where it matters.
 - Tokens and codes are long random values: guessing stays useless; the limits only protect the server.
 

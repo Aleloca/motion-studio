@@ -254,10 +254,10 @@ export class DraftService {
           const from = fromVersion === undefined ? latest : versions.find((v) => v.n === fromVersion);
           if (fromVersion !== undefined && !from) throw new DraftError('version-missing', { count: fromVersion });
           if (from && latest && from.n !== latest.n) {
-            // A format the older version lacks is seeded from the latest, so the draft never reads as its removal.
-            const has = (v: VersionEntry, f: string) => v.compositions?.some((c) => c.format === f && c.followsFormat === undefined) === true;
-            await this.seedFormats(p, target, dir, from, draftFormats.filter((f) => has(from, f)));
-            await this.seedFormats(p, target, dir, latest, draftFormats.filter((f) => !has(from, f)));
+            // A format the older version lacks (or whose folder is gone) is seeded from the latest, so the draft never reads
+            // as its removal.
+            const copied = new Set([...(await this.seedFormats(p, target, dir, from, draftFormats)).keys()].map((k) => k.split('/')[1]));
+            await this.seedFormats(p, target, dir, latest, draftFormats.filter((f) => !copied.has(f)));
             for (const [k, v] of await this.versionHashes(p, target, latest, draftFormats)) seeded.set(k, v);
           } else {
             for (const [k, v] of await this.seedFormats(p, target, dir, latest, draftFormats)) seeded.set(k, v);

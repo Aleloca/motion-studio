@@ -3,6 +3,7 @@ import type { McpConnectionView, User } from '@motion-studio/shared';
 import { toUser, type UserRow } from '../accounts.ts';
 import { randomToken, sha256 } from '../crypto.ts';
 import type { PlatformDb } from '../db.ts';
+import { UPLOAD_LINK_KEEP_AFTER_MS } from './upload-links.ts';
 
 /** Where the connectors' MCP server answers, on the platform's origin; the resource their tokens are bound to. */
 export const MCP_RESOURCE_PATH = '/mcp';
@@ -163,7 +164,7 @@ export class McpConnections {
   }
 
   /**
-   * Decision 2244, hourly: the expired tokens and codes; the connections revoked more than 30 days ago, or not used for
+   * Decision 2244, hourly: the expired tokens and codes, the upload links past their keep window; the connections revoked more than 30 days ago, or not used for
    * 60 days (their refresh token expired 30 days after its issue) and without a live refresh token, with their tokens and
    * upload links (cascade); then the OAuth clients older than 30 days that no connection or pending code uses.
    */
@@ -171,6 +172,7 @@ export class McpConnections {
     const at = this.now();
     const tokens = Number(this.db.prepare('DELETE FROM mcp_tokens WHERE expires_at <= ?').run(at).changes);
     const codes = Number(this.db.prepare('DELETE FROM mcp_codes WHERE expires_at <= ?').run(at).changes);
+    this.db.prepare('DELETE FROM upload_links WHERE expires_at < ?').run(at - UPLOAD_LINK_KEEP_AFTER_MS);
     const connections = Number(this.db.prepare(
       `DELETE FROM mcp_connections WHERE (revoked_at IS NOT NULL AND revoked_at < ?)
          OR (revoked_at IS NULL AND COALESCE(last_used_at, created_at) < ?

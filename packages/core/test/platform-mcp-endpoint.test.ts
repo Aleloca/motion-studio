@@ -290,7 +290,11 @@ describe('/mcp tools', () => {
     // Every composition rule is CONTEXT_MD's own text: from the line after the schema's to its brand section.
     const rules = (t: string) => t.slice(t.indexOf('\n', t.indexOf('The full JSON Schema is')) + 1, t.indexOf('## Brand and assets')).trimEnd();
     expect(rules(contract).length).toBeGreaterThan(2_000);
-    expect(rules(contract)).toBe(rules(CONTEXT_MD));
+    // One sentence changed: the editor's copy in work/editor/ is not in a draft.
+    const editorLine = 'A version made in the editor names it in the next request, and an exact copy of its compositions is in `creatives/<slug>/work/editor/<format-id>/`.';
+    expect(CONTEXT_MD).toContain(editorLine);
+    expect(contract).not.toContain('work/editor');
+    expect(rules(contract)).toBe(rules(CONTEXT_MD).replace(editorLine, 'A version made in the editor is the latest like any other: your draft starts from it, and `read_version` shows earlier ones.'));
     expect(contract).not.toMatch(/view_frames|preview_frames|validate_composition|report_progress/);
     const index = textOf(await client.callTool({ name: 'guide', arguments: { topic: 'schema' } }));
     expect(index.length).toBeLessThan(20_000);

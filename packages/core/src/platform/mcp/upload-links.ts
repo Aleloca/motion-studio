@@ -6,7 +6,8 @@ export const UPLOAD_LINK_TTL_MS = 15 * 60_000;
 /** The most files one link takes, over all its uploads (the upload route's own cap is per request). */
 export const UPLOAD_LINK_MAX_FILES = 50;
 /** How long a link's record (what it received, for `upload_status`) is kept after it ended. */
-const KEEP_AFTER_MS = 24 * 3600_000;
+export const UPLOAD_LINK_KEEP_AFTER_MS = 24 * 3600_000;
+const KEEP_AFTER_MS = UPLOAD_LINK_KEEP_AFTER_MS;
 
 export type UploadScope = 'library' | 'reference';
 

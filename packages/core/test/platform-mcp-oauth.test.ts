@@ -449,19 +449,13 @@ describe('connections', () => {
 
 describe('rate limits by connector, not by address (decision 2243)', () => {
   const register = () => app.inject({ method: 'POST', url: '/oauth/register', payload: { redirect_uris: [CLAUDE_AI_REDIRECT] } });
-  it('the token endpoint limits each connector; one address with many connectors only meets a wide cap', async () => {
-    const a = (await register()).json().client_id as string;
-    const b = (await register()).json().client_id as string;
-    for (let i = 0; i < 25; i++) {
-      expect((await token({ grant_type: 'refresh_token', client_id: a, refresh_token: 'x' })).statusCode).not.toBe(429);
-      expect((await token({ grant_type: 'refresh_token', client_id: b, refresh_token: 'x' })).statusCode).not.toBe(429);
-    }
-    for (let i = 0; i < 5; i++) await token({ grant_type: 'refresh_token', client_id: a, refresh_token: 'x' });
-    expect((await token({ grant_type: 'refresh_token', client_id: a, refresh_token: 'x' })).statusCode).toBe(429);
-    // A client id made up per request still meets the address's cap.
+  it('the token endpoint: no limit per connector (anyone could spend it), a wide cap per address', async () => {
+    const shared = (await register()).json().client_id as string;
+    for (let i = 0; i < 100; i++) expect((await token({ grant_type: 'refresh_token', client_id: shared, refresh_token: 'x' })).statusCode).not.toBe(429);
     let last = 0;
-    for (let i = 0; i < 560; i++) last = (await token({ grant_type: 'refresh_token', client_id: `made-up-${i}`, refresh_token: 'x' })).statusCode;
-    expect(last).toBe(429);
+    for (let i = 0; i < 500; i++) last = (await token({ grant_type: 'refresh_token', client_id: `made-up-${i}`, refresh_token: 'x' })).statusCode;
+    expect(last).not.toBe(429);
+    expect((await token({ grant_type: 'refresh_token', client_id: shared, refresh_token: 'x' })).statusCode).toBe(429);
   });
 
   it('registering: up to 100 an hour from one address', async () => {
