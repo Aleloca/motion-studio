@@ -292,6 +292,17 @@ describe('runVideo', () => {
     expect(r.release).toHaveBeenCalledTimes(1);
   });
 
+  it('a resume from a sweep copy taken before the stop was marked still cancels (round 3)', async () => {
+    const snapshot = entry0({ requestId: 'unsubmitted:job-0', cancelUrl: null });
+    await pendingVideos(dir).add({ ...snapshot, cancelRequested: true });
+    statuses = ['in_progress', 'canceled'];
+    const r = input({ jobId: 'job-2', resume: snapshot });
+    expect(await runVideo(await deps(), r, new AbortController().signal)).toBe('cancelled');
+    expect(sent((c) => c.url === CANCEL)).toHaveLength(1);
+    expect(await usage()).toEqual([]);
+    expect(await pending()).toEqual([]);
+  });
+
   it('a remembered stop whose clip still completes is saved and billed once', async () => {
     const job = new AbortController();
     submitStatus = 502;

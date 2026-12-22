@@ -124,10 +124,12 @@ export async function runVideo(d: VideoRunDeps, r: VideoRunInput, signal: AbortS
     if (r.resume && followed.has(r.resume.requestId)) return 'cancelled';
     if (r.resume) {
       follow(r.resume.requestId);
-      // The sweep's list may be stale: a run that ended meanwhile removed the entry. Gone now: nothing to resume (and nothing
-      // to bill again).
+      // The sweep's list may be stale: a run that ended meanwhile removed the entry (gone now: nothing to resume, nothing to
+      // bill again), or marked it (`billed`, `cancelRequested`): the run goes on with the entry as it is now.
       const id = r.resume.requestId;
-      if (!(await pendingVideos(r.projectDir).list()).some((p) => p.requestId === id)) return 'cancelled';
+      const fresh = (await pendingVideos(r.projectDir).list()).find((p) => p.requestId === id);
+      if (!fresh) return 'cancelled';
+      return await run(d, { ...r, resume: fresh }, signal, release, follow);
     }
     return await run(d, r, signal, release, follow);
   } finally {
