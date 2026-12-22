@@ -15,6 +15,7 @@ export * from './identity.ts';
 export * from './permissions.ts';
 export * from './questions.ts';
 export * from './services.ts';
+export * from './video-models.ts';
 export * from './i18n/index.ts';
 export * from './issues.ts';
 export * from './usage.ts';
