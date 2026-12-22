@@ -30,6 +30,18 @@ export class PendingVideos {
   markBilled(requestId: string): Promise<void> {
     return this.serial(async () => { const all = await this.read(); if (all.some((x) => x.requestId === requestId)) await this.write(all.map((x) => (x.requestId === requestId ? { ...x, billed: true } : x))); });
   }
+  /**
+   * Test-and-set of the bill: true only for the first claim of an entry that is not billed (it is then marked billed); false
+   * when already billed or no longer pending. The usage line is written only after a true claim, so it is written once.
+   */
+  claimBill(requestId: string): Promise<boolean> {
+    return this.serial(async () => {
+      const all = await this.read();
+      if (!all.some((x) => x.requestId === requestId && !x.billed)) return false;
+      await this.write(all.map((x) => (x.requestId === requestId ? { ...x, billed: true } : x)));
+      return true;
+    });
+  }
   remove(requestId: string): Promise<void> {
     return this.serial(async () => { const all = await this.read(); if (all.some((x) => x.requestId === requestId)) await this.write(all.filter((x) => x.requestId !== requestId)); });
   }

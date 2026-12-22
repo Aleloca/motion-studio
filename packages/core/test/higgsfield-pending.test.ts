@@ -23,6 +23,13 @@ describe('PendingVideos', () => {
     await p.remove('a');
     expect((await p.list()).map((x) => x.requestId)).toEqual(['b']);
   });
+  it('claimBill succeeds once, even when claimed concurrently', async () => {
+    const p = new PendingVideos(await dir());
+    await p.add(entry('a'));
+    expect((await Promise.all([p.claimBill('a'), p.claimBill('a'), p.claimBill('a')])).filter(Boolean)).toHaveLength(1);
+    expect((await p.list())[0]!.billed).toBe(true);
+    expect(await p.claimBill('missing')).toBe(false);
+  });
   it('concurrent adds both persist', async () => {
     const d = await dir();
     const p = new PendingVideos(d);

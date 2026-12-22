@@ -52,6 +52,12 @@ export function pendingVideos(projectDir: string): PendingVideos {
   return s;
 }
 
+/**
+ * The requests (and unsubmitted placeholders) a run is following now, in this process: a second follower of the same request
+ * (a resume while the first run still polls, a double enqueue) does nothing, so nothing is saved or billed twice.
+ */
+const followed = new Set<string>();
+
 /** A pending entry written before the submit, whose answer (the request id) was never recorded. */
 export const isUnsubmitted = (p: PendingVideo) => p.requestId.startsWith(UNSUBMITTED);
 
@@ -82,12 +88,20 @@ async function readPicture(projectDir: string, image: string): Promise<{ bytes: 
 export async function runVideo(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal): Promise<VideoOutcome> {
   let released = false;
   const release = () => { if (!released) { released = true; r.release(); } };
+  const mine: string[] = [];
+  const follow = (id: string) => { followed.add(id); mine.push(id); };
   try {
-    return await run(d, r, signal, release);
-  } finally { release(); }
+    // Already followed by another run of this process: this one ends at once, touching nothing ('cancelled').
+    if (r.resume && followed.has(r.resume.requestId)) return 'cancelled';
+    if (r.resume) follow(r.resume.requestId);
+    return await run(d, r, signal, release, follow);
+  } finally {
+    for (const id of mine) followed.delete(id);
+    release();
+  }
 }
 
-async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, release: () => void): Promise<VideoOutcome> {
+async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, release: () => void, follow: (id: string) => void): Promise<VideoOutcome> {
   const { checked, projectDir } = r;
   const store = pendingVideos(projectDir);
   const now = d.now ?? Date.now;
@@ -115,6 +129,7 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
         requestId: `${UNSUBMITTED}${r.jobId}`, jobId: r.jobId, checked, confirmedUsd: r.confirmedUsd, ...(r.confirmedBy ? { confirmedBy: r.confirmedBy } : {}),
         cancelUrl: null, imageUrl, actor: r.actor, creativeSlug: r.creativeSlug, createdAt: new Date(now()).toISOString(), billed: false,
       };
+      follow(placeholder.requestId);
       await store.add(placeholder);
     }
     // Once sent, the submit is never aborted halfway (its answer names the request to cancel): a cancel is handled after it.
@@ -122,12 +137,14 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
     try {
       sent = await hfSubmit(hf, checked.endpoint, videoBody(checked, placeholder.imageUrl ?? null), placeholder.jobId, never);
     } catch (e) {
-      // Higgsfield answered a refusal: nothing was made. With no answer at all the placeholder stays, so the resume submits
-      // again with the same idempotency key.
-      if (e instanceof ProviderError && e.upstreamStatus !== undefined) await store.remove(placeholder.requestId);
+      // Only a 4xx refusal proves nothing was made. With a 5xx or no answer at all the placeholder stays, so the resume
+      // submits again with the same idempotency key (Higgsfield answers the same request if it had one).
+      const up = e instanceof ProviderError ? e.upstreamStatus : undefined;
+      if (up !== undefined && up >= 400 && up < 500) await store.remove(placeholder.requestId);
       throw e;
     }
     entry = { ...placeholder, requestId: sent.requestId, cancelUrl: sent.cancelUrl };
+    follow(entry.requestId);
     await store.add(entry);
     await store.remove(placeholder.requestId);
   }
@@ -176,10 +193,9 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
     catch (e) { if (!signal.aborted) throw e; }
   }
 
-  // Billed by Higgsfield now: recorded once, before anything else can fail.
-  if (!entry.billed) {
+  // Billed by Higgsfield now: recorded once (a serialized claim on the pending file), before anything else can fail.
+  if (!entry.billed && await store.claimBill(requestId)) {
     await recordPaidUsage(d.ledger, projectDir, { jobId: r.jobId, creativeSlug: entry.creativeSlug, bill: videoBill(checked.endpoint, checked.durationSec, entry.confirmedUsd), ...(entry.confirmedBy ? { confirmedBy: entry.confirmedBy } : {}) });
-    await store.markBilled(requestId);
   }
   release();
   r.progress?.('downloading');
@@ -202,7 +218,7 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
 
 /**
  * At a workspace's open: each project's pending requests younger than 7 days are handed to `enqueue` (which runs them with
- * `runVideo({ resume })`); older ones are dropped with a warning (Higgsfield keeps outputs 7 days). A placeholder left
+ * `runVideo({ resume })`); older ones are dropped with a warning (Higgsfield keeps outputs 7 days); a request a run already follows is skipped. A placeholder left
  * beside the real entry of the same job (a stop between the two writes) is dropped.
  */
 export async function resumePendingVideos(_d: VideoRunDeps, projects: Array<{ slug: string; dir: string }>,
@@ -213,6 +229,7 @@ export async function resumePendingVideos(_d: VideoRunDeps, projects: Array<{ sl
     const submitted = new Set(all.filter((p) => !isUnsubmitted(p)).map((p) => p.jobId));
     for (const p of all) {
       const age = now().getTime() - new Date(p.createdAt).getTime();
+      if (followed.has(p.requestId)) continue;
       if (!(age < MAX_AGE_MS)) {
         console.warn(`Motion Studio: the Higgsfield request ${p.requestId} of project ${project.slug} is older than 7 days: dropped`);
         await store.remove(p.requestId);

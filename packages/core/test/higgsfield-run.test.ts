@@ -27,6 +27,7 @@ let calls: Call[];
 let statuses: string[];
 let downloadStatus: number;
 let onSubmit: () => void;
+let submitStatus: number;
 let ledger: UsageLedger;
 let git: { commitAll: ReturnType<typeof vi.fn> };
 let broadcasts: unknown[];
@@ -47,7 +48,7 @@ const fakeFetch = (async (url: string, init?: RequestInit) => {
   }
   if (method === 'DELETE') return new Response(null, { status: 204 });
   if (url === CLIP) return downloadStatus === 200 ? new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200, headers: { 'content-type': 'video/mp4' } }) : new Response('gone', { status: downloadStatus });
-  if (url.startsWith(API) && method === 'POST') { onSubmit(); return json({ request_id: 'req-1', cancel_url: CANCEL }); }
+  if (url.startsWith(API) && method === 'POST') { onSubmit(); return submitStatus === 200 ? json({ request_id: 'req-1', cancel_url: CANCEL }) : json({ detail: 'no' }, submitStatus); }
   return new Response('no', { status: 404 });
 }) as unknown as typeof fetch;
 
@@ -70,7 +71,7 @@ const sent = (pred: (c: Call) => boolean) => calls.filter(pred);
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'ms-hf-run-'));
-  calls = []; statuses = ['completed']; downloadStatus = 200; onSubmit = () => {}; broadcasts = [];
+  calls = []; statuses = ['completed']; downloadStatus = 200; onSubmit = () => {}; submitStatus = 200; broadcasts = [];
   ledger = new UsageLedger();
   git = { commitAll: vi.fn(async () => {}) };
 });
@@ -181,6 +182,19 @@ describe('runVideo', () => {
     expect(r.release).toHaveBeenCalledTimes(1);
   });
 
+  it('a submit answered with a 5xx keeps the placeholder; a 4xx refusal removes it', async () => {
+    submitStatus = 502;
+    const r = input();
+    await expect(runVideo(await deps(), r, new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
+    expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1', jobId: 'job-1', billed: false }]);
+    expect(r.release).toHaveBeenCalledTimes(1);
+    await new PendingVideos(dir).remove('unsubmitted:job-1');
+    submitStatus = 400;
+    await expect(runVideo(await deps(), input(), new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
+    expect(await pending()).toEqual([]);
+    expect(await usage()).toEqual([]);
+  });
+
   it('a download that fails after billing keeps the pending entry billed', async () => {
     downloadStatus = 500;
     await expect(runVideo(await deps(), input(), new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
@@ -240,6 +254,34 @@ describe('resumePendingVideos', () => {
     await resumePendingVideos(await deps(), [{ slug: 'acme', dir }], (p) => queued.push(p), () => new Date('2026-12-22T10:00:00Z'));
     await runVideo(await deps(), input({ jobId: 'job-2', resume: queued[0]! }), new AbortController().signal);
     expect(await usage()).toMatchObject([{ jobId: 'job-2', costUsd: 0.245 }]);
+  });
+
+  it('two followers of the same request bill it once', async () => {
+    await pendingVideos(dir).add(entry({}));
+    const [p] = await pending();
+    statuses = ['in_progress', 'completed'];
+    const outs = await Promise.all([
+      runVideo(await deps(), input({ jobId: 'job-2', resume: p! }), new AbortController().signal),
+      runVideo(await deps(), input({ jobId: 'job-3', resume: p! }), new AbortController().signal),
+    ]);
+    expect(outs.filter((o) => o === 'cancelled')).toHaveLength(1);
+    expect(await usage()).toHaveLength(1);
+    expect(await new LibraryStore(dir, media).listAssets()).toHaveLength(1);
+  });
+
+  it('skips a request a run already follows', async () => {
+    statuses = ['in_progress', 'completed'];
+    const queued: PendingVideo[] = [];
+    let checked = false;
+    const d = await deps({ sleep: async () => {
+      if (checked) return;
+      checked = true;
+      await resumePendingVideos(d, [{ slug: 'acme', dir }], (p) => queued.push(p), () => new Date());
+    } });
+    await runVideo(d, input(), new AbortController().signal);
+    expect(checked).toBe(true);
+    expect(queued).toEqual([]);
+    expect(await usage()).toHaveLength(1);
   });
 
   it('a resumed request Higgsfield no longer knows is dropped with a warning', async () => {
