@@ -159,9 +159,11 @@ export async function hfUpload(d: HfDeps, bytes: Buffer, contentType: string): P
 /**
  * Submits a generation. 429 account_queue_full and 503 wait (Higgsfield's `retry_after_seconds`, at most 60 s) and resubmit
  * with the same Idempotency-Key, at most 3 times. `signal` goes to the requests; `sleepSignal` (default `signal`) ends a wait
- * early, rejecting with its reason, so a stop or a cancel never waits on Higgsfield's hint.
+ * early, rejecting with its reason, so a stop or a cancel never waits on Higgsfield's hint. As a function it is asked before
+ * each wait, with the status that caused it (429 or 503), so the caller can choose by what the answer proves.
  */
-export async function hfSubmit(d: HfDeps, endpoint: string, body: Record<string, unknown>, idempotencyKey: string, signal: AbortSignal, sleepSignal: AbortSignal = signal): Promise<{ requestId: string; cancelUrl: string | null }> {
+export async function hfSubmit(d: HfDeps, endpoint: string, body: Record<string, unknown>, idempotencyKey: string, signal: AbortSignal,
+  sleepSignal: AbortSignal | ((status: number) => AbortSignal) = signal): Promise<{ requestId: string; cancelUrl: string | null }> {
   const sleep = d.sleep ?? defaultSleep;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -170,7 +172,8 @@ export async function hfSubmit(d: HfDeps, endpoint: string, body: Record<string,
       return { requestId: r.request_id, cancelUrl: typeof r.cancel_url === 'string' ? r.cancel_url : null };
     } catch (e) {
       if (!(e instanceof Retryable)) throw e;
-      await sleep(Math.min(e.after, MAX_RETRY_SEC) * 1000, sleepSignal);
+      const waitOn = typeof sleepSignal === 'function' ? sleepSignal(e.cause2.upstreamStatus ?? 0) : sleepSignal;
+      await sleep(Math.min(e.after, MAX_RETRY_SEC) * 1000, waitOn);
     }
   }
 }

@@ -59,8 +59,16 @@ export interface VideoRunInput {
   /** A request already sent (found in the pending file at open): no picture, no new submit (unless its answer was never written). */
   resume?: PendingVideo;
 }
-/** 'stopped': the server stopped (`VideoRunDeps.shutdown`); the request stays pending and is resumed at the next open. */
-export type VideoOutcome = { file: string; lateCancel: boolean } | 'cancelled' | 'stopped';
+/**
+ * 'stopped': the server stopped (`VideoRunDeps.shutdown`) after Higgsfield took the request; it stays pending and is resumed
+ * when the server starts again. 'stopped-unsent': the server stopped before Higgsfield confirmed the request; its placeholder
+ * stays and is sent again at the next start (within the hour of the first try).
+ */
+export type VideoOutcome = { file: string; lateCancel: boolean } | 'cancelled' | 'stopped' | 'stopped-unsent';
+/** Either kind of server stop. */
+export const isStopped = (o: VideoOutcome): o is 'stopped' | 'stopped-unsent' => o === 'stopped' || o === 'stopped-unsent';
+/** The job's note for a server stop. */
+export const stoppedNote = (o: 'stopped' | 'stopped-unsent') => (o === 'stopped' ? t().providers.video.stopped : t().providers.video.stoppedUnsent);
 
 /** One instance per project folder, so the route, the agent tool and the resume never race on the pending file. */
 const stores = new Map<string, PendingVideos>();
@@ -112,7 +120,13 @@ export async function runVideo(d: VideoRunDeps, r: VideoRunInput, signal: AbortS
   try {
     // Already followed by another run of this process: this one ends at once, touching nothing ('cancelled').
     if (r.resume && followed.has(r.resume.requestId)) return 'cancelled';
-    if (r.resume) follow(r.resume.requestId);
+    if (r.resume) {
+      follow(r.resume.requestId);
+      // The sweep's list may be stale: a run that ended meanwhile removed the entry. Gone now: nothing to resume (and nothing
+      // to bill again).
+      const id = r.resume.requestId;
+      if (!(await pendingVideos(r.projectDir).list()).some((p) => p.requestId === id)) return 'cancelled';
+    }
     return await run(d, r, signal, release, follow);
   } finally {
     for (const id of mine) followed.delete(id);
@@ -134,8 +148,15 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
   if (r.resume && !isUnsubmitted(r.resume)) entry = r.resume;
   else {
     let placeholder: PendingVideo;
-    if (r.resume) placeholder = r.resume;
-    else {
+    if (r.resume) {
+      placeholder = r.resume;
+      // Never sent again past the hour (the sweep checks it too, but the job may have waited in the queue).
+      if (!(now() - new Date(placeholder.createdAt).getTime() < MAX_UNSUBMITTED_AGE_MS)) {
+        console.warn(`Motion Studio: the Higgsfield request of job ${placeholder.jobId} was never confirmed sent and is older than an hour: dropped`);
+        await store.remove(placeholder.requestId);
+        return 'cancelled';
+      }
+    } else {
       if (signal.aborted) return 'cancelled';
       let imageUrl: string | null = null;
       if (checked.mode === 'image' && checked.image) {
@@ -153,25 +174,37 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
       await store.add(placeholder);
     }
     // Once sent, the submit is never aborted halfway (its answer names the request to cancel): a cancel is handled after it.
-    // Only Higgsfield's own wait (429 queue full, 503) ends early: a stop keeps the placeholder, a cancel removes it.
-    const waitSignal = AbortSignal.any([signal, shutdown]);
+    // `uncertain`: an earlier try may have made the request (a resumed placeholder always may; a 5xx, 503, 408/409/425 or
+    // no answer may). While certain, Higgsfield's own wait (429 queue full, 503) ends on a stop or a cancel, and a refusal
+    // removes the placeholder. Once uncertain, a later answer about the account (401/402/403/429) proves nothing about the
+    // earlier try: only a 400/422 (the body itself refused) removes it, and a cancel no longer cuts a wait (the submit ends,
+    // then the request is cancelled through its cancel_url, as after any submit). A stop always keeps the placeholder.
+    let uncertain = r.resume !== undefined;
+    const waitOn = (status: number) => {
+      if (status !== 429) uncertain = true;
+      return uncertain ? shutdown : AbortSignal.any([signal, shutdown]);
+    };
     let sent: { requestId: string; cancelUrl: string | null } | undefined;
     for (let attempt = 0; !sent; attempt++) {
       try {
-        sent = await hfSubmit(hf, checked.endpoint, videoBody(checked, placeholder.imageUrl ?? null), placeholder.jobId, never, waitSignal);
+        sent = await hfSubmit(hf, checked.endpoint, videoBody(checked, placeholder.imageUrl ?? null), placeholder.jobId, never, waitOn);
       } catch (e) {
-        if (shutdown.aborted) return 'stopped';
-        if (signal.aborted && e === signal.reason) { await store.remove(placeholder.requestId); return 'cancelled'; }
-        // A refusal proves nothing was made. Anything else (a 5xx, 408/409/425, no answer) may hide a request: the placeholder
-        // stays, the submit is sent again with the same idempotency key (Higgsfield answers the same request if it had one),
-        // and past the last attempt the resume sends it again (within the hour).
-        if (refused(e)) { await store.remove(placeholder.requestId); throw e; }
-        if (attempt >= SUBMIT_BACKOFF_MS.length) {
+        if (shutdown.aborted) return 'stopped-unsent';
+        if (!uncertain && signal.aborted && e === signal.reason) { await store.remove(placeholder.requestId); return 'cancelled'; }
+        const up = e instanceof ProviderError ? e.upstreamStatus : undefined;
+        if (!uncertain && refused(e)) { await store.remove(placeholder.requestId); throw e; }
+        if (uncertain && (up === 400 || up === 422)) { await store.remove(placeholder.requestId); throw e; }
+        // Anything else may hide a request: the placeholder stays, the submit is sent again with the same idempotency key
+        // (Higgsfield answers the same request if it had one), and past the last attempt (or on an answer about the account)
+        // the resume sends it again within the hour.
+        const accountAnswer = refused(e);
+        uncertain = true;
+        if (accountAnswer || attempt >= SUBMIT_BACKOFF_MS.length) {
           const msg = `${e instanceof Error ? e.message : String(e)} ${t().providers.video.submitUncertain}`;
-          throw new ProviderError(e instanceof ProviderError ? e.status : 502, msg, e instanceof ProviderError ? e.upstreamStatus : undefined);
+          throw new ProviderError(e instanceof ProviderError ? e.status : 502, msg, up);
         }
         try { await sleep(SUBMIT_BACKOFF_MS[attempt]!, shutdown); } catch { /* stopping */ }
-        if (shutdown.aborted) return 'stopped';
+        if (shutdown.aborted) return 'stopped-unsent';
       }
     }
     entry = { ...placeholder, requestId: sent.requestId, cancelUrl: sent.cancelUrl };

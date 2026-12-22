@@ -233,6 +233,41 @@ describe('runVideo', () => {
     expect(await usage()).toHaveLength(1);
   });
 
+  it('after an uncertain try, a 429 queue full to the end keeps the placeholder (residual R1)', async () => {
+    let n = 0;
+    onSubmit = () => { submitStatus = ++n === 1 ? 502 : 429; };
+    const err = await runVideo(await deps(), input(), new AbortController().signal).catch((e: unknown) => e as Error);
+    expect(err.message).toContain(t().providers.video.submitUncertain);
+    expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1' }]);
+  });
+
+  it('after an uncertain try, a 400 still removes the placeholder (residual R1)', async () => {
+    let n = 0;
+    onSubmit = () => { submitStatus = ++n === 1 ? 502 : 400; };
+    await expect(runVideo(await deps(), input(), new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
+    expect(await pending()).toEqual([]);
+  });
+
+  it('a cancel during the wait after a 502 keeps the placeholder; a request that then answers is cancelled at Higgsfield (residual R1)', async () => {
+    const job = new AbortController();
+    const cancelSleep = async (_ms: number, s: AbortSignal) => { job.abort(); if (s.aborted) throw s.reason; };
+    submitStatus = 502;
+    await expect(runVideo(await deps({ sleep: cancelSleep }), input(), job.signal)).rejects.toBeInstanceOf(ProviderError);
+    expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1' }]);
+    expect(sent((c) => c.url === `${API}/kling-video/v4.5-preview/text-to-video`)).toHaveLength(3);
+    await new PendingVideos(dir).remove('unsubmitted:job-1');
+
+    const job2 = new AbortController();
+    const cancelSleep2 = async (_ms: number, s: AbortSignal) => { job2.abort(); if (s.aborted) throw s.reason; };
+    let n = 0;
+    onSubmit = () => { submitStatus = ++n === 1 ? 502 : 200; };
+    statuses = ['canceled'];
+    expect(await runVideo(await deps({ sleep: cancelSleep2 }), input({ jobId: 'job-2' }), job2.signal)).toBe('cancelled');
+    expect(sent((c) => c.url === CANCEL)).toHaveLength(1);
+    expect(await pending()).toEqual([]);
+    expect(await usage()).toEqual([]);
+  });
+
   it('only a refusal removes the placeholder: 400/401/402/403/422 and a final 429 do; 408/409/425 keep it (final review I6)', async () => {
     for (const status of [400, 401, 402, 403, 422, 429]) {
       submitStatus = status;
@@ -251,9 +286,12 @@ describe('runVideo', () => {
     submitStatus = 503;
     const stop = new AbortController();
     const stopSleep = async (_ms: number, s: AbortSignal) => { stop.abort(); if (s.aborted) throw s.reason; };
-    expect(await runVideo(await deps({ shutdown: stop.signal, sleep: stopSleep }), input(), new AbortController().signal)).toBe('stopped');
+    expect(await runVideo(await deps({ shutdown: stop.signal, sleep: stopSleep }), input(), new AbortController().signal)).toBe('stopped-unsent');
     expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1' }]);
     await new PendingVideos(dir).remove('unsubmitted:job-1');
+
+    // A 429 queue full proves nothing was made: a cancel during its wait ends the job and removes the placeholder.
+    submitStatus = 429;
 
     const job = new AbortController();
     const cancelSleep = async (_ms: number, s: AbortSignal) => { job.abort(); if (s.aborted) throw s.reason; };
@@ -375,6 +413,34 @@ describe('resumePendingVideos', () => {
     expect(submits.map((c) => c.headers['idempotency-key'])).toEqual(['job-0']);
     expect(await usage()).toHaveLength(1);
     expect(await pending()).toEqual([]);
+  });
+
+  it('a resumed placeholder answered 403 is kept: the first try may have made it (residual R1)', async () => {
+    await pendingVideos(dir).add(entry({ requestId: 'unsubmitted:job-0', cancelUrl: null }));
+    const [p] = await pending();
+    submitStatus = 403;
+    const err = await runVideo(await deps(), input({ jobId: 'job-2', resume: p! }), new AbortController().signal).catch((e: unknown) => e as Error);
+    expect(err.message).toContain(t().providers.video.submitUncertain);
+    expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-0' }]);
+  });
+
+  it('a resume whose entry is gone meanwhile does nothing and bills nothing (residual R2)', async () => {
+    const r = input({ jobId: 'job-2', resume: entry({}) });
+    expect(await runVideo(await deps(), r, new AbortController().signal)).toBe('cancelled');
+    expect(calls).toEqual([]);
+    expect(await usage()).toEqual([]);
+    expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('a resumed placeholder past the hour when its job runs is dropped, not sent (residual R3)', async () => {
+    await pendingVideos(dir).add(entry({ requestId: 'unsubmitted:job-0', cancelUrl: null, createdAt: new Date('2026-12-22T08:00:00Z').toISOString() }));
+    const [p] = await pending();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const out = await runVideo(await deps({ now: () => Date.parse('2026-12-22T10:00:00Z') }), input({ jobId: 'job-2', resume: p! }), new AbortController().signal);
+    expect(out).toBe('cancelled');
+    expect(calls).toEqual([]);
+    expect(await pending()).toEqual([]);
+    expect(String(warn.mock.calls[0]![0])).toContain('job-0');
   });
 
   it('a placeholder older than an hour is dropped with a warning, never sent again (final review I2b)', async () => {

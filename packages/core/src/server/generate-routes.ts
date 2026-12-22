@@ -14,7 +14,7 @@ import type { MediaTools } from '../media/media-tools.ts';
 import { elevenlabsMusic, elevenlabsSoundEffect, MUSIC_MODEL, validateMusic, validateSoundEffect } from '../providers/elevenlabs-audio.ts';
 import { saveGeneratedFile } from '../providers/files.ts';
 import { checkVideo, hfEstimate, videoBody, type CheckedVideo, type VideoRequest } from '../providers/higgsfield.ts';
-import { pendingVideos, resumePendingVideos, runVideo, type VideoOutcome, type VideoRunDeps, type VideoRunInput } from '../providers/higgsfield-run.ts';
+import { isStopped, pendingVideos, resumePendingVideos, runVideo, stoppedNote, type VideoOutcome, type VideoRunDeps, type VideoRunInput } from '../providers/higgsfield-run.ts';
 import type { PendingVideo } from '../providers/higgsfield-pending.ts';
 import { namedPermission, ProviderError, type HttpDeps } from '../providers/http.ts';
 import { KEY_PERMISSIONS, type KeyCheckCache } from '../providers/key-check.ts';
@@ -126,7 +126,7 @@ type ConfirmedVideo = Omit<VideoRunInput, 'jobId' | 'progress' | 'resume'>;
 async function runConfirmedVideo(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'>, v: ConfirmedVideo, signal: AbortSignal, jobId: string): Promise<VideoOutcome> {
   const out = await runVideo(ctx.videoDeps, { ...v, jobId, progress: (phase) => ctx.queue.patch(jobId, { notes: [t().jobs.videoPhase[phase]] }) }, signal);
   // The server is stopping: the request stays pending for the next open (not the person's cancel: said in the note).
-  if (out === 'stopped') ctx.queue.patch(jobId, { notes: [t().providers.video.stopped] });
+  if (isStopped(out)) ctx.queue.patch(jobId, { notes: [stoppedNote(out)] });
   else if (out !== 'cancelled') ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
   return out;
 }
@@ -155,8 +155,8 @@ export function videoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'
           run: async (signal, jobId) => {
             try {
               const out = await runConfirmedVideo(ctx, { ...r, actor }, signal, jobId);
-              settle(out === 'cancelled' ? { cancelled: true } : out === 'stopped' ? { stopped: true } : { file: out.file });
-              return out === 'cancelled' || out === 'stopped' ? 'cancelled' : undefined;
+              settle(out === 'cancelled' ? { cancelled: true } : isStopped(out) ? { stopped: true } : { file: out.file });
+              return out === 'cancelled' || isStopped(out) ? 'cancelled' : undefined;
             } catch (e) {
               // As the queue reads it: a failure after the person's stop is the stop. A failure once the clip was billed (its
               // pending entry says so) is not the end of it: the resume fetches it, so the agent is told it is on its way.
@@ -195,7 +195,7 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
             projectSlug, projectDir, jobId, checked: p.checked, confirmedUsd: p.confirmedUsd, ...(p.confirmedBy ? { confirmedBy: p.confirmedBy } : {}),
             actor: p.actor, creativeSlug: p.creativeSlug, release: () => {}, resume: p, progress: (phase) => note(t().jobs.videoPhase[phase]),
           }, signal);
-          if (out === 'stopped') { note(t().providers.video.stopped); return 'cancelled'; }
+          if (isStopped(out)) { note(stoppedNote(out)); return 'cancelled'; }
           if (out === 'cancelled') return signal.aborted ? 'cancelled' : undefined;
           ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
         },
@@ -307,7 +307,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
         projectSlug: v.projectSlug, projectDir: v.projectDir, checked: c, confirmedUsd: estimatedUsd, ...(preConfirmed ? { confirmedBy: preConfirmed } : {}),
         actor: v.actor, creativeSlug: null, release,
       }, signal, jobId);
-      if (out === 'stopped' || out === 'cancelled') return 'cancelled';
+      if (isStopped(out) || out === 'cancelled') return 'cancelled';
     } catch (e) {
       if (signal.aborted && !(e instanceof JobFailedError)) return 'cancelled';
       throw e;
