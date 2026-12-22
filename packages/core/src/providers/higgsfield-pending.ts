@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { PlatformActor } from '@motion-studio/shared';
@@ -18,6 +19,8 @@ export interface PendingVideo {
 export class PendingVideos {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly file: string;
+  /** The last read found a file it could not use: the next write moves it aside first. */
+  private bad = false;
   constructor(projectDir: string) { this.file = join(projectDir, '.studio', 'higgsfield-pending.json'); }
 
   list(): Promise<PendingVideo[]> { return this.serial(() => this.read()); }
@@ -35,6 +38,7 @@ export class PendingVideos {
     return run;
   }
   private async read(): Promise<PendingVideo[]> {
+    this.bad = false;
     let text: string;
     try { text = await readFile(this.file, 'utf8'); } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`Higgsfield pending file unreadable: ${(err as Error).message}`);
@@ -45,11 +49,18 @@ export class PendingVideos {
       if (Array.isArray(data)) return data as PendingVideo[];
       console.warn('Higgsfield pending file is not a list: left as is');
     } catch (err) { console.warn(`Higgsfield pending file unreadable: ${(err as Error).message}`); }
+    this.bad = true;
     return [];
   }
   private async write(all: PendingVideo[]): Promise<void> {
     await mkdir(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
+    if (this.bad) {
+      const aside = `${this.file}.corrupt-${Date.now()}`;
+      await rename(this.file, aside);
+      console.warn(`Higgsfield pending file moved aside to ${aside}`);
+      this.bad = false;
+    }
+    const tmp = `${this.file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
     await writeFile(tmp, JSON.stringify(all, null, 2) + '\n');
     await rename(tmp, this.file);
   }

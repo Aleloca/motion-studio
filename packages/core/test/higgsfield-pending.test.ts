@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -38,6 +38,19 @@ describe('PendingVideos', () => {
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
     expect(await readFile(join(d, '.studio', 'higgsfield-pending.json'), 'utf8')).toBe('{nope');
+  });
+  it('an add over a corrupt file keeps the corrupt copy aside', async () => {
+    const d = await dir();
+    await mkdir(join(d, '.studio'));
+    await writeFile(join(d, '.studio', 'higgsfield-pending.json'), '{nope');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const p = new PendingVideos(d);
+    await p.add(entry('a'));
+    warn.mockRestore();
+    expect((await p.list()).map((x) => x.requestId)).toEqual(['a']);
+    const aside = (await readdir(join(d, '.studio'))).filter((f) => f.startsWith('higgsfield-pending.json.corrupt-'));
+    expect(aside).toHaveLength(1);
+    expect(await readFile(join(d, '.studio', aside[0]!), 'utf8')).toBe('{nope');
   });
   it('is excluded from git', () => { expect(LOCAL_EXCLUDES).toContain('/.studio/higgsfield-pending.json'); });
 });
