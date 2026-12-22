@@ -237,7 +237,7 @@ describe('runVideo', () => {
     let n = 0;
     onSubmit = () => { submitStatus = ++n === 1 ? 502 : 429; };
     const err = await runVideo(await deps(), input(), new AbortController().signal).catch((e: unknown) => e as Error);
-    expect(err.message).toContain(t().providers.video.submitUncertain);
+    expect((err as Error).message).toContain(t().providers.video.submitUncertain);
     expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1' }]);
   });
 
@@ -420,7 +420,7 @@ describe('resumePendingVideos', () => {
     const [p] = await pending();
     submitStatus = 403;
     const err = await runVideo(await deps(), input({ jobId: 'job-2', resume: p! }), new AbortController().signal).catch((e: unknown) => e as Error);
-    expect(err.message).toContain(t().providers.video.submitUncertain);
+    expect((err as Error).message).toContain(t().providers.video.submitUncertain);
     expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-0' }]);
   });
 
