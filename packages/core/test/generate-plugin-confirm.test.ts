@@ -30,6 +30,7 @@ const PNG = Buffer.from('iVBORw0KGgo=', 'base64');
 const MCP: PlatformActor = { userId: 'u-ada', label: 'ada@x.test', role: 'member', via: 'mcp', tokenName: 'Claude' };
 const P = '/api/projects/acme';
 const IMAGE = { kind: 'image', provider: 'openai', prompt: 'A blue banner', options: { width: 1024, height: 1024 } } as const;
+const VIDEO = { kind: 'video', provider: 'higgsfield', prompt: 'A red fox in the snow', options: { model: 'kling-4.5', mode: 'text', durationSec: 5, resolution: '480p-draft' } } as const;
 
 let app: FastifyInstance;
 let base: string;
@@ -40,8 +41,18 @@ let gateOk: boolean;
 let gateWarn: string | undefined;
 const git = new Git();
 const media: MediaTools = { ...NoMediaTools, available: true, probe: async () => ({ width: 8, height: 8, durationSec: null }) as never };
-const fakeFetch = (async (url: string) => {
+const HF = 'https://api.higgsfield.ai';
+const CLIP = 'https://cdn.example/clip.mp4';
+/** Each Higgsfield estimate takes the next figure (the last one stays). */
+let hfEstimates: number[];
+const hfJson = (o: unknown) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } });
+const fakeFetch = (async (url: string, init?: RequestInit) => {
   calls.push(url);
+  if (url.startsWith(`${HF}/estimate/`)) return hfJson({ usd: hfEstimates.length > 1 ? hfEstimates.shift() : hfEstimates[0] });
+  if (url.endsWith('/status')) return hfJson({ status: 'completed', video: { url: CLIP } });
+  if (url === CLIP) return new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200 });
+  if (url.startsWith(HF) && init?.method === 'DELETE') return new Response(null, { status: 204 });
+  if (url.startsWith(HF)) return hfJson({ request_id: 'req-1', cancel_url: `${HF}/requests/req-1/cancel` });
   if (url.startsWith('https://api.openai.com/v1/images')) return new Response(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }), { status: 200 });
   return new Response('no', { status: 404 });
 }) as unknown as typeof fetch;
@@ -50,11 +61,12 @@ const fakeFetch = (async (url: string) => {
 async function boot(actor: PlatformActor) {
   const vault = new MemoryVault();
   await vault.set('openai', 'sk-test-openai-0123456789');
+  await vault.set('higgsfield', 'hf-id:hf-secret-0123456789');
   const paidGate: ServerDeps['paidGate'] = () => (gateOk ? { ok: true, ...(gateWarn ? { warn: gateWarn } : {}) } : { ok: false, code: 'budget-exceeded', message: 'Over budget' });
   app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git, doctor: async () => [],
     runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, keyChecks: new KeyCheckCache(), media,
-    generateHttp: { fetch: fakeFetch }, paidGate, usageSink: ({ record }) => { records.push(record); },
+    generateHttp: { fetch: fakeFetch, lookup: async () => [{ address: '142.250.180.3', family: 4 }] }, videoRun: { pollMs: 1 }, paidGate, usageSink: ({ record }) => { records.push(record); },
     trustedFront: { publicApiBase: '/api', actor: () => actor, authorize: () => undefined },
   });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
@@ -75,6 +87,7 @@ beforeEach(async () => {
   records = [];
   gateOk = true;
   gateWarn = undefined;
+  hfEstimates = [0.25];
 });
 afterEach(async () => { await app.close(); vi.restoreAllMocks(); });
 
@@ -153,5 +166,30 @@ describe('generate from a person\'s Claude', () => {
     expect(r.json().code).toBe('budget-exceeded');
     expect((await post({ ...IMAGE, confirmedUsd: 100 })).statusCode).toBe(409);
     expect(calls).toEqual([]);
+  });
+
+  it('video: confirmedUsd within the job estimate runs with no card; the usage line records the job estimate, confirmed by mcp', async () => {
+    await boot(MCP);
+    const ask = vi.spyOn(broker, 'request');
+    hfEstimates = [0.25, 0.25, 0.2];
+    const { estimatedUsd } = (await post({ ...VIDEO, estimate: true })).json();
+    expect(estimatedUsd).toBe(0.25);
+    const r = await post({ ...VIDEO, confirmedUsd: estimatedUsd });
+    expect(r.statusCode).toBe(202);
+    expect((await settle(r.json().jobId)).state).toBe('succeeded');
+    expect(ask).not.toHaveBeenCalled();
+    expect(records.filter((x) => x.kind === 'paid')).toEqual([expect.objectContaining({ confirmedBy: 'mcp', costUsd: 0.2 })]);
+  });
+
+  it('video: fails before submitting when the estimate rose above confirmedUsd', async () => {
+    await boot(MCP);
+    hfEstimates = [0.25, 0.4];
+    const r = await post({ ...VIDEO, confirmedUsd: 0.25 });
+    expect(r.statusCode).toBe(202);
+    const job = await settle(r.json().jobId);
+    expect(job.state).toBe('failed');
+    expect(job.error).toBe('Il prezzo di Higgsfield è cambiato da quando l’hai confermato ($0.25, ora $0.40): non è stato inviato né speso nulla. Chiedi di nuovo la stima');
+    expect(calls.filter((u) => u.startsWith(HF) && !u.includes('/estimate/'))).toEqual([]);
+    expect(records.filter((x) => x.kind === 'paid')).toEqual([]);
   });
 });

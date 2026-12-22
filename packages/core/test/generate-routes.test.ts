@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,10 @@ import { PermissionsStore } from '../src/approvals/permissions-store.ts';
 import { Git } from '../src/git.ts';
 import { LibraryStore } from '../src/library/library-store.ts';
 import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
+import { checkVideo } from '../src/providers/higgsfield.ts';
+import { PendingVideos } from '../src/providers/higgsfield-pending.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
+import type { LookupFn } from '../src/providers/safe-fetch.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { buildTestCore, testConfigDir } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
@@ -31,8 +34,37 @@ let hang: boolean;
 let voicesDenied = false;
 const media: MediaTools = { ...NoMediaTools, available: true, probe: async () => ({ width: 8, height: 8, durationSec: null }) as never, probeAudio: async () => ({ durationSec: 4.5 }) };
 
+const HIGGS = 'hf-id:hf-secret-0123456789';
+const HF = 'https://api.higgsfield.ai';
+const CLIP = 'https://cdn.example/clip.mp4';
+const publicLookup: LookupFn = async () => [{ address: '142.250.180.3', family: 4 }];
+/** Higgsfield's answers: each estimate takes the next figure (the last one stays), each status poll the next state. */
+let hfEstimates: number[];
+let hfEstimateStatus: number;
+let hfStatuses: string[];
+let hfCancelled: Set<string>;
+let hfRequests: number;
+const hfJson = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json' } });
+function higgsfield(url: string, init?: RequestInit): Response {
+  const method = init?.method ?? 'GET';
+  if (url === CLIP) return new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200, headers: { 'content-type': 'video/mp4' } });
+  if (url.startsWith(`${HF}/estimate/`)) return hfEstimateStatus === 200 ? hfJson({ usd: hfEstimates.length > 1 ? hfEstimates.shift() : hfEstimates[0] }) : hfJson({ detail: 'down' }, hfEstimateStatus);
+  const cancel = /\/requests\/([^/]+)\/cancel$/.exec(url);
+  if (cancel) { hfCancelled.add(cancel[1]!); return hfJson({}); }
+  const status = /\/requests\/([^/]+)\/status$/.exec(url);
+  if (status) {
+    if (hfCancelled.has(status[1]!)) return hfJson({ status: 'canceled' });
+    const s = hfStatuses.length > 1 ? hfStatuses.shift()! : hfStatuses[0]!;
+    return hfJson(s === 'completed' ? { status: s, video: { url: CLIP } } : { status: s });
+  }
+  if (method === 'DELETE') return new Response(null, { status: 204 });
+  if (method === 'POST') { const id = `req-${++hfRequests}`; return hfJson({ request_id: id, cancel_url: `${HF}/requests/${id}/cancel` }); }
+  return new Response('no', { status: 404 });
+}
+
 const fakeFetch = (async (url: string, init?: RequestInit) => {
   calls.push({ url, body: typeof init?.body === 'string' ? init.body : '' });
+  if (url.startsWith(HF) || url === CLIP) return higgsfield(url, init);
   if (voicesDenied && url.startsWith('https://api.elevenlabs.io/v2/voices')) return new Response(JSON.stringify({ detail: { status: 'missing_permissions', message: 'The API key you used is missing the permission voices_read to execute this operation.' } }), { status: 401 });
   if (hang) return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
   if (status !== 200) return new Response('{"error":"denied"}', { status });
@@ -42,12 +74,12 @@ const fakeFetch = (async (url: string, init?: RequestInit) => {
   return new Response('no', { status: 404 });
 }) as unknown as typeof fetch;
 
-async function boot(keys: Record<string, string> = { openai: OPENAI, elevenlabs: ELEVEN }, settings: { confirmPaidProviders?: boolean } = { confirmPaidProviders: false }) {
+async function boot(keys: Record<string, string> = { openai: OPENAI, elevenlabs: ELEVEN, higgsfield: HIGGS }, settings: { confirmPaidProviders?: boolean } = { confirmPaidProviders: false }) {
   const vault = new MemoryVault();
   for (const [k, v] of Object.entries(keys)) await vault.set(k as 'openai', v);
   app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
-    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, keyChecks, media, generateHttp: { fetch: fakeFetch },
+    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, keyChecks, media, generateHttp: { fetch: fakeFetch, lookup: publicLookup }, videoRun: { pollMs: 1 },
   });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   if (Object.keys(settings).length) await app.inject({ method: 'PUT', url: '/api/settings', payload: settings });
@@ -59,7 +91,7 @@ const settle = async (jobId: string) => {
 };
 const assets = async () => new LibraryStore(join(base, 'ws', 'acme'), media).listAssets();
 
-beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'ms-gen-')); broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} }); keyChecks = new KeyCheckCache(); calls = []; status = 200; hang = false; voicesDenied = false; });
+beforeEach(async () => { base = await mkdtemp(join(tmpdir(), 'ms-gen-')); broker = new ApprovalBroker({ configDir: testConfigDir(), broadcast: () => {} }); keyChecks = new KeyCheckCache(); calls = []; status = 200; hang = false; voicesDenied = false; hfEstimates = [0.245]; hfEstimateStatus = 200; hfStatuses = ['queued', 'in_progress', 'completed']; hfCancelled = new Set(); hfRequests = 0; });
 afterEach(async () => { await app.close(); vi.restoreAllMocks(); });
 
 describe('generate route', () => {
@@ -263,5 +295,121 @@ describe('generate route · paid usage (report 66)', () => {
     status = 500;
     expect((await settle((await post({ kind: 'music', provider: 'elevenlabs', prompt: 'Calm piano', options: { durationSec: 30 } })).json().jobId)).state).toBe('failed');
     expect(await lines()).toEqual([]);
+  });
+});
+
+describe('generate route: video', () => {
+  const KLING = { kind: 'video', provider: 'higgsfield', prompt: 'A red fox in the snow', options: { model: 'kling-4.5', mode: 'text', durationSec: 5, resolution: '480p-draft' } } as const;
+  const hfCalls = () => calls.filter((c) => c.url.startsWith(HF));
+  const submits = () => hfCalls().filter((c) => !c.url.includes('/estimate/') && /\/(text|image)-to-video$/.test(c.url));
+  it("estimate:true answers Higgsfield's estimate with no job", async () => {
+    await boot();
+    const r = await post({ ...KLING, estimate: true });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ estimatedUsd: 0.245, provider: 'higgsfield', title: expect.any(String), detail: expect.stringContaining('A red fox in the snow') });
+    expect(hfCalls().map((c) => c.url)).toEqual([`${HF}/estimate/kling-video/v4.5-preview/text-to-video`]);
+    expect(JSON.parse(hfCalls()[0]!.body)).toMatchObject({ prompt: 'A red fox in the snow', duration: 5, resolution: '480p', draft: true, aspect_ratio: '16:9' });
+    expect((await app.inject('/api/jobs')).json()).toEqual([]);
+  });
+  it('estimates an image-to-video request with the placeholder picture URL, and refuses a picture not in the Assets', async () => {
+    await boot();
+    const img = { ...KLING, options: { model: 'kling-4.5', mode: 'image', image: 'photos/fox.png' } };
+    const missing = await post({ ...img, estimate: true });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().error).toContain('photos/fox.png');
+    expect(hfCalls()).toEqual([]);
+    const dir = join(base, 'ws', 'acme', 'assets', 'photos');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'fox.png'), PNG);
+    await new LibraryStore(join(base, 'ws', 'acme'), media).registerAssets([{ file: 'photos/fox.png', origin: 'upload' }]);
+    expect((await post({ ...img, estimate: true })).statusCode).toBe(200);
+    expect(JSON.parse(hfCalls()[0]!.body)).toMatchObject({ image_url: 'https://example.com/estimate.png' });
+  });
+  it('generates a Kling clip as a video-lane job and registers it', async () => {
+    await boot();
+    const r = await post(KLING);
+    expect(r.statusCode).toBe(202);
+    const job = await settle(r.json().jobId);
+    expect(job).toMatchObject({ kind: 'asset-generation', state: 'succeeded', label: 'Generazione · clip video' });
+    expect(submits()).toHaveLength(1);
+    const [a] = await assets();
+    expect(a).toMatchObject({ origin: 'generated', kind: 'video', provider: 'higgsfield', model: 'kling-video/v4.5-preview/text-to-video' });
+    expect(a!.file).toMatch(/^generated\/.+\.mp4$/);
+    const usage = (await readFile(join(base, 'ws', 'acme', '.studio', 'usage.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(usage).toEqual([expect.objectContaining({ kind: 'paid', costUsd: 0.245, paid: expect.objectContaining({ provider: 'higgsfield', service: 'video' }) })]);
+  });
+  it('refuses a bad field before any Higgsfield call', async () => {
+    await boot();
+    const r = await post({ ...KLING, options: { model: 'seedance-2.5', mode: 'text', resolution: '2K' } });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error).toContain('480p');
+    expect(hfCalls()).toEqual([]);
+    expect((await app.inject('/api/jobs')).json()).toEqual([]);
+  });
+  it('refuses without a Higgsfield key', async () => {
+    await boot({ openai: OPENAI });
+    const r = await post(KLING);
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error).toBe('Configura la chiave Higgsfield nelle Impostazioni di Motion Studio');
+    expect(hfCalls()).toEqual([]);
+  });
+  it('an estimate that fails refuses the generation', async () => {
+    await boot();
+    hfEstimateStatus = 500;
+    const r = await post(KLING);
+    expect(r.statusCode).toBe(503);
+    expect(r.json().error).toContain('Higgsfield');
+    expect((await app.inject('/api/jobs')).json()).toEqual([]);
+    expect(submits()).toEqual([]);
+  });
+  it('asks the approval card with rule provider:video-higgsfield', async () => {
+    await boot(undefined, { confirmPaidProviders: true });
+    const { jobId } = (await post(KLING)).json();
+    await vi.waitFor(() => expect(broker.pending()).toHaveLength(1), { timeout: 10_000 });
+    expect(broker.pending()[0]).toMatchObject({ jobId, kind: 'provider', toolName: 'provider:video-higgsfield', projectSlug: 'acme', alwaysRule: 'provider:video-higgsfield' });
+    expect(submits()).toEqual([]);
+    await broker.decide(broker.pending()[0]!.id, 'once');
+    expect((await settle(jobId)).state).toBe('succeeded');
+    expect(submits()).toHaveLength(1);
+  });
+  it('shows the phase on the job while it runs, and a cancel after the submit cancels at Higgsfield', async () => {
+    await boot();
+    hfStatuses = ['in_progress'];
+    const { jobId } = (await post(KLING)).json();
+    await vi.waitFor(async () => expect((await app.inject('/api/jobs')).json().find((x: { id: string }) => x.id === jobId).notes).toEqual(['Generazione in corso']), { timeout: 10_000 });
+    await app.inject({ method: 'POST', url: `/api/jobs/${jobId}/cancel` });
+    expect((await settle(jobId)).state).toBe('cancelled');
+    expect(hfCalls().some((c) => c.url === `${HF}/requests/req-1/cancel`)).toBe(true);
+    expect(await assets()).toEqual([]);
+  });
+  it('video jobs do not take the generate lane', async () => {
+    await boot();
+    hfStatuses = ['in_progress'];
+    const a = (await post(KLING)).json().jobId;
+    const b = (await post(KLING)).json().jobId;
+    await vi.waitFor(() => expect(submits()).toHaveLength(2), { timeout: 10_000 });
+    const img = await settle((await post({ kind: 'image', provider: 'openai', prompt: 'A blue banner', options: {} })).json().jobId);
+    expect(img.state).toBe('succeeded');
+    const jobs = (await app.inject('/api/jobs')).json();
+    expect(jobs.filter((j: { id: string }) => j.id === a || j.id === b).map((j: { state: string }) => j.state)).toEqual(['running', 'running']);
+  });
+  it('resumes a pending request at open as a video job under its actor, with no card, billing it once', async () => {
+    await boot(undefined, { confirmPaidProviders: true });
+    await app.close();
+    const dir = join(base, 'ws', 'acme');
+    const checked = checkVideo({ model: 'kling-4.5', mode: 'text', prompt: 'A red fox in the snow', durationSec: 5, resolution: '480p-draft' });
+    const actor = { userId: 'u-bob', label: 'bob@x.test', role: 'member' as const };
+    await new PendingVideos(dir).add({ requestId: 'req-old', jobId: 'job-old', checked, confirmedUsd: 0.3, cancelUrl: null, actor, creativeSlug: null, createdAt: new Date().toISOString(), billed: false });
+    const ask = vi.spyOn(broker, 'request');
+    await boot(undefined, {});
+    const job = (await app.inject('/api/jobs')).json()[0];
+    expect(job).toMatchObject({ kind: 'asset-generation', startedBy: 'u-bob' });
+    expect((await settle(job.id)).state).toBe('succeeded');
+    expect(ask).not.toHaveBeenCalled();
+    expect(submits()).toEqual([]);
+    expect(await new PendingVideos(dir).list()).toEqual([]);
+    expect(await assets()).toEqual([expect.objectContaining({ kind: 'video', provider: 'higgsfield' })]);
+    const usage = (await readFile(join(dir, '.studio', 'usage.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(usage).toEqual([expect.objectContaining({ jobId: 'job-old', costUsd: 0.3 })]);
   });
 });

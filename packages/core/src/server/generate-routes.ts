@@ -1,18 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { FastifyInstance } from 'fastify';
-import type { KeyCapability, ServerMessage } from '@motion-studio/shared';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { VIDEO_MODELS, type KeyCapability, type PlatformActor, type ServerMessage } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { ApprovalBroker } from '../approvals/broker.ts';
 import { confirmPaid, passPaidGate, type CorePaidGate, type PaidCost } from '../approvals/confirm-paid.ts';
 import { jobHttp } from '../bridge/provider-tools.ts';
-import { JobConflictError, type JobQueue } from '../jobs/job-queue.ts';
+import { JobConflictError, JobFailedError, type JobQueue } from '../jobs/job-queue.ts';
 import { LibraryStore } from '../library/library-store.ts';
 import type { Git } from '../git.ts';
 import type { MediaTools } from '../media/media-tools.ts';
 import { elevenlabsMusic, elevenlabsSoundEffect, MUSIC_MODEL, validateMusic, validateSoundEffect } from '../providers/elevenlabs-audio.ts';
 import { saveGeneratedFile } from '../providers/files.ts';
+import { checkVideo, hfEstimate, videoBody, type CheckedVideo, type VideoRequest } from '../providers/higgsfield.ts';
+import { resumePendingVideos, runVideo, type VideoRunDeps } from '../providers/higgsfield-run.ts';
+import type { PendingVideo } from '../providers/higgsfield-pending.ts';
 import { namedPermission, ProviderError, type HttpDeps } from '../providers/http.ts';
 import { KEY_PERMISSIONS, type KeyCheckCache } from '../providers/key-check.ts';
 import { generateImage, normalizeImageSize, OPENAI_IMAGE_MODEL } from '../providers/openai-images.ts';
@@ -33,10 +36,15 @@ export interface GenerateRoutesContext {
   paidGate?: CorePaidGate;
   /** Server phase 7: the generated file is committed once registered (the project's history has it). */
   git: Pick<Git, 'commitAll'>;
+  /** The Higgsfield runner's dependencies (its `http` is never bound to a job's signal: see `VideoRunDeps`). */
+  videoDeps: VideoRunDeps;
 }
 
-const LABEL = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' } as const;
-type Provider = keyof typeof LABEL;
+const LABEL = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield' } as const;
+type Provider = 'openai' | 'elevenlabs';
+const VIDEO_RULE = 'provider:video-higgsfield';
+/** Image to video at estimate time: Higgsfield prices the request with a stand-in picture (nothing is uploaded to ask a price). */
+const ESTIMATE_IMAGE_URL = 'https://example.com/estimate.png';
 const VOICE = /^[A-Za-z0-9_-]{1,64}$/;
 const name = z.string().trim().max(60).optional();
 const num = z.number().finite();
@@ -51,8 +59,14 @@ const body = z.discriminatedUnion('kind', [
     durationSec: num.optional(), loop: z.boolean().optional(), promptInfluence: num.optional(), name }) }).strict(),
   z.object({ kind: z.literal('music'), provider: z.literal('elevenlabs'), prompt: z.string().max(5000), options: opt({
     durationSec: num, instrumental: z.boolean().optional(), name }) }).strict(),
+  // The model's own limits are `checkVideo`'s (translated messages); here only the shape.
+  z.object({ kind: z.literal('video'), provider: z.literal('higgsfield'), prompt: z.string().max(5000), options: opt({
+    model: z.string().max(40), mode: z.enum(['text', 'image']), image: z.string().max(1000).optional(), durationSec: num.optional(),
+    aspectRatio: z.string().max(10).optional(), resolution: z.string().max(20).optional(), audio: z.boolean().optional(), name }) }).strict(),
 ]);
-type Body = z.infer<typeof body>;
+type AnyBody = z.infer<typeof body>;
+type VideoBody = Extract<AnyBody, { kind: 'video' }>;
+type Body = Exclude<AnyBody, { kind: 'video' }>;
 /**
  * Beside the request (a person's own Claude, in two steps): `estimate` answers what the card would say and cost, with no
  * job; `confirmedUsd` (the remote MCP only) is the cost the person confirmed in their Claude.
@@ -83,6 +97,41 @@ const asWorkspaceError = (e: unknown): never => {
   if (e instanceof ProviderError) throw new WorkspaceError(e.status === 400 || e.status === 429 ? e.status : 503, e.message);
   throw e;
 };
+
+/** The approval card of a video request (the same text the agent's and the connector's tools show). */
+function videoCard(c: CheckedVideo): { title: string; detail: string } {
+  return { title: t().approvals.generateVideo, detail: t().approvals.videoDetail({ model: VIDEO_MODELS[c.model].label, mode: c.mode, seconds: c.durationSec, resolution: c.resolution, aspect: c.aspectRatio, audio: c.audio, prompt: c.prompt.slice(0, 300) }) };
+}
+const usd = (n: number) => `$${n.toFixed(2)}`;
+/** A video job's key: an asset generation of the project (`projectBusy` reads `generate:…:<slug>`). */
+const videoJobKey = (id: string, projectSlug: string) => `generate:${id}:${projectSlug}`;
+const videoLabel = () => t().jobs.assetGenerationLabel({ kind: t().providers.videoTag });
+
+/**
+ * At a workspace's open: each project's pending Higgsfield requests are resumed as `video` jobs, under the actor recorded in
+ * the entry, with no confirmation and no budget gate (the money was confirmed and committed before the restart). A job that
+ * finds its request already followed by another run ends quietly (it is not the person's cancel).
+ */
+export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'>, projects: Array<{ slug: string; dir: string }>): Promise<void> {
+  await resumePendingVideos(ctx.videoDeps, projects, (p: PendingVideo, projectSlug, projectDir) => {
+    try {
+      ctx.queue.runAs(p.actor, () => ctx.queue.enqueue({
+        key: videoJobKey(p.requestId, projectSlug), kind: 'asset-generation', label: videoLabel(), lane: 'video',
+        run: async (signal, jobId) => {
+          const note = (text: string) => ctx.queue.patch(jobId, { notes: [text] });
+          const out = await runVideo(ctx.videoDeps, {
+            projectSlug, projectDir, jobId: p.jobId, checked: p.checked, confirmedUsd: p.confirmedUsd, ...(p.confirmedBy ? { confirmedBy: p.confirmedBy } : {}),
+            actor: p.actor, creativeSlug: p.creativeSlug, release: () => {}, resume: p, progress: (phase) => note(t().jobs.videoPhase[phase]),
+          }, signal);
+          if (out === 'cancelled') return signal.aborted ? 'cancelled' : undefined;
+          ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
+        },
+      }));
+    } catch (e) {
+      if (!(e instanceof JobConflictError)) throw e;
+    }
+  });
+}
 
 /**
  * POST /api/projects/:slug/generate: a direct user action (no agent, and brief.services does not apply). The request is
@@ -120,13 +169,93 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     } catch (e) { return asWorkspaceError(e); }
   };
 
+  /** `checkVideo` on the request (its translated 400s), before the key, the picture or any Higgsfield call. */
+  const validateVideo = (b: VideoBody): CheckedVideo => {
+    try {
+      return checkVideo({ ...b.options, model: b.options.model as VideoRequest['model'], prompt: b.prompt });
+    } catch (e) { return asWorkspaceError(e); }
+  };
+  /** Higgsfield's price for the request (image mode: with the stand-in picture URL). `signal`: the job's, inside a job. */
+  const estimateVideo = (c: CheckedVideo, apiKey: string, signal?: AbortSignal) => {
+    const http = signal ? { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}) } : ctx.http;
+    return hfEstimate({ ...http, apiKey }, c.endpoint, videoBody(c, c.mode === 'image' ? ESTIMATE_IMAGE_URL : null));
+  };
+
+  interface VideoPost { c: CheckedVideo; apiKey: string; projectSlug: string; projectDir: string; jobId: string; actor: PlatformActor | null; confirmed: number | undefined; confirmer: 'mcp' | null; estimate: boolean }
+  /**
+   * A video clip: the picture must be in the Assets; Higgsfield's estimate is the cost (one that fails refuses the request:
+   * an unknown cost is never confirmed); the budget gate as for the other kinds; then a job on the `video` lane.
+   */
+  async function postVideo(v: VideoPost, reply: FastifyReply) {
+    const { c } = v;
+    if (c.mode === 'image' && !(await new LibraryStore(v.projectDir, ctx.media).listAssets()).some((a) => a.file === c.image)) {
+      throw new WorkspaceError(400, t().providers.video.imageMissing({ file: c.image! }));
+    }
+    let estimatedUsd: number;
+    try { estimatedUsd = await estimateVideo(c, v.apiKey); }
+    catch (e) {
+      if (e instanceof ProviderError) throw new WorkspaceError(503, e.message);
+      throw e;
+    }
+    const cost = { provider: 'higgsfield' as const, estimatedUsd };
+    const pass = passPaidGate(ctx.paidGate, { jobId: v.jobId, operation: VIDEO_RULE, ...cost, actor: v.actor });
+    pass.release();
+    if (v.estimate) {
+      const card = videoCard(c);
+      return reply.send({ estimatedUsd, provider: cost.provider, title: card.title, detail: card.detail, ...(pass.warn ? { warn: pass.warn } : {}) });
+    }
+    try {
+      const job = ctx.queue.enqueue({
+        id: v.jobId, key: videoJobKey(randomUUID(), v.projectSlug), kind: 'asset-generation', label: videoLabel(), lane: 'video',
+        run: (signal, jobId) => runVideoJob(v, signal, jobId),
+      });
+      return reply.status(202).send({ jobId: job.id });
+    } catch (e) {
+      if (e instanceof JobConflictError) throw new WorkspaceError(409, e.message);
+      throw e;
+    }
+  }
+
+  /**
+   * The job of a video request: Higgsfield's estimate again (a figure above the connector's `confirmedUsd` fails the job before
+   * anything is sent), the gate and the confirmation with that figure, then the runner (which owns the budget's release from
+   * there, and keeps following a request it sent even after a cancel). The figure recorded is this estimate.
+   */
+  async function runVideoJob(v: VideoPost, signal: AbortSignal, jobId: string): Promise<void | 'cancelled'> {
+    const { c } = v;
+    let release = () => {};
+    try {
+      const estimatedUsd = await estimateVideo(c, v.apiKey, signal);
+      if (v.confirmed !== undefined && estimatedUsd > v.confirmed) {
+        throw new JobFailedError(t().providers.higgsfieldPriceMoved({ confirmed: usd(v.confirmed), now: usd(estimatedUsd) }));
+      }
+      const preConfirmed = v.confirmed !== undefined ? v.confirmer : null;
+      const card = videoCard(c);
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate },
+        { jobId, projectSlug: v.projectSlug, projectDir: v.projectDir, creativeSlug: null, signal }, VIDEO_RULE, card.title, card.detail, undefined,
+        { provider: 'higgsfield', estimatedUsd }, { preConfirmed: preConfirmed !== null });
+      if (signal.aborted) return 'cancelled';
+      const out = await runVideo(ctx.videoDeps, {
+        projectSlug: v.projectSlug, projectDir: v.projectDir, jobId, checked: c, confirmedUsd: estimatedUsd, ...(preConfirmed ? { confirmedBy: preConfirmed } : {}),
+        actor: v.actor, creativeSlug: null, release, progress: (phase) => ctx.queue.patch(jobId, { notes: [t().jobs.videoPhase[phase]] }),
+      }, signal);
+      if (out === 'cancelled') return 'cancelled';
+      ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
+    } catch (e) {
+      if (signal.aborted && !(e instanceof JobFailedError)) return 'cancelled';
+      throw e;
+    } finally {
+      release();
+    }
+  }
+
   app.post<{ Params: { slug: string } }>('/api/projects/:slug/generate', async (req, reply) => {
     const raw = (req.body ?? {}) as Record<string, unknown>;
     const { estimate, confirmedUsd, ...rest } = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {};
     const parsed = body.safeParse(rest);
     const extra = pluginFields.safeParse({ estimate, confirmedUsd });
     if (!parsed.success || !extra.success) throw new WorkspaceError(400, t().errors.invalidRequest);
-    const b = parsed.data;
+    const b: AnyBody = parsed.data;
     const actor = ctx.queue.currentActor();
     const confirmed = extra.data.confirmedUsd;
     // Confirmed in the person's own Claude through the remote MCP (whose tools never confirm by themselves).
@@ -135,11 +264,20 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const ws = ctx.requireWorkspace();
     await ws.getProject(req.params.slug);
     const projectDir = ws.projectDir(req.params.slug);
-    const checked = validate(b);
-    const apiKey = await ctx.vault.get(b.provider);
-    if (!apiKey) throw new WorkspaceError(400, t().providers.configureKey({ provider: LABEL[b.provider] }));
+    const keyOf = async (provider: keyof typeof LABEL) => {
+      const key = await ctx.vault.get(provider);
+      if (!key) throw new WorkspaceError(400, t().providers.configureKey({ provider: LABEL[provider] }));
+      return key;
+    };
     const projectSlug = req.params.slug;
     const jobId = randomUUID();
+    if (b.kind === 'video') {
+      const c = validateVideo(b);
+      const apiKey = await keyOf(b.provider);
+      return postVideo({ c, apiKey, projectSlug, projectDir, jobId, actor, confirmed, confirmer, estimate: extra.data.estimate === true }, reply);
+    }
+    const checked = validate(b);
+    const apiKey = await keyOf(b.provider);
     // Server phase 2: a call the budget already refuses answers 409 `budget-exceeded` here, before any job (the job asks
     // again before its confirmation, so this check holds nothing: released at once).
     const { rule, ...cost } = paidOf(b, checked.size, checked.prompt);
