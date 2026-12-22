@@ -13,7 +13,7 @@ const api = {
   getBrand: vi.fn(async () => overview),
   generateAsset: vi.fn(async (_s: string, _b: unknown) => ({ jobId: 'job-1' })),
   estimateAsset: vi.fn(async (_s: string, _b: unknown) => ({ estimatedUsd: 1.5, provider: 'higgsfield', title: 't', detail: 'd' })),
-  listAssets: vi.fn(async () => ({ assets: [{ file: 'photos/a.png', kind: 'image' }, { file: 'v.mp4', kind: 'video' }], error: null, unregistered: [] })),
+  listAssets: vi.fn(async () => ({ assets: [{ file: 'photos/a.png', kind: 'image' }, { file: 'logo.svg', kind: 'image' }, { file: 'scan.tiff', kind: 'image' }, { file: 'v.mp4', kind: 'video' }], error: null, unregistered: [] })),
   cancelJob: vi.fn(async () => ({ cancelled: true })),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error {} }));
@@ -82,17 +82,26 @@ describe('GenerateDialog video tab', () => {
     await waitFor(() => expect(api.generateAsset).toHaveBeenCalled());
     expect(sent()).toEqual({ kind: 'video', provider: 'higgsfield', prompt: 'A lake', options: { model: 'kling-4.5', mode: 'text', durationSec: 5, aspectRatio: '16:9', resolution: '1080p' } });
   });
-  it('sends the picture without an aspect ratio, and disables the button when the estimate fails', async () => {
+  it('sends the picture without an aspect ratio; after a failed estimate the button asks the price again', async () => {
     const user = await open();
     await user.click(screen.getByRole('radio', { name: 'A picture in Assets' }));
-    await choose(user, /^Picture/, 'photos/a.png');
+    await user.click(await screen.findByRole('button', { name: /^Picture/ }));
+    // Only the pictures Higgsfield animates are offered (final review M-c).
+    expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual([expect.stringContaining('photos/a.png')]);
+    await user.click(screen.getByRole('option', { name: 'photos/a.png' }));
     await screen.findByRole('button', { name: /Generate for about/ }, { timeout: 3000 });
     expect(api.estimateAsset.mock.calls.at(-1)![1]).toMatchObject({ options: { mode: 'image', image: 'photos/a.png' } });
     expect(JSON.stringify(api.estimateAsset.mock.calls.at(-1)![1])).not.toContain('aspectRatio');
     api.estimateAsset.mockRejectedValueOnce(new Error('no credit'));
     await user.type(screen.getByLabelText('Description'), 'x');
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement).disabled).toBe(true), { timeout: 3000 });
-    expect(await screen.findByText('no credit')).toBeTruthy();
+    expect(await screen.findByText('no credit', {}, { timeout: 3000 })).toBeTruthy();
+    // Final review M-a: the button is not left dead, it asks the price again.
+    expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull();
+    const calls = api.estimateAsset.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: 'Ask the price again' }));
+    await screen.findByRole('button', { name: /Generate for about/ }, { timeout: 3000 });
+    expect(api.estimateAsset.mock.calls.length).toBe(calls + 1);
+    expect(screen.queryByText('no credit')).toBeNull();
   });
 });
 

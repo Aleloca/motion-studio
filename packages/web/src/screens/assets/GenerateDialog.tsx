@@ -25,6 +25,8 @@ export const MUSIC_SECONDS = { min: 10, max: 300 };
 export const VIDEO_ASPECT_ORDER = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const satisfies readonly (typeof VIDEO_ASPECTS[number])[];
 /** How long a form change waits before the price is asked. */
 const ESTIMATE_DELAY_MS = 600;
+/** The pictures Higgsfield animates (as the core's check): jpeg, png, webp and gif. */
+const PICTURE_EXT = /\.(?:jpe?g|png|webp|gif)$/i;
 const VIDEO_MODEL_IDS = Object.keys(VIDEO_MODELS) as VideoModel[];
 type Estimate = { s: 'idle' } | { s: 'loading' } | { s: 'ok'; usd: number; warn?: string } | { s: 'error'; error: string };
 interface VideoForm { model: VideoModel; mode: 'text' | 'image'; image: string | null; sec: number | null; aspect: string; resolution: string; audio: boolean }
@@ -74,6 +76,8 @@ function Body({ onClose, slug, live }: GenerateDialogProps) {
   const [video, setVideo] = useState<VideoForm>(INITIAL_VIDEO);
   const [images, setImages] = useState<AssetEntry[] | null>(null);
   const [est, setEst] = useState<Estimate>({ s: 'idle' });
+  /** Bumped to ask the price again after an estimate that failed. */
+  const [estTry, setEstTry] = useState(0);
   const [text, setText] = useState('');
   const [size, setSize] = useState({ width: 1024 as number | null, height: 1024 as number | null });
   const [quality, setQuality] = useState<'auto' | 'low' | 'medium' | 'high'>('auto');
@@ -187,7 +191,7 @@ function Body({ onClose, slug, live }: GenerateDialogProps) {
   useEffect(() => {
     if (kind !== 'video' || video.mode !== 'image' || images !== null) return;
     let alive = true;
-    Promise.resolve().then(() => api.listAssets(slug)).then((r) => { if (alive) setImages(r.assets.filter((a) => a.kind === 'image')); }).catch(() => { if (alive) setImages([]); });
+    Promise.resolve().then(() => api.listAssets(slug)).then((r) => { if (alive) setImages(r.assets.filter((a) => a.kind === 'image' && PICTURE_EXT.test(a.file))); }).catch(() => { if (alive) setImages([]); });
     return () => { alive = false; };
   }, [kind, video.mode, images, slug]);
 
@@ -204,7 +208,7 @@ function Body({ onClose, slug, live }: GenerateDialogProps) {
         .catch((e) => { if (alive) setEst({ s: 'error', error: message(e) }); });
     }, ESTIMATE_DELAY_MS);
     return () => { alive = false; clearTimeout(id); };
-  }, [reqKey, slug]);
+  }, [reqKey, slug, estTry]);
 
   const submit = async () => {
     const req = build();
@@ -320,9 +324,13 @@ function Body({ onClose, slug, live }: GenerateDialogProps) {
         {running ? <span className="ms-gen-running" role="status"><Spinner size={14} /> {jobId ? g.running : g.starting}</span> : null}
         <div className="ms-grow" />
         {jobId && running ? <Button variant="outline" onClick={stop}>{g.stop}</Button> : <Button variant="outline" onClick={onClose}>{g.cancel}</Button>}
-        <Button variant="ink" loading={sending} disabled={running || disabledTab || secrets === null || (kind === 'video' && (est.s === 'loading' || est.s === 'error'))} onClick={() => void submit()}>
-          {kind === 'video' && est.s === 'ok' ? g.videoButton({ usd: `$${est.usd.toFixed(2)}` }) : g.submit}
-        </Button>
+        {kind === 'video' && est.s === 'error' ? (
+          <Button variant="ink" disabled={running || disabledTab} onClick={() => setEstTry((n) => n + 1)}>{g.videoRetryEstimate}</Button>
+        ) : (
+          <Button variant="ink" loading={sending} disabled={running || disabledTab || secrets === null || (kind === 'video' && est.s === 'loading')} onClick={() => void submit()}>
+            {kind === 'video' && est.s === 'ok' ? g.videoButton({ usd: `$${est.usd.toFixed(2)}` }) : g.submit}
+          </Button>
+        )}
       </footer>
     </div>
   );
