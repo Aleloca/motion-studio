@@ -9,13 +9,14 @@ const ok = (provider: string) => ({ ok: true, provider }) as const;
 
 /** Every subset of the given providers. */
 const subsets = (ps: ProviderId[]): ProviderId[][] => ps.reduce<ProviderId[][]>((acc, p) => [...acc, ...acc.map((s) => [...s, p])], [[]]);
-const ALL: ProviderId[] = ['openai', 'elevenlabs', 'pexels', 'unsplash'];
+const ALL: ProviderId[] = ['openai', 'elevenlabs', 'pexels', 'unsplash', 'higgsfield'];
 /** What a tool may ask for, per kind (undefined: the tool did not name a provider). */
 const REQUESTED: Record<ServiceKind, Array<string | undefined>> = {
   images: [undefined, 'openai', 'stock'],
   voice: [undefined, 'openai', 'elevenlabs'],
   music: [undefined, 'elevenlabs'],
   sfx: [undefined, 'elevenlabs'],
+  video: [undefined, 'higgsfield'],
 };
 
 /**
@@ -31,7 +32,7 @@ function expected(kind: ServiceKind, choice: string, requested: string | undefin
     if (requested) return ok(requested);
     if (kind === 'images') return ok('openai');
     if (kind === 'voice') return ok(has.has('openai') ? 'openai' : has.has('elevenlabs') ? 'elevenlabs' : 'openai');
-    return ok('elevenlabs');
+    return ok(kind === 'video' ? 'higgsfield' : 'elevenlabs');
   }
   return has.has(choice as ProviderId) ? ok(choice) : NO_KEY;
 }
@@ -44,7 +45,7 @@ function expectedWithMissing(kind: ServiceKind, choice: string, requested: strin
   const base = expected(kind, choice, requested, has);
   if (!base.ok || base.provider === 'stock') return base;
   if (choice === 'auto' && !requested) {
-    const order: ProviderId[] = kind === 'images' ? ['openai'] : kind === 'voice' ? ['openai', 'elevenlabs'] : ['elevenlabs'];
+    const order: ProviderId[] = kind === 'images' ? ['openai'] : kind === 'voice' ? ['openai', 'elevenlabs'] : kind === 'video' ? ['higgsfield'] : ['elevenlabs'];
     const usable = order.find((p) => has.has(p) && !missing.has(p));
     if (usable) return ok(usable);
     const first = order.find((p) => has.has(p));
@@ -71,7 +72,7 @@ describe('resolveService with capabilities known as missing (F5)', () => {
         }
       }
     }
-    expect(cases).toBe(36 * 16 * 4);
+    expect(cases).toBe(42 * 32 * 4);
   });
   it('a missing capability on a provider without a key changes nothing (that is "no key"), and a refused key has no permission', () => {
     const missing = new Map([['openai', {}], ['elevenlabs', { permission: 'text_to_speech' }]] as const);
@@ -97,7 +98,7 @@ describe('resolveService', () => {
       }
     }
     // 4 images choices × 3 requests + 4 voice × 3 + 3 music × 2 + 3 sfx × 2 = 36, each with 16 key sets.
-    expect(cases).toBe(36 * 16);
+    expect(cases).toBe(42 * 32);
   });
 
   it('spot checks the rules that matter for money', () => {

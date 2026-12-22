@@ -488,7 +488,7 @@ export interface PaidService { kind: ServiceKind; provider: 'openai' | 'elevenla
  */
 export function paidServicePlan(deps: Pick<ProviderToolsDeps, 'vault' | 'keyChecks'>): (services?: BriefServices) => Promise<PaidService[]> {
   const h = paidHelpers(deps);
-  const RULE: Record<Exclude<ServiceKind, 'voice'>, string> = { images: 'provider:openai-images', music: 'provider:music-elevenlabs', sfx: 'provider:sfx-elevenlabs' };
+  const RULE: Record<Exclude<ServiceKind, 'voice' | 'video'>, string> = { images: 'provider:openai-images', music: 'provider:music-elevenlabs', sfx: 'provider:sfx-elevenlabs' };
   return async (services) => {
     const configured = await h.configured();
     const out: PaidService[] = [];

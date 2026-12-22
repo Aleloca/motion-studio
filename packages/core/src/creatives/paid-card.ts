@@ -31,7 +31,7 @@ export interface PaidPlan {
 /** One variant of the card: its member's creative and the formats its work targets (absent: every format of its brief). */
 export interface PaidTarget { letter: VariantId; slug: string; formats?: string[] }
 
-const PROVIDER_LABEL: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash' };
+const PROVIDER_LABEL: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield' };
 const upper = (l: VariantId) => l.toUpperCase();
 
 /** The card's items, or null (no card: the confirmation is off or nothing paid can be called). */

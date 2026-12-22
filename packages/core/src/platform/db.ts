@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -367,6 +367,52 @@ const MIGRATIONS: Record<number, string> = {
     UPDATE api_tokens SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE revoked_at IS NULL;
     DROP TABLE IF EXISTS oauth_codes;
     DELETE FROM creative_locks WHERE via = 'plugin';
+  `,
+  // Higgsfield video clips: the third provider's monthly cap, and its key and usage rows (the CHECKs of the two tables
+  // listed the providers, so they are rebuilt with 'higgsfield' in them).
+  16: `
+    CREATE TABLE workspace_budgets_v16 (
+      workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+      total_usd REAL,
+      openai_usd REAL,
+      elevenlabs_usd REAL,
+      higgsfield_usd REAL,
+      updated_by TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    INSERT INTO workspace_budgets_v16 (workspace_id, total_usd, openai_usd, elevenlabs_usd, updated_by, updated_at)
+      SELECT workspace_id, total_usd, openai_usd, elevenlabs_usd, updated_by, updated_at FROM workspace_budgets;
+    DROP TABLE workspace_budgets;
+    ALTER TABLE workspace_budgets_v16 RENAME TO workspace_budgets;
+    CREATE TABLE workspace_secrets_v16 (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL CHECK (provider IN ('openai','elevenlabs','pexels','unsplash','higgsfield')),
+      value_enc TEXT NOT NULL,
+      set_by TEXT,
+      set_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace_id, provider)
+    );
+    INSERT INTO workspace_secrets_v16 (workspace_id, provider, value_enc, set_by, set_at)
+      SELECT workspace_id, provider, value_enc, set_by, set_at FROM workspace_secrets;
+    DROP TABLE workspace_secrets;
+    ALTER TABLE workspace_secrets_v16 RENAME TO workspace_secrets;
+    CREATE TABLE workspace_usage_v16 (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      month TEXT NOT NULL,
+      provider TEXT NOT NULL CHECK (provider IN ('openai','elevenlabs','higgsfield','claude')),
+      cost_usd REAL NOT NULL,
+      kind TEXT NOT NULL,
+      project TEXT,
+      job_id TEXT,
+      actor_id TEXT,
+      at INTEGER NOT NULL
+    );
+    INSERT INTO workspace_usage_v16 (id, workspace_id, month, provider, cost_usd, kind, project, job_id, actor_id, at)
+      SELECT id, workspace_id, month, provider, cost_usd, kind, project, job_id, actor_id, at FROM workspace_usage;
+    DROP TABLE workspace_usage;
+    ALTER TABLE workspace_usage_v16 RENAME TO workspace_usage;
+    CREATE INDEX workspace_usage_workspace_month ON workspace_usage (workspace_id, month);
   `,
 };
 

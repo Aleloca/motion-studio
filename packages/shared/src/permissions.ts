@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { variantIdSchema } from './variants.ts';
 
-export const PROVIDER_IDS = ['openai', 'elevenlabs', 'pexels', 'unsplash'] as const;
+export const PROVIDER_IDS = ['openai', 'elevenlabs', 'pexels', 'unsplash', 'higgsfield'] as const;
 export type ProviderId = typeof PROVIDER_IDS[number];
 export interface SecretStatus {
   provider: ProviderId;
@@ -37,7 +37,7 @@ export const paidBatchSchema = z.object({
   items: z.array(z.object({
     variant: variantIdSchema,
     provider: z.enum(PROVIDER_IDS),
-    capability: z.enum(['images', 'voice', 'music', 'sfx']),
+    capability: z.enum(['images', 'voice', 'music', 'sfx', 'video']),
     chars: z.number().int().min(0).optional(),
     seconds: z.number().min(0).optional(),
     estimate: z.string().max(100).optional(),

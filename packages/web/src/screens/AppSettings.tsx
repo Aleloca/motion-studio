@@ -24,6 +24,7 @@ const PROVIDERS: ReadonlyArray<[ProviderId, string, string, string]> = [
   ['elevenlabs', 'ElevenLabs', 'ELEVENLABS_API_KEY', '11'],
   ['pexels', 'Pexels', 'PEXELS_API_KEY', 'Px'],
   ['unsplash', 'Unsplash', 'UNSPLASH_ACCESS_KEY', 'Un'],
+  ['higgsfield', 'Higgsfield', 'HIGGSFIELD_API_KEY', 'Hf'],
 ];
 const THEMES: readonly Theme[] = ['system', 'light', 'dark'];
 

@@ -16,11 +16,11 @@ export type MissingCapabilities = ReadonlyMap<ProviderId, { permission?: string 
 
 /** The providers an agent tool can name per kind (images: `stock` stands for the stock tools, which pick Pexels or Unsplash). */
 const PROVIDERS: Record<ServiceKind, readonly string[]> = {
-  images: ['openai', 'stock'], voice: ['openai', 'elevenlabs'], music: ['elevenlabs'], sfx: ['elevenlabs'],
+  images: ['openai', 'stock'], voice: ['openai', 'elevenlabs'], music: ['elevenlabs'], sfx: ['elevenlabs'], video: ['higgsfield'],
 };
 /** `auto` with no provider asked: the first one with a key, else the first one (whose missing key the tool then reports, as before). */
 const AUTO_ORDER: Record<ServiceKind, readonly ProviderId[]> = {
-  images: ['openai'], voice: ['openai', 'elevenlabs'], music: ['elevenlabs'], sfx: ['elevenlabs'],
+  images: ['openai'], voice: ['openai', 'elevenlabs'], music: ['elevenlabs'], sfx: ['elevenlabs'], video: ['higgsfield'],
 };
 
 const OFF: ServiceDecision = { ok: false, reason: 'disabled', messageKey: 'providers.serviceOff' };
@@ -61,7 +61,7 @@ export function resolveService(services: BriefServices | undefined, kind: Servic
   return m ? MISSING(choice, m) : { ok: true, provider: choice };
 }
 
-const LABEL: Record<string, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', stock: 'stock only', auto: 'auto', none: 'none' };
+const LABEL: Record<string, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield', stock: 'stock only', auto: 'auto', none: 'none' };
 
 /** The prompt line (agent English): `Services for this creative: images stock only; voice ElevenLabs; music none; sound effects auto.` */
 export function servicesLine(services: BriefServices | undefined): string {

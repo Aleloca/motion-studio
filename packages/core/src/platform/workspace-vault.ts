@@ -31,7 +31,7 @@ export class WorkspaceVault implements SecretsVault {
   }
 
   async set(p: ProviderId, value: string): Promise<void> {
-    const clean = cleanSecret(value);
+    const clean = cleanSecret(value, p);
     this.store.db.prepare(
       `INSERT INTO workspace_secrets (workspace_id, provider, value_enc, set_by, set_at) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (workspace_id, provider) DO UPDATE SET value_enc = excluded.value_enc, set_by = excluded.set_by, set_at = excluded.set_at`,

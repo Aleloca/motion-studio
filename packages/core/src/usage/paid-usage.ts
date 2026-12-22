@@ -13,6 +13,9 @@ const OPENAI_TTS_USD_PER_CHAR = (12 / 1e6) * (1250 / 1000) + 0.60 / 1e6 / 4;
  * in October 2026 against the published figures (no billing API is ever called). The estimate is shown as such: the bill is
  * on the user's own provider account. A price marked "da verificare" in the decisions log has sources that disagree.
  */
+/** The providers that transcribe. */
+type SttProvider = 'openai' | 'elevenlabs';
+
 export const PAID_PRICES = {
   checkedOn: '2026-10-22',
   /** OpenAI image tokens (gpt-image-2 list prices, per million): text and image input, image output. */
@@ -88,7 +91,7 @@ export function sfxBill(seconds: number | undefined, model: string = PAID_PRICES
 }
 
 /** Transcription, billed on whole minutes (an upper bound of the bill). */
-export function sttBill(provider: PaidProvider, audioSec: number): PaidBill {
+export function sttBill(provider: SttProvider, audioSec: number): PaidBill {
   const p = PAID_PRICES.stt[provider];
   const minutes = Math.max(1, Math.ceil(Math.max(0, audioSec) / 60));
   return { provider, service: 'transcription', model: p.model, units: { amount: minutes, unit: 'minutes' }, costUsd: round(minutes * p.usdPerMin) };
@@ -123,7 +126,7 @@ export async function recordPaidUsage(ledger: UsageLedger, projectDir: string, i
   }
 }
 
-const STT_BY_MODEL = new Map<string, PaidProvider>([[PAID_PRICES.stt.openai.model, 'openai'], [PAID_PRICES.stt.elevenlabs.model, 'elevenlabs']]);
+const STT_BY_MODEL = new Map<string, SttProvider>([[PAID_PRICES.stt.openai.model, 'openai'], [PAID_PRICES.stt.elevenlabs.model, 'elevenlabs']]);
 
 /**
  * The paid measure of a record, null for Claude's runs. A transcription line written before report 66 has no `paid`: its

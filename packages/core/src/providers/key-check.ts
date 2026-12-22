@@ -41,15 +41,20 @@ const entry = (capability: KeyCapability, status: KeyCheckStatus, permission?: s
   return { capability, status, ...(p !== undefined ? { permission: p } : {}), ...(d !== undefined ? { detail: d } : {}) };
 };
 
-type Outcome = { kind: 'ok' } | { kind: 'denied'; why: 'permission' | 'invalid'; named?: boolean } | { kind: 'notFound' } | { kind: 'error'; detail: string };
+type Outcome = { kind: 'ok' } | { kind: 'denied'; why: 'permission' | 'invalid'; named?: boolean } | { kind: 'notFound' } | { kind: 'noCredit' } | { kind: 'error'; detail: string };
 
 interface Probe {
   capability: KeyCapability;
   url: string;
+  /** Default GET; a POST probe sends `body` as JSON. */
+  method?: 'GET' | 'POST';
+  body?: string;
   /** The probe that tells whether the provider knows the key at all. */
   base?: boolean;
   /** What a permission refusal means for this capability (default: missing, with its permission). */
   denied?: 'unverified';
+  /** A 403 is not a missing permission: the key is known and the account has no credit left. */
+  forbiddenIsNoCredit?: boolean;
   /** For a 404 (a model the account cannot see): the capability is missing, with this name. */
   notFound?: string;
 }
@@ -72,6 +77,11 @@ const plan = (provider: ProviderId, apiKey: string): Plan => {
         { capability: 'voices', url: 'https://api.elevenlabs.io/v2/voices?page_size=1' },
       ],
     };
+    case 'higgsfield': return {
+      // One free estimate (no clip is made, nothing is charged) tells the key and the video capability alike.
+      label: 'Higgsfield', headers: { authorization: `Key ${apiKey}`, 'content-type': 'application/json', accept: 'application/json' }, scoped: false,
+      probes: [{ capability: 'video', url: 'https://api.higgsfield.ai/estimate/kling-video/v4.5-preview/text-to-video', method: 'POST', forbiddenIsNoCredit: true, body: JSON.stringify({ prompt: 'test', duration: 5, resolution: '480p', draft: true }), base: true }],
+    };
     case 'pexels': return {
       label: 'Pexels', headers: { authorization: apiKey }, scoped: false,
       probes: [{ capability: 'search', url: 'https://api.pexels.com/v1/search?query=test&per_page=1', base: true }],
@@ -85,8 +95,9 @@ const plan = (provider: ProviderId, apiKey: string): Plan => {
 
 async function probe(deps: HttpDeps, p: Plan, pr: Probe, apiKey: string): Promise<Outcome> {
   try {
-    const a = await requestProbe({ ...deps, timeoutMs: KEY_CHECK_TIMEOUT_MS }, pr.url, { method: 'GET', headers: p.headers }, { provider: p.label, secrets: [apiKey] });
+    const a = await requestProbe({ ...deps, timeoutMs: KEY_CHECK_TIMEOUT_MS }, pr.url, { method: pr.method ?? 'GET', headers: p.headers, ...(pr.body !== undefined ? { body: pr.body } : {}) }, { provider: p.label, secrets: [apiKey] });
     if (a.status >= 200 && a.status < 300) return { kind: 'ok' };
+    if (a.status === 403 && pr.forbiddenIsNoCredit) return { kind: 'noCredit' };
     if (a.status === 429 || a.status === 401 || a.status === 403) {
       // The same classification as real calls (`classifyRefusal`).
       const r = classifyRefusal(p.label, a.status, a.body);
@@ -115,7 +126,7 @@ export async function checkKey(deps: HttpDeps, provider: ProviderId, apiKey: str
   const byCap = new Map(p.probes.map((pr, i) => [pr.capability, { pr, out: outcomes[i]! }]));
   const baseOut = outcomes[p.probes.findIndex((pr) => pr.base)]!;
   // The provider knows the key when any probe answered with something other than "who are you?".
-  const known = outcomes.some((o) => o.kind === 'ok' || o.kind === 'notFound' || (o.kind === 'denied' && o.why === 'permission'));
+  const known = outcomes.some((o) => o.kind === 'ok' || o.kind === 'notFound' || o.kind === 'noCredit' || (o.kind === 'denied' && o.why === 'permission'));
   const keyStatus: KeyCheckStatus = known ? 'ok' : baseOut.kind === 'denied' ? 'missing' : 'error';
   const firstError = outcomes.find((o): o is Extract<Outcome, { kind: 'error' }> => o.kind === 'error');
   const capabilities = KEY_CAPABILITIES[provider].map((capability): Entry => {
@@ -131,6 +142,7 @@ export async function checkKey(deps: HttpDeps, provider: ProviderId, apiKey: str
       // `missing` names the permission only when the provider's words did (a bare 403 may be a region, an organization
       // verification or a firewall); `unverified` keeps naming what the capability needs.
       case 'denied': return pr.denied ? entry(capability, pr.denied, perms[capability], undefined, secrets) : entry(capability, 'missing', out.named ? perms[capability] : undefined, undefined, secrets);
+      case 'noCredit': return entry(capability, 'error', undefined, t().providers.higgsfieldNoCredit, secrets);
       case 'error': return entry(capability, 'error', undefined, out.detail, secrets);
     }
   });

@@ -295,3 +295,29 @@ describe('a bare-403 missing learned from real use expires', () => {
     expect(cache.capabilities('openai').images).toMatchObject({ permission: 'model.request' });
   });
 });
+
+describe('checkKey · Higgsfield', () => {
+  const HF = 'id:sec';
+  const URL = 'https://api.higgsfield.ai/estimate/kling-video/v4.5-preview/text-to-video';
+  it('checks the key with one free estimate', async () => {
+    const f = fake(() => json(200, { usd: '0.245' }));
+    const r = await checkKey({ fetch: f.fetch }, 'higgsfield', HF);
+    expect(statuses(r)).toEqual({ key: 'ok', video: 'ok' });
+    expect(f.sent).toHaveLength(1);
+    expect(f.sent[0]!.url).toBe(URL);
+    expect(f.sent[0]!.init.method).toBe('POST');
+    expect(JSON.parse(String(f.sent[0]!.init.body))).toEqual({ prompt: 'test', duration: 5, resolution: '480p', draft: true });
+    expect(f.sent[0]!.headers.get('authorization')).toBe('Key id:sec');
+    expect(JSON.stringify(r)).not.toContain(HF);
+  });
+  it('a 401 marks the key missing', async () => {
+    const r = await checkKey({ fetch: fake(() => json(401, { detail: 'nope' })).fetch }, 'higgsfield', HF);
+    expect(statuses(r)).toEqual({ key: 'missing', video: 'missing' });
+  });
+  it('a 403 is not a missing permission: the key is fine, the credit may be used up', async () => {
+    const r = await checkKey({ fetch: fake(() => json(403, { detail: 'Not enough credits' })).fetch }, 'higgsfield', HF);
+    expect(statuses(r)).toEqual({ key: 'ok', video: 'error' });
+    expect(cap(r, 'video')?.detail).toMatch(/credit/i);
+    expect(cap(r, 'video')?.permission).toBeUndefined();
+  });
+});

@@ -88,6 +88,7 @@ describe('buildUsageReport · paid services', () => {
     expect(p.byService).toEqual([
       { provider: 'openai', calls: 2, costUsd: expect.closeTo(imageCost + 0.0303, 9), units: [{ unit: 'tokens', amount: 1000 }, { unit: 'characters', amount: 2000 }] },
       { provider: 'elevenlabs', calls: 3, costUsd: expect.closeTo(0.04 + 0.075 + 0.003667, 9), units: [{ unit: 'characters', amount: 500 }, { unit: 'seconds', amount: 30 }, { unit: 'minutes', amount: 1 }] },
+      { provider: 'higgsfield', calls: 0, costUsd: 0, units: [] },
     ]);
     expect(p.byKind).toEqual([
       { service: 'images', calls: 1, costUsd: expect.closeTo(imageCost, 9), units: [{ unit: 'tokens', amount: 1000 }] },
@@ -95,6 +96,7 @@ describe('buildUsageReport · paid services', () => {
       { service: 'music', calls: 1, costUsd: 0.075, units: [{ unit: 'seconds', amount: 30 }] },
       { service: 'sfx', calls: 0, costUsd: 0, units: [] },
       { service: 'transcription', calls: 1, costUsd: 0.003667, units: [{ unit: 'minutes', amount: 1 }] },
+      { service: 'video', calls: 0, costUsd: 0, units: [] },
     ]);
     expect(p.byProject).toEqual([
       { slug: 'acme', name: 'Acme', calls: 2, costUsd: expect.closeTo(imageCost + 0.0303, 9) },
@@ -130,7 +132,7 @@ describe('buildUsageReport · paid services', () => {
     expect(r.paid.calls).toBe(0);
     expect(r.paid.costUsd).toBe(0);
     expect(r.paid.byDay).toHaveLength(7);
-    expect(r.paid.byService.map((s) => s.provider)).toEqual(['openai', 'elevenlabs']);
+    expect(r.paid.byService.map((s) => s.provider)).toEqual(['openai', 'elevenlabs', 'higgsfield']);
   });
 });
 

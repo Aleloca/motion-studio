@@ -12,8 +12,8 @@ import './services.css';
 
 type Choice = (typeof SERVICE_CHOICES)[ServiceKind][number];
 /** The keys a choice needs (stock: either stock provider). */
-const NEEDS: Partial<Record<Choice, ProviderId[]>> = { openai: ['openai'], elevenlabs: ['elevenlabs'], stock: ['pexels', 'unsplash'] };
-const PROVIDER_LABEL: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash' };
+const NEEDS: Partial<Record<Choice, ProviderId[]>> = { openai: ['openai'], elevenlabs: ['elevenlabs'], higgsfield: ['higgsfield'], stock: ['pexels', 'unsplash'] };
+const PROVIDER_LABEL: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield' };
 
 /**
  * The providers whose key is set, read once; null while loading or when the list cannot be read (then nothing is
@@ -51,7 +51,7 @@ export function useKeyChecks(): KeyChecks | null {
 }
 
 /** The providers `auto` can use per kind (stock is a tool choice, not one `auto` picks for generation). */
-const AUTO_PROVIDERS: Record<ServiceKind, ProviderId[]> = { images: ['openai'], voice: ['openai', 'elevenlabs'], music: ['elevenlabs'], sfx: ['elevenlabs'] };
+const AUTO_PROVIDERS: Record<ServiceKind, ProviderId[]> = { images: ['openai'], voice: ['openai', 'elevenlabs'], music: ['elevenlabs'], sfx: ['elevenlabs'], video: ['higgsfield'] };
 
 /**
  * The providers `auto` skips for a kind because the key checks know the key lacks the capability (F5, fix round 2): their
