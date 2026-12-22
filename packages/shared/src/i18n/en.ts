@@ -1448,8 +1448,9 @@ export const en = {
       imageMissing: (p: { file: string }) => `The picture ${p.file} is not in the Assets`,
       failed: (p: { detail: string }) => `Higgsfield could not make the clip (not billed)${p.detail ? `: ${p.detail}` : ''}`,
       canceled: 'Higgsfield cancelled the request: the clip was not made and is not billed',
-      timeout: (p: { requestId: string }) => `The clip is not ready after 30 minutes (Higgsfield request ${p.requestId}): it stays pending and is fetched when the workspace opens again`,
-      stopped: 'The server stopped while Higgsfield was making the clip: it is fetched when the workspace opens again',
+      timeout: (p: { requestId: string }) => `The clip is not ready after 30 minutes (Higgsfield request ${p.requestId}): it stays pending and is fetched again automatically shortly`,
+      stopped: 'The server stopped while Higgsfield was making the clip: it is fetched again automatically shortly',
+      submitUncertain: 'Higgsfield did not confirm the request: it may still go out within the hour (it is sent again automatically, with no new confirmation); if it does, it is billed and the clip appears in the Assets.',
       requestGone: (p: { requestId: string }) => `Higgsfield no longer finds the request ${p.requestId} with the current key: it is no longer followed`,
       agentPending: 'The clip is still being generated: it will appear in the Assets when it is ready (the job goes on). Do not ask for it again.',
       agentStopped: 'The clip\'s job was stopped: no clip was added to the Assets.',
@@ -1768,7 +1769,7 @@ export const en = {
       budget: {
         title: 'Budget',
         caps: 'Monthly caps',
-        help: 'Paid services (OpenAI, ElevenLabs) are counted per calendar month (UTC). At 80% of a cap you are warned; at 100% paid actions are refused. Leave a cap empty for no cap.',
+        help: 'Paid services (OpenAI, ElevenLabs, Higgsfield) are counted per calendar month (UTC). At 80% of a cap you are warned; at 100% paid actions are refused. Leave a cap empty for no cap.',
         month: (p: { month: string }) => `Month: ${p.month} (UTC)`,
         scope: 'Service',
         cap: 'Cap (USD)',
@@ -2582,6 +2583,7 @@ export const en = {
         videoDraft: '480p (draft)',
         videoAudio: 'Scene audio',
         videoButton: (p: { usd: string }) => `Generate for about ${p.usd}`,
+        videoRetryEstimate: 'Ask the price again',
       },
       assets: {
         title: 'Assets',

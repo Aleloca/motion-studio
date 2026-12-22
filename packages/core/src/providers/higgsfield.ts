@@ -8,6 +8,8 @@ const BASE = 'https://api.higgsfield.ai';
 const PROVIDER = 'Higgsfield';
 const MAX_RETRIES = 3;
 const DEFAULT_RETRY_SEC = 10;
+/** The longest a submit waits on Higgsfield's `retry_after_seconds` (a larger hint is capped). */
+const MAX_RETRY_SEC = 60;
 const MAX_DOWNLOAD = 1024 * 1024 * 1024;
 const IMAGE_EXT = /\.(?:jpe?g|png|webp|gif)$/i;
 
@@ -37,10 +39,13 @@ export function checkVideo(r: VideoRequest): CheckedVideo {
   } else {
     if (r.aspectRatio !== undefined) throw bad(m.aspectNotForImage);
     if (!r.image) throw bad(m.imageRequired);
-    const parts = r.image.split('/');
-    if (r.image.startsWith('/') || r.image.includes('\\') || parts[0] === 'assets' || parts.some((p) => p === '..' || p === '.' || p === '') || !IMAGE_EXT.test(r.image)) throw bad(m.invalidImage);
+    // The project path upload_status reports (`assets/<file>`) names the same picture: one leading `assets/` is dropped,
+    // then the path is checked as any other (still confined to the Assets).
+    const img = r.image.startsWith('assets/') ? r.image.slice('assets/'.length) : r.image;
+    const parts = img.split('/');
+    if (img.startsWith('/') || img.includes('\\') || parts[0] === 'assets' || parts.some((p) => p === '..' || p === '.' || p === '') || !IMAGE_EXT.test(img)) throw bad(m.invalidImage);
     if (spec.promptRequiredForImage && !prompt) throw bad(m.promptRequired);
-    image = r.image;
+    image = img;
   }
   return { model: r.model, mode: r.mode, prompt, durationSec, endpoint: r.mode === 'text' ? spec.text : spec.image, resolution, aspectRatio, audio: spec.audio ? (r.audio ?? true) : null, image, ...(r.name !== undefined ? { name: r.name } : {}) };
 }
@@ -151,8 +156,12 @@ export async function hfUpload(d: HfDeps, bytes: Buffer, contentType: string): P
   return r.public_url;
 }
 
-/** Submits a generation. 429 account_queue_full and 503 wait and resubmit with the same Idempotency-Key, at most 3 times. */
-export async function hfSubmit(d: HfDeps, endpoint: string, body: Record<string, unknown>, idempotencyKey: string, signal: AbortSignal): Promise<{ requestId: string; cancelUrl: string | null }> {
+/**
+ * Submits a generation. 429 account_queue_full and 503 wait (Higgsfield's `retry_after_seconds`, at most 60 s) and resubmit
+ * with the same Idempotency-Key, at most 3 times. `signal` goes to the requests; `sleepSignal` (default `signal`) ends a wait
+ * early, rejecting with its reason, so a stop or a cancel never waits on Higgsfield's hint.
+ */
+export async function hfSubmit(d: HfDeps, endpoint: string, body: Record<string, unknown>, idempotencyKey: string, signal: AbortSignal, sleepSignal: AbortSignal = signal): Promise<{ requestId: string; cancelUrl: string | null }> {
   const sleep = d.sleep ?? defaultSleep;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -161,7 +170,7 @@ export async function hfSubmit(d: HfDeps, endpoint: string, body: Record<string,
       return { requestId: r.request_id, cancelUrl: typeof r.cancel_url === 'string' ? r.cancel_url : null };
     } catch (e) {
       if (!(e instanceof Retryable)) throw e;
-      await sleep(e.after * 1000, signal);
+      await sleep(Math.min(e.after, MAX_RETRY_SEC) * 1000, sleepSignal);
     }
   }
 }

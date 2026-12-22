@@ -18,6 +18,19 @@ const POLL_MS = 5000;
 const MAX_POLL_MS = 30 * 60_000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+/**
+ * A placeholder (a submit whose answer was never written) is sent again only within this time: the person was told the
+ * request may still go out within the hour, never days later.
+ */
+const MAX_UNSUBMITTED_AGE_MS = 60 * 60_000;
+/** The waits between the job's submit attempts after a 5xx or no answer (3 attempts in all, same idempotency key). */
+const SUBMIT_BACKOFF_MS = [2000, 5000];
+/**
+ * The submit refusals that prove nothing was made (the placeholder goes): any other answer (408, 409, 425, a 5xx, no answer
+ * at all) may hide a request Higgsfield made, so the placeholder stays and the same idempotency key is sent again.
+ */
+const REFUSED = new Set([400, 401, 402, 403, 422, 429]);
+const refused = (e: unknown) => e instanceof ProviderError && e.upstreamStatus !== undefined && REFUSED.has(e.upstreamStatus);
 const CONTENT_TYPES: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
 /** The pending entry written before the submit answers: its request id is not known yet (see `isUnsubmitted`). */
 const UNSUBMITTED = 'unsubmitted:';
@@ -115,6 +128,7 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
   if (!apiKey) throw new ProviderError(400, t().providers.configureKey({ provider: 'Higgsfield' }));
   const hf: HfDeps = { ...d.http, apiKey, ...(d.sleep ? { sleep: d.sleep } : {}) };
   const sleep = d.sleep ?? defaultSleep;
+  const shutdown = d.shutdown ?? never;
 
   let entry: PendingVideo;
   if (r.resume && !isUnsubmitted(r.resume)) entry = r.resume;
@@ -139,15 +153,26 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
       await store.add(placeholder);
     }
     // Once sent, the submit is never aborted halfway (its answer names the request to cancel): a cancel is handled after it.
-    let sent: { requestId: string; cancelUrl: string | null };
-    try {
-      sent = await hfSubmit(hf, checked.endpoint, videoBody(checked, placeholder.imageUrl ?? null), placeholder.jobId, never);
-    } catch (e) {
-      // Only a 4xx refusal proves nothing was made. With a 5xx or no answer at all the placeholder stays, so the resume
-      // submits again with the same idempotency key (Higgsfield answers the same request if it had one).
-      const up = e instanceof ProviderError ? e.upstreamStatus : undefined;
-      if (up !== undefined && up >= 400 && up < 500) await store.remove(placeholder.requestId);
-      throw e;
+    // Only Higgsfield's own wait (429 queue full, 503) ends early: a stop keeps the placeholder, a cancel removes it.
+    const waitSignal = AbortSignal.any([signal, shutdown]);
+    let sent: { requestId: string; cancelUrl: string | null } | undefined;
+    for (let attempt = 0; !sent; attempt++) {
+      try {
+        sent = await hfSubmit(hf, checked.endpoint, videoBody(checked, placeholder.imageUrl ?? null), placeholder.jobId, never, waitSignal);
+      } catch (e) {
+        if (shutdown.aborted) return 'stopped';
+        if (signal.aborted && e === signal.reason) { await store.remove(placeholder.requestId); return 'cancelled'; }
+        // A refusal proves nothing was made. Anything else (a 5xx, 408/409/425, no answer) may hide a request: the placeholder
+        // stays, the submit is sent again with the same idempotency key (Higgsfield answers the same request if it had one),
+        // and past the last attempt the resume sends it again (within the hour).
+        if (refused(e)) { await store.remove(placeholder.requestId); throw e; }
+        if (attempt >= SUBMIT_BACKOFF_MS.length) {
+          const msg = `${e instanceof Error ? e.message : String(e)} ${t().providers.video.submitUncertain}`;
+          throw new ProviderError(e instanceof ProviderError ? e.status : 502, msg, e instanceof ProviderError ? e.upstreamStatus : undefined);
+        }
+        try { await sleep(SUBMIT_BACKOFF_MS[attempt]!, shutdown); } catch { /* stopping */ }
+        if (shutdown.aborted) return 'stopped';
+      }
     }
     entry = { ...placeholder, requestId: sent.requestId, cancelUrl: sent.cancelUrl };
     follow(entry.requestId);
@@ -156,7 +181,6 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
   }
 
   const { requestId } = entry;
-  const shutdown = d.shutdown ?? never;
   const pollMs = d.pollMs ?? POLL_MS;
   const maxPollMs = d.maxPollMs ?? MAX_POLL_MS;
   const start = now();
@@ -228,24 +252,37 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
 }
 
 /**
- * At a workspace's open: each project's pending requests younger than 7 days are handed to `enqueue` (which runs them with
- * `runVideo({ resume })`); older ones are dropped with a warning (Higgsfield keeps outputs 7 days); a request a run already follows is skipped. A placeholder left
- * beside the real entry of the same job (a stop between the two writes) is dropped.
+ * At a workspace's open, and then every few minutes: each project's pending requests younger than 7 days are handed to
+ * `enqueue` (which runs them with `runVideo({ resume })`); older ones are dropped with a warning (Higgsfield keeps outputs 7
+ * days); a request a run already follows is skipped. A placeholder left beside the real entry of the same job (a stop between
+ * the two writes) is dropped; a placeholder older than an hour is dropped with a warning (never sent again so late). A project
+ * or an entry that fails is warned about and skipped: the others are still resumed.
  */
 export async function resumePendingVideos(_d: VideoRunDeps, projects: Array<{ slug: string; dir: string }>,
   enqueue: (p: PendingVideo, projectSlug: string, projectDir: string) => void, now: () => Date = () => new Date()): Promise<void> {
   for (const project of projects) {
-    const store = pendingVideos(project.dir);
-    const all = await store.list();
-    const submitted = new Set(all.filter((p) => !isUnsubmitted(p)).map((p) => p.jobId));
-    for (const p of all) {
-      const age = now().getTime() - new Date(p.createdAt).getTime();
-      if (followed.has(p.requestId)) continue;
-      if (!(age < MAX_AGE_MS)) {
-        console.warn(`Motion Studio: the Higgsfield request ${p.requestId} of project ${project.slug} is older than 7 days: dropped`);
-        await store.remove(p.requestId);
-      } else if (isUnsubmitted(p) && submitted.has(p.jobId)) await store.remove(p.requestId);
-      else enqueue(p, project.slug, project.dir);
+    try {
+      const store = pendingVideos(project.dir);
+      const all = await store.list();
+      const submitted = new Set(all.filter((p) => p && typeof p.requestId === 'string' && !isUnsubmitted(p)).map((p) => p.jobId));
+      for (const p of all) {
+        try {
+          if (followed.has(p.requestId)) continue;
+          const age = now().getTime() - new Date(p.createdAt).getTime();
+          if (!(age < MAX_AGE_MS)) {
+            console.warn(`Motion Studio: the Higgsfield request ${p.requestId} of project ${project.slug} is older than 7 days: dropped`);
+            await store.remove(p.requestId);
+          } else if (isUnsubmitted(p) && submitted.has(p.jobId)) await store.remove(p.requestId);
+          else if (isUnsubmitted(p) && !(age < MAX_UNSUBMITTED_AGE_MS)) {
+            console.warn(`Motion Studio: the Higgsfield request of job ${p.jobId} (project ${project.slug}) was never confirmed sent and is older than an hour: dropped`);
+            await store.remove(p.requestId);
+          } else enqueue(p, project.slug, project.dir);
+        } catch (err) {
+          console.warn(`Motion Studio: a pending Higgsfield request of project ${project.slug} could not be resumed: ${(err as Error).message}`);
+        }
+      }
+    } catch (err) {
+      console.warn(`Motion Studio: the pending Higgsfield requests of project ${project.slug} could not be read: ${(err as Error).message}`);
     }
   }
 }

@@ -28,7 +28,15 @@ describe('PendingVideos', () => {
     await p.add(entry('a'));
     expect((await Promise.all([p.claimBill('a'), p.claimBill('a'), p.claimBill('a')])).filter(Boolean)).toHaveLength(1);
     expect((await p.list())[0]!.billed).toBe(true);
-    expect(await p.claimBill('missing')).toBe(false);
+  });
+  it('claimBill on an entry no longer in the file is true and writes nothing (final review I7)', async () => {
+    const d = await dir();
+    const p = new PendingVideos(d);
+    expect(await p.claimBill('missing')).toBe(true);
+    expect(await readdir(d)).toEqual([]);
+    await p.add(entry('a'));
+    expect(await p.claimBill('gone')).toBe(true);
+    expect(await p.list()).toEqual([entry('a')]);
   });
   it('concurrent adds both persist', async () => {
     const d = await dir();

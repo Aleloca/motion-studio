@@ -31,13 +31,16 @@ export class PendingVideos {
     return this.serial(async () => { const all = await this.read(); if (all.some((x) => x.requestId === requestId)) await this.write(all.map((x) => (x.requestId === requestId ? { ...x, billed: true } : x))); });
   }
   /**
-   * Test-and-set of the bill: true only for the first claim of an entry that is not billed (it is then marked billed); false
-   * when already billed or no longer pending. The usage line is written only after a true claim, so it is written once.
+   * Test-and-set of the bill: false only when the entry is there and already billed; an entry not billed is marked billed and
+   * the claim is true. A missing entry (the file unreadable or lost) is true too, with nothing written: Higgsfield billed the
+   * clip, so its usage line is written; a second follower of the same request cannot exist (the runner's `followed` set).
    */
   claimBill(requestId: string): Promise<boolean> {
     return this.serial(async () => {
       const all = await this.read();
-      if (!all.some((x) => x.requestId === requestId && !x.billed)) return false;
+      const entry = all.find((x) => x.requestId === requestId);
+      if (!entry) return true;
+      if (entry.billed) return false;
       await this.write(all.map((x) => (x.requestId === requestId ? { ...x, billed: true } : x)));
       return true;
     });

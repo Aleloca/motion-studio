@@ -1431,8 +1431,9 @@ export const it: Messages = {
       imageMissing: (p) => `La foto ${p.file} non è negli Assets`,
       failed: (p) => `Higgsfield non è riuscito a creare la clip (non addebitata)${p.detail ? `: ${p.detail}` : ''}`,
       canceled: 'Higgsfield ha annullato la richiesta: la clip non è stata creata e non viene addebitata',
-      timeout: (p) => `La clip non è pronta dopo 30 minuti (richiesta Higgsfield ${p.requestId}): resta in attesa e viene recuperata quando il workspace si riapre`,
-      stopped: 'Il server si è fermato mentre Higgsfield creava la clip: viene recuperata quando il workspace si riapre',
+      timeout: (p) => `La clip non è pronta dopo 30 minuti (richiesta Higgsfield ${p.requestId}): resta in attesa e viene riprovata automaticamente a breve`,
+      stopped: 'Il server si è fermato mentre Higgsfield creava la clip: viene riprovata automaticamente a breve',
+      submitUncertain: 'Higgsfield non ha confermato la richiesta: potrebbe partire ancora entro un’ora (viene rinviata automaticamente, senza una nuova conferma); se parte, viene addebitata e la clip compare negli Assets.',
       requestGone: (p) => `Higgsfield non trova più la richiesta ${p.requestId} con la chiave attuale: non viene più seguita`,
       agentPending: 'La clip è ancora in generazione: comparirà negli Assets quando è pronta (il lavoro continua). Non richiederla di nuovo.',
       agentStopped: 'Il lavoro della clip è stato fermato: nessuna clip è stata aggiunta agli Assets.',
@@ -1745,7 +1746,7 @@ export const it: Messages = {
       budget: {
         title: 'Budget',
         caps: 'Limiti mensili',
-        help: 'I servizi a pagamento (OpenAI, ElevenLabs) sono contati per mese di calendario (UTC). All’80% di un limite vieni avvisato; al 100% le azioni a pagamento sono rifiutate. Lascia vuoto un limite per non averne.',
+        help: 'I servizi a pagamento (OpenAI, ElevenLabs, Higgsfield) sono contati per mese di calendario (UTC). All’80% di un limite vieni avvisato; al 100% le azioni a pagamento sono rifiutate. Lascia vuoto un limite per non averne.',
         month: (p) => `Mese: ${p.month} (UTC)`,
         scope: 'Servizio',
         cap: 'Limite (USD)',
@@ -2551,6 +2552,7 @@ export const it: Messages = {
         videoDraft: '480p (bozza)',
         videoAudio: 'Audio della scena',
         videoButton: (p) => `Genera per circa ${p.usd}`,
+        videoRetryEstimate: 'Richiedi di nuovo il prezzo',
       },
       assets: {
         title: 'Asset',

@@ -47,8 +47,15 @@ describe('checkVideo', () => {
     fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: '../x.png' }));
     fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'a.mov' }));
     fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: '/etc/a.png' }));
-    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/a.png' }));
+    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/assets/a.png' }));
+    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/../x.png' }));
+    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/' }));
     fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '' }));
+  });
+  it('takes the project path upload_status reports: one leading assets/ is dropped (final review I5)', () => {
+    expect(checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/photo.png' }).image).toBe('photo.png');
+    expect(checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/uploads/photo.png' }).image).toBe('uploads/photo.png');
+    expect(checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'generated/x.png' }).image).toBe('generated/x.png');
   });
   it('fills the defaults', () => {
     const k = checkVideo(text({ model: 'kling-4.5' }));
@@ -89,6 +96,18 @@ describe('client calls', () => {
     const s2 = setup([new Response('busy', { status: 503 }), json({ request_id: 'r2' })]);
     expect(await hfSubmit(s2.d, 'a/b', {}, 'k', ac.signal)).toEqual({ requestId: 'r2', cancelUrl: null });
     expect(s2.sleeps).toEqual([10_000]);
+  });
+  it("caps Higgsfield's retry hint at 60 s, and a wait ends at once on the sleep signal (final review I4)", async () => {
+    const s = setup([json({ detail: { code: 'account_queue_full', retry_after_seconds: 3600 } }, 429), json({ request_id: 'r1' })]);
+    expect(await hfSubmit(s.d, 'a/b', {}, 'k', new AbortController().signal)).toEqual({ requestId: 'r1', cancelUrl: null });
+    expect(s.sleeps).toEqual([60_000]);
+    const busy = setup([new Response('busy', { status: 503 }), json({ request_id: 'r2' })]);
+    const stop = new AbortController();
+    stop.abort(new Error('stopping'));
+    const { sleep: _ignored, ...real } = busy.d;
+    const e = await hfSubmit(real, 'a/b', {}, 'k', new AbortController().signal, stop.signal).catch((x: unknown) => x);
+    expect(e).toBe(stop.signal.reason);
+    expect(busy.calls).toHaveLength(1);
   });
   it('gives up after 3 retries', async () => {
     const q = () => json({ detail: { code: 'account_queue_full' } }, 429);

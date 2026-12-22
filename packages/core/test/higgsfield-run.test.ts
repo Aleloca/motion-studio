@@ -210,16 +210,58 @@ describe('runVideo', () => {
     expect(r.release).toHaveBeenCalledTimes(1);
   });
 
-  it('a submit answered with a 5xx keeps the placeholder; a 4xx refusal removes it', async () => {
+  it('a submit answered with a 5xx is tried 3 times, then keeps the placeholder and says it may still go out', async () => {
     submitStatus = 502;
     const r = input();
-    await expect(runVideo(await deps(), r, new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
+    const sleeps: number[] = [];
+    const err = await runVideo(await deps({ sleep: async (ms) => { sleeps.push(ms); } }), r, new AbortController().signal).catch((e: unknown) => e as ProviderError);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as Error).message).toContain(t().providers.video.submitUncertain);
+    const submits = sent((c) => c.url === `${API}/kling-video/v4.5-preview/text-to-video`);
+    expect(submits.map((c) => c.headers['idempotency-key'])).toEqual(['job-1', 'job-1', 'job-1']);
+    expect(sleeps).toEqual([2000, 5000]);
     expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1', jobId: 'job-1', billed: false }]);
     expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 5xx then an answer lands the clip with one request (final review I2a)', async () => {
+    let n = 0;
+    onSubmit = () => { submitStatus = ++n === 1 ? 500 : 200; };
+    const out = await runVideo(await deps(), input(), new AbortController().signal);
+    expect(out).toMatchObject({ file: 'generated/a-red-fox-in-the-snow.mp4' });
+    expect(sent((c) => c.url === `${API}/kling-video/v4.5-preview/text-to-video`)).toHaveLength(2);
+    expect(await usage()).toHaveLength(1);
+  });
+
+  it('only a refusal removes the placeholder: 400/401/402/403/422 and a final 429 do; 408/409/425 keep it (final review I6)', async () => {
+    for (const status of [400, 401, 402, 403, 422, 429]) {
+      submitStatus = status;
+      await expect(runVideo(await deps(), input({ jobId: `job-${status}` }), new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
+      expect(await pending()).toEqual([]);
+    }
+    for (const status of [408, 409, 425]) {
+      submitStatus = status;
+      await expect(runVideo(await deps(), input({ jobId: `job-${status}` }), new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
+      expect((await pending()).map((p) => p.requestId)).toContain(`unsubmitted:job-${status}`);
+    }
+    expect(await usage()).toEqual([]);
+  });
+
+  it("a stop during Higgsfield's retry wait keeps the placeholder; a cancel there removes it (final review I4)", async () => {
+    submitStatus = 503;
+    const stop = new AbortController();
+    const stopSleep = async (_ms: number, s: AbortSignal) => { stop.abort(); if (s.aborted) throw s.reason; };
+    expect(await runVideo(await deps({ shutdown: stop.signal, sleep: stopSleep }), input(), new AbortController().signal)).toBe('stopped');
+    expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1' }]);
     await new PendingVideos(dir).remove('unsubmitted:job-1');
-    submitStatus = 400;
-    await expect(runVideo(await deps(), input(), new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
+
+    const job = new AbortController();
+    const cancelSleep = async (_ms: number, s: AbortSignal) => { job.abort(); if (s.aborted) throw s.reason; };
+    const r = input();
+    expect(await runVideo(await deps({ sleep: cancelSleep }), r, job.signal)).toBe('cancelled');
     expect(await pending()).toEqual([]);
+    expect(sent((c) => c.url === `${API}/kling-video/v4.5-preview/text-to-video`)).toHaveLength(2);
+    expect(r.release).toHaveBeenCalledTimes(1);
     expect(await usage()).toEqual([]);
   });
 
@@ -324,14 +366,42 @@ describe('resumePendingVideos', () => {
   });
 
   it('a request whose submit answer was never written is submitted again with the same idempotency key', async () => {
-    await pendingVideos(dir).add(entry({ requestId: 'unsubmitted:job-0', cancelUrl: null }));
+    await pendingVideos(dir).add(entry({ requestId: 'unsubmitted:job-0', cancelUrl: null, createdAt: new Date('2026-12-22T09:30:00Z').toISOString() }));
     const queued: PendingVideo[] = [];
     await resumePendingVideos(await deps(), [{ slug: 'acme', dir }], (p) => queued.push(p), () => new Date('2026-12-22T10:00:00Z'));
+    expect(queued).toHaveLength(1);
     await runVideo(await deps(), input({ jobId: 'job-2', resume: queued[0]! }), new AbortController().signal);
     const submits = sent((c) => c.url === `${API}/kling-video/v4.5-preview/text-to-video`);
     expect(submits.map((c) => c.headers['idempotency-key'])).toEqual(['job-0']);
     expect(await usage()).toHaveLength(1);
     expect(await pending()).toEqual([]);
+  });
+
+  it('a placeholder older than an hour is dropped with a warning, never sent again (final review I2b)', async () => {
+    await pendingVideos(dir).add(entry({ requestId: 'unsubmitted:job-0', cancelUrl: null, createdAt: new Date('2026-12-22T08:59:00Z').toISOString() }));
+    await pendingVideos(dir).add(entry({ requestId: 'unsubmitted:job-9', jobId: 'job-9', cancelUrl: null, createdAt: new Date('2026-12-22T09:30:00Z').toISOString() }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const queued: PendingVideo[] = [];
+    await resumePendingVideos(await deps(), [{ slug: 'acme', dir }], (p) => queued.push(p), () => new Date('2026-12-22T10:00:00Z'));
+    expect(queued.map((p) => p.requestId)).toEqual(['unsubmitted:job-9']);
+    expect((await pending()).map((p) => p.requestId)).toEqual(['unsubmitted:job-9']);
+    expect(String(warn.mock.calls[0]![0])).toContain('job-0');
+  });
+
+  it('one bad entry or project does not stop the others (final review M-d)', async () => {
+    const other = await mkdtemp(join(tmpdir(), 'ms-hf-run-other-'));
+    await mkdir(join(other, '.studio'), { recursive: true });
+    await pendingVideos(dir).add(entry({ requestId: 'req-a' }));
+    await pendingVideos(dir).add(entry({ requestId: 'req-b', jobId: 'job-b' }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const queued: string[] = [];
+    vi.spyOn(pendingVideos(other), 'list').mockRejectedValueOnce(new Error('disk gone'));
+    await resumePendingVideos(await deps(), [{ slug: 'broken', dir: other }, { slug: 'acme', dir }], (p) => {
+      if (p.requestId === 'req-a') throw new Error('queue refused');
+      queued.push(p.requestId);
+    }, () => new Date('2026-12-22T10:00:00Z'));
+    expect(queued).toEqual(['req-b']);
+    expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(/broken[\s\S]*disk gone[\s\S]*acme[\s\S]*queue refused/);
   });
 
   it('drops a leftover placeholder of a request whose submit answer was written', async () => {
