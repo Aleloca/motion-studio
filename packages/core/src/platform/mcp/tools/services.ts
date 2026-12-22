@@ -82,11 +82,11 @@ export function registerServiceTools(add: AddMcpTool): void {
 
   add({
     name: 'generate_video',
-    description: `Generate a video clip with Higgsfield and add it to the project's Assets, from the prompt alone or animating a picture. Models: kling-4.5 (Kling 4.5: careful motion, a cheap 480p-draft to try first); seedance-2.5 (Seedance 2.5: scene audio, set audio: true); minimax-h3 (MiniMax H3: 2K, short clips). A picture from the chat goes through upload_link first and is then named by its Assets path in image (e.g. "uploads/photo.png"). ${PAID}`,
+    description: `Generate a video clip with Higgsfield and add it to the project's Assets, from the prompt alone or animating a picture. Models: kling-4.5 (Kling 4.5: careful motion, a cheap 480p-draft to try first); seedance-2.5 (Seedance 2.5: scene audio, set audio: true); minimax-h3 (MiniMax H3: 2K, short clips). A picture from the chat is sent first with upload_link (scope 'library', the default); then pass in image the path upload_status reports for it (assets/…). ${PAID}`,
     routes: paidRoutes,
     input: {
       ...at, model: z.enum(Object.keys(VIDEO_MODELS) as [VideoModel, ...VideoModel[]]), prompt: z.string(),
-      image: z.string().optional().describe('the picture to animate, as its path in Assets (without "assets/"), e.g. generated/x.png'),
+      image: z.string().optional().describe('the picture to animate (jpeg, png, webp or gif in the Assets), as list_assets or upload_status give it, e.g. assets/generated/x.png'),
       duration_sec: z.number().int().optional(), aspect_ratio: z.enum(VIDEO_ASPECTS).optional(), resolution: z.string().optional().describe('per model: kling-4.5 1080p or 480p-draft; seedance-2.5 480p, 720p or 1080p; minimax-h3 2K'),
       audio: z.boolean().optional().describe('seedance-2.5 only'), name: nameArg, confirm: confirmArg, max_usd: maxUsdArg,
     },

@@ -174,6 +174,8 @@ export interface ServerDeps {
   generateHttp?: Pick<HttpDeps, 'fetch' | 'transport' | 'lookup' | 'timeoutMs'>;
   /** The Higgsfield runner's polling (tests shorten it; default: every 5 s, for at most 30 minutes). Its network is `generateHttp`. */
   videoRun?: Pick<VideoRunDeps, 'pollMs' | 'maxPollMs' | 'sleep' | 'now'>;
+  /** How often the pending Higgsfield clips are looked for again while the core runs (default every 10 minutes). Test seam. */
+  videoResumeEveryMs?: number;
   /** Network of the voice list and previews (tests inject a fake fetch; default: the real one through the safe transport). */
   voicesHttp?: HttpDeps;
   /** Network of a localize turn's translated voices (tests inject a fake fetch; default: the real one). */
@@ -1130,16 +1132,26 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const generateCtx = { requireWorkspace, vault, approvals, media, queue, keyChecks, http: generateHttp, broadcast: (m: ServerMessage) => hub.broadcast(m), ledger: usageLedger, git: deps.git, videoDeps, ...(paidGate ? { paidGate } : {}) };
   registerGenerateRoutes(app, generateCtx);
   // Spec §5: the clips sent to Higgsfield before a stop resume once the workspace is open (after `recoverWorkspace`, above,
-  // and once the runner's dependencies exist), each under the person who asked for it.
-  if (workspace) {
+  // and once the runner's dependencies exist), each under the person who asked for it. A core lives long (the platform keeps
+  // it until the process restarts), so the pending file is looked at again every 10 minutes: a clip that timed out, a submit
+  // Higgsfield did not confirm, a download that failed are fetched again; a request a run already follows is skipped.
+  let sweeping = false;
+  const resumePending = async () => {
+    if (!workspace || sweeping || shutdown.signal.aborted) return;
     const ws = workspace;
+    sweeping = true;
     try {
       const projects = (await ws.listProjects()).filter((p) => p.ok).map((p) => ({ slug: p.slug, dir: ws.projectDir(p.slug) }));
       await resumeVideoJobs(generateCtx, projects);
     } catch (err) {
       console.warn(`Motion Studio: the pending Higgsfield clips could not be resumed: ${(err as Error).message}`);
-    }
-  }
+    } finally { sweeping = false; }
+  };
+  await resumePending();
+  const resumeTimer = setInterval(() => { void resumePending(); }, deps.videoResumeEveryMs ?? 10 * 60_000);
+  resumeTimer.unref();
+  // Cleared when the core closes (preClose aborts `shutdown` first).
+  shutdown.signal.addEventListener('abort', () => clearInterval(resumeTimer), { once: true });
   let localSync: LocalSyncService | undefined;
   registerProjectRoutes(app, {
     requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m),

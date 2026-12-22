@@ -56,8 +56,11 @@ export interface ProviderToolsDeps {
 export const AGENT_VIDEO_WAIT_MS = 12 * 60_000;
 const VIDEO_RULE = 'provider:video-higgsfield';
 
-/** How a `video` job started for the agent ended: its clip, stopped (by the person, or the server is stopping), or an error. */
-export type VideoJobOutcome = { file: string } | { cancelled: true } | { stopped: true } | { error: Error };
+/**
+ * How a `video` job started for the agent ended: its clip, stopped (by the person, or the server is stopping), failed after the
+ * clip was billed (`pending`: the resume fetches it), or an error.
+ */
+export type VideoJobOutcome = { file: string } | { cancelled: true } | { stopped: true } | { pending: true } | { error: Error };
 /** What `generate_video` asks of the core: the same approval card, estimate and `video` job as the Generate route. */
 export interface AgentVideoJobs {
   card(c: CheckedVideo): { title: string; detail: string };
@@ -258,7 +261,7 @@ export function providerTools(deps: ProviderToolsDeps): Record<string, BridgeHan
       const waitMs = deps.videoWaitMs ?? AGENT_VIDEO_WAIT_MS;
       const out = await waitForClip(job.outcome, waitMs, c.signal);
       alive(c);
-      if (out === 'waiting' || 'stopped' in out) return { pending: true, note: t().providers.video.agentPending };
+      if (out === 'waiting' || 'stopped' in out || 'pending' in out) return { pending: true, note: t().providers.video.agentPending };
       if ('cancelled' in out) throw new ProviderError(409, t().providers.video.agentStopped);
       if ('error' in out) throw out.error;
       return { file: `assets/${out.file}`, durationSec: checked.durationSec, model: checked.model };

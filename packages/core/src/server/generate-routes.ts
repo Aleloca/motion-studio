@@ -14,7 +14,7 @@ import type { MediaTools } from '../media/media-tools.ts';
 import { elevenlabsMusic, elevenlabsSoundEffect, MUSIC_MODEL, validateMusic, validateSoundEffect } from '../providers/elevenlabs-audio.ts';
 import { saveGeneratedFile } from '../providers/files.ts';
 import { checkVideo, hfEstimate, videoBody, type CheckedVideo, type VideoRequest } from '../providers/higgsfield.ts';
-import { resumePendingVideos, runVideo, type VideoOutcome, type VideoRunDeps, type VideoRunInput } from '../providers/higgsfield-run.ts';
+import { pendingVideos, resumePendingVideos, runVideo, type VideoOutcome, type VideoRunDeps, type VideoRunInput } from '../providers/higgsfield-run.ts';
 import type { PendingVideo } from '../providers/higgsfield-pending.ts';
 import { namedPermission, ProviderError, type HttpDeps } from '../providers/http.ts';
 import { KEY_PERMISSIONS, type KeyCheckCache } from '../providers/key-check.ts';
@@ -158,8 +158,10 @@ export function videoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'
               settle(out === 'cancelled' ? { cancelled: true } : out === 'stopped' ? { stopped: true } : { file: out.file });
               return out === 'cancelled' || out === 'stopped' ? 'cancelled' : undefined;
             } catch (e) {
-              // As the queue reads it: a failure after the person's stop is the stop.
-              settle(signal.aborted && !(e instanceof JobFailedError) ? { cancelled: true } : { error: e instanceof Error ? e : new Error(String(e)) });
+              // As the queue reads it: a failure after the person's stop is the stop. A failure once the clip was billed (its
+              // pending entry says so) is not the end of it: the resume fetches it, so the agent is told it is on its way.
+              const billed = await pendingVideos(r.projectDir).list().then((all) => all.some((p) => p.jobId === jobId && p.billed), () => false);
+              settle(signal.aborted && !(e instanceof JobFailedError) ? { cancelled: true } : billed ? { pending: true } : { error: e instanceof Error ? e : new Error(String(e)) });
               throw e;
             }
           },
@@ -179,14 +181,18 @@ export function videoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'
  * finds its request already followed by another run ends quietly (it is not the person's cancel).
  */
 export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'>, projects: Array<{ slug: string; dir: string }>): Promise<void> {
+  // A stopping server queues nothing more (its pending requests wait for the next start).
+  if (ctx.videoDeps.shutdown?.aborted) return;
   await resumePendingVideos(ctx.videoDeps, projects, (p: PendingVideo, projectSlug, projectDir) => {
     try {
       ctx.queue.runAs(p.actor, () => ctx.queue.enqueue({
         key: videoJobKey(p.requestId, projectSlug), kind: 'asset-generation', label: videoLabel(), lane: 'video',
         run: async (signal, jobId) => {
           const note = (text: string) => ctx.queue.patch(jobId, { notes: [text] });
+          // The usage line is the resume job's own (its actor is this job's, captured from `runAs`); a placeholder is still
+          // submitted with its first job's id as the idempotency key (`resume.jobId`).
           const out = await runVideo(ctx.videoDeps, {
-            projectSlug, projectDir, jobId: p.jobId, checked: p.checked, confirmedUsd: p.confirmedUsd, ...(p.confirmedBy ? { confirmedBy: p.confirmedBy } : {}),
+            projectSlug, projectDir, jobId, checked: p.checked, confirmedUsd: p.confirmedUsd, ...(p.confirmedBy ? { confirmedBy: p.confirmedBy } : {}),
             actor: p.actor, creativeSlug: p.creativeSlug, release: () => {}, resume: p, progress: (phase) => note(t().jobs.videoPhase[phase]),
           }, signal);
           if (out === 'stopped') { note(t().providers.video.stopped); return 'cancelled'; }

@@ -14,6 +14,7 @@ import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
 import { JobQueue } from '../src/jobs/job-queue.ts';
 import { fetchTransport } from '../src/providers/safe-fetch.ts';
 import { videoJobs } from '../src/server/generate-routes.ts';
+import { pendingVideos } from '../src/providers/higgsfield-run.ts';
 import { UsageLedger } from '../src/usage/usage-ledger.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { testConfigDir } from './helpers/core-app.ts';
@@ -964,12 +965,14 @@ describe('generate_video (the server agent, Higgsfield)', () => {
   const videoMedia: MediaTools = { ...NoMediaTools, available: true, probe: async () => ({ width: 1920, height: 1080, durationSec: 5 }) as never };
   let hf: string[];
   let hfState: string;
+  let clipDown: boolean;
   let queue: JobQueue;
   let ledger: UsageLedger;
   const hfJson = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json' } });
   const hfFetch = (async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     hf.push(`${method} ${url}`);
+    if (url === CLIP && clipDown) return new Response('gone', { status: 500 });
     if (url === CLIP) return new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200, headers: { 'content-type': 'video/mp4' } });
     if (url.startsWith(`${HF}/estimate/`)) return hfJson({ usd: 0.245 });
     if (url.endsWith('/cancel')) { hfState = 'canceled'; return hfJson({}); }
@@ -993,7 +996,7 @@ describe('generate_video (the server agent, Higgsfield)', () => {
 
   beforeEach(() => {
     setLocale('en');
-    hf = []; hfState = 'completed';
+    hf = []; hfState = 'completed'; clipDown = false;
     queue = new JobQueue({ concurrency: 2, lanes: { video: 2 } });
     ledger = new UsageLedger();
   });
@@ -1064,6 +1067,15 @@ describe('generate_video (the server agent, Higgsfield)', () => {
     await queue.whenIdle();
     expect(queue.list()).toEqual([expect.objectContaining({ state: 'succeeded' })]);
     expect(await videoAssets()).toEqual([expect.objectContaining({ file: 'generated/fox.mp4' })]);
+  });
+
+  it('a failure after the clip was billed is told to the agent as on its way, not as an error (final review M-f)', async () => {
+    clipDown = true;
+    const out = await videoTools({ settings: { confirmPaidProviders: false } }).generate_video!(ctx, KLING);
+    expect(out).toEqual({ pending: true, note: expect.stringContaining('Assets') });
+    expect(queue.list()).toEqual([expect.objectContaining({ state: 'failed' })]);
+    expect((await ledger.read(projectDir)).filter((r) => r.paid?.service === 'video')).toHaveLength(1);
+    expect(await pendingVideos(projectDir).list()).toEqual([expect.objectContaining({ requestId: 'req-1', billed: true })]);
   });
 
   it('a clip stopped from the jobs list is told to the agent as stopped', async () => {

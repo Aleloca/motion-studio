@@ -16,6 +16,7 @@ import { PendingVideos } from '../src/providers/higgsfield-pending.ts';
 import { KeyCheckCache } from '../src/providers/key-check.ts';
 import type { LookupFn } from '../src/providers/safe-fetch.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
+import type { ServerDeps } from '../src/server/app.ts';
 import { buildTestCore, testConfigDir } from './helpers/core-app.ts';
 import { testDownloads } from './helpers/downloads.ts';
 
@@ -74,12 +75,12 @@ const fakeFetch = (async (url: string, init?: RequestInit) => {
   return new Response('no', { status: 404 });
 }) as unknown as typeof fetch;
 
-async function boot(keys: Record<string, string> = { openai: OPENAI, elevenlabs: ELEVEN, higgsfield: HIGGS }, settings: { confirmPaidProviders?: boolean } = { confirmPaidProviders: false }) {
+async function boot(keys: Record<string, string> = { openai: OPENAI, elevenlabs: ELEVEN, higgsfield: HIGGS }, settings: { confirmPaidProviders?: boolean } = { confirmPaidProviders: false }, extra: Partial<ServerDeps> = {}) {
   const vault = new MemoryVault();
   for (const [k, v] of Object.entries(keys)) await vault.set(k as 'openai', v);
   app = await buildTestCore({ requireSandbox: false, workspace: join(base, 'ws'), downloads: testDownloads(join(base, 'downloads')),
     sandbox: async () => ({ available: false, reason: 'test' }), appConfig: new AppConfigStore(join(base, 'config')), git: new Git(), doctor: async () => [],
-    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, keyChecks, media, generateHttp: { fetch: fakeFetch, lookup: publicLookup }, videoRun: { pollMs: 1 },
+    runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), vault, approvals: broker, keyChecks, media, generateHttp: { fetch: fakeFetch, lookup: publicLookup }, videoRun: { pollMs: 1 }, ...extra,
   });
   await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Acme' } });
   if (Object.keys(settings).length) await app.inject({ method: 'PUT', url: '/api/settings', payload: settings });
@@ -324,6 +325,8 @@ describe('generate route: video', () => {
     await new LibraryStore(join(base, 'ws', 'acme'), media).registerAssets([{ file: 'photos/fox.png', origin: 'upload' }]);
     expect((await post({ ...img, estimate: true })).statusCode).toBe(200);
     expect(JSON.parse(hfCalls()[0]!.body)).toMatchObject({ image_url: 'https://example.com/estimate.png' });
+    // The project path upload_status reports names the same picture (final review I5).
+    expect((await post({ ...img, options: { ...img.options, image: 'assets/photos/fox.png' }, estimate: true })).statusCode).toBe(200);
   });
   it('generates a Kling clip as a video-lane job and registers it', async () => {
     await boot();
@@ -401,7 +404,8 @@ describe('generate route: video', () => {
     const actor = { userId: 'u-bob', label: 'bob@x.test', role: 'member' as const };
     await new PendingVideos(dir).add({ requestId: 'req-old', jobId: 'job-old', checked, confirmedUsd: 0.3, cancelUrl: null, actor, creativeSlug: null, createdAt: new Date().toISOString(), billed: false });
     const ask = vi.spyOn(broker, 'request');
-    await boot(undefined, {});
+    const sunk: Array<{ record: { jobId: string }; actor: unknown }> = [];
+    await boot(undefined, {}, { usageSink: (e) => { sunk.push(e); } });
     const job = (await app.inject('/api/jobs')).json()[0];
     expect(job).toMatchObject({ kind: 'asset-generation', startedBy: 'u-bob' });
     expect((await settle(job.id)).state).toBe('succeeded');
@@ -410,7 +414,27 @@ describe('generate route: video', () => {
     expect(await new PendingVideos(dir).list()).toEqual([]);
     expect(await assets()).toEqual([expect.objectContaining({ kind: 'video', provider: 'higgsfield' })]);
     const usage = (await readFile(join(dir, '.studio', 'usage.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
-    expect(usage).toEqual([expect.objectContaining({ jobId: 'job-old', costUsd: 0.3 })]);
+    // The usage line is the resume job's own, so the platform sees whose clip it is (final review I3).
+    expect(usage).toEqual([expect.objectContaining({ jobId: job.id, costUsd: 0.3 })]);
+    expect(sunk).toEqual([expect.objectContaining({ record: expect.objectContaining({ jobId: job.id }), actor: actor })]);
+  });
+  it('a pending request written while the core runs is picked up by the periodic sweep (final review I1)', async () => {
+    await boot(undefined, {}, { videoResumeEveryMs: 50 });
+    expect((await app.inject('/api/jobs')).json()).toEqual([]);
+    const dir = join(base, 'ws', 'acme');
+    const checked = checkVideo({ model: 'kling-4.5', mode: 'text', prompt: 'A red fox in the snow', durationSec: 5, resolution: '480p-draft' });
+    hfStatuses = ['completed'];
+    await new PendingVideos(dir).add({ requestId: 'req-late', jobId: 'job-late', checked, confirmedUsd: 0.3, cancelUrl: null, actor: null, creativeSlug: null, createdAt: new Date().toISOString(), billed: false });
+    await vi.waitFor(async () => expect((await app.inject('/api/jobs')).json()).toHaveLength(1), { timeout: 10_000 });
+    const job = (await app.inject('/api/jobs')).json()[0];
+    expect((await settle(job.id)).state).toBe('succeeded');
+    expect(await new PendingVideos(dir).list()).toEqual([]);
+    expect(await assets()).toEqual([expect.objectContaining({ kind: 'video', provider: 'higgsfield' })]);
+    // Later sweeps find nothing more to do: one job, one usage line.
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await app.inject('/api/jobs')).json()).toHaveLength(1);
+    const usage = (await readFile(join(dir, '.studio', 'usage.jsonl'), 'utf8')).split('\n').filter(Boolean);
+    expect(usage).toHaveLength(1);
   });
   it('closing the core while a clip is made stops it without cancelling it at Higgsfield; the next open lands it in Assets', async () => {
     await boot();
@@ -431,6 +455,6 @@ describe('generate route: video', () => {
     expect(await assets()).toEqual([expect.objectContaining({ kind: 'video', provider: 'higgsfield' })]);
     expect(await new PendingVideos(dir).list()).toEqual([]);
     const usage = (await readFile(join(dir, '.studio', 'usage.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
-    expect(usage).toEqual([expect.objectContaining({ jobId, costUsd: 0.245 })]);
+    expect(usage).toEqual([expect.objectContaining({ jobId: resumed.id, costUsd: 0.245 })]);
   });
 });
