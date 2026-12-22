@@ -1,0 +1,223 @@
+import { rm } from 'node:fs/promises';
+import { extname, join, resolve } from 'node:path';
+import { VIDEO_MODELS, type PlatformActor, type ServerMessage } from '@motion-studio/shared';
+import { readConfinedBytes } from '../brand/agent-guard.ts';
+import type { Git } from '../git.ts';
+import { LibraryStore } from '../library/library-store.ts';
+import type { MediaTools } from '../media/media-tools.ts';
+import type { SecretsVault } from '../secrets/vault.ts';
+import { recordPaidUsage, videoBill } from '../usage/paid-usage.ts';
+import type { UsageLedger } from '../usage/usage-ledger.ts';
+import { t } from '../i18n.ts';
+import { saveGeneratedFile } from './files.ts';
+import { hfCancel, hfDelete, hfDownload, hfStatus, hfSubmit, hfUpload, videoBody, type CheckedVideo, type HfDeps } from './higgsfield.ts';
+import { PendingVideos, type PendingVideo } from './higgsfield-pending.ts';
+import { ProviderError, type HttpDeps } from './http.ts';
+
+const POLL_MS = 5000;
+const MAX_POLL_MS = 30 * 60_000;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+const CONTENT_TYPES: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+/** The pending entry written before the submit answers: its request id is not known yet (see `isUnsubmitted`). */
+const UNSUBMITTED = 'unsubmitted:';
+
+export interface VideoRunDeps {
+  /**
+   * Must NOT be bound to the job's abort signal: after a cancel the runner still calls `cancel_url`, keeps polling and,
+   * if the clip still arrives, downloads it (a clip paid for is never thrown away).
+   */
+  http: HttpDeps; vault: SecretsVault; ledger: UsageLedger; media: MediaTools; git: Pick<Git, 'commitAll'>; broadcast: (m: ServerMessage) => void;
+  pollMs?: number; maxPollMs?: number; sleep?: HfDeps['sleep'];
+  /** The clock the polling ceiling is measured with (ms); default `Date.now`. */
+  now?: () => number;
+}
+export interface VideoRunInput {
+  projectSlug: string; projectDir: string; jobId: string; checked: CheckedVideo; confirmedUsd: number; confirmedBy?: 'mcp';
+  actor: PlatformActor | null; creativeSlug: string | null;
+  /** Frees the budget reservation: called exactly once, when the request ends (billed or not) or the run gives up. */
+  release: () => void;
+  progress?: (phase: 'uploading' | 'queued' | 'generating' | 'downloading') => void;
+  /** A request already sent (found in the pending file at open): no picture, no new submit (unless its answer was never written). */
+  resume?: PendingVideo;
+}
+export type VideoOutcome = { file: string; lateCancel: boolean } | 'cancelled';
+
+/** One instance per project folder, so the route, the agent tool and the resume never race on the pending file. */
+const stores = new Map<string, PendingVideos>();
+export function pendingVideos(projectDir: string): PendingVideos {
+  const key = resolve(projectDir);
+  let s = stores.get(key);
+  if (!s) { s = new PendingVideos(key); stores.set(key, s); }
+  return s;
+}
+
+/** A pending entry written before the submit, whose answer (the request id) was never recorded. */
+export const isUnsubmitted = (p: PendingVideo) => p.requestId.startsWith(UNSUBMITTED);
+
+const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'file';
+const never = new AbortController().signal;
+const defaultSleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise((ok, ko) => {
+  if (signal.aborted) { ko(signal.reason); return; }
+  const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); ok(); }, ms);
+  const onAbort = () => { clearTimeout(timer); ko(signal.reason); };
+  signal.addEventListener('abort', onAbort, { once: true });
+});
+
+/** Reads the picture (relative to `assets/`) with the confined read: at most 20 MB, refused before anything is spent. */
+async function readPicture(projectDir: string, image: string): Promise<{ bytes: Buffer; contentType: string }> {
+  const contentType = CONTENT_TYPES[extname(image).toLowerCase()];
+  const read = contentType ? await readConfinedBytes(projectDir, `assets/${image}`, MAX_IMAGE_BYTES) : null;
+  if (read && 'skipped' in read && read.skipped === 'too-large') throw new ProviderError(400, t().providers.video.imageTooLarge);
+  if (!read || 'skipped' in read || !contentType) throw new ProviderError(400, t().providers.video.imageUnreadable({ file: image }));
+  return { bytes: read.bytes, contentType };
+}
+
+/**
+ * Runs an already-confirmed Higgsfield request to the end: picture upload, submit (idempotency key = the job id), polling,
+ * the usage line once Higgsfield says `completed` (then the budget is released), download, save, register, commit, then the
+ * pending entry is removed and Higgsfield's copy deleted. A clip paid for is never thrown away: a cancel after the submit
+ * calls `cancel_url` and keeps polling; any failure after the bill keeps the pending entry (billed) for the resume.
+ */
+export async function runVideo(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal): Promise<VideoOutcome> {
+  let released = false;
+  const release = () => { if (!released) { released = true; r.release(); } };
+  try {
+    return await run(d, r, signal, release);
+  } finally { release(); }
+}
+
+async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, release: () => void): Promise<VideoOutcome> {
+  const { checked, projectDir } = r;
+  const store = pendingVideos(projectDir);
+  const now = d.now ?? Date.now;
+  const apiKey = await d.vault.get('higgsfield');
+  if (!apiKey) throw new ProviderError(400, t().providers.configureKey({ provider: 'Higgsfield' }));
+  const hf: HfDeps = { ...d.http, apiKey, ...(d.sleep ? { sleep: d.sleep } : {}) };
+  const sleep = d.sleep ?? defaultSleep;
+
+  let entry: PendingVideo;
+  if (r.resume && !isUnsubmitted(r.resume)) entry = r.resume;
+  else {
+    let placeholder: PendingVideo;
+    if (r.resume) placeholder = r.resume;
+    else {
+      if (signal.aborted) return 'cancelled';
+      let imageUrl: string | null = null;
+      if (checked.mode === 'image' && checked.image) {
+        const pic = await readPicture(projectDir, checked.image);
+        if (signal.aborted) return 'cancelled';
+        r.progress?.('uploading');
+        imageUrl = await hfUpload(hf, pic.bytes, pic.contentType);
+      }
+      if (signal.aborted) return 'cancelled';
+      placeholder = {
+        requestId: `${UNSUBMITTED}${r.jobId}`, jobId: r.jobId, checked, confirmedUsd: r.confirmedUsd, ...(r.confirmedBy ? { confirmedBy: r.confirmedBy } : {}),
+        cancelUrl: null, imageUrl, actor: r.actor, creativeSlug: r.creativeSlug, createdAt: new Date(now()).toISOString(), billed: false,
+      };
+      await store.add(placeholder);
+    }
+    // Once sent, the submit is never aborted halfway (its answer names the request to cancel): a cancel is handled after it.
+    let sent: { requestId: string; cancelUrl: string | null };
+    try {
+      sent = await hfSubmit(hf, checked.endpoint, videoBody(checked, placeholder.imageUrl ?? null), placeholder.jobId, never);
+    } catch (e) {
+      // Higgsfield answered a refusal: nothing was made. With no answer at all the placeholder stays, so the resume submits
+      // again with the same idempotency key.
+      if (e instanceof ProviderError && e.upstreamStatus !== undefined) await store.remove(placeholder.requestId);
+      throw e;
+    }
+    entry = { ...placeholder, requestId: sent.requestId, cancelUrl: sent.cancelUrl };
+    await store.add(entry);
+    await store.remove(placeholder.requestId);
+  }
+
+  const { requestId } = entry;
+  const pollMs = d.pollMs ?? POLL_MS;
+  const maxPollMs = d.maxPollMs ?? MAX_POLL_MS;
+  const start = now();
+  let cancelSent = false;
+  let phase: 'queued' | 'generating' | null = null;
+  const tell = (p: 'queued' | 'generating') => { if (phase !== p) { phase = p; r.progress?.(p); } };
+  const sendCancel = async () => {
+    if (cancelSent || !signal.aborted) return;
+    cancelSent = true;
+    if (entry.cancelUrl) await hfCancel(hf, entry.cancelUrl);
+  };
+
+  let videoUrl: string;
+  for (;;) {
+    await sendCancel();
+    let s: Awaited<ReturnType<typeof hfStatus>> | null = null;
+    try { s = await hfStatus(hf, requestId); }
+    catch (e) {
+      if (e instanceof ProviderError && (e.upstreamStatus === 401 || e.upstreamStatus === 404)) {
+        if (!r.resume) throw e;
+        // Resumed with a key that no longer sees the request: dropped, with a warning (spec §5).
+        const msg = t().providers.video.requestGone({ requestId });
+        console.warn(`Motion Studio: ${msg}`);
+        await store.remove(requestId);
+        throw new ProviderError(502, msg, e.upstreamStatus);
+      }
+      // Anything else (network, 5xx, 429) is retried at the next poll, within the ceiling.
+    }
+    if (s?.state === 'completed') { videoUrl = s.videoUrl; break; }
+    if (s && (s.state === 'failed' || s.state === 'nsfw' || s.state === 'canceled')) {
+      await store.remove(requestId);
+      release();
+      if (s.state === 'canceled' && cancelSent) return 'cancelled';
+      if (s.state === 'nsfw') throw new ProviderError(422, t().providers.higgsfieldNsfw);
+      if (s.state === 'canceled') throw new ProviderError(502, t().providers.video.canceled);
+      throw new ProviderError(502, t().providers.video.failed({ detail: s.detail ?? '' }));
+    }
+    if (s) tell(s.state === 'queued' ? 'queued' : 'generating');
+    if (now() - start >= maxPollMs) throw new ProviderError(504, t().providers.video.timeout({ requestId }));
+    try { await sleep(pollMs, cancelSent ? never : signal); }
+    catch (e) { if (!signal.aborted) throw e; }
+  }
+
+  // Billed by Higgsfield now: recorded once, before anything else can fail.
+  if (!entry.billed) {
+    await recordPaidUsage(d.ledger, projectDir, { jobId: r.jobId, creativeSlug: entry.creativeSlug, bill: videoBill(checked.endpoint, checked.durationSec, entry.confirmedUsd), ...(entry.confirmedBy ? { confirmedBy: entry.confirmedBy } : {}) });
+    await store.markBilled(requestId);
+  }
+  release();
+  r.progress?.('downloading');
+  const bytes = await hfDownload(hf, videoUrl);
+  const file = await saveGeneratedFile(projectDir, 'generated', `${checked.name || slug(checked.prompt)}.mp4`, bytes);
+  try {
+    await new LibraryStore(projectDir, d.media).registerAssets([{ file, origin: 'generated', description: checked.prompt.slice(0, 2000), tags: ['video', VIDEO_MODELS[checked.model].label], provider: 'higgsfield', model: checked.endpoint }]);
+  } catch (e) {
+    await rm(join(projectDir, 'assets', ...file.split('/')), { force: true }).catch(() => {});
+    throw e;
+  }
+  d.broadcast({ type: 'library', project: r.projectSlug });
+  await d.git.commitAll(projectDir, t().jobs.generatedAssetCommit({ file })).catch((err: Error) => {
+    console.warn(`Motion Studio: the generated file ${file} was not committed: ${err.message}`);
+  });
+  await store.remove(requestId);
+  await hfDelete(hf, requestId);
+  return { file, lateCancel: cancelSent };
+}
+
+/**
+ * At a workspace's open: each project's pending requests younger than 7 days are handed to `enqueue` (which runs them with
+ * `runVideo({ resume })`); older ones are dropped with a warning (Higgsfield keeps outputs 7 days). A placeholder left
+ * beside the real entry of the same job (a stop between the two writes) is dropped.
+ */
+export async function resumePendingVideos(_d: VideoRunDeps, projects: Array<{ slug: string; dir: string }>,
+  enqueue: (p: PendingVideo, projectSlug: string, projectDir: string) => void, now: () => Date = () => new Date()): Promise<void> {
+  for (const project of projects) {
+    const store = pendingVideos(project.dir);
+    const all = await store.list();
+    const submitted = new Set(all.filter((p) => !isUnsubmitted(p)).map((p) => p.jobId));
+    for (const p of all) {
+      const age = now().getTime() - new Date(p.createdAt).getTime();
+      if (!(age < MAX_AGE_MS)) {
+        console.warn(`Motion Studio: the Higgsfield request ${p.requestId} of project ${project.slug} is older than 7 days: dropped`);
+        await store.remove(p.requestId);
+      } else if (isUnsubmitted(p) && submitted.has(p.jobId)) await store.remove(p.requestId);
+      else enqueue(p, project.slug, project.dir);
+    }
+  }
+}

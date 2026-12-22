@@ -9,6 +9,8 @@ export interface PendingVideo {
   requestId: string; jobId: string; checked: CheckedVideo; confirmedUsd: number; confirmedBy?: 'mcp';
   /** The submit answer's `cancel_url`, needed to cancel a resumed request. */
   cancelUrl: string | null;
+  /** The uploaded picture's public URL (image mode), kept so a request whose submit answer was never written can be sent again. */
+  imageUrl?: string | null;
   actor: PlatformActor | null; creativeSlug: string | null; createdAt: string; billed: boolean;
 }
 
