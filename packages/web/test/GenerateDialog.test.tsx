@@ -12,6 +12,8 @@ const api = {
   getSecrets: vi.fn(async () => secrets),
   getBrand: vi.fn(async () => overview),
   generateAsset: vi.fn(async (_s: string, _b: unknown) => ({ jobId: 'job-1' })),
+  estimateAsset: vi.fn(async (_s: string, _b: unknown) => ({ estimatedUsd: 1.5, provider: 'higgsfield', title: 't', detail: 'd' })),
+  listAssets: vi.fn(async () => ({ assets: [{ file: 'photos/a.png', kind: 'image' }, { file: 'v.mp4', kind: 'video' }], error: null, unregistered: [] })),
   cancelJob: vi.fn(async () => ({ cancelled: true })),
 };
 vi.mock('../src/api.ts', () => ({ api, ApiError: class extends Error {} }));
@@ -25,7 +27,7 @@ const sent = () => api.generateAsset.mock.calls.at(-1)![1] as Record<string, unk
 
 beforeEach(() => {
   vi.clearAllMocks();
-  secrets = [secret('openai', true), secret('elevenlabs', true), secret('pexels', false)];
+  secrets = [secret('openai', true), secret('elevenlabs', true), secret('pexels', false), secret('higgsfield', true)];
   overview = { kit: structuredClone(EMPTY_BRAND_KIT), kitError: null, guidelines: '', sources: [], sourcesError: null, proposals: [], jobKey: 'k' };
 });
 
@@ -38,10 +40,66 @@ describe('soundStylePrompt', () => {
   });
 });
 
+describe('GenerateDialog video tab', () => {
+  const open = async () => {
+    const user = userEvent.setup();
+    render(ui());
+    await user.click(await screen.findByRole('tab', { name: 'Video' }));
+    return user;
+  };
+  const choose = async (user: ReturnType<typeof userEvent.setup>, field: RegExp, option: RegExp | string) => {
+    await user.click(screen.getByRole('button', { name: field }));
+    await user.click(await screen.findByRole('option', { name: option }));
+  };
+  const duration = () => (screen.getByRole('spinbutton', { name: 'Duration' }) as HTMLInputElement).value;
+
+  it('clamps the duration to the model: Kling 30 s becomes MiniMax 15 s', async () => {
+    const user = await open();
+    const d = screen.getByRole('spinbutton', { name: 'Duration' });
+    await user.clear(d); await user.type(d, '30'); await user.tab();
+    expect(duration()).toBe('30');
+    await choose(user, /^Model/, /MiniMax/);
+    expect(duration()).toBe('15');
+  });
+  it('offers the scene audio for Seedance only, and the aspect ratio for a description only', async () => {
+    const user = await open();
+    expect(screen.queryByRole('switch', { name: 'Scene audio' })).toBeNull();
+    await choose(user, /^Model/, /Seedance/);
+    expect(screen.getByRole('switch', { name: 'Scene audio' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Aspect ratio/ })).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'A picture in Assets' }));
+    expect(screen.queryByRole('button', { name: /^Aspect ratio/ })).toBeNull();
+    expect(await screen.findByRole('button', { name: /^Picture/ })).toBeTruthy();
+  });
+  it('writes the estimate in the button and sends the expected body', async () => {
+    const user = await open();
+    await user.type(screen.getByLabelText('Description'), 'A lake');
+    const btn = await screen.findByRole('button', { name: 'Generate for about $1.50' }, { timeout: 3000 });
+    expect(api.estimateAsset).toHaveBeenCalledTimes(1);
+    expect(api.estimateAsset.mock.calls[0]![1]).toMatchObject({ kind: 'video', provider: 'higgsfield', prompt: 'A lake', options: { model: 'kling-4.5', mode: 'text', durationSec: 5, aspectRatio: '16:9', resolution: '1080p' } });
+    expect(JSON.stringify(api.estimateAsset.mock.calls[0]![1])).not.toContain('audio');
+    await user.click(btn);
+    await waitFor(() => expect(api.generateAsset).toHaveBeenCalled());
+    expect(sent()).toEqual({ kind: 'video', provider: 'higgsfield', prompt: 'A lake', options: { model: 'kling-4.5', mode: 'text', durationSec: 5, aspectRatio: '16:9', resolution: '1080p' } });
+  });
+  it('sends the picture without an aspect ratio, and disables the button when the estimate fails', async () => {
+    const user = await open();
+    await user.click(screen.getByRole('radio', { name: 'A picture in Assets' }));
+    await choose(user, /^Picture/, 'photos/a.png');
+    await screen.findByRole('button', { name: /Generate for about/ }, { timeout: 3000 });
+    expect(api.estimateAsset.mock.calls.at(-1)![1]).toMatchObject({ options: { mode: 'image', image: 'photos/a.png' } });
+    expect(JSON.stringify(api.estimateAsset.mock.calls.at(-1)![1])).not.toContain('aspectRatio');
+    api.estimateAsset.mockRejectedValueOnce(new Error('no credit'));
+    await user.type(screen.getByLabelText('Description'), 'x');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement).disabled).toBe(true), { timeout: 3000 });
+    expect(await screen.findByText('no credit')).toBeTruthy();
+  });
+});
+
 describe('GenerateDialog', () => {
   it('shows one tab per kind, the provider and model, and the paid note', async () => {
     render(ui());
-    expect(await screen.findAllByRole('tab')).toHaveLength(4);
+    expect(await screen.findAllByRole('tab')).toHaveLength(5);
     expect(screen.getByText(/Made by OpenAI \(gpt-image-2\)/)).toBeTruthy();
     expect(screen.getByText(/paid call/)).toBeTruthy();
   });
