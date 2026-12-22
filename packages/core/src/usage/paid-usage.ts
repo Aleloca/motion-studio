@@ -144,3 +144,8 @@ export function paidUsageOf(r: UsageRecord): PaidUsage | null {
 
 /** A paid service's record (kind `paid` or `transcription`, with or without its measure): never one of Claude's runs. */
 export const isPaidRecord = (r: UsageRecord) => r.kind === 'paid' || r.kind === 'transcription' || r.paid !== undefined;
+
+/** A Higgsfield video clip: the seconds asked at the confirmed estimate (the endpoint id is the model). */
+export function videoBill(endpoint: string, durationSec: number, usd: number): PaidBill {
+  return { provider: 'higgsfield', service: 'video', model: endpoint, units: { amount: durationSec, unit: 'seconds' }, costUsd: round(usd) };
+}

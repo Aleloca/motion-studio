@@ -1,0 +1,43 @@
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { PendingVideos, type PendingVideo } from '../src/providers/higgsfield-pending.ts';
+import { LOCAL_EXCLUDES } from '../src/git.ts';
+
+const entry = (id: string): PendingVideo => ({
+  requestId: id, jobId: 'j1', cancelUrl: null, confirmedUsd: 0.245, actor: null, creativeSlug: null, createdAt: '2026-12-22T10:00:00.000Z', billed: false,
+  checked: { model: 'kling' as never, mode: 'text', prompt: 'p', durationSec: 5, endpoint: 'kling-video/v4.5-preview/text-to-video', resolution: '720p', aspectRatio: null, audio: null, image: null },
+});
+const dir = () => mkdtemp(join(tmpdir(), 'hf-pending-'));
+
+describe('PendingVideos', () => {
+  it('add, list, markBilled, remove', async () => {
+    const p = new PendingVideos(await dir());
+    expect(await p.list()).toEqual([]);
+    await p.add(entry('a'));
+    await p.add(entry('b'));
+    expect((await p.list()).map((x) => x.requestId)).toEqual(['a', 'b']);
+    await p.markBilled('a');
+    expect((await p.list()).map((x) => x.billed)).toEqual([true, false]);
+    await p.remove('a');
+    expect((await p.list()).map((x) => x.requestId)).toEqual(['b']);
+  });
+  it('concurrent adds both persist', async () => {
+    const d = await dir();
+    const p = new PendingVideos(d);
+    await Promise.all([p.add(entry('a')), p.add(entry('b'))]);
+    expect((await new PendingVideos(d).list()).map((x) => x.requestId).sort()).toEqual(['a', 'b']);
+  });
+  it('a corrupt file lists nothing and is left as is', async () => {
+    const d = await dir();
+    await mkdir(join(d, '.studio'));
+    await writeFile(join(d, '.studio', 'higgsfield-pending.json'), '{nope');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await new PendingVideos(d).list()).toEqual([]);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+    expect(await readFile(join(d, '.studio', 'higgsfield-pending.json'), 'utf8')).toBe('{nope');
+  });
+  it('is excluded from git', () => { expect(LOCAL_EXCLUDES).toContain('/.studio/higgsfield-pending.json'); });
+});

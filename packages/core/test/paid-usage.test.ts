@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { usageRecordSchema, type UsageRecord } from '@motion-studio/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { imageBill, musicBill, PAID_PRICES, paidRecord, recordPaidUsage, sfxBill, sttBill, voiceBill } from '../src/usage/paid-usage.ts';
+import { imageBill, musicBill, PAID_PRICES, paidRecord, recordPaidUsage, sfxBill, sttBill, videoBill, voiceBill } from '../src/usage/paid-usage.ts';
 import { UsageLedger, usageLedgerFile } from '../src/usage/usage-ledger.ts';
 import { buildUsageReport, defaultUsageRange } from '../src/usage/usage-report.ts';
 import { sumUsage } from '../src/usage/usage-tracker.ts';
@@ -20,6 +20,9 @@ beforeAll(() => { previousTz = process.env.TZ; process.env.TZ = 'Europe/Rome'; }
 afterAll(() => { if (previousTz === undefined) delete process.env.TZ; else process.env.TZ = previousTz; });
 
 describe('paid bills', () => {
+  it('video: the seconds asked at the confirmed estimate', () => {
+    expect(videoBill('kling-video/v4.5-preview/text-to-video', 5, 0.245)).toEqual({ provider: 'higgsfield', service: 'video', model: 'kling-video/v4.5-preview/text-to-video', units: { amount: 5, unit: 'seconds' }, costUsd: 0.245 });
+  });
   it('images: the tokens of `usage` (text and image input, output) at token prices', () => {
     const b = imageBill({ input_tokens: 1000, output_tokens: 4000, input_tokens_details: { text_tokens: 200, image_tokens: 800 } }, { quality: 'high', width: 1024, height: 1024 });
     expect(b).toMatchObject({ provider: 'openai', service: 'images', model: 'gpt-image-2', units: { amount: 5000, unit: 'tokens' }, inputTokens: 1000, outputTokens: 4000 });

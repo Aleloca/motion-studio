@@ -1,0 +1,56 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import type { PlatformActor } from '@motion-studio/shared';
+import type { CheckedVideo } from './higgsfield.ts';
+
+/** A video request sent to Higgsfield and not yet settled: kept on disk so a restart can resume it and bill it once. */
+export interface PendingVideo {
+  requestId: string; jobId: string; checked: CheckedVideo; confirmedUsd: number; confirmedBy?: 'mcp';
+  /** The submit answer's `cancel_url`, needed to cancel a resumed request. */
+  cancelUrl: string | null;
+  actor: PlatformActor | null; creativeSlug: string | null; createdAt: string; billed: boolean;
+}
+
+/**
+ * `<project>/.studio/higgsfield-pending.json` (runtime state, never in git: `LOCAL_EXCLUDES`). Writes are atomic (temp file +
+ * rename) and serialized per instance; a missing or unreadable file reads as no requests (unreadable: warned, left as is).
+ */
+export class PendingVideos {
+  private queue: Promise<unknown> = Promise.resolve();
+  private readonly file: string;
+  constructor(projectDir: string) { this.file = join(projectDir, '.studio', 'higgsfield-pending.json'); }
+
+  list(): Promise<PendingVideo[]> { return this.serial(() => this.read()); }
+  add(p: PendingVideo): Promise<void> { return this.serial(async () => { await this.write([...(await this.read()).filter((x) => x.requestId !== p.requestId), p]); }); }
+  markBilled(requestId: string): Promise<void> {
+    return this.serial(async () => { const all = await this.read(); if (all.some((x) => x.requestId === requestId)) await this.write(all.map((x) => (x.requestId === requestId ? { ...x, billed: true } : x))); });
+  }
+  remove(requestId: string): Promise<void> {
+    return this.serial(async () => { const all = await this.read(); if (all.some((x) => x.requestId === requestId)) await this.write(all.filter((x) => x.requestId !== requestId)); });
+  }
+
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+  private async read(): Promise<PendingVideo[]> {
+    let text: string;
+    try { text = await readFile(this.file, 'utf8'); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`Higgsfield pending file unreadable: ${(err as Error).message}`);
+      return [];
+    }
+    try {
+      const data: unknown = JSON.parse(text);
+      if (Array.isArray(data)) return data as PendingVideo[];
+      console.warn('Higgsfield pending file is not a list: left as is');
+    } catch (err) { console.warn(`Higgsfield pending file unreadable: ${(err as Error).message}`); }
+    return [];
+  }
+  private async write(all: PendingVideo[]): Promise<void> {
+    await mkdir(dirname(this.file), { recursive: true });
+    const tmp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
+    await writeFile(tmp, JSON.stringify(all, null, 2) + '\n');
+    await rename(tmp, this.file);
+  }
+}
