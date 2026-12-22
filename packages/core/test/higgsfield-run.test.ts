@@ -68,6 +68,7 @@ function input(o: Partial<VideoRunInput> = {}): VideoRunInput & { release: Retur
 const usage = async () => (await ledger.read(dir)).filter((r) => r.paid?.service === 'video');
 const pending = () => new PendingVideos(dir).list();
 const sent = (pred: (c: Call) => boolean) => calls.filter(pred);
+const entry0 = (o: Partial<PendingVideo>): PendingVideo => ({ requestId: 'req-1', jobId: 'job-0', checked: kling(), confirmedUsd: 0.245, cancelUrl: CANCEL, actor: null, creativeSlug: null, createdAt: new Date().toISOString(), billed: false, ...o });
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'ms-hf-run-'));
@@ -252,8 +253,8 @@ describe('runVideo', () => {
     const job = new AbortController();
     const cancelSleep = async (_ms: number, s: AbortSignal) => { job.abort(); if (s.aborted) throw s.reason; };
     submitStatus = 502;
-    await expect(runVideo(await deps({ sleep: cancelSleep }), input(), job.signal)).rejects.toBeInstanceOf(ProviderError);
-    expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1' }]);
+    expect(await runVideo(await deps({ sleep: cancelSleep }), input(), job.signal)).toBe('cancelled-unsent');
+    expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1', cancelRequested: true }]);
     expect(sent((c) => c.url === `${API}/kling-video/v4.5-preview/text-to-video`)).toHaveLength(3);
     await new PendingVideos(dir).remove('unsubmitted:job-1');
 
@@ -266,6 +267,62 @@ describe('runVideo', () => {
     expect(sent((c) => c.url === CANCEL)).toHaveLength(1);
     expect(await pending()).toEqual([]);
     expect(await usage()).toEqual([]);
+  });
+
+  it('a stop with no answer to the end is remembered: the resume learns the request and cancels it (round 2, item 1)', async () => {
+    const job = new AbortController();
+    submitStatus = 502;
+    const out = await runVideo(await deps({ sleep: async () => { job.abort(); } }), input(), job.signal);
+    expect(out).toBe('cancelled-unsent');
+    const [p] = await pending();
+    expect(p).toMatchObject({ requestId: 'unsubmitted:job-1', cancelRequested: true });
+
+    submitStatus = 200;
+    statuses = ['in_progress', 'canceled'];
+    calls = [];
+    const r = input({ jobId: 'job-2', resume: p! });
+    expect(await runVideo(await deps(), r, new AbortController().signal)).toBe('cancelled');
+    const submits = sent((c) => c.url === `${API}/kling-video/v4.5-preview/text-to-video`);
+    expect(submits.map((c) => c.headers['idempotency-key'])).toEqual(['job-1']);
+    expect(sent((c) => c.url === CANCEL)).toHaveLength(1);
+    expect(calls.findIndex((c) => c.url === CANCEL)).toBeLessThan(calls.findIndex((c) => c.url.endsWith('/status')));
+    expect(await usage()).toEqual([]);
+    expect(await pending()).toEqual([]);
+    expect(await readdir(dir)).not.toContain('assets');
+    expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('a remembered stop whose clip still completes is saved and billed once', async () => {
+    const job = new AbortController();
+    submitStatus = 502;
+    await runVideo(await deps({ sleep: async () => { job.abort(); } }), input(), job.signal);
+    const [p] = await pending();
+    submitStatus = 200;
+    statuses = ['completed'];
+    const out = await runVideo(await deps(), input({ jobId: 'job-2', resume: p! }), new AbortController().signal);
+    expect(out).toMatchObject({ lateCancel: true });
+    expect(await usage()).toHaveLength(1);
+    expect(await pending()).toEqual([]);
+  });
+
+  it('a remembered stop answered 400 on resume is removed', async () => {
+    await pendingVideos(dir).add(entry0({ requestId: 'unsubmitted:job-0', cancelUrl: null, cancelRequested: true }));
+    const [p] = await pending();
+    submitStatus = 400;
+    await expect(runVideo(await deps(), input({ jobId: 'job-2', resume: p! }), new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
+    expect(await pending()).toEqual([]);
+  });
+
+  it('a cancel inside the 429 wait after a 502 keeps the placeholder, marked (round 2, item 2)', async () => {
+    const job = new AbortController();
+    let n = 0;
+    onSubmit = () => { submitStatus = ++n === 1 ? 502 : 429; };
+    // The first wait is the job's own backoff after the 502; the next ones are Higgsfield's 429 waits: cancel in the first of those.
+    let waits = 0;
+    const sleep = async (_ms: number, s: AbortSignal) => { if (++waits === 2) job.abort(); if (s.aborted) throw s.reason; };
+    expect(await runVideo(await deps({ sleep }), input(), job.signal)).toBe('cancelled-unsent');
+    expect(n).toBe(5);
+    expect(await pending()).toMatchObject([{ requestId: 'unsubmitted:job-1', cancelRequested: true }]);
   });
 
   it('only a refusal removes the placeholder: 400/401/402/403/422 and a final 429 do; 408/409/425 keep it (final review I6)', async () => {

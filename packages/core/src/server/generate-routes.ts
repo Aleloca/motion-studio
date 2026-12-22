@@ -127,6 +127,7 @@ async function runConfirmedVideo(ctx: Pick<GenerateRoutesContext, 'queue' | 'vid
   const out = await runVideo(ctx.videoDeps, { ...v, jobId, progress: (phase) => ctx.queue.patch(jobId, { notes: [t().jobs.videoPhase[phase]] }) }, signal);
   // The server is stopping: the request stays pending for the next open (not the person's cancel: said in the note).
   if (isStopped(out)) ctx.queue.patch(jobId, { notes: [stoppedNote(out)] });
+  else if (out === 'cancelled-unsent') ctx.queue.patch(jobId, { notes: [t().providers.video.cancelUnsent] });
   else if (out !== 'cancelled') ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
   return out;
 }
@@ -155,8 +156,8 @@ export function videoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'
           run: async (signal, jobId) => {
             try {
               const out = await runConfirmedVideo(ctx, { ...r, actor }, signal, jobId);
-              settle(out === 'cancelled' ? { cancelled: true } : isStopped(out) ? { stopped: true } : { file: out.file });
-              return out === 'cancelled' || isStopped(out) ? 'cancelled' : undefined;
+              settle(out === 'cancelled' || out === 'cancelled-unsent' ? { cancelled: true } : isStopped(out) ? { stopped: true } : { file: out.file });
+              return out === 'cancelled' || out === 'cancelled-unsent' || isStopped(out) ? 'cancelled' : undefined;
             } catch (e) {
               // As the queue reads it: a failure after the person's stop is the stop. A failure once the clip was billed (its
               // pending entry says so) is not the end of it: the resume fetches it, so the agent is told it is on its way.
@@ -196,7 +197,9 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
             actor: p.actor, creativeSlug: p.creativeSlug, release: () => {}, resume: p, progress: (phase) => note(t().jobs.videoPhase[phase]),
           }, signal);
           if (isStopped(out)) { note(stoppedNote(out)); return 'cancelled'; }
-          if (out === 'cancelled') return signal.aborted ? 'cancelled' : undefined;
+          if (out === 'cancelled-unsent') { note(t().providers.video.cancelUnsent); return 'cancelled'; }
+          // A request the person had stopped (`cancelRequested`) and Higgsfield cancelled ends cancelled, as their stop.
+          if (out === 'cancelled') return signal.aborted || p.cancelRequested ? 'cancelled' : undefined;
           ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
         },
       }));
@@ -307,7 +310,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
         projectSlug: v.projectSlug, projectDir: v.projectDir, checked: c, confirmedUsd: estimatedUsd, ...(preConfirmed ? { confirmedBy: preConfirmed } : {}),
         actor: v.actor, creativeSlug: null, release,
       }, signal, jobId);
-      if (isStopped(out) || out === 'cancelled') return 'cancelled';
+      if (isStopped(out) || out === 'cancelled' || out === 'cancelled-unsent') return 'cancelled';
     } catch (e) {
       if (signal.aborted && !(e instanceof JobFailedError)) return 'cancelled';
       throw e;

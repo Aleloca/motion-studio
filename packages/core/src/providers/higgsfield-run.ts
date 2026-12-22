@@ -60,11 +60,13 @@ export interface VideoRunInput {
   resume?: PendingVideo;
 }
 /**
+ * 'cancelled-unsent': the person stopped the job while its submit was uncertain and Higgsfield never answered: the placeholder
+ * stays marked `cancelRequested`, so the resume learns the request and cancels it at Higgsfield (`cancelUnsent` note).
  * 'stopped': the server stopped (`VideoRunDeps.shutdown`) after Higgsfield took the request; it stays pending and is resumed
  * when the server starts again. 'stopped-unsent': the server stopped before Higgsfield confirmed the request; its placeholder
  * stays and is sent again at the next start (within the hour of the first try).
  */
-export type VideoOutcome = { file: string; lateCancel: boolean } | 'cancelled' | 'stopped' | 'stopped-unsent';
+export type VideoOutcome = { file: string; lateCancel: boolean } | 'cancelled' | 'stopped' | 'stopped-unsent' | 'cancelled-unsent';
 /** Either kind of server stop. */
 export const isStopped = (o: VideoOutcome): o is 'stopped' | 'stopped-unsent' => o === 'stopped' || o === 'stopped-unsent';
 /** The job's note for a server stop. */
@@ -180,6 +182,14 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
     // earlier try: only a 400/422 (the body itself refused) removes it, and a cancel no longer cuts a wait (the submit ends,
     // then the request is cancelled through its cancel_url, as after any submit). A stop always keeps the placeholder.
     let uncertain = r.resume !== undefined;
+    let cancelMarked = placeholder.cancelRequested === true;
+    // The person's stop while uncertain is written on the placeholder, so the resume cancels the request it may find.
+    const markCancel = async () => {
+      if (cancelMarked || !signal.aborted || shutdown.aborted) return;
+      cancelMarked = true;
+      placeholder = { ...placeholder, cancelRequested: true };
+      await store.markCancelRequested(placeholder.requestId);
+    };
     const waitOn = (status: number) => {
       if (status !== 429) uncertain = true;
       return uncertain ? shutdown : AbortSignal.any([signal, shutdown]);
@@ -199,12 +209,15 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
         // the resume sends it again within the hour.
         const accountAnswer = refused(e);
         uncertain = true;
+        await markCancel();
         if (accountAnswer || attempt >= SUBMIT_BACKOFF_MS.length) {
+          if (signal.aborted) return 'cancelled-unsent';
           const msg = `${e instanceof Error ? e.message : String(e)} ${t().providers.video.submitUncertain}`;
           throw new ProviderError(e instanceof ProviderError ? e.status : 502, msg, up);
         }
         try { await sleep(SUBMIT_BACKOFF_MS[attempt]!, shutdown); } catch { /* stopping */ }
         if (shutdown.aborted) return 'stopped-unsent';
+        await markCancel();
       }
     }
     entry = { ...placeholder, requestId: sent.requestId, cancelUrl: sent.cancelUrl };
@@ -221,7 +234,7 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
   let phase: 'queued' | 'generating' | null = null;
   const tell = (p: 'queued' | 'generating') => { if (phase !== p) { phase = p; r.progress?.(p); } };
   const sendCancel = async () => {
-    if (cancelSent || !signal.aborted || shutdown.aborted) return;
+    if (cancelSent || !(signal.aborted || entry.cancelRequested) || shutdown.aborted) return;
     cancelSent = true;
     if (entry.cancelUrl) await hfCancel(hf, entry.cancelUrl);
   };

@@ -12,6 +12,11 @@ export interface PendingVideo {
   /** The uploaded picture's public URL (image mode), kept so a request whose submit answer was never written can be sent again. */
   imageUrl?: string | null;
   actor: PlatformActor | null; creativeSlug: string | null; createdAt: string; billed: boolean;
+  /**
+   * The person stopped the job while its submit was uncertain: the resume submits it again only to learn the request (same
+   * idempotency key), then cancels it at Higgsfield at once. A late `completed` is still saved and billed once.
+   */
+  cancelRequested?: boolean;
 }
 
 /**
@@ -29,6 +34,9 @@ export class PendingVideos {
   add(p: PendingVideo): Promise<void> { return this.serial(async () => { await this.write([...(await this.read()).filter((x) => x.requestId !== p.requestId), p]); }); }
   markBilled(requestId: string): Promise<void> {
     return this.serial(async () => { const all = await this.read(); if (all.some((x) => x.requestId === requestId)) await this.write(all.map((x) => (x.requestId === requestId ? { ...x, billed: true } : x))); });
+  }
+  markCancelRequested(requestId: string): Promise<void> {
+    return this.serial(async () => { const all = await this.read(); if (all.some((x) => x.requestId === requestId)) await this.write(all.map((x) => (x.requestId === requestId ? { ...x, cancelRequested: true } : x))); });
   }
   /**
    * Test-and-set of the bill: false only when the entry is there and already billed; an entry not billed is marked billed and

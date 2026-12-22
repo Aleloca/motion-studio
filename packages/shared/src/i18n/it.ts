@@ -1433,6 +1433,7 @@ export const it: Messages = {
       canceled: 'Higgsfield ha annullato la richiesta: la clip non è stata creata e non viene addebitata',
       timeout: (p) => `La clip non è pronta dopo 30 minuti (richiesta Higgsfield ${p.requestId}): resta in attesa e viene riprovata automaticamente a breve`,
       stopped: 'Il server si è fermato mentre Higgsfield creava la clip: viene recuperata quando il server riparte',
+      cancelUnsent: 'Fermata mentre Higgsfield non aveva confermato la richiesta: potrebbe arrivare comunque a Higgsfield, e in quel caso viene annullata là automaticamente (una clip creata lo stesso viene salvata e addebitata).',
       stoppedUnsent: 'Il server si è fermato prima che Higgsfield confermasse la richiesta: se il server riparte entro un’ora, la richiesta viene rinviata senza una nuova conferma; altrimenti viene scartata',
       submitUncertain: 'Higgsfield non ha confermato la richiesta: potrebbe partire ancora entro un’ora (viene rinviata automaticamente, senza una nuova conferma); se parte, viene addebitata e la clip compare negli Assets.',
       requestGone: (p) => `Higgsfield non trova più la richiesta ${p.requestId} con la chiave attuale: non viene più seguita`,

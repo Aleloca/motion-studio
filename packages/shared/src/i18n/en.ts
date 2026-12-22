@@ -1450,6 +1450,7 @@ export const en = {
       canceled: 'Higgsfield cancelled the request: the clip was not made and is not billed',
       timeout: (p: { requestId: string }) => `The clip is not ready after 30 minutes (Higgsfield request ${p.requestId}): it stays pending and is fetched again automatically shortly`,
       stopped: 'The server stopped while Higgsfield was making the clip: it is fetched when the server starts again',
+      cancelUnsent: 'Stopped while Higgsfield had not confirmed the request: it may still reach Higgsfield, and is then cancelled there automatically (a clip that is still made is saved and billed).',
       stoppedUnsent: 'The server stopped before Higgsfield confirmed the request: if the server starts again within the hour, the request is sent again with no new confirmation; otherwise it is dropped',
       submitUncertain: 'Higgsfield did not confirm the request: it may still go out within the hour (it is sent again automatically, with no new confirmation); if it does, it is billed and the clip appears in the Assets.',
       requestGone: (p: { requestId: string }) => `Higgsfield no longer finds the request ${p.requestId} with the current key: it is no longer followed`,
