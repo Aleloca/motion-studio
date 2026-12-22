@@ -103,7 +103,7 @@ export const MCP_ROUTES: readonly McpRoute[] = [
   { method: 'GET', path: '/api/w/:ws/projects/:slug/brand' }, // get_brand
   { method: 'POST', path: '/api/w/:ws/projects/:slug/brand/fonts/google' }, // fonts_fetch
   // Services: the paid ones keep the estimate → the person's OK → `confirmedUsd` protocol and the budget gate.
-  { method: 'POST', path: '/api/w/:ws/projects/:slug/generate' }, // generate_image, tts, sound_effect, music
+  { method: 'POST', path: '/api/w/:ws/projects/:slug/generate' }, // generate_image, generate_video, tts, sound_effect, music
   { method: 'GET', path: '/api/w/:ws/voices' }, // list_voices
   { method: 'POST', path: '/api/w/:ws/projects/:slug/stock/search' }, // stock_search
   { method: 'POST', path: '/api/w/:ws/projects/:slug/stock/download' }, // stock_download
