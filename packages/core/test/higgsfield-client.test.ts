@@ -41,12 +41,13 @@ describe('checkVideo', () => {
     fails(() => checkVideo(text({ model: 'seedance-2.5', resolution: '2K' })));
     fails(() => checkVideo(text({ model: 'minimax-h3', resolution: '1080p' })));
     fails(() => checkVideo(text({ model: 'kling-4.5', aspectRatio: '4:5' })));
-    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/a.png', aspectRatio: '16:9' }));
-    fails(() => checkVideo({ model: 'minimax-h3', mode: 'image', prompt: '  ', image: 'assets/a.png' }));
+    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'generated/x.png', aspectRatio: '16:9' }));
+    fails(() => checkVideo({ model: 'minimax-h3', mode: 'image', prompt: '  ', image: 'generated/x.png' }));
     fails(() => checkVideo(text({ model: 'kling-4.5', audio: true })));
-    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/../x.png' }));
-    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/a.mov' }));
+    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: '../x.png' }));
+    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'a.mov' }));
     fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: '/etc/a.png' }));
+    fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '', image: 'assets/a.png' }));
     fails(() => checkVideo({ model: 'kling-4.5', mode: 'image', prompt: '' }));
   });
   it('fills the defaults', () => {
@@ -54,8 +55,8 @@ describe('checkVideo', () => {
     expect(k).toMatchObject({ resolution: '1080p', aspectRatio: '16:9', durationSec: 5, audio: null, endpoint: 'kling-video/v4.5-preview/text-to-video' });
     expect(checkVideo(text({ model: 'seedance-2.5' }))).toMatchObject({ resolution: '720p', audio: true });
     expect(checkVideo(text({ model: 'minimax-h3' })).resolution).toBe('2K');
-    const i = checkVideo({ model: 'seedance-2.5', mode: 'image', prompt: '', image: 'assets/a.webp' });
-    expect(i).toMatchObject({ aspectRatio: null, endpoint: 'bytedance/seedance-2.5/image-to-video', image: 'assets/a.webp' });
+    const i = checkVideo({ model: 'seedance-2.5', mode: 'image', prompt: '', image: 'generated/x.webp' });
+    expect(i).toMatchObject({ aspectRatio: null, endpoint: 'bytedance/seedance-2.5/image-to-video', image: 'generated/x.webp' });
   });
 });
 
@@ -65,7 +66,7 @@ describe('videoBody', () => {
     expect(videoBody(checkVideo(text({ model: 'kling-4.5' })), null)).not.toHaveProperty('draft');
     expect(videoBody(checkVideo(text({ model: 'minimax-h3' })), null)).toMatchObject({ aigc_watermark: false });
     expect(videoBody(checkVideo(text({ model: 'seedance-2.5', audio: false })), null)).toMatchObject({ generate_audio: false });
-    const img = videoBody(checkVideo({ model: 'seedance-2.5', mode: 'image', prompt: 'x', image: 'assets/a.png' }), 'https://cdn/x.png');
+    const img = videoBody(checkVideo({ model: 'seedance-2.5', mode: 'image', prompt: 'x', image: 'generated/x.png' }), 'https://cdn/x.png');
     expect(img).toMatchObject({ image_url: 'https://cdn/x.png', generate_audio: true });
     expect(img).not.toHaveProperty('aspect_ratio');
   });
@@ -129,8 +130,12 @@ describe('client calls', () => {
   });
   it('cancel and delete never throw; download sends no key', async () => {
     const s = setup([new Response('x', { status: 500 }), new Response('x', { status: 500 })]);
-    await hfCancel(s.d, 'r'); await hfDelete(s.d, 'r');
+    await hfCancel(s.d, 'https://api.higgsfield.ai/requests/r/cancel'); await hfDelete(s.d, 'r');
     expect(s.calls.map((c) => c.method)).toEqual(['POST', 'DELETE']);
+    expect(s.calls[0]!.headers.authorization).toBe(`Key ${KEY}`);
+    const o = setup([new Response('x')]);
+    await hfCancel(o.d, 'https://evil.example/cancel'); await hfCancel(o.d, 'not a url');
+    expect(o.calls).toHaveLength(0);
     const s2 = setup([new Response(new Uint8Array([1, 2, 3]), { status: 200 })]);
     expect([...(await hfDownload(s2.d, 'https://v.example/x.mp4'))]).toEqual([1, 2, 3]);
     expect(s2.calls[0]!.headers.authorization).toBeUndefined();

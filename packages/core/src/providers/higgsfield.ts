@@ -38,7 +38,7 @@ export function checkVideo(r: VideoRequest): CheckedVideo {
     if (r.aspectRatio !== undefined) throw bad(m.aspectNotForImage);
     if (!r.image) throw bad(m.imageRequired);
     const parts = r.image.split('/');
-    if (r.image.startsWith('/') || r.image.includes('\\') || parts[0] !== 'assets' || parts.length < 2 || parts.some((p) => p === '..' || p === '.' || p === '') || !IMAGE_EXT.test(r.image)) throw bad(m.invalidImage);
+    if (r.image.startsWith('/') || r.image.includes('\\') || parts[0] === 'assets' || parts.some((p) => p === '..' || p === '.' || p === '') || !IMAGE_EXT.test(r.image)) throw bad(m.invalidImage);
     if (spec.promptRequiredForImage && !prompt) throw bad(m.promptRequired);
     image = r.image;
   }
@@ -183,8 +183,12 @@ export async function hfStatus(d: HfDeps, requestId: string): Promise<HfStatus> 
   }
 }
 
-export async function hfCancel(d: HfDeps, requestId: string): Promise<void> {
-  try { await requestProbe(d, `${BASE}/requests/${encodeURIComponent(requestId)}/cancel`, jsonInit(d, 'POST'), { provider: PROVIDER, secrets: secretsOf(d) }); } catch { /* best effort */ }
+/** Best effort: POSTs to the cancel_url the submit answer gave; the key goes only to Higgsfield's own origin, any other origin is ignored. */
+export async function hfCancel(d: HfDeps, cancelUrl: string): Promise<void> {
+  try {
+    if (new URL(cancelUrl).origin !== BASE) return;
+    await requestProbe(d, cancelUrl, jsonInit(d, 'POST'), { provider: PROVIDER, secrets: secretsOf(d) });
+  } catch { /* best effort */ }
 }
 
 export async function hfDelete(d: HfDeps, requestId: string): Promise<void> {
