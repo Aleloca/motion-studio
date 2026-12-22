@@ -30,7 +30,7 @@ An open-source app on top of Claude Code that turns a brief into motion-graphics
 - **Brief to variants:** one brief, up to five creative directions side by side, each with every format.
 - **Change it by chat or by hand:** ask the agent for changes, or edit the composition directly in the editor.
 - **Your brand:** read from your website or your codebase (palette, fonts, logos, tone).
-- **Images, voice-over and music:** generated on your own provider keys, always asking before a paid call.
+- **Images, voice-over, music and video clips:** generated on your own provider keys (OpenAI, ElevenLabs, Higgsfield), always asking before a paid call.
 - **Every format recomposed:** a dedicated layout for each channel, not a crop.
 - **Languages and subtitles:** translate into up to 10 languages; subtitles are transcribed on the server and exported as .srt or .vtt.
 - **Export:** an mp4 for videos and an image for stills, named and organised for each format.
