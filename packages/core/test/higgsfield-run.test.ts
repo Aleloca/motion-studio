@@ -172,6 +172,34 @@ describe('runVideo', () => {
     expect(r.release).toHaveBeenCalledTimes(1);
   });
 
+  it('a server stop after the submit neither cancels nor polls on: the entry stays for the resume', async () => {
+    const stop = new AbortController();
+    const job = new AbortController();
+    statuses = ['in_progress'];
+    // The server stops (its signal first, then every job's), as the core's preClose does.
+    onSubmit = () => { stop.abort(); job.abort(); };
+    const r = input();
+    expect(await runVideo(await deps({ shutdown: stop.signal }), r, job.signal)).toBe('stopped');
+    expect(sent((c) => c.url === CANCEL)).toEqual([]);
+    expect(sent((c) => c.url.endsWith('/status'))).toEqual([]);
+    expect(await pending()).toEqual([expect.objectContaining({ requestId: 'req-1', billed: false })]);
+    expect(await usage()).toEqual([]);
+    expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('a server stop once billed leaves the download to the resume', async () => {
+    const stop = new AbortController();
+    statuses = ['completed'];
+    const d = await deps({ shutdown: stop.signal });
+    const r = input({ progress: (p) => { if (p === 'downloading') throw new Error('should not download'); } });
+    const ledgerAppend = ledger.append.bind(ledger);
+    vi.spyOn(ledger, 'append').mockImplementation(async (...a: Parameters<typeof ledger.append>) => { const out = await ledgerAppend(...a); stop.abort(); return out; });
+    expect(await runVideo(d, r, new AbortController().signal)).toBe('stopped');
+    expect(sent((c) => c.url === CLIP)).toEqual([]);
+    expect(await pending()).toEqual([expect.objectContaining({ requestId: 'req-1', billed: true })]);
+    expect(await usage()).toHaveLength(1);
+  });
+
   it('a cancel before the submit spends nothing', async () => {
     const ac = new AbortController();
     ac.abort();

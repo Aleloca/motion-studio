@@ -474,6 +474,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Render jobs have their own lane of one slot (Task 5 M3): a render never blocks an agent turn, nor waits for one.
   /** Phase 13: a creative's translation turn ended: the creative's queue may start (set once the turn service exists). */
   let afterOtherJob: ((key: string, state: string) => void) | null = null;
+  /** Aborted when the core closes, before its jobs are cancelled (the Higgsfield runner tells it from a person's cancel). */
+  const shutdown = new AbortController();
   const queue = new JobQueue({
     // `export` (decision 974): an export waits for its renders without taking an agent turn's slot or the render lane.
     // `coordinator` (phase 3 of the single agent): a group turn waits for its helpers without taking the main slots they need;
@@ -766,6 +768,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // preClose, registered before the websocket plugin's own preClose, so clients still
   // receive the final 'cancelled' job updates before their sockets are closed.
   app.addHook('preClose', async () => {
+    // Before the jobs are cancelled: a Higgsfield clip already sent stops without being cancelled there (resumed at the next open).
+    shutdown.abort();
     approvals.cancelAll();
     // Render jobs too: each kills its browser and ffmpeg groups and removes its temp files before it settles.
     for (const j of queue.list()) queue.cancel(j.id);
@@ -1119,6 +1123,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const generateHttp = deps.generateHttp ?? { fetch: globalThis.fetch };
   // Never bound to a job's signal: the runner cancels through Higgsfield and keeps following a clip already paid for.
   const videoDeps: VideoRunDeps = {
+    shutdown: shutdown.signal,
     http: { ...generateHttp, ...(!generateHttp.transport && deps.generateHttp?.fetch ? { transport: fetchTransport(deps.generateHttp.fetch) } : {}) },
     vault, ledger: usageLedger, media, git: deps.git, broadcast: (m) => hub.broadcast(m), ...deps.videoRun,
   };

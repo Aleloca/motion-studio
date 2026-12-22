@@ -1432,6 +1432,7 @@ export const it: Messages = {
       failed: (p) => `Higgsfield non è riuscito a creare la clip (non addebitata)${p.detail ? `: ${p.detail}` : ''}`,
       canceled: 'Higgsfield ha annullato la richiesta: la clip non è stata creata e non viene addebitata',
       timeout: (p) => `La clip non è pronta dopo 30 minuti (richiesta Higgsfield ${p.requestId}): resta in attesa e viene recuperata quando il workspace si riapre`,
+      stopped: 'Il server si è fermato mentre Higgsfield creava la clip: viene recuperata quando il workspace si riapre',
       requestGone: (p) => `Higgsfield non trova più la richiesta ${p.requestId} con la chiave attuale: non viene più seguita`,
     },
     invalidFontName: 'Nome del font non valido',

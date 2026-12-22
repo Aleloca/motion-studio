@@ -412,4 +412,25 @@ describe('generate route: video', () => {
     const usage = (await readFile(join(dir, '.studio', 'usage.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
     expect(usage).toEqual([expect.objectContaining({ jobId: 'job-old', costUsd: 0.3 })]);
   });
+  it('closing the core while a clip is made stops it without cancelling it at Higgsfield; the next open lands it in Assets', async () => {
+    await boot();
+    hfStatuses = ['in_progress'];
+    const { jobId } = (await post(KLING)).json();
+    await vi.waitFor(async () => expect((await app.inject('/api/jobs')).json().find((x: { id: string }) => x.id === jobId).notes).toEqual(['Generazione in corso']), { timeout: 10_000 });
+    const started = Date.now();
+    await app.close();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(hfCalls().filter((c) => c.url.endsWith('/cancel'))).toEqual([]);
+    const dir = join(base, 'ws', 'acme');
+    expect(await new PendingVideos(dir).list()).toEqual([expect.objectContaining({ requestId: 'req-1', billed: false })]);
+    hfStatuses = ['completed'];
+    await boot(undefined, {});
+    const resumed = (await app.inject('/api/jobs')).json()[0];
+    expect((await settle(resumed.id)).state).toBe('succeeded');
+    expect(submits()).toHaveLength(1);
+    expect(await assets()).toEqual([expect.objectContaining({ kind: 'video', provider: 'higgsfield' })]);
+    expect(await new PendingVideos(dir).list()).toEqual([]);
+    const usage = (await readFile(join(dir, '.studio', 'usage.jsonl'), 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(usage).toEqual([expect.objectContaining({ jobId, costUsd: 0.245 })]);
+  });
 });

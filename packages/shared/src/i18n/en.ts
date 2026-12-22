@@ -1449,6 +1449,7 @@ export const en = {
       failed: (p: { detail: string }) => `Higgsfield could not make the clip (not billed)${p.detail ? `: ${p.detail}` : ''}`,
       canceled: 'Higgsfield cancelled the request: the clip was not made and is not billed',
       timeout: (p: { requestId: string }) => `The clip is not ready after 30 minutes (Higgsfield request ${p.requestId}): it stays pending and is fetched when the workspace opens again`,
+      stopped: 'The server stopped while Higgsfield was making the clip: it is fetched when the workspace opens again',
       requestGone: (p: { requestId: string }) => `Higgsfield no longer finds the request ${p.requestId} with the current key: it is no longer followed`,
     },
     invalidFontName: 'Invalid font name',

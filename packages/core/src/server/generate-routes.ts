@@ -123,6 +123,7 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
             projectSlug, projectDir, jobId: p.jobId, checked: p.checked, confirmedUsd: p.confirmedUsd, ...(p.confirmedBy ? { confirmedBy: p.confirmedBy } : {}),
             actor: p.actor, creativeSlug: p.creativeSlug, release: () => {}, resume: p, progress: (phase) => note(t().jobs.videoPhase[phase]),
           }, signal);
+          if (out === 'stopped') { note(t().providers.video.stopped); return 'cancelled'; }
           if (out === 'cancelled') return signal.aborted ? 'cancelled' : undefined;
           ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
         },
@@ -239,6 +240,8 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
         projectSlug: v.projectSlug, projectDir: v.projectDir, jobId, checked: c, confirmedUsd: estimatedUsd, ...(preConfirmed ? { confirmedBy: preConfirmed } : {}),
         actor: v.actor, creativeSlug: null, release, progress: (phase) => ctx.queue.patch(jobId, { notes: [t().jobs.videoPhase[phase]] }),
       }, signal);
+      // The server is stopping: the request stays pending for the next open (not the person's cancel: said in the note).
+      if (out === 'stopped') { ctx.queue.patch(jobId, { notes: [t().providers.video.stopped] }); return 'cancelled'; }
       if (out === 'cancelled') return 'cancelled';
       ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
     } catch (e) {

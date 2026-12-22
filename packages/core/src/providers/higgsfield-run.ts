@@ -31,6 +31,11 @@ export interface VideoRunDeps {
   pollMs?: number; maxPollMs?: number; sleep?: HfDeps['sleep'];
   /** The clock the polling ceiling is measured with (ms); default `Date.now`. */
   now?: () => number;
+  /**
+   * The server is stopping (aborted before its jobs are cancelled): a run that has sent its request returns 'stopped' at once,
+   * with no `cancel_url` and no more polling, and leaves the pending entry as it is, so the next open resumes the clip.
+   */
+  shutdown?: AbortSignal;
 }
 export interface VideoRunInput {
   projectSlug: string; projectDir: string; jobId: string; checked: CheckedVideo; confirmedUsd: number; confirmedBy?: 'mcp';
@@ -41,7 +46,8 @@ export interface VideoRunInput {
   /** A request already sent (found in the pending file at open): no picture, no new submit (unless its answer was never written). */
   resume?: PendingVideo;
 }
-export type VideoOutcome = { file: string; lateCancel: boolean } | 'cancelled';
+/** 'stopped': the server stopped (`VideoRunDeps.shutdown`); the request stays pending and is resumed at the next open. */
+export type VideoOutcome = { file: string; lateCancel: boolean } | 'cancelled' | 'stopped';
 
 /** One instance per project folder, so the route, the agent tool and the resume never race on the pending file. */
 const stores = new Map<string, PendingVideos>();
@@ -150,6 +156,7 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
   }
 
   const { requestId } = entry;
+  const shutdown = d.shutdown ?? never;
   const pollMs = d.pollMs ?? POLL_MS;
   const maxPollMs = d.maxPollMs ?? MAX_POLL_MS;
   const start = now();
@@ -157,13 +164,15 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
   let phase: 'queued' | 'generating' | null = null;
   const tell = (p: 'queued' | 'generating') => { if (phase !== p) { phase = p; r.progress?.(p); } };
   const sendCancel = async () => {
-    if (cancelSent || !signal.aborted) return;
+    if (cancelSent || !signal.aborted || shutdown.aborted) return;
     cancelSent = true;
     if (entry.cancelUrl) await hfCancel(hf, entry.cancelUrl);
   };
 
   let videoUrl: string;
   for (;;) {
+    // Checked before the cancel: a stopping server aborts every job's signal right after its own.
+    if (shutdown.aborted) return 'stopped';
     await sendCancel();
     let s: Awaited<ReturnType<typeof hfStatus>> | null = null;
     try { s = await hfStatus(hf, requestId); }
@@ -189,8 +198,8 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
     }
     if (s) tell(s.state === 'queued' ? 'queued' : 'generating');
     if (now() - start >= maxPollMs) throw new ProviderError(504, t().providers.video.timeout({ requestId }));
-    try { await sleep(pollMs, cancelSent ? never : signal); }
-    catch (e) { if (!signal.aborted) throw e; }
+    try { await sleep(pollMs, cancelSent ? shutdown : AbortSignal.any([signal, shutdown])); }
+    catch (e) { if (!signal.aborted && !shutdown.aborted) throw e; }
   }
 
   // Billed by Higgsfield now: recorded once (a serialized claim on the pending file), before anything else can fail.
@@ -198,6 +207,8 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
     await recordPaidUsage(d.ledger, projectDir, { jobId: r.jobId, creativeSlug: entry.creativeSlug, bill: videoBill(checked.endpoint, checked.durationSec, entry.confirmedUsd), ...(entry.confirmedBy ? { confirmedBy: entry.confirmedBy } : {}) });
   }
   release();
+  // Billed and recorded: a stopping server leaves the download to the resume (the entry says billed).
+  if (shutdown.aborted) return 'stopped';
   r.progress?.('downloading');
   const bytes = await hfDownload(hf, videoUrl);
   const file = await saveGeneratedFile(projectDir, 'generated', `${checked.name || slug(checked.prompt)}.mp4`, bytes);
