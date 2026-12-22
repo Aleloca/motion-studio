@@ -138,8 +138,18 @@ describe('resolveService', () => {
 describe('servicesLine', () => {
   it('lists every kind in agent English', () => {
     expect(servicesLine({ images: 'stock', voice: 'elevenlabs', music: 'none', sfx: 'auto' }))
-      .toBe('Services for this creative: images stock only; voice ElevenLabs; music none; sound effects auto.');
-    expect(servicesLine({ images: 'openai', voice: 'openai' })).toBe('Services for this creative: images OpenAI; voice OpenAI; music auto; sound effects auto.');
-    expect(servicesLine(undefined)).toBe('Services for this creative: images auto; voice auto; music auto; sound effects auto.');
+      .toBe('Services for this creative: images stock only; voice ElevenLabs; music none; sound effects auto; video clips auto.');
+    expect(servicesLine({ images: 'openai', voice: 'openai' })).toBe('Services for this creative: images OpenAI; voice OpenAI; music auto; sound effects auto; video clips auto.');
+    expect(servicesLine(undefined)).toBe('Services for this creative: images auto; voice auto; music auto; sound effects auto; video clips auto.');
+    expect(servicesLine({ video: 'higgsfield' })).toContain('video clips Higgsfield.');
+    expect(servicesLine({ video: 'none' })).toContain('video clips none.');
+  });
+});
+
+describe('video (Higgsfield)', () => {
+  it('auto with the Higgsfield key resolves to Higgsfield; none is off; a named Higgsfield without its key is refused', () => {
+    expect(resolveService(undefined, 'video', undefined, new Set<ProviderId>(['higgsfield']))).toEqual(ok('higgsfield'));
+    expect(resolveService({ video: 'none' }, 'video', undefined, new Set<ProviderId>(['higgsfield']))).toEqual(OFF);
+    expect(resolveService({ video: 'higgsfield' }, 'video', undefined, new Set<ProviderId>())).toEqual(NO_KEY);
   });
 });

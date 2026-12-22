@@ -1434,6 +1434,8 @@ export const it: Messages = {
       timeout: (p) => `La clip non è pronta dopo 30 minuti (richiesta Higgsfield ${p.requestId}): resta in attesa e viene recuperata quando il workspace si riapre`,
       stopped: 'Il server si è fermato mentre Higgsfield creava la clip: viene recuperata quando il workspace si riapre',
       requestGone: (p) => `Higgsfield non trova più la richiesta ${p.requestId} con la chiave attuale: non viene più seguita`,
+      agentPending: 'La clip è ancora in generazione: comparirà negli Assets quando è pronta (il lavoro continua). Non richiederla di nuovo.',
+      agentStopped: 'Il lavoro della clip è stato fermato: nessuna clip è stata aggiunta agli Assets.',
     },
     invalidFontName: 'Nome del font non valido',
     invalidFontWeights: 'Pesi del font non validi',

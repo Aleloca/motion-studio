@@ -59,7 +59,7 @@ import { assertAgentFolders, CodedError, WorkspaceError, WorkspaceStore } from '
 import { recoverWorkspace, registerCreativeRoutes, type RecoverOptions } from './creative-routes.ts';
 import { noTrash, type TrashFn } from '../trash.ts';
 import { registerFontsRoutes } from './fonts-routes.ts';
-import { registerGenerateRoutes, resumeVideoJobs } from './generate-routes.ts';
+import { registerGenerateRoutes, resumeVideoJobs, videoJobs } from './generate-routes.ts';
 import type { VideoRunDeps } from '../providers/higgsfield-run.ts';
 import { registerVoicesRoutes } from './voices-routes.ts';
 import { KeyCheckCache } from '../providers/key-check.ts';
@@ -1167,7 +1167,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // Read on every permission prompt: a setting changed mid-job applies to the next one.
     settings: () => requireWorkspace().readSettings(),
     extraTools: {
-      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}) }),
+      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}), video: videoJobs(generateCtx) }),
       download_file: downloadTool({ media, broadcast: (m) => hub.broadcast(m) }),
       import_codebase_file: importCodebaseTool({ media, broadcast: (m) => hub.broadcast(m) }),
       ...agentActions.tools(),

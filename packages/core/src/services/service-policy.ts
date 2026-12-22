@@ -63,10 +63,10 @@ export function resolveService(services: BriefServices | undefined, kind: Servic
 
 const LABEL: Record<string, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield', stock: 'stock only', auto: 'auto', none: 'none' };
 
-/** The prompt line (agent English): `Services for this creative: images stock only; voice ElevenLabs; music none; sound effects auto.` */
+/** The prompt line (agent English): `Services for this creative: images stock only; voice ElevenLabs; music none; sound effects auto; video clips auto.` */
 export function servicesLine(services: BriefServices | undefined): string {
   const s = effectiveServices({ services });
-  return `Services for this creative: images ${LABEL[s.images]}; voice ${LABEL[s.voice]}; music ${LABEL[s.music]}; sound effects ${LABEL[s.sfx]}.`;
+  return `Services for this creative: images ${LABEL[s.images]}; voice ${LABEL[s.voice]}; music ${LABEL[s.music]}; sound effects ${LABEL[s.sfx]}; video clips ${LABEL[s.video]}.`;
 }
 
 /** The translated text of a refusal (in the core's language), for the tool result the agent reads. */

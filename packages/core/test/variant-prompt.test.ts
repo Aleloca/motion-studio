@@ -79,8 +79,8 @@ describe('variant prompt in a real turn', () => {
   });
 });
 
-/** sha256 of the prompts above, computed on the code before phase 15 Task 3; decision 1232 (report 38) added the no will-change line. */
+/** sha256 of the prompts above, computed on the code before phase 15 Task 3; decision 1232 (report 38) added the no will-change line; Higgsfield video added "video clips" to the services line. */
 const GOLDEN = {
-  first: '11ef06e09a64c4cffb5994db4f91b288475db0c06dc3166aa508669e66906e40',
-  iteration: 'abbcc107384cb1e091caf3564571d3d465780bd220453f7135ec96eb89330af6',
+  first: '8cbd44e71bd9cd40deaf6825c645725fdddaefbd2f5a68720bc6afa639091806',
+  iteration: '88839b29172c58eb10a5c5e63979495ee2d6fa90fbe2e527a35276246b558f05',
 };

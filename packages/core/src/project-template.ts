@@ -88,7 +88,7 @@ Example (a 1080×1080 still):
 Brand rules take precedence over generic choices. Use the project's assets before generating new ones.
 
 ## Motion Studio tools
-When the request lists the Motion Studio tools (MCP) you can use them: generate images (gpt-image-2), voice-overs, search and download stock photos/videos, download Google Fonts. The files end up in \`assets/\` and are already registered in \`assets/assets.json\`. Keep the attribution of stock assets (\`attribution\` field). Use \`report_progress\` to say where you are. In creatives, \`validate_composition\` (optionally \`{ "format": "<preset-id>" }\`) checks your compositions and \`preview_frames\` (\`{ "format": "<preset-id>", "times": [0, 1.5, 4] }\`, at most 6 times, a few calls per turn) shows you rendered frames of a composition as images: look at them to check your work before ending the turn.
+When the request lists the Motion Studio tools (MCP) you can use them: generate images (gpt-image-2), video clips (Higgsfield, \`generate_video\`: its picture is a path inside \`assets/\`, e.g. \`generated/x.png\`), voice-overs, search and download stock photos/videos, download Google Fonts. The files end up in \`assets/\` and are already registered in \`assets/assets.json\`. Keep the attribution of stock assets (\`attribution\` field). Use \`report_progress\` to say where you are. In creatives, \`validate_composition\` (optionally \`{ "format": "<preset-id>" }\`) checks your compositions and \`preview_frames\` (\`{ "format": "<preset-id>", "times": [0, 1.5, 4] }\`, at most 6 times, a few calls per turn) shows you rendered frames of a composition as images: look at them to check your work before ending the turn.
 `;
 
 export const CLAUDE_MD = `@.studio/context.md

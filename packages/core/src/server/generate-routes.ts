@@ -6,7 +6,7 @@ import { VIDEO_MODELS, type KeyCapability, type PlatformActor, type ServerMessag
 import { z } from 'zod';
 import type { ApprovalBroker } from '../approvals/broker.ts';
 import { confirmPaid, passPaidGate, type CorePaidGate, type PaidCost } from '../approvals/confirm-paid.ts';
-import { jobHttp } from '../bridge/provider-tools.ts';
+import { jobHttp, type AgentVideoJobs, type VideoJobOutcome } from '../bridge/provider-tools.ts';
 import { JobConflictError, JobFailedError, type JobQueue } from '../jobs/job-queue.ts';
 import { LibraryStore } from '../library/library-store.ts';
 import type { Git } from '../git.ts';
@@ -14,7 +14,7 @@ import type { MediaTools } from '../media/media-tools.ts';
 import { elevenlabsMusic, elevenlabsSoundEffect, MUSIC_MODEL, validateMusic, validateSoundEffect } from '../providers/elevenlabs-audio.ts';
 import { saveGeneratedFile } from '../providers/files.ts';
 import { checkVideo, hfEstimate, videoBody, type CheckedVideo, type VideoRequest } from '../providers/higgsfield.ts';
-import { resumePendingVideos, runVideo, type VideoRunDeps } from '../providers/higgsfield-run.ts';
+import { resumePendingVideos, runVideo, type VideoOutcome, type VideoRunDeps, type VideoRunInput } from '../providers/higgsfield-run.ts';
 import type { PendingVideo } from '../providers/higgsfield-pending.ts';
 import { namedPermission, ProviderError, type HttpDeps } from '../providers/http.ts';
 import { KEY_PERMISSIONS, type KeyCheckCache } from '../providers/key-check.ts';
@@ -107,6 +107,72 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 const videoJobKey = (id: string, projectSlug: string) => `generate:${id}:${projectSlug}`;
 const videoLabel = () => t().jobs.assetGenerationLabel({ kind: t().providers.videoTag });
 
+/** Higgsfield's price for the request (image mode: with the stand-in picture URL). `signal`: the job's, inside a job. */
+function estimateVideo(base: GenerateRoutesContext['http'], c: CheckedVideo, apiKey: string, signal?: AbortSignal): Promise<number> {
+  const http = signal ? { ...jobHttp(base, { signal }), ...(base.timeoutMs ? { timeoutMs: base.timeoutMs } : {}) } : base;
+  return hfEstimate({ ...http, apiKey }, c.endpoint, videoBody(c, c.mode === 'image' ? ESTIMATE_IMAGE_URL : null));
+}
+/** Image to video: whether the picture is one of the project's Assets (text to video: always). */
+async function pictureInAssets(media: MediaTools, projectDir: string, c: CheckedVideo): Promise<boolean> {
+  return c.mode !== 'image' || (await new LibraryStore(projectDir, media).listAssets()).some((a) => a.file === c.image);
+}
+
+/** A confirmed request, as the job that runs it takes it (`release`: the budget gate's pass, the runner's to free). */
+type ConfirmedVideo = Omit<VideoRunInput, 'jobId' | 'progress' | 'resume'>;
+/**
+ * The body of a `video` job whose request is confirmed: the runner, with its phases and outcome as the job's notes. Shared by
+ * the route's job and the agent's tool.
+ */
+async function runConfirmedVideo(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'>, v: ConfirmedVideo, signal: AbortSignal, jobId: string): Promise<VideoOutcome> {
+  const out = await runVideo(ctx.videoDeps, { ...v, jobId, progress: (phase) => ctx.queue.patch(jobId, { notes: [t().jobs.videoPhase[phase]] }) }, signal);
+  // The server is stopping: the request stays pending for the next open (not the person's cancel: said in the note).
+  if (out === 'stopped') ctx.queue.patch(jobId, { notes: [t().providers.video.stopped] });
+  else if (out !== 'cancelled') ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
+  return out;
+}
+
+/**
+ * The server agent's `generate_video` (Task 6): the route's card and estimate, and its `video` job for a request the agent's
+ * own confirmation already covered. The job runs as the actor of the code that starts it (the agent run's starter) and is
+ * the one the person sees and can stop; the tool only waits for its outcome.
+ */
+export function videoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps' | 'http' | 'media'>): AgentVideoJobs {
+  return {
+    card: videoCard,
+    estimate: async (c, apiKey, projectDir, signal) => {
+      if (!(await pictureInAssets(ctx.media, projectDir, c))) throw new ProviderError(400, t().providers.video.imageMissing({ file: c.image! }));
+      return estimateVideo(ctx.http, c, apiKey, signal);
+    },
+    start: (r) => {
+      let settle!: (o: VideoJobOutcome) => void;
+      const outcome = new Promise<VideoJobOutcome>((resolve) => { settle = resolve; });
+      const actor = ctx.queue.currentActor();
+      try {
+        const job = ctx.queue.enqueue({
+          key: videoJobKey(randomUUID(), r.projectSlug), kind: 'asset-generation', label: videoLabel(), lane: 'video',
+          // Stopped before it started: nothing was sent, and the budget's pass goes back.
+          onCancelledBeforeStart: () => { r.release(); settle({ cancelled: true }); },
+          run: async (signal, jobId) => {
+            try {
+              const out = await runConfirmedVideo(ctx, { ...r, actor }, signal, jobId);
+              settle(out === 'cancelled' ? { cancelled: true } : out === 'stopped' ? { stopped: true } : { file: out.file });
+              return out === 'cancelled' || out === 'stopped' ? 'cancelled' : undefined;
+            } catch (e) {
+              // As the queue reads it: a failure after the person's stop is the stop.
+              settle(signal.aborted && !(e instanceof JobFailedError) ? { cancelled: true } : { error: e instanceof Error ? e : new Error(String(e)) });
+              throw e;
+            }
+          },
+        });
+        return { jobId: job.id, outcome };
+      } catch (e) {
+        r.release();
+        throw e;
+      }
+    },
+  };
+}
+
 /**
  * At a workspace's open: each project's pending Higgsfield requests are resumed as `video` jobs, under the actor recorded in
  * the entry, with no confirmation and no budget gate (the money was confirmed and committed before the restart). A job that
@@ -176,11 +242,6 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
       return checkVideo({ ...b.options, model: b.options.model as VideoRequest['model'], prompt: b.prompt });
     } catch (e) { return asWorkspaceError(e); }
   };
-  /** Higgsfield's price for the request (image mode: with the stand-in picture URL). `signal`: the job's, inside a job. */
-  const estimateVideo = (c: CheckedVideo, apiKey: string, signal?: AbortSignal) => {
-    const http = signal ? { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}) } : ctx.http;
-    return hfEstimate({ ...http, apiKey }, c.endpoint, videoBody(c, c.mode === 'image' ? ESTIMATE_IMAGE_URL : null));
-  };
 
   interface VideoPost { c: CheckedVideo; apiKey: string; projectSlug: string; projectDir: string; jobId: string; actor: PlatformActor | null; confirmed: number | undefined; confirmer: 'mcp' | null; estimate: boolean }
   /**
@@ -189,11 +250,11 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
    */
   async function postVideo(v: VideoPost, reply: FastifyReply) {
     const { c } = v;
-    if (c.mode === 'image' && !(await new LibraryStore(v.projectDir, ctx.media).listAssets()).some((a) => a.file === c.image)) {
+    if (!(await pictureInAssets(ctx.media, v.projectDir, c))) {
       throw new WorkspaceError(400, t().providers.video.imageMissing({ file: c.image! }));
     }
     let estimatedUsd: number;
-    try { estimatedUsd = await estimateVideo(c, v.apiKey); }
+    try { estimatedUsd = await estimateVideo(ctx.http, c, v.apiKey); }
     catch (e) {
       if (e instanceof ProviderError) throw new WorkspaceError(503, e.message);
       throw e;
@@ -226,7 +287,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     const { c } = v;
     let release = () => {};
     try {
-      const estimatedUsd = await estimateVideo(c, v.apiKey, signal);
+      const estimatedUsd = await estimateVideo(ctx.http, c, v.apiKey, signal);
       if (v.confirmed !== undefined && estimatedUsd > v.confirmed) {
         throw new JobFailedError(t().providers.higgsfieldPriceMoved({ confirmed: usd(v.confirmed), now: usd(estimatedUsd) }));
       }
@@ -236,14 +297,11 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
         { jobId, projectSlug: v.projectSlug, projectDir: v.projectDir, creativeSlug: null, signal }, VIDEO_RULE, card.title, card.detail, undefined,
         { provider: 'higgsfield', estimatedUsd }, { preConfirmed: preConfirmed !== null });
       if (signal.aborted) return 'cancelled';
-      const out = await runVideo(ctx.videoDeps, {
-        projectSlug: v.projectSlug, projectDir: v.projectDir, jobId, checked: c, confirmedUsd: estimatedUsd, ...(preConfirmed ? { confirmedBy: preConfirmed } : {}),
-        actor: v.actor, creativeSlug: null, release, progress: (phase) => ctx.queue.patch(jobId, { notes: [t().jobs.videoPhase[phase]] }),
-      }, signal);
-      // The server is stopping: the request stays pending for the next open (not the person's cancel: said in the note).
-      if (out === 'stopped') { ctx.queue.patch(jobId, { notes: [t().providers.video.stopped] }); return 'cancelled'; }
-      if (out === 'cancelled') return 'cancelled';
-      ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
+      const out = await runConfirmedVideo(ctx, {
+        projectSlug: v.projectSlug, projectDir: v.projectDir, checked: c, confirmedUsd: estimatedUsd, ...(preConfirmed ? { confirmedBy: preConfirmed } : {}),
+        actor: v.actor, creativeSlug: null, release,
+      }, signal, jobId);
+      if (out === 'stopped' || out === 'cancelled') return 'cancelled';
     } catch (e) {
       if (signal.aborted && !(e instanceof JobFailedError)) return 'cancelled';
       throw e;

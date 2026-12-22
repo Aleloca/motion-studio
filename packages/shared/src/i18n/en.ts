@@ -1451,6 +1451,8 @@ export const en = {
       timeout: (p: { requestId: string }) => `The clip is not ready after 30 minutes (Higgsfield request ${p.requestId}): it stays pending and is fetched when the workspace opens again`,
       stopped: 'The server stopped while Higgsfield was making the clip: it is fetched when the workspace opens again',
       requestGone: (p: { requestId: string }) => `Higgsfield no longer finds the request ${p.requestId} with the current key: it is no longer followed`,
+      agentPending: 'The clip is still being generated: it will appear in the Assets when it is ready (the job goes on). Do not ask for it again.',
+      agentStopped: 'The clip\'s job was stopped: no clip was added to the Assets.',
     },
     invalidFontName: 'Invalid font name',
     invalidFontWeights: 'Invalid font weights',

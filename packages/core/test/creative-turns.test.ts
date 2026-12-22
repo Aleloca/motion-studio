@@ -526,13 +526,13 @@ describe('CreativeTurnService', { timeout: 90_000 }, () => {
     expect(await finalState((await svc.start(ref)).id)).toBe('succeeded');
     // An old brief: every service auto.
     expect(launched[0]!.services).toEqual({ images: 'auto', voice: 'auto', music: 'auto', sfx: 'auto', video: 'auto' });
-    expect(launched[0]!.request.prompt).toContain('Services for this creative: images auto; voice auto; music auto; sound effects auto.');
+    expect(launched[0]!.request.prompt).toContain('Services for this creative: images auto; voice auto; music auto; sound effects auto; video clips auto.');
     // The chat chip saves the brief (a normal update) between turns.
     await svc.updateBrief(ref, { brief: { ...brief, services: { voice: 'none', images: 'stock' } } });
     expect(await finalState((await svc.start(ref, { text: 'più veloce', pins: [] })).id)).toBe('succeeded');
     const last = launched.at(-1)!;
     expect(last.services).toEqual({ images: 'stock', voice: 'none', music: 'auto', sfx: 'auto', video: 'auto' });
-    expect(last.request.prompt).toContain('Services for this creative: images stock only; voice none; music auto; sound effects auto.');
+    expect(last.request.prompt).toContain('Services for this creative: images stock only; voice none; music auto; sound effects auto; video clips auto.');
   });
 
   it('restore removes unsaved files in work/ (keeping ignored ones) and logs how many', async () => {
