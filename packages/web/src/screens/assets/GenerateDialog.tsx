@@ -355,7 +355,6 @@ function VideoFields({ g, video, setVideo, images }: VideoFieldsProps & { images
           )}
         </div>
       ) : null}
-      {video.mode === 'image' ? <p className="ms-gen-note">{g.videoUpload}</p> : null}
     </>
   );
 }

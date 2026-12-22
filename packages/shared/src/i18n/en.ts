@@ -2582,7 +2582,6 @@ export const en = {
         videoDraft: '480p (draft)',
         videoAudio: 'Scene audio',
         videoButton: (p: { usd: string }) => `Generate for about ${p.usd}`,
-        videoUpload: 'The picture is sent to Higgsfield, which keeps it at a private link while it makes the clip.',
       },
       assets: {
         title: 'Assets',

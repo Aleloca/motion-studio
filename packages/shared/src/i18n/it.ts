@@ -2551,7 +2551,6 @@ export const it: Messages = {
         videoDraft: '480p (bozza)',
         videoAudio: 'Audio della scena',
         videoButton: (p) => `Genera per circa ${p.usd}`,
-        videoUpload: 'La foto va a Higgsfield, che la tiene a un link privato mentre fa il clip.',
       },
       assets: {
         title: 'Asset',
