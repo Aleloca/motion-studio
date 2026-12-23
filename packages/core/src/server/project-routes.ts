@@ -28,6 +28,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
   namesOnly?: (req: FastifyRequest) => boolean;
   /** The request's actor behind the platform (absent or null: the local app). */
   actor?: (req: FastifyRequest) => PlatformActor | null;
+  /** The platform's record of a service client's project (it outlives edits of project.json). */
+  automaticClientOf?: (slug: string) => string | null;
   /** Deleting a project: the platform's hook (absent: refused), the job queue now and the git locks. */
   removal?: { hook: ProjectRemovalHook | undefined; jobs: () => JobSummary[]; git: Git;
     isSyncing: (projectDir: string) => boolean; forgetCreative: (projectDir: string, slug: string) => Promise<void> };
@@ -80,7 +82,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
       const ws = ctx.requireWorkspace();
       const { slug } = req.params;
       let project = await ws.getProject(slug);
-      if (archive && project.automatic) throw new CodedError(409, t().errors.automaticNoTrash, 'automatic-project');
+      if (archive && (project.automatic || ctx.automaticClientOf?.(slug))) throw new CodedError(409, t().errors.automaticNoTrash, 'automatic-project');
       if ((project.archivedAt !== undefined) !== archive) {
         const jobs = t().jobs;
         project = await ws.updateProject(slug, { archivedAt: archive ? new Date().toISOString() : null },
@@ -102,7 +104,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
     const { slug } = req.params;
     const project = await ws.getProject(slug);
     const errors = t().errors;
-    if (project.automatic) throw new CodedError(409, errors.automaticNoTrash, 'automatic-project');
+    if (project.automatic || ctx.automaticClientOf?.(slug)) throw new CodedError(409, errors.automaticNoTrash, 'automatic-project');
     const hook = removal?.hook;
     if (!removal || !hook) throw new CodedError(409, errors.projectTrashUnavailable({ detail: errors.trashUnsupported }), 'trash-unavailable');
     const dir = ws.projectDir(slug);

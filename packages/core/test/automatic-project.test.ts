@@ -3,10 +3,11 @@
  * Service API phase 1, Task 3: an automatic project is made only by a service client, never exists for a person's request,
  * and is never archived or trashed (Task 8 purges it).
  */
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -38,11 +39,12 @@ afterEach(async () => {
 
 async function setup() {
   const key = randomBytes(32);
+  const git = new Git();
   p = openPlatformDb(dir);
   const host = new WorkspaceHost({
     dataDir: dir, store: p, secretKey: key,
     baseDeps: {
-      git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
+      git, runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
       sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [], media: NoMediaTools,
     },
   });
@@ -59,7 +61,8 @@ async function setup() {
     app.inject({ method, url: `/api/w/${ws}${url}`, headers: { cookie }, ...(payload !== undefined ? { payload: payload as object } : {}) });
   const A = (method: 'GET' | 'POST', url: string, payload?: unknown) =>
     app.inject({ method, url: `/api/svc/v1${url}`, headers: { authorization: `Bearer ${a.key}` }, ...(payload !== undefined ? { payload: payload as object } : {}) });
-  return { ws, a, person, A };
+  const dirOf = (slug: string) => join(dir, 'workspaces', ws, 'projects', slug);
+  return { ws, a, person, A, git, dirOf };
 }
 
 describe('automatic projects', () => {
@@ -103,5 +106,72 @@ describe('automatic projects', () => {
     expect((await person('GET', `/projects/${auto.slug}`)).json().project.archivedAt).toBeUndefined();
     const plain = (await person('POST', '/projects', { name: 'Plain' })).json();
     expect((await person('POST', `/projects/${plain.slug}/archive`)).statusCode).toBe(200);
+  });
+});
+
+describe('the Git policy of an automatic project (the platform\'s record, not the project\'s files)', () => {
+  const put = (root: string, rel: string, data: string | Buffer) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), data); };
+  const tracked = (root: string) => execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const BIN = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 0, 3]);
+
+  async function autoProject() {
+    const s = await setup();
+    await s.A('POST', '/projects', { externalRef: 'x', name: 'Auto' });
+    const slug = (p.db.prepare('SELECT project_slug AS s FROM service_objects LIMIT 1').get() as { s: string }).s;
+    return { ...s, slug, root: s.dirOf(slug) };
+  }
+
+  it('a nested .gitignore that re-allows media does not let it in; unknown, binary and big files stay out', async () => {
+    const { git, root } = await autoProject();
+    put(root, 'assets/.gitignore', '!*.png\n!*.jfif\n');
+    put(root, 'assets/a.png', BIN);
+    put(root, 'assets/photo.jfif', 'text that looks fine');
+    put(root, 'assets/scan', BIN);
+    put(root, 'assets/big.json', `{"x":"${'a'.repeat(2 * 1024 * 1024)}"}`);
+    put(root, 'assets/bin.json', BIN);
+    put(root, 'assets/ok.json', '{"ok":true}');
+    put(root, 'assets/pic.svg', '<svg/>');
+    expect(await git.commitAll(root, 'work')).not.toBeNull();
+    const files = tracked(root);
+    expect(files).toEqual(expect.arrayContaining(['project.json', 'assets/ok.json', 'assets/.gitignore']));
+    for (const f of ['assets/a.png', 'assets/photo.jfif', 'assets/scan', 'assets/big.json', 'assets/bin.json', 'assets/pic.svg']) expect(files, f).not.toContain(f);
+  });
+
+  it('with the .gitignore deleted nothing media is committed; commitPaths skips a refused path without failing', async () => {
+    const { git, root } = await autoProject();
+    unlinkSync(join(root, '.gitignore'));
+    put(root, 'creatives/c/work/b.JPG', BIN);
+    put(root, 'creatives/c/notes.md', 'hello');
+    await git.commitAll(root, 'work');
+    expect(tracked(root).filter((f) => /jpg/i.test(f))).toEqual([]);
+    put(root, 'assets/c.mp4', BIN);
+    put(root, 'assets/c.json', '{}');
+    const sha = await git.commitPaths(root, ['assets/c.mp4', 'assets/c.json'], 'paths');
+    expect(sha).not.toBeNull();
+    expect(tracked(root)).toContain('assets/c.json');
+    expect(tracked(root)).not.toContain('assets/c.mp4');
+    expect(await git.commitPaths(root, ['assets/c.mp4'], 'only media')).toBeNull();
+  });
+
+  it('removing `automatic` from project.json lifts neither the Git policy nor the no-trash guard', async () => {
+    const { git, root, slug, person } = await autoProject();
+    const file = join(root, 'project.json');
+    const pj = JSON.parse(execFileSync('cat', [file], { encoding: 'utf8' })) as Record<string, unknown>;
+    delete pj.automatic;
+    writeFileSync(file, JSON.stringify(pj, null, 2));
+    put(root, 'assets/a.png', BIN);
+    await git.commitAll(root, 'edited');
+    expect(tracked(root)).not.toContain('assets/a.png');
+    expect((await person('POST', `/projects/${slug}/archive`)).statusCode).toBe(409);
+    expect((await person('DELETE', `/projects/${slug}`)).statusCode).toBe(409);
+  });
+
+  it('an ordinary project is unaffected: its media is still committed', async () => {
+    const { git, person, dirOf } = await setup();
+    const made = (await person('POST', '/projects', { name: 'Plain' })).json();
+    const root = dirOf(made.slug);
+    put(root, 'assets/a.png', BIN);
+    await git.commitAll(root, 'media');
+    expect(tracked(root)).toContain('assets/a.png');
   });
 });

@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdir, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { ServiceObjects } from './svc/objects.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -70,7 +71,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'draftPlatform' | 'projectRemoval'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'draftPlatform' | 'projectRemoval' | 'automaticClientOf'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -183,6 +184,8 @@ export class WorkspaceHost {
   private readonly sandbox: () => Promise<SandboxSupport>;
   private versionCache: { at: number; value: Promise<string | null> } | null = null;
 
+  private readonly objects: ServiceObjects;
+
   constructor(private readonly opts: WorkspaceHostOptions) {
     this.build = opts.build ?? buildServer;
     this.audit = new AuditLog(opts.store);
@@ -211,6 +214,14 @@ export class WorkspaceHost {
     this.sandbox = opts.baseDeps.sandbox ?? cachedSandboxDetection();
     this.jobGate = opts.jobGate ?? null;
     this.reviews = new ReviewStore(opts.store, opts.secretKey, opts.now);
+    this.objects = new ServiceObjects(opts.store.db);
+    // An automatic project (the platform's record) commits no media, whatever its own files say.
+    const workspaces = join(opts.dataDir, 'workspaces');
+    opts.baseDeps.git?.setAutomaticPolicy((dir) => {
+      const parts = relative(workspaces, resolve(dir)).split(sep);
+      if (parts.length !== 3 || parts[1] !== 'projects' || parts[0] === '..' || parts[0] === '') return false;
+      return this.objects.byInternal('project', parts[0]!, parts[2]!, parts[2]!) !== null;
+    });
     this.projectTrash = new ProjectTrash({
       db: opts.store, dataDir: opts.dataDir, storage: opts.storage ?? null, git: opts.baseDeps.git, integrity: this.integrity,
     });
@@ -373,6 +384,7 @@ export class WorkspaceHost {
         });
       },
       // Deleting a project: its folder goes to the Cestino (recorded with who deleted it), `project.deleted` is audited.
+      automaticClientOf: (slug) => this.objects.byInternal('project', id, slug, slug)?.clientId ?? null,
       projectRemoval: {
         remove: async ({ slug, name, projectDir, actor, underLock }) => {
           const recordId = await this.projectTrash.remove(id, slug, name, projectDir, actor?.label ?? null, underLock);

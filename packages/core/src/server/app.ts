@@ -110,6 +110,8 @@ import { jobRootTag, LIVE_LIMITS, pinSchema, renderJobKey, SESSION_ID_RE, type R
 export interface ServerDeps {
   /** Deleting a whole project: the platform's hook moves its folder to the server's Trash. Absent: the route answers 409 `trash-unavailable`. */
   projectRemoval?: ProjectRemovalHook;
+  /** Service API: the client that made the project `slug` (the platform's own record), or null. An automatic project is never archived or trashed, whatever its project.json says. */
+  automaticClientOf?: (slug: string) => string | null;
   appConfig: AppConfigStore;
   git: Git;
   runner: AgentRunner;
@@ -1168,6 +1170,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // Behind the platform a viewer is shown the linked folders by name, never the server's absolute paths.
     namesOnly: (req) => front.actor(req)?.role === 'viewer',
     actor: (req) => front.actor(req) ?? null,
+    ...(deps.automaticClientOf ? { automaticClientOf: deps.automaticClientOf } : {}),
     removal: { hook: deps.projectRemoval, jobs: () => queue.list(), git: deps.git,
       isSyncing: (dir) => localSync?.isSyncing(dir) ?? false, forgetCreative: (dir, slug) => turns.side.forget(dir, slug) },
   });

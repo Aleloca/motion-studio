@@ -56,10 +56,59 @@ function subcommand(args: string[]): string {
   return '';
 }
 
+/**
+ * Service API: what an automatic project may ever commit (its media must stay deletable for good). Text by extension, never
+ * reported binary by git, at most 1 MB; everything else (media, unknown or missing extensions) stays out of history.
+ */
+const AUTOMATIC_TEXT_EXT = new Set(['json', 'jsonl', 'md', 'txt', 'html', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'yml', 'yaml', 'csv']);
+const AUTOMATIC_NAMES = new Set(['.gitignore', '.gitkeep', '.gitattributes']);
+const AUTOMATIC_MAX_BYTES = 1024 * 1024;
+const allowedName = (rel: string): boolean => {
+  const base = rel.split('/').pop()!.toLowerCase();
+  if (AUTOMATIC_NAMES.has(base)) return true;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 && AUTOMATIC_TEXT_EXT.has(base.slice(dot + 1));
+};
+
 export class Git {
   private readonly lock = new KeyedMutex();
+  private automaticOf: (dir: string) => boolean = () => false;
   private readonly listeners = new Set<(dir: string) => void>();
   constructor(private readonly exec: CommandExec = execCommand) {}
+
+  /**
+   * Service API: tells which project folders are automatic (the platform's own record, never the project's files). For
+   * those, `commitAll` and `commitPaths` stage only small text files: no media can ever enter their history.
+   */
+  setAutomaticPolicy(isAutomatic: (dir: string) => boolean): void {
+    this.automaticOf = isAutomatic;
+  }
+
+  /**
+   * Unstages everything of the index an automatic project may not commit; returns those paths. A deletion is always kept
+   * (it removes, never adds).
+   */
+  private async unstageDisallowed(dir: string): Promise<Set<string>> {
+    const out = await this.must(dir, ['diff', '--cached', '--numstat', '-z', '--no-renames', '--no-ext-diff', '--no-textconv']);
+    const drop = new Set<string>();
+    for (const rec of out.split('\0')) {
+      if (!rec) continue;
+      const m = /^(\S+)\t(\S+)\t([\s\S]+)$/.exec(rec);
+      if (!m) continue;
+      const [, added, , rel] = m as unknown as [string, string, string, string];
+      const st = await lstat(join(dir, rel)).catch(() => null);
+      if (!st) continue; // gone from the tree: a staged deletion
+      if (added === '-' || !allowedName(rel) || !st.isFile() || st.size > AUTOMATIC_MAX_BYTES) drop.add(rel);
+    }
+    if (drop.size === 0) return drop;
+    const hasHead = (await this.head(dir)) !== null;
+    const all = [...drop];
+    for (let i = 0; i < all.length; i += 100) {
+      const specs = all.slice(i, i + 100).map((p) => `:(literal)${p}`);
+      await this.must(dir, hasHead ? ['reset', '-q', '--', ...specs] : ['rm', '--cached', '-q', '-f', '--ignore-unmatch', '--', ...specs]);
+    }
+    return drop;
+  }
 
   /**
    * Runs `fn` under the per-dir lock every git operation takes (server phase 3: a project's snapshot to the bucket reads
@@ -118,6 +167,7 @@ export class Git {
       await this.assertSafe(dir);
       await ensureLocalExcludes(dir);
       await this.must(dir, ['add', '-A']);
+      if (this.automaticOf(dir)) await this.unstageDisallowed(dir);
       if (await this.nothingStaged(dir, [])) return opts.headWhenClean ? this.head(dir) : null;
       // Server phase 7: a push from a person's Claude Code is committed as theirs (author and committer).
       const identity = opts.author ? ['-c', `user.name=${opts.author.name}`, '-c', `user.email=${opts.author.email}`] : IDENTITY;
@@ -137,12 +187,31 @@ export class Git {
       if (relPaths.length === 0) return null;
       await this.assertSafe(dir);
       await ensureLocalExcludes(dir);
+      if (this.automaticOf(dir)) return this.commitPathsAutomatic(dir, relPaths, message, opts);
       const specs = relPaths.map((p) => `:(literal)${p}`);
       await this.must(dir, ['add', '--', ...specs]);
       if (await this.nothingStaged(dir, specs)) return opts.headWhenClean ? this.head(dir) : null;
       await this.must(dir, [...IDENTITY, 'commit', '-q', '--only', '-m', message, '--', ...specs]);
       return (await this.must(dir, ['rev-parse', 'HEAD'])).trim();
     }));
+  }
+
+  /**
+   * `commitPaths` of an automatic project (under the lock): each path is added on its own (one that is ignored or missing is
+   * skipped, never failing the rest), the whole index is vetted, and what is staged is committed (nothing else is ever
+   * staged: every git operation runs under this lock).
+   */
+  private async commitPathsAutomatic(dir: string, relPaths: string[], message: string, opts: { headWhenClean?: boolean }): Promise<string | null> {
+    for (const rel of relPaths) {
+      const st = await lstat(join(dir, rel)).catch(() => null);
+      if (st?.isFile() && !allowedName(rel)) continue;
+      const r = await this.exec('git', [...HARDENED, 'add', '--', `:(literal)${rel}`], { cwd: dir, env: hardenedGitEnv(dir) });
+      if (r.notFound) throw new Error(t().errors.gitNotFound);
+    }
+    await this.unstageDisallowed(dir);
+    if (await this.nothingStaged(dir, [])) return opts.headWhenClean ? this.head(dir) : null;
+    await this.must(dir, [...IDENTITY, 'commit', '-q', '-m', message]);
+    return (await this.must(dir, ['rev-parse', 'HEAD'])).trim();
   }
 
   /** The project's HEAD commit (null in a repository without commits), after the same safety checks as every call. */
