@@ -160,7 +160,8 @@ export function videoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'
           onCancelledBeforeStart: () => { r.release(); settle({ cancelled: true }); },
           run: async (signal, jobId) => {
             try {
-              const out = await runConfirmedVideo(ctx, { ...r, actor }, signal, jobId);
+              const parentJobId = ctx.queue.parentOf(jobId);
+              const out = await runConfirmedVideo(ctx, { ...r, actor, ...(parentJobId ? { parentJobId } : {}) }, signal, jobId);
               settle(out === 'cancelled' || out === 'cancelled-unsent' ? { cancelled: true } : isStopped(out) ? { stopped: true } : { file: out.file });
               return out === 'cancelled' || out === 'cancelled-unsent' || isStopped(out) ? 'cancelled' : undefined;
             } catch (e) {
@@ -191,7 +192,7 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
   if (ctx.videoDeps.shutdown?.aborted) return;
   await resumePendingVideos(ctx.videoDeps, projects, (p: PendingVideo, projectSlug, projectDir) => {
     try {
-      ctx.queue.runAs(p.actor, () => ctx.queue.enqueue({
+      const job = ctx.queue.runAs(p.actor, () => ctx.queue.enqueue({
         key: videoJobKey(p.requestId, projectSlug), kind: 'asset-generation', label: videoLabel(), lane: 'video',
         run: async (signal, jobId) => {
           const note = (text: string) => ctx.queue.patch(jobId, { notes: [text] });
@@ -200,6 +201,7 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
           const out = await runVideo(ctx.videoDeps, {
             projectSlug, projectDir, jobId, checked: p.checked, confirmedUsd: p.confirmedUsd, ...(p.confirmedBy ? { confirmedBy: p.confirmedBy } : {}),
             actor: p.actor, creativeSlug: p.creativeSlug, release: () => {}, resume: p, progress: (phase) => note(t().jobs.videoPhase[phase]),
+            ...(p.parentJobId ? { parentJobId: p.parentJobId } : {}),
           }, signal);
           if (isStopped(out)) { note(stoppedNote(out)); return 'cancelled'; }
           if (out === 'cancelled-unsent') { note(t().providers.video.cancelUnsent); return 'cancelled'; }
@@ -208,6 +210,8 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
           ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
         },
       }));
+      // Final review I4: the clip's first job and its resumed one are the parent's children again (its cost, its final event).
+      if (p.parentJobId) { ctx.queue.addChild(p.parentJobId, p.jobId); ctx.queue.addChild(p.parentJobId, job.id); }
     } catch (e) {
       if (!(e instanceof JobConflictError)) throw e;
     }

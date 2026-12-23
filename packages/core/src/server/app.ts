@@ -614,7 +614,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const actorOfJob = (jobId: string): PlatformActor | null => queue.actorOf(jobId) ?? null;
   const { paidGate, onAppend } = platformHooks(queue, deps);
   // One ledger for the launcher (writes) and the usage report (cached reads); every record reaches the sink when there is one.
-  const usageLedger = new UsageLedger({ ...(onAppend ? { onAppend } : {}), ...(deps.logError ? { logError: deps.logError } : {}) });
+  // Service API (final review I4): each line of a child job names its parent, so a parent's cost survives a restart.
+  const usageLedger = new UsageLedger({ ...(onAppend ? { onAppend } : {}), ...(deps.logError ? { logError: deps.logError } : {}), parentOf: (id) => queue.parentOf(id) });
   // Service API (spec §5): the automatic projects (the platform's record or the project's own mark), whose jobs never wait
   // for a person; what an automatic job has spent so far on paid services, its children included (its cap, spec §6).
   const automaticProject = automaticProjectOf(deps.automaticClientOf);

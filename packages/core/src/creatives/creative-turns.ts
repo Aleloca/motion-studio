@@ -1339,6 +1339,8 @@ export class CreativeTurnService {
         if (versions.length === 0 && this.videoAnalyses) {
           await this.videoAnalyses.waitForBrief(ref, slug, creative.brief.assets, signal, {
             note: async (e) => { await store.appendConversation(slug, { type: 'system', at: now(), level: 'info', ...e }); this.changed(ref); },
+            // Service API (final review I4): an automatic turn's brief analyses are its children (no hidden cost).
+            ...(this.automaticTurns.has(jobId) ? { link: (id: string) => this.deps.queue.addChild(jobId, id) } : {}),
           });
           if (signal.aborted) return await this.cancelled(ref, store, previous, false, this.stoppedOf(jobId), n);
         }

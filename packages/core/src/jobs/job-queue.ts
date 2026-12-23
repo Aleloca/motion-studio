@@ -117,6 +117,8 @@ export class JobQueue {
   private readonly jobScope = new AsyncLocalStorage<string>();
   /** Service API: each job's children, by parent id (explicit `parentJobId` or the enclosing job). */
   private readonly children = new Map<string, string[]>();
+  /** Service API: each child's parent (the reverse of `children`). */
+  private readonly parents = new Map<string, string>();
 
   /**
    * `actorScope` (server phase 2, behind the platform): the scope that names who the current code acts for. A job keeps the
@@ -246,12 +248,24 @@ export class JobQueue {
   /** Runs `fn` as code of job `jobId` (a bridge call of its agent): a job it enqueues is `jobId`'s child. */
   inJob<T>(jobId: string, fn: () => T): T { return this.jobScope.run(jobId, fn); }
 
-  private addChild(parent: string, child: string): void {
+  /**
+   * Service API: makes `child` a child of `parent` (its cost counts in the parent's), when the link is not known from the
+   * enqueue's scope: a clip resumed after a restart, the brief analyses an automatic turn waits for. Idempotent.
+   */
+  addChild(parent: string, child: string): void {
+    if (parent === child) return;
+    if (!this.parents.has(child)) {
+      this.parents.set(child, parent);
+      if (this.parents.size > MAX_PARENTS * 4) this.parents.delete(this.parents.keys().next().value!);
+    }
     const list = this.children.get(parent);
-    if (list) { list.push(child); return; }
+    if (list) { if (!list.includes(child)) list.push(child); return; }
     this.children.set(parent, [child]);
     if (this.children.size > MAX_PARENTS) this.children.delete(this.children.keys().next().value!);
   }
+
+  /** Service API: the job `jobId` is a child of (the first link made), or undefined. */
+  parentOf(jobId: string): string | undefined { return this.parents.get(jobId); }
 
   /** Who the code running now acts for (the scope's actor; null without a scope or outside any). */
   currentActor(): PlatformActor | null { return this.actorScope?.getStore() ?? null; }

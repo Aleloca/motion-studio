@@ -326,6 +326,20 @@ describe('review round (decisions 1536-1540)', () => {
     expect(await sidecarOf(t, 'a.mp4')).toBeNull();
   });
 
+  it('final review I4: the analyses a wait is for are handed to its link (an automatic turn makes them its children)', async () => {
+    const t = await analysisApp({ media: media(8), ffExec: stubFf([]) });
+    const h = analysisHelpers(t);
+    const file = await h.put('clip.mp4', 'x');
+    await t.analyses.ensure(t.ref, [file]);
+    const [job] = await h.analysisJobs();
+    const linked: string[] = [];
+    const ac = new AbortController();
+    const r = await t.analyses.waitForBrief(t.ref, 'c1', [file], ac.signal, { note: async () => { ac.abort(); }, link: (id) => linked.push(id) });
+    expect(r).toBe('aborted');
+    expect(linked).toEqual([job!.id]);
+    t.analyses.cancel(t.ref, file);
+  });
+
   it('a wait aborted while its chat line is written ends aborted', async () => {
     const t = await analysisApp({ media: media(8), ffExec: stubFf([]) });
     const h = analysisHelpers(t);

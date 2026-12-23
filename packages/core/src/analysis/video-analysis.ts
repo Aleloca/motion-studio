@@ -487,11 +487,13 @@ export class VideoAnalysisService {
    * `analysis-wait` says which videos; `skip` (Salta) ends the wait at once. A failed analysis ends it too (the agent then
    * gets the plain path). `aborted`: the turn was cancelled meanwhile.
    */
-  async waitForBrief(ref: ProjectRef, creativeSlug: string, files: readonly string[], signal: AbortSignal, o: { note(e: { text: string; analysisWait?: { files: string[] } }): Promise<void> }): Promise<'none' | 'done' | 'skipped' | 'aborted'> {
+  async waitForBrief(ref: ProjectRef, creativeSlug: string, files: readonly string[], signal: AbortSignal, o: { note(e: { text: string; analysisWait?: { files: string[] } }): Promise<void>; link?(analysisJobId: string): void }): Promise<'none' | 'done' | 'skipped' | 'aborted'> {
     // Queued here too when no trigger did (the brief of an older creative): a no-op for fresh, active or failed ones. A Stop
     // meanwhile answers at once (decision 1547).
     const stopped = new Promise<void>((r) => { if (signal.aborted) r(); else signal.addEventListener('abort', () => r(), { once: true }); });
     await Promise.race([this.ensure(ref, files, { from: 'brief' }).catch(() => []), stopped]);
+    // Service API (final review I4): the analyses an automatic turn waits for are its children (its cost counts them).
+    if (o.link) for (const a of this.activeFor(ref, files)) { try { o.link(a.jobId); } catch { /* a link never stops the wait */ } }
     if (this.activeFor(ref, files).length === 0 || signal.aborted) return signal.aborted ? 'aborted' : 'none';
     const names = [...new Set(this.activeFor(ref, files).map((a) => basename(a.file)))];
     const key = this.waitKey(ref, creativeSlug);

@@ -12,6 +12,9 @@ import { fetchTransport, type LookupFn } from '../src/providers/safe-fetch.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { recordPaidUsage, videoBill } from '../src/usage/paid-usage.ts';
 import { UsageLedger } from '../src/usage/usage-ledger.ts';
+import { JobQueue } from '../src/jobs/job-queue.ts';
+import { resumeVideoJobs } from '../src/server/generate-routes.ts';
+import { jobCostUsd } from '../src/usage/job-cost.ts';
 import { t } from '../src/i18n.ts';
 
 const KEY = 'kid:ksecret-0123456789';
@@ -545,5 +548,43 @@ describe('resumePendingVideos', () => {
     await resumePendingVideos(await deps(), [{ slug: 'acme', dir }], (p) => queued.push(p), () => new Date('2026-12-22T10:00:00Z'));
     expect(queued.map((p) => p.requestId)).toEqual(['req-1']);
     expect((await pending()).map((p) => p.requestId)).toEqual(['req-1']);
+  });
+});
+
+describe('final review I4: a clip of an automatic turn stays in the turn\'s cost across restarts', () => {
+  it('the pending entry keeps the parent; the resume links the clip again and its line names the parent', async () => {
+    // Before the restart: the clip's job (a child of turn-1) writes its parent into the pending entry.
+    let during: PendingVideo[] = [];
+    onSubmit = () => { void pendingVideos(dir).list().then((l) => { during = l; }); };
+    await runVideo(await deps(), input({ jobId: 'job-p', parentJobId: 'turn-1' }), new AbortController().signal);
+    expect(during[0]).toMatchObject({ jobId: 'job-p', parentJobId: 'turn-1' });
+
+    // A request sent, not billed yet, when the server stopped: resumed in a fresh process (no link in memory).
+    await pendingVideos(dir).add(entry0({ jobId: 'job-0', parentJobId: 'turn-1', billed: false }));
+    const queue = new JobQueue({ concurrency: 1, lanes: { video: 1 } });
+    ledger = new UsageLedger({ parentOf: (id) => queue.parentOf(id) });
+    await resumeVideoJobs({ queue, videoDeps: await deps() }, [{ slug: 'acme', dir }]);
+    await queue.whenIdle();
+    const resumed = queue.list().find((j) => j.kind === 'asset-generation')!;
+    expect(resumed.state).toBe('succeeded');
+    expect(queue.childrenOf('turn-1')).toEqual(['job-0', resumed.id]);
+    expect((await usage()).find((l) => l.jobId === resumed.id)).toMatchObject({ parentJobId: 'turn-1', costUsd: 0.245 });
+    // Another restart: the queue knows nothing, the line still counts in the turn's cost.
+    expect((await jobCostUsd(ledger, dir, 'turn-1', () => [])).costUsd).toBe(0.245);
+  });
+
+  it('the ledger names the queue\'s parent on each line of a child job; a line without one is nobody\'s child', async () => {
+    const queue = new JobQueue({ concurrency: 1 });
+    queue.addChild('turn-9', 'clip-9');
+    queue.addChild('turn-9', 'clip-9');
+    expect(queue.childrenOf('turn-9')).toEqual(['clip-9']);
+    expect(queue.parentOf('clip-9')).toBe('turn-9');
+    ledger = new UsageLedger({ parentOf: (id) => queue.parentOf(id) });
+    await recordPaidUsage(ledger, dir, { jobId: 'clip-9', bill: videoBill('kling-video/v4.5-preview/text-to-video', 5, 0.5) });
+    await recordPaidUsage(ledger, dir, { jobId: 'other', bill: videoBill('kling-video/v4.5-preview/text-to-video', 5, 1) });
+    const lines = await ledger.read(dir);
+    expect(lines.find((l) => l.jobId === 'clip-9')?.parentJobId).toBe('turn-9');
+    expect(lines.find((l) => l.jobId === 'other')?.parentJobId).toBeUndefined();
+    expect((await jobCostUsd(ledger, dir, 'turn-9', () => [])).costUsd).toBe(0.5);
   });
 });

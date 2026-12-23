@@ -221,7 +221,7 @@ describe('export', () => {
     const before = await settled(A, jobId);
     expect(before.status).toBe('done');
     const jobEvents = () => (p.db.prepare("SELECT type, body FROM svc_outbox WHERE type LIKE 'job.%'").all() as Array<{ type: string; body: string }>)
-      .map((r) => ({ type: r.type, ...JSON.parse(r.body) as Record<string, any> })).filter((e) => e.jobId === jobId);
+      .map((r): Record<string, any> => ({ type: r.type, ...JSON.parse(r.body) as Record<string, any> })).filter((e) => e.jobId === jobId);
     await vi.waitFor(() => expect(jobEvents().map((e) => e.type)).toEqual(['job.done']), { timeout: 15_000 });
     // As if the server had stopped before the event was written: the sweep after the restart writes it.
     p.db.prepare("DELETE FROM svc_outbox WHERE type LIKE 'job.%'").run();

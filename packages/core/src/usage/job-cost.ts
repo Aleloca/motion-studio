@@ -2,6 +2,16 @@ import type { UsageLedger } from './usage-ledger.ts';
 
 const round = (usd: number) => Number(usd.toFixed(6));
 
+/**
+ * The queue's links (`childrenOf`, in memory) and those the ledger's lines keep (`parentJobId`, durable): a clip resumed
+ * after a restart, or one whose parent the queue forgot, still counts in its parent's cost.
+ */
+function withLedgerLinks(lines: ReadonlyArray<{ jobId: string; parentJobId?: string }>, childrenOf: (id: string) => string[]): (id: string) => string[] {
+  const kept = new Map<string, Set<string>>();
+  for (const r of lines) if (r.parentJobId !== undefined && r.parentJobId !== r.jobId) (kept.get(r.parentJobId) ?? kept.set(r.parentJobId, new Set()).get(r.parentJobId)!).add(r.jobId);
+  return (id) => [...childrenOf(id), ...(kept.get(id) ?? [])];
+}
+
 /** The job and all its descendants. */
 function treeOf(jobId: string, childrenOf: (id: string) => string[]): Set<string> {
   const tree = new Set<string>();
@@ -25,10 +35,11 @@ function treeOf(jobId: string, childrenOf: (id: string) => string[]): Set<string
  */
 export async function jobCostUsd(ledger: UsageLedger, projectDir: string, jobId: string, childrenOf: (id: string) => string[], opts: { active?: (id: string) => boolean; paidOnly?: boolean } = {}): Promise<{ costUsd: number; final: boolean }> {
   const { active } = opts;
-  const tree = treeOf(jobId, childrenOf);
+  const lines = await ledger.read(projectDir);
+  const tree = treeOf(jobId, withLedgerLinks(lines, childrenOf));
   let costUsd = 0;
   let final = active ? ![...tree].some((id) => active(id)) : true;
-  for (const r of await ledger.read(projectDir)) {
+  for (const r of lines) {
     if (!tree.has(r.jobId)) continue;
     if (opts.paidOnly && r.kind !== 'paid' && r.kind !== 'transcription') continue;
     if (r.costUsd === null) final = false;
@@ -39,8 +50,9 @@ export async function jobCostUsd(ledger: UsageLedger, projectDir: string, jobId:
 
 /** `jobCostUsd` of several jobs of one project, with one read of its ledger. */
 export async function jobCostsUsd(ledger: UsageLedger, projectDir: string, jobIds: readonly string[], childrenOf: (id: string) => string[], opts: { active?: (id: string) => boolean } = {}): Promise<Map<string, { costUsd: number; final: boolean }>> {
-  const trees = new Map(jobIds.map((id) => [id, treeOf(id, childrenOf)] as const));
   const lines = await ledger.read(projectDir);
+  const links = withLedgerLinks(lines, childrenOf);
+  const trees = new Map(jobIds.map((id) => [id, treeOf(id, links)] as const));
   const out = new Map<string, { costUsd: number; final: boolean }>();
   for (const [jobId, tree] of trees) {
     let costUsd = 0;

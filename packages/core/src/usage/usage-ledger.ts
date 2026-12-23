@@ -33,6 +33,8 @@ export class UsageLedger {
   constructor(private readonly opts: {
     onAppend?: (projectDir: string, record: UsageRecord) => void | Promise<void>;
     logError?: (err: unknown) => void;
+    /** Service API: the parent of a job (the queue's link), written on each of its lines that names none (`parentJobId`). */
+    parentOf?: (jobId: string) => string | undefined;
   } = {}) {}
 
   /** Reports a recording failure (never thrown into the work it measures). */
@@ -63,7 +65,9 @@ export class UsageLedger {
     });
   }
 
-  private async appendUnlocked(projectDir: string, valid: UsageRecord): Promise<UsageRecord> {
+  private async appendUnlocked(projectDir: string, record: UsageRecord): Promise<UsageRecord> {
+    const parent = record.parentJobId === undefined ? this.opts.parentOf?.(record.jobId) : undefined;
+    const valid = parent !== undefined ? { ...record, parentJobId: parent } : record;
     const file = usageLedgerFile(projectDir);
     await mkdir(join(projectDir, '.studio'), { recursive: true });
     // A line left half-written (crash mid-write) would swallow the next record: start on a fresh line.
