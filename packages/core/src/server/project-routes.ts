@@ -80,6 +80,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
       const ws = ctx.requireWorkspace();
       const { slug } = req.params;
       let project = await ws.getProject(slug);
+      if (archive && project.automatic) throw new CodedError(409, t().errors.automaticNoTrash, 'automatic-project');
       if ((project.archivedAt !== undefined) !== archive) {
         const jobs = t().jobs;
         project = await ws.updateProject(slug, { archivedAt: archive ? new Date().toISOString() : null },
@@ -101,6 +102,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: {
     const { slug } = req.params;
     const project = await ws.getProject(slug);
     const errors = t().errors;
+    if (project.automatic) throw new CodedError(409, errors.automaticNoTrash, 'automatic-project');
     const hook = removal?.hook;
     if (!removal || !hook) throw new CodedError(409, errors.projectTrashUnavailable({ detail: errors.trashUnsupported }), 'trash-unavailable');
     const dir = ws.projectDir(slug);

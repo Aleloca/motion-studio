@@ -847,10 +847,20 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return Promise.all((await ws.listProjects()).map(async (p) => (p.ok ? { ...p, icon: await resolveProjectIcon(ws.projectDir(p.slug), p.project) } : p)));
   });
 
-  app.post<{ Body: { name?: unknown; description?: unknown } }>('/api/projects', async (req, reply) => {
+  app.post<{ Body: { name?: unknown; description?: unknown; automatic?: unknown } }>('/api/projects', async (req, reply) => {
     const name = typeof req.body?.name === 'string' ? req.body.name : '';
     const description = typeof req.body?.description === 'string' ? req.body.description : undefined;
-    const created = await requireWorkspace().createProject({ name, description });
+    // Service API: only a service client's own request makes an automatic project (never a person, never another client's id).
+    let automatic: { clientId: string } | undefined;
+    if (req.body?.automatic !== undefined) {
+      const actor = front.actor(req);
+      const clientId = (req.body.automatic as { clientId?: unknown } | null)?.clientId;
+      if (actor?.via !== 'service' || typeof clientId !== 'string' || actor.userId !== `client:${clientId}`) {
+        throw new WorkspaceError(400, t().errors.automaticNotAllowed);
+      }
+      automatic = { clientId };
+    }
+    const created = await requireWorkspace().createProject({ name, description, ...(automatic ? { automatic } : {}) });
     return reply.status(201).send(created);
   });
 

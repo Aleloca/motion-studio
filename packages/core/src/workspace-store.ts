@@ -22,7 +22,7 @@ import type { Git } from './git.ts';
 import { JsonFileError, readJsonFile, writeJsonFileAtomic } from './json-file.ts';
 import { KeyedMutex } from './keyed-mutex.ts';
 import { noteCoreChange } from './core-changes.ts';
-import { CLAUDE_MD, CONTEXT_MD, GITATTRIBUTES, GITIGNORE, PROJECT_DIRS } from './project-template.ts';
+import { AUTOMATIC_MEDIA_IGNORE, CLAUDE_MD, CONTEXT_MD, GITATTRIBUTES, GITIGNORE, PROJECT_DIRS } from './project-template.ts';
 import { t } from './i18n.ts';
 
 export class WorkspaceError extends Error {
@@ -557,7 +557,7 @@ export class WorkspaceStore {
     }
   }
 
-  async createProject(input: { name: string; description?: string }): Promise<{ slug: string; project: ProjectFile }> {
+  async createProject(input: { name: string; description?: string; automatic?: { clientId: string } }): Promise<{ slug: string; project: ProjectFile }> {
     const name = input.name.trim();
     if (!name) throw new WorkspaceError(400, t().errors.projectNameRequired);
     // Decision 790: a project in a workspace whose path (or real path) has glob characters could never run the agent safely.
@@ -576,7 +576,7 @@ export class WorkspaceStore {
       }
     });
     const now = new Date().toISOString();
-    const project: ProjectFile = { schemaVersion: 1, name, description: input.description?.trim() ?? '', createdAt: now, updatedAt: now, linkedCodebases: [] };
+    const project: ProjectFile = { schemaVersion: 1, name, description: input.description?.trim() ?? '', createdAt: now, updatedAt: now, linkedCodebases: [], ...(input.automatic ? { automatic: { clientId: input.automatic.clientId } } : {}) };
     try {
       for (const d of PROJECT_DIRS) {
         await mkdir(join(dir, d), { recursive: true });
@@ -585,7 +585,7 @@ export class WorkspaceStore {
       await mkdir(join(dir, '.studio'), { recursive: true });
       await writeFile(join(dir, '.studio', 'context.md'), CONTEXT_MD);
       await writeFile(join(dir, 'CLAUDE.md'), CLAUDE_MD);
-      await writeFile(join(dir, '.gitignore'), GITIGNORE);
+      await writeFile(join(dir, '.gitignore'), input.automatic ? GITIGNORE + AUTOMATIC_MEDIA_IGNORE : GITIGNORE);
       await writeFile(join(dir, '.gitattributes'), GITATTRIBUTES);
       await writeJsonFileAtomic(join(dir, 'project.json'), project);
       await this.git.init(dir);

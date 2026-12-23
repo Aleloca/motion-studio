@@ -139,6 +139,8 @@ export const it: Messages = {
     trashUnavailable: (p) => `Impossibile eliminare la creatività: ${p.detail}`,
     trashUnsupported: 'questo server non ha un cestino per le cartelle eliminate',
     projectTrashUnavailable: (p) => `Non posso eliminare il progetto: ${p.detail}`,
+    automaticNotAllowed: 'Solo un client di servizio può creare un progetto automatico.',
+    automaticNoTrash: 'Questo progetto è stato creato da un client di servizio: non viene mai archiviato né spostato nel Cestino.',
     projectBusy: 'Un lavoro di questo progetto è in corso o in coda: aspetta che finisca, o fermalo',
     projectSyncing: 'Si sta salvando una versione di questo progetto: aspetta che finisca',
     variantUnknown: (p) => `Questa creatività non ha la variante ${p.letter}`,

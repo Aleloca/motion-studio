@@ -1,3 +1,4 @@
+import fastifyMultipart from '@fastify/multipart';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, type ZodType } from 'zod';
 import { createRateLimit, readBearer } from '../guards.ts';
@@ -13,6 +14,8 @@ export { withIdempotency } from './idempotency.ts';
 
 /** The service API's prefix: the only place a client key (`mss_...`) opens anything. */
 export const SVC_PREFIX = '/api/svc/v1';
+/** The largest file a multipart route takes (the library's own upload limit). */
+export const SVC_MAX_FILE_BYTES = 200 * 1024 * 1024;
 /** Per client, its own limiter (spec §1: 60 requests a minute). */
 export const SVC_RATE_LIMIT = { max: 60, windowMs: 60_000 } as const;
 
@@ -132,8 +135,9 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
   deps.idempotency.dropPending();
   await app.register(async (scope) => {
     scope.decorateRequest('svc', null);
-    // JSON only (multipart is added by the routes that take files).
+    // JSON, and multipart for the routes that take a file (one file of at most 200 MB, a few small fields).
     scope.removeContentTypeParser('text/plain');
+    await scope.register(fastifyMultipart, { limits: { fileSize: SVC_MAX_FILE_BYTES, files: 1, fields: 4, fieldSize: 1024, parts: 6 } });
     scope.setErrorHandler((err, _req, reply) => {
       const e = toSvcError(err);
       if (e.code === 'internal') deps.logError(err);
