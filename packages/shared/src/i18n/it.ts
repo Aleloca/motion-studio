@@ -5046,6 +5046,7 @@ export const it: Messages = {
     serviceWebhookUrlInvalid: 'L\'indirizzo del webhook deve essere un indirizzo https pubblico.',
     serviceClientRevoked: 'Questo client di servizio è stato revocato.',
     projectPurging: 'Questo progetto è in corso di eliminazione definitiva: intanto non si può modificare.',
+    clientProjectReadOnly: 'Questo progetto appartiene a una piattaforma che usa Motion Studio tramite le sue API: qui si può guardare, non modificare.',
     limitAboveServer: (p) => `Il limite dello spazio di lavoro non può superare quello del server: al massimo ${p.max}.`,
     roleTooLow: 'Il tuo ruolo in questo spazio di lavoro non lo consente.',
     lockedBy: (p) => `La sta modificando ${p.name}: chiedi di subentrare, oppure aspetta che finisca.`,

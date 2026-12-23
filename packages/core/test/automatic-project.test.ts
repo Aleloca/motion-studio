@@ -98,12 +98,13 @@ describe('automatic projects', () => {
     const { A, person } = await setup();
     await A('POST', '/projects', { externalRef: 'x', name: 'Auto' });
     const auto = ((await person('GET', '/projects')).json() as Array<{ slug: string; project: { automatic?: unknown } }>).find((x) => x.project.automatic)!;
+    // Final review I1: people never change a client's project; the route policy refuses before the core's own guard.
     const archive = await person('POST', `/projects/${auto.slug}/archive`);
-    expect(archive.statusCode, archive.body).toBe(409);
-    expect(archive.json().code).toBe('automatic-project');
+    expect(archive.statusCode, archive.body).toBe(403);
+    expect(archive.json().code).toBe('client-project');
     const del = await person('DELETE', `/projects/${auto.slug}`);
-    expect(del.statusCode, del.body).toBe(409);
-    expect(del.json().code).toBe('automatic-project');
+    expect(del.statusCode, del.body).toBe(403);
+    expect(del.json().code).toBe('client-project');
     expect((await person('GET', `/projects/${auto.slug}`)).json().project.archivedAt).toBeUndefined();
     const plain = (await person('POST', '/projects', { name: 'Plain' })).json();
     expect((await person('POST', `/projects/${plain.slug}/archive`)).statusCode).toBe(200);
@@ -163,8 +164,8 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
     put(root, 'creatives/c/a.png', BIN);
     await git.commitAll(root, 'edited');
     expect(tracked(root)).not.toContain('creatives/c/a.png');
-    expect((await person('POST', `/projects/${slug}/archive`)).statusCode).toBe(409);
-    expect((await person('DELETE', `/projects/${slug}`)).statusCode).toBe(409);
+    expect((await person('POST', `/projects/${slug}/archive`)).statusCode).toBe(403);
+    expect((await person('DELETE', `/projects/${slug}`)).statusCode).toBe(403);
   });
 
   const staged = (root: string) => execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);

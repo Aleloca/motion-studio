@@ -5114,6 +5114,7 @@ export const en = {
     serviceWebhookUrlInvalid: 'The webhook address must be a public https address.',
     serviceClientRevoked: 'This service client was revoked.',
     projectPurging: 'This project is being deleted for good: nothing can change in it meanwhile.',
+    clientProjectReadOnly: 'This project belongs to a platform that uses Motion Studio through its API: it can be looked at here, not changed.',
     limitAboveServer: (p: { max: number }) => `A workspace limit cannot be above the server's: at most ${p.max}.`,
     roleTooLow: 'Your role in this workspace does not allow this.',
     lockedBy: (p: { name: string }) => `${p.name} is editing this right now: ask to take over, or wait until they are done.`,

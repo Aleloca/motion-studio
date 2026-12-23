@@ -22,10 +22,34 @@ export class JobNeedsConfirmation extends Error {
   }
 }
 
+/**
+ * Who a job acts for, as the automatic mode reads it: `client` (a service client's request started it), `person` (someone
+ * signed in), `none` (no actor: the desktop app, or the core's own work such as a settle hook).
+ */
+export type JobParty = 'client' | 'person' | 'none';
+
+/**
+ * Service API (spec §5): whether nobody can answer for job `c`. A job whose context says so (an automatic turn) is; else
+ * the project must be automatic AND the job not a person's (people never run jobs in a client's project: final review I1,
+ * said here too). A failed project lookup counts as automatic only for a client's job (M1): a person's paid card never
+ * goes missing on a database error.
+ */
+export async function automaticJob(
+  deps: { automaticProject?: (p: { projectSlug: string; projectDir: string }) => Promise<boolean>; jobParty?: (jobId: string) => JobParty },
+  c: { jobId: string; projectSlug: string; projectDir: string; readonly automatic?: unknown },
+): Promise<boolean> {
+  if (c.automatic !== undefined) return true;
+  const party = deps.jobParty?.(c.jobId) ?? 'none';
+  if (party === 'person' || !deps.automaticProject) return false;
+  return deps.automaticProject(c).catch(() => party === 'client');
+}
+
 /** What the paid path knows about automatic projects; absent (single-user, tests): no project is automatic. */
 export interface AutomaticPaidDeps {
   /** Whether the project is automatic (fail closed: either record says so). */
   automaticProject?: (p: { projectSlug: string; projectDir: string }) => Promise<boolean>;
+  /** Who each job acts for (`automaticJob`); absent: nobody (the desktop app). */
+  jobParty?: (jobId: string) => JobParty;
   /**
    * What the job has spent so far on paid services, its children included (`jobCostUsd` with `paidOnly`: the agent's own
    * Claude lines are not capped): read only for a job with a cap.
@@ -105,7 +129,7 @@ const providerOfRule = (rule: string): PaidProvider => (rule.includes('elevenlab
 export async function confirmPaid(deps: { approvals: ApprovalBroker; settings: () => Promise<WorkspaceSettings>; paidGate?: CorePaidGate } & AutomaticPaidDeps, c: PaidContext, rule: string, title: string, detail: string, batch?: PaidBatch, cost?: PaidCost, opts: { preConfirmed?: boolean } = {}): Promise<() => void> {
   // Service API (spec §5): an automatic project's paid call never raises a card (nobody would answer it); a job with a cap
   // is checked against it first, before the gate takes anything.
-  const automatic = c.automatic !== undefined || (await deps.automaticProject?.(c).catch(() => true) ?? false);
+  const automatic = await automaticJob(deps, c);
   const maxUsd = c.automatic?.maxUsd;
   const uncap = automatic && maxUsd !== undefined ? await checkCap(deps, c, maxUsd, cost?.estimatedUsd ?? null) : null;
   // Server phase 2: the platform's gate (budgets) comes first, whatever the confirmation setting or a stored rule says: a

@@ -106,6 +106,8 @@ export interface CreativeRoutesContext {
   review?: { service: ReviewPublishService; actor: (req: FastifyRequest) => PlatformActor | null };
   /** Who a request acts for, behind the platform (absent: the desktop app). A turn's `maxUsd` is read only from a service client's. */
   actor?: (req: FastifyRequest) => PlatformActor | null;
+  /** Final review I1: the service clients' projects the request may not see (left out of the recent creatives). Absent: none. */
+  clientProjectHidden?: (req: FastifyRequest) => (slug: string) => boolean;
   /**
    * Service API (spec §4, §6): how an automatic project's turn ended (kept after the queue forgets the job), and what jobs
    * cost (their own ledger lines and their children's). Absent: the job and job-costs routes answer 404.
@@ -498,8 +500,9 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     const limit = Number.isFinite(raw) ? Math.min(12, Math.max(1, raw)) : 3;
     const ws = ctx.requireWorkspace();
     const all: RecentCreative[] = [];
+    const hidden = ctx.clientProjectHidden?.(req) ?? (() => false);
     for (const p of await ws.listProjects()) {
-      if (!p.ok) continue;
+      if (!p.ok || hidden(p.slug)) continue;
       const items = await new CreativeStore(ws.projectDir(p.slug)).list().catch(() => []);
       for (const i of items) {
         if (!i.ok || i.archivedAt) continue;

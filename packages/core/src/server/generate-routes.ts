@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { VIDEO_MODELS, type KeyCapability, type PlatformActor, type ServerMessage } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { ApprovalBroker } from '../approvals/broker.ts';
-import { confirmPaid, passPaidGate, type CorePaidGate, type PaidCost } from '../approvals/confirm-paid.ts';
+import { confirmPaid, passPaidGate, type CorePaidGate, type JobParty, type PaidCost } from '../approvals/confirm-paid.ts';
 import { jobHttp, type AgentVideoJobs, type VideoJobOutcome } from '../bridge/provider-tools.ts';
 import { JobConflictError, JobFailedError, type JobQueue } from '../jobs/job-queue.ts';
 import { LibraryStore } from '../library/library-store.ts';
@@ -37,6 +37,8 @@ export interface GenerateRoutesContext {
   paidGate?: CorePaidGate;
   /** Service API: whether a project is automatic (its generations never raise a card). Absent: none is. */
   automaticProject?: AutomaticProjectOf;
+  /** Who each job acts for (a person's generation always asks, M1). Absent: nobody (the desktop app). */
+  jobParty?: (jobId: string) => JobParty;
   /** Server phase 7: the generated file is committed once registered (the project's history has it). */
   git: Pick<Git, 'commitAll'>;
   /** The Higgsfield runner's dependencies (its `http` is never bound to a job's signal: see `VideoRunDeps`). */
@@ -305,7 +307,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
       }
       const preConfirmed = v.confirmed !== undefined ? v.confirmer : null;
       const card = videoCard(c);
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate, automaticProject: ctx.automaticProject },
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate, automaticProject: ctx.automaticProject, ...(ctx.jobParty ? { jobParty: ctx.jobParty } : {}) },
         { jobId, projectSlug: v.projectSlug, projectDir: v.projectDir, creativeSlug: null, signal }, VIDEO_RULE, card.title, card.detail, undefined,
         { provider: 'higgsfield', estimatedUsd }, { preConfirmed: preConfirmed !== null });
       if (signal.aborted) return 'cancelled';
@@ -386,7 +388,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     let release = () => {};
     const card = cardOf(b, checked);
     const paid = async () => {
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate, automaticProject: ctx.automaticProject }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed !== null });
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate, automaticProject: ctx.automaticProject, ...(ctx.jobParty ? { jobParty: ctx.jobParty } : {}) }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed !== null });
     };
     const http = { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}), apiKey };
     /** A 401/403 from the provider means the key lacks this capability: remembered in memory, then the error goes on. */

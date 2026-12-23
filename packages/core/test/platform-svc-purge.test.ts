@@ -787,3 +787,76 @@ describe('true deletion', () => {
     expect(errors).toEqual([]);
   });
 });
+
+describe('people and a service client\'s project (final review I1)', () => {
+  it('members and viewers find nothing; admins read it and stop its jobs, nothing else; people\'s projects are unchanged', async () => {
+    const s = await setup();
+    const A = svcOf(s.key);
+    const projectId = (await A('POST', '/projects', { externalRef: 'p-i1', name: 'Client' })).json().projectId as string;
+    const made = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-i1', kind: 'single', brief: 'A poster' });
+    expect(made.statusCode, made.body).toBe(201);
+    await runner.next(0);
+    const job = internalOf(made.json().jobId as string);
+    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('running'));
+    const slug = slugOf(projectId);
+    const creative = internalOf(made.json().creativeId as string);
+
+    const acc = new Accounts(p, key);
+    const wss = new Workspaces(p, dir);
+    const as = async (role: 'member' | 'viewer') => {
+      const email = `${role}${++n}@x.test`;
+      const { token } = acc.createInvite({ email, isAdmin: false, createdBy: null });
+      const user = (await acc.acceptInvite(token, { name: role, password: PW })).user;
+      wss.setMember(s.ws, user.id, role, { isServerAdmin: true });
+      const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: `10.9.0.${n}` });
+      const cookie = String(login.headers['set-cookie']).split(';')[0]!;
+      return (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: object) =>
+        app.inject({ method, url: `/api/w/${s.ws}${url}`, headers: { cookie }, ...(payload ? { payload } : {}) });
+    };
+    const admin = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: object) =>
+      app.inject({ method, url: `/api/w/${s.ws}${url}`, headers: { cookie: s.cookie }, ...(payload ? { payload } : {}) });
+    const member = await as('member');
+    const viewer = await as('viewer');
+
+    // Members and viewers: as if it did not exist (reads, changes, its jobs), and not in their lists.
+    for (const [method, url, body] of [
+      ['GET', `/projects/${slug}`], ['GET', `/projects/${slug}/creatives`], ['GET', `/projects/${slug}/assets`],
+      ['POST', `/projects/${slug}/creatives`, { title: 'X', formats: ['instagram-post-1x1'] }], ['PUT', `/projects/${slug}/brand/kit`, { kit: {} }],
+      ['POST', `/projects/${slug}/creatives/${creative}/turns`, { text: 'x' }], ['POST', `/jobs/${job}/cancel`], ['POST', `/jobs/${job}/redirect`, { clientId: 'c', text: 'x' }],
+    ] as const) {
+      const r = await member(method, url, body as object | undefined);
+      expect(r.statusCode, `${method} ${url}: ${r.body}`).toBe(404);
+    }
+    expect((await viewer('GET', `/projects/${slug}`)).statusCode).toBe(404);
+    expect((await viewer('GET', `/projects/${slug}/creatives/${creative}`)).statusCode).toBe(404);
+    expect(((await member('GET', '/projects')).json() as Array<{ slug: string }>).map((x) => x.slug)).not.toContain(slug);
+    expect(((await viewer('GET', '/recent-creatives?limit=12')).json() as Array<{ project: { slug: string } }>).map((x) => x.project.slug)).not.toContain(slug);
+
+    // Admins: read it; every change refused (the project's, its creatives', its jobs' words), but a cancel goes through.
+    expect((await admin('GET', `/projects/${slug}`)).statusCode).toBe(200);
+    expect(((await admin('GET', '/projects')).json() as Array<{ slug: string }>).map((x) => x.slug)).toContain(slug);
+    for (const [method, url, body] of [
+      ['POST', `/projects/${slug}/creatives`, { title: 'X', formats: ['instagram-post-1x1'] }], ['PUT', `/projects/${slug}/brand/kit`, { kit: {} }],
+      ['DELETE', `/projects/${slug}`], ['POST', `/projects/${slug}/creatives/${creative}/turns`, { text: 'x' }],
+      ['POST', `/jobs/${job}/redirect`, { clientId: 'c', text: 'x' }],
+    ] as const) {
+      const r = await admin(method, url, body as object | undefined);
+      expect(r.statusCode, `${method} ${url}: ${r.body}`).toBe(403);
+      expect(r.json().code).toBe('client-project');
+    }
+    expect(runner.runs).toHaveLength(1);
+    const cancel = await admin('POST', `/jobs/${job}/cancel`);
+    expect(cancel.statusCode, cancel.body).toBeLessThan(300);
+    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('cancelled'));
+
+    // A person's own project: exactly as before for a member.
+    const mine = await member('POST', '/projects', { name: 'Mine' });
+    expect(mine.statusCode, mine.body).toBeLessThan(300);
+    const mineSlug = mine.json().slug as string;
+    expect((await member('GET', `/projects/${mineSlug}`)).statusCode).toBe(200);
+    const own = await member('POST', `/projects/${mineSlug}/creatives`, { title: 'Mine', generate: false, brief: { goal: 'Launch', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' } });
+    expect(own.statusCode, own.body).toBeLessThan(300);
+    expect(((await viewer('GET', '/projects')).json() as Array<{ slug: string }>).map((x) => x.slug)).toContain(mineSlug);
+    expect(errors).toEqual([]);
+  });
+});

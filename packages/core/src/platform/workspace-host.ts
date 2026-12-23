@@ -6,7 +6,7 @@ import { ServiceObjects } from './svc/objects.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { PROJECT_LOCK_SCOPE, lockScopeOf, type AgentServerStatus, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, jobRootTag, lockScopeOf, type AgentServerStatus, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
 import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
@@ -60,6 +60,8 @@ const LOCK_EXEMPT = new Set([
   // Remote MCP (spec §5.6): previewing one's own draft only looks at it, like a version's live preview.
   'POST /api/projects/:slug/creatives/:c/draft/preview-session',
 ]);
+/** Final review I1: the only changes a workspace admin may make to a service client's project: stopping its jobs. */
+const CLIENT_JOB_STOP = new Set(['POST /api/jobs/:id/cancel', 'POST /api/jobs/:id/stop']);
 /** Remote MCP (spec §5.5): a person's draft routes; their reads through the MCP count as the lock's heartbeat. */
 const DRAFT_ROUTE = /\/(?:creatives\/:c|brand)\/draft(?:\/|$)/;
 
@@ -146,6 +148,11 @@ export class WorkspaceHost {
   readonly policyRoles = new WeakMap<IncomingMessage, WorkspaceRole | 'server-admin'>();
   /** The route each forwarded request matched in its core (read by the platform's request audit once it is answered). */
   readonly matched = new WeakMap<IncomingMessage, MatchedRoute>();
+  /**
+   * Requests a signed link opened (a download's or a video analysis's: the verified signature is the capability, for one
+   * file): the rule of the service clients' projects (people only, final review I1) is not theirs.
+   */
+  readonly linkRequests = new WeakSet<IncomingMessage>();
   /** Requests that came through the loopback bridge path: they may reach the bridge route and nothing else. */
   private readonly bridgeCalls = new WeakSet<IncomingMessage>();
   /**
@@ -357,6 +364,18 @@ export class WorkspaceHost {
   }
 
   private isHeld(ws: string, slug: string): boolean { return this.held.has(`${ws}\0${slug}`); }
+
+  /** Whether project `slug` of the workspace is a service client's (the platform's record). */
+  private isClientProject(ws: string, slug: string): boolean { return this.objects.byInternal('project', ws, slug, slug) !== null; }
+
+  /** The project a job key of the workspace names (`projectBusy`'s reading of keys), or null. */
+  private slugOfKey(ws: string, key: string): string | null {
+    const parts = key.split(':');
+    if (parts[0] === 'generate') return parts.at(-1) ?? null;
+    const tag = jobRootTag(join(this.opts.dataDir, 'workspaces', ws, 'projects'));
+    const i = parts.indexOf(tag);
+    return i >= 0 && i + 1 < parts.length ? parts[i + 1]! : null;
+  }
 
   /** The held project a job key of the workspace belongs to, or null. */
   private heldSlugOf(ws: string, key: string): string | null {
@@ -574,15 +593,29 @@ export class WorkspaceHost {
     if (!allows(this.policyRoles.get(raw) ?? actor.role, need)) {
       return refuse(403, 'role', need === 'blocked' ? t().platform.notOnServer : t().platform.roleTooLow);
     }
-    // Service API (spec §7): while a project is purged nothing writes into it, whoever asks (people, the MCP, clients).
     const routeParams = (req.params as Record<string, string> | undefined) ?? {};
+    // The job a route speaks to (redirect, a console message, stop...), and its key while the queue knows it.
+    const jobId = pattern.startsWith('/api/jobs/') ? routeParams.id : pattern.startsWith('/api/console/') ? routeParams.job : undefined;
+    const jobKey = jobId !== undefined ? this.queues.get(workspaceId)?.list().find((j) => j.id === jobId)?.key : undefined;
+    // Final review I1 (spec §1, "admins can read"): a service client's project is the client's alone. People never change it
+    // (nor its jobs: they would run as nobody's in automatic mode); its workspace admins may read it and stop its jobs;
+    // anyone else is answered as if it did not exist. Service clients' own calls are the façade's (it checks the ownership).
+    let clientReadOnly = false;
+    if (actor.via !== 'service' && !this.linkRequests.has(raw)) {
+      const slug = routeParams.slug ?? (jobKey !== undefined ? this.slugOfKey(workspaceId, jobKey) : null);
+      if (slug != null && this.isClientProject(workspaceId, slug)) {
+        const role = this.policyRoles.get(raw) ?? actor.role;
+        if (role !== 'admin' && role !== 'server-admin') return notFound();
+        clientReadOnly = req.method !== 'GET' && req.method !== 'HEAD' && !CLIENT_JOB_STOP.has(`${req.method} ${pattern}`);
+      }
+    }
+    // Service API (spec §7): while a project is purged nothing writes into it, whoever asks (people, the MCP, clients).
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       if (routeParams.slug !== undefined && this.isHeld(workspaceId, routeParams.slug)) return refuse(409, 'project-purging', t().platform.projectPurging);
-      // Words to a running job (redirect, a console message, stop...): refused when the job is a held project's.
-      const jobId = pattern.startsWith('/api/jobs/') ? routeParams.id : pattern.startsWith('/api/console/') ? routeParams.job : undefined;
-      const key = jobId !== undefined ? this.queues.get(workspaceId)?.list().find((j) => j.id === jobId)?.key : undefined;
-      if (key !== undefined && this.heldSlugOf(workspaceId, key) !== null && !/\/(cancel|stop)$/.test(pattern)) return refuse(409, 'project-purging', t().platform.projectPurging);
+      // Words to a running job: refused when the job is a held project's.
+      if (jobKey !== undefined && this.heldSlugOf(workspaceId, jobKey) !== null && !/\/(cancel|stop)$/.test(pattern)) return refuse(409, 'project-purging', t().platform.projectPurging);
     }
+    if (clientReadOnly) return refuse(403, 'client-project', t().platform.clientProjectReadOnly);
     // Task 8 (spec §11): a change to a creative, or to the brand kit, locked by someone else is refused; a free one is taken
     // by this change. The creative lock and the project lock never block each other. Bridge calls never get here: the agent
     // works under its starter's lock.

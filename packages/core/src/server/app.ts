@@ -81,7 +81,7 @@ import { UsageLedger } from '../usage/usage-ledger.ts';
 import { jobCostsUsd, jobCostUsd } from '../usage/job-cost.ts';
 import { TurnOutcomeStore } from '../creatives/turn-outcomes.ts';
 import { automaticProjectOf } from '../automatic-project.ts';
-import type { CorePaidGate } from '../approvals/confirm-paid.ts';
+import type { CorePaidGate, JobParty } from '../approvals/confirm-paid.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
 import { chatReplyInstruction, currentLocale, LanguageController, t } from '../i18n.ts';
 import { addCustomFormat } from '../formats/custom-formats.ts';
@@ -467,6 +467,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // (`trustedFront.actor`), so a job queued by the handler keeps that actor (JobQueue) and the jobs run inside their own;
   // the bridge route runs inside its job's (below).
   const front = deps.trustedFront;
+  /**
+   * Final review I1 (spec §1): the service clients' projects a request may not see: every one for a person who is not an
+   * admin of the workspace (the route policy answers 404 for them too). The desktop app and admins see them all.
+   */
+  const clientProjectHidden = (req: FastifyRequest): ((slug: string) => boolean) => {
+    const a = front.actor(req);
+    if (!a || a.via === 'service' || a.role === 'admin' || a.role === 'server-admin' || !deps.automaticClientOf) return () => false;
+    const of = deps.automaticClientOf;
+    return (slug) => of(slug) !== null;
+  };
   const { configDir } = deps;
   const rulesProtectedDir = deps.rulesProtectedDir ?? configDir;
   // Default true: only a test passes false (see ServerDeps.requireSandbox).
@@ -608,6 +618,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Service API (spec §5): the automatic projects (the platform's record or the project's own mark), whose jobs never wait
   // for a person; what an automatic job has spent so far on paid services, its children included (its cap, spec §6).
   const automaticProject = automaticProjectOf(deps.automaticClientOf);
+  // Final review I1/M1: who each job acts for; a person's job is never automatic, a failed lookup is automatic only for a client's.
+  const jobParty = (jobId: string): JobParty => {
+    const a = queue.actorOf(jobId);
+    return a?.via === 'service' ? 'client' : a ? 'person' : 'none';
+  };
   const jobSpentUsd = async (c: { projectDir: string; jobId: string }) => (await jobCostUsd(usageLedger, c.projectDir, c.jobId, (id) => queue.childrenOf(id), { paidOnly: true })).costUsd;
   const launcher = new AgentLauncher({
     runner: deps.runner, bridge, approvals, sandbox, usageLedger,
@@ -875,9 +890,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   // Report 44: each project with the icon the UI shows (a path under its assets, or null for the initials).
-  app.get('/api/projects', async () => {
+  app.get('/api/projects', async (req) => {
     const ws = requireWorkspace();
-    return Promise.all((await ws.listProjects()).map(async (p) => (p.ok ? { ...p, icon: await resolveProjectIcon(ws.projectDir(p.slug), p.project) } : p)));
+    const hidden = clientProjectHidden(req);
+    return Promise.all((await ws.listProjects()).filter((p) => !hidden(p.slug)).map(async (p) => (p.ok ? { ...p, icon: await resolveProjectIcon(ws.projectDir(p.slug), p.project) } : p)));
   });
 
   app.post<{ Body: { name?: unknown; description?: unknown; automatic?: unknown } }>('/api/projects', async (req, reply) => {
@@ -1138,7 +1154,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   };
   const exportDoneOfRequest = (ref: CreativeRef, outcome: ExportOutcome, req: FastifyRequest) => exportDone(ref, outcome, front.actor(req) ?? null);
   const exportJobs = new ExportJobService({ queue, onDone: (ref, outcome, jobId) => exportDone(ref, outcome, actorOfJob(jobId)) });
-  registerCreativeRoutes(app, { ...review, actor: (req) => front.actor(req) ?? null, svcJobs, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
+  registerCreativeRoutes(app, { ...review, actor: (req) => front.actor(req) ?? null, clientProjectHidden, svcJobs, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
   registerStorePackRoutes(app, { requireWorkspace, turns, renders, media, downloads: deps.downloads, exportDone: exportDoneOfRequest });
   registerDownloadRoutes(app, { downloads: deps.downloads });
 
@@ -1172,7 +1188,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     http: { ...generateHttp, ...(!generateHttp.transport && deps.generateHttp?.fetch ? { transport: fetchTransport(deps.generateHttp.fetch) } : {}) },
     vault, ledger: usageLedger, media, git: deps.git, broadcast: (m) => hub.broadcast(m), ...deps.videoRun,
   };
-  const generateCtx = { requireWorkspace, vault, approvals, media, queue, keyChecks, http: generateHttp, broadcast: (m: ServerMessage) => hub.broadcast(m), ledger: usageLedger, git: deps.git, videoDeps, automaticProject, ...(paidGate ? { paidGate } : {}) };
+  const generateCtx = { requireWorkspace, vault, approvals, media, queue, keyChecks, http: generateHttp, broadcast: (m: ServerMessage) => hub.broadcast(m), ledger: usageLedger, git: deps.git, videoDeps, automaticProject, jobParty, ...(paidGate ? { paidGate } : {}) };
   registerGenerateRoutes(app, generateCtx);
   // Spec §5: the clips sent to Higgsfield before a stop resume once the workspace is open (after `recoverWorkspace`, above,
   // and once the runner's dependencies exist), each under the person who asked for it. A core lives long (the platform keeps
@@ -1219,7 +1235,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // Service API: and inside its job's scope: a job it queues (a Higgsfield clip) is that job's child (its cost counts it).
     inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), () => queue.inJob(jobId, fn)),
     // Service API (spec §5): nobody answers for an automatic project's jobs; a paid refusal ends an automatic turn.
-    automaticProject,
+    automaticProject, jobParty,
     endAutomaticJob: (jobId, err) => turns.endAutomatic(jobId, err),
     // The config folder holds the bridge tokens: no permission prompt may open it. Final review A-I2: on
     // the server `/proc` neither (another process's environment); each run's denied server data comes with its context.
@@ -1227,7 +1243,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // Read on every permission prompt: a setting changed mid-job applies to the next one.
     settings: () => requireWorkspace().readSettings(),
     extraTools: {
-      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}), automaticProject, jobSpentUsd, video: videoJobs(generateCtx) }),
+      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}), automaticProject, jobParty, jobSpentUsd, video: videoJobs(generateCtx) }),
       download_file: downloadTool({ media, broadcast: (m) => hub.broadcast(m) }),
       import_codebase_file: importCodebaseTool({ media, broadcast: (m) => hub.broadcast(m) }),
       ...agentActions.tools(),

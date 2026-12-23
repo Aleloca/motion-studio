@@ -99,7 +99,7 @@ const LINK_ACTOR: PlatformActor = { userId: 'mcp-video-link', label: 'video anal
 
 export interface VideoLinksDeps {
   now: () => number;
-  host: Pick<WorkspaceHost, 'forward' | 'actors' | 'policyRoles' | 'projectDirOf'>;
+  host: Pick<WorkspaceHost, 'forward' | 'actors' | 'policyRoles' | 'projectDirOf' | 'linkRequests'>;
   workspaceExists: (id: string) => boolean;
   audit: AuditLog;
   logError: (err: unknown) => void;
@@ -126,6 +126,7 @@ export function registerVideoLinks(app: FastifyInstance, deps: VideoLinksDeps): 
   const asLink = (req: FastifyRequest) => {
     deps.host.actors.set(req.raw, LINK_ACTOR);
     deps.host.policyRoles.set(req.raw, 'viewer');
+    deps.host.linkRequests.add(req.raw);
   };
   // Reads a core's JSON in process: never listens, and its requests come from `inject` below alone.
   const reader = Fastify();

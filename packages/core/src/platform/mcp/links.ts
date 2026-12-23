@@ -251,7 +251,7 @@ export interface TransferLinksDeps {
   /** An in-process caller as a connection's person (the MCP's, see caller.ts): `ip` and `host` the request's. */
   callerFor: (connectionId: string, req: FastifyRequest) => McpCaller;
   /** The workspace cores (the download route) and whether a workspace exists. */
-  host: Pick<WorkspaceHost, 'forward' | 'actors' | 'policyRoles' | 'matched'>;
+  host: Pick<WorkspaceHost, 'forward' | 'actors' | 'policyRoles' | 'matched' | 'linkRequests'>;
   workspaceExists: (id: string) => boolean;
   audit: AuditLog;
   logError: (err: unknown) => void;
@@ -363,6 +363,7 @@ export async function registerTransferLinks(app: FastifyInstance, deps: Transfer
     raw.url = name === 'zip' ? `${base}/zip` : `${base}/files/${encodeURIComponent(name)}`;
     deps.host.actors.set(raw, DOWNLOAD_ACTOR);
     deps.host.policyRoles.set(raw, DOWNLOAD_ACTOR.role as 'member');
+    deps.host.linkRequests.add(raw);
     if (req.method === 'GET') auditDownload(req, reply, target, name);
     reply.hijack();
     // The link is in this URL: never sent on as a referrer by whatever opens the file.

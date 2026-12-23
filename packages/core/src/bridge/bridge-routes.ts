@@ -3,7 +3,7 @@ import { ASK_USER_QUESTION_TOOL, EMPTY_BRAND_KIT, askUserQuestionInputSchema, br
 import { MCP_SERVER, MCP_TOOLS } from '../agent/launcher.ts';
 import { BRAND_CODEBASE_DENIED_TOOLS } from '../agent/runner.ts';
 import type { ApprovalBroker } from '../approvals/broker.ts';
-import { JobNeedsConfirmation } from '../approvals/confirm-paid.ts';
+import { automaticJob, JobNeedsConfirmation, type JobParty } from '../approvals/confirm-paid.ts';
 import { AUTOMATIC_QUESTION_ANSWER, AUTOMATIC_TOOL_DENIED, type AutomaticProjectOf } from '../automatic-project.ts';
 import { readConfinedFile } from '../brand/agent-guard.ts';
 import { ProviderError } from '../providers/http.ts';
@@ -37,6 +37,8 @@ export interface BridgeRoutesContext {
    * (`BridgeContext.automatic`) is automatic whatever this answers. Absent: only those jobs.
    */
   automaticProject?: AutomaticProjectOf;
+  /** Who each job acts for (`automaticJob`: a person's job is never automatic). Absent: nobody (the desktop app). */
+  jobParty?: (jobId: string) => JobParty;
   /**
    * Service API: a paid call of job `jobId` was refused in a way that ends an automatic job (over its cap, JobNeedsConfirmation;
    * over the workspace budget, `budget-exceeded`). True when the job ends for it (it is an automatic turn): the agent is told.
@@ -44,9 +46,11 @@ export interface BridgeRoutesContext {
   endAutomaticJob?: (jobId: string, err: JobNeedsConfirmation | CodedError) => boolean;
 }
 
-/** Whether nobody can answer for the job (an automatic project's); an unreadable answer counts as automatic (fail closed). */
-const isAutomatic = async (ctx: BridgeRoutesContext, c: BridgeContext): Promise<boolean> =>
-  c.automatic !== undefined || (await ctx.automaticProject?.(c).catch(() => true) ?? false);
+/**
+ * Whether nobody can answer for the job (`automaticJob`): an automatic turn, or a job not a person's in an automatic project;
+ * an unreadable project counts as automatic only for a client's job (M1).
+ */
+const isAutomatic = (ctx: BridgeRoutesContext, c: BridgeContext): Promise<boolean> => automaticJob(ctx, c);
 
 /** The analysis phases the agent reports; `queued` and `done` are the core's own markers. */
 export const AGENT_PHASES: readonly BrandPhase[] = ['reading', 'fonts', 'colors', 'logos', 'tone', 'writing'];
