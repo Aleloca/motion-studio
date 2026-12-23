@@ -436,7 +436,7 @@ const MIGRATIONS: Record<number, string> = {
       public_id TEXT PRIMARY KEY,
       client_id TEXT NOT NULL REFERENCES service_clients(id) ON DELETE CASCADE,
       kind TEXT NOT NULL CHECK (kind IN ('project','asset','creative','job')),
-      external_ref TEXT NOT NULL,
+      external_ref TEXT,
       workspace_id TEXT NOT NULL,
       project_slug TEXT,
       internal_id TEXT NOT NULL,

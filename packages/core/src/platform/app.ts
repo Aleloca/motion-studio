@@ -11,7 +11,7 @@ import { t } from '../i18n.ts';
 import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
-import { AuditLog } from './audit.ts';
+import { AuditLog, auditActorOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { mcpMayReach } from './mcp/allow-list.ts';
 import { createMcpCaller, MCP_INTERNAL_HEADER, mcpInternalSignIn } from './mcp/caller.ts';
@@ -35,7 +35,11 @@ import type { ServerJobGate } from './server-job-gate.ts';
 import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
 import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts';
 import { registerServiceClientRoutes } from './svc/client-routes.ts';
-import { ServiceClients } from './svc/clients.ts';
+import { SVC_INTERNAL_HEADER, svcInternalSignIn } from './svc/caller.ts';
+import { clientActor, ServiceClients, type ServiceClientRow } from './svc/clients.ts';
+import { registerSvcFacade, SVC_PREFIX } from './svc/facade.ts';
+import { SvcIdempotency } from './svc/idempotency.ts';
+import { ServiceObjects } from './svc/objects.ts';
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
@@ -129,9 +133,15 @@ let serverVersion: string | null = null;
 /** How long closing waits for the bucket (the dev entry point cuts a close that hangs after 60 s). */
 const FLUSH_TIMEOUT_MS = 50_000;
 
+/** The routes of the `/api/w` scope that forward to a workspace's core (the only ones a service client's call may reach). */
+const FORWARDING_ROUTES = new Set(['/api/w/:id', '/api/w/:id/*']);
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const pathOf = (url: string) => url.split('?', 1)[0]!;
+
+/** The service API's paths: their own key check, no cookie and no Origin check (svc/facade.ts). */
+const isSvcPath = (url: string) => { const p = pathOf(url); return p === SVC_PREFIX || p.startsWith(`${SVC_PREFIX}/`); };
 
 /** The paths only the guarded scopes may serve (see the `onRoute` tripwire). */
 const GUARDED_PATH = /^\/api\/(?:w|admin)(?:\/|$)/;
@@ -276,6 +286,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
 
   // The platforms that call the service API with their own key (keys and webhook secrets live only in the database).
   const serviceClients = new ServiceClients(store.db, deps.secretKey, now, backupSoon);
+  const workspaceExists = (id: string) => { try { ctx.workspaces.get(id); return true; } catch { return false; } };
 
   // The queue limits (spec §17): the gate the cores wait at, the one the routes change. Final review B1-M4: only a gate the
   // cores really wait at (the deps' or the host's); without one the limit routes are not registered (no limits that
@@ -335,20 +346,38 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   const preview = deps.preview;
   const previewHost = preview ? () => new URL(preview.origin()).host : null;
   if (preview && previewHost) registerPreviewForward(app, { previewHost, server: preview.server });
-  app.addHook('onRequest', originCheck(deps.origin));
+  // The service API is called by servers with a key, never by a browser with a cookie: no Origin check there.
+  const checkOrigin = originCheck(deps.origin);
+  app.addHook('onRequest', async (req, reply) => { if (!isSvcPath(req.url)) await checkOrigin(req, reply); });
   // Remote MCP: the secret of the tools' in-process calls (caller.ts), made here and never logged nor sent anywhere.
   const mcpSecret = randomToken();
+  // Service API: the same for the façade's in-process calls (svc/caller.ts).
+  const svcSecret = randomToken();
+  const liveClient = (id: string): ServiceClientRow | null => {
+    const c = serviceClients.get(id);
+    return c && c.revokedAt === null && workspaceExists(c.workspaceId) ? c : null;
+  };
   app.addHook('onRequest', async (req) => {
-    req.platform = { session: null, sessionId: null, totpRequired: false, plugin: null };
+    req.platform = { session: null, sessionId: null, totpRequired: false, plugin: null, service: null };
+    const internal = req.headers[MCP_INTERNAL_HEADER];
+    const svcInternal = req.headers[SVC_INTERNAL_HEADER];
+    if (internal !== undefined && svcInternal !== undefined) throw new PlatformError(401, 'signed-out', t().platform.signedOut);
+    // A service API route's in-process call: signed in as the client (re-checked live), with no session. The `/api/w` scope
+    // lets it reach its own workspace's core and nothing else; every other route needs a person and refuses it.
+    if (svcInternal !== undefined) {
+      req.platform.service = svcInternalSignIn(req, svcInternal, svcSecret, liveClient);
+      return;
+    }
+    // The service API checks its own key (Bearer mss_...): no cookie session there, ever.
+    if (isSvcPath(req.url)) return;
     // A remote MCP tool's in-process call: signed in as the connection's person (re-checked live), and only where the
     // allow-list lets the tools go, for admins too. The header from anywhere else is refused (401).
-    const internal = req.headers[MCP_INTERNAL_HEADER];
     if (internal !== undefined) {
       const { user, connectionId, clientName } = mcpInternalSignIn(req, internal, mcpSecret, ctx.mcpConnections);
       if (!mcpMayReach(req.method, pathOf(req.url))) throw new PlatformError(403, 'mcp-not-allowed', t().platform.mcpNotAllowed);
       req.platform = {
         session: { userId: user.id, user, totpVerified: true, expiresAt: now() + 60_000 }, sessionId: null,
-        totpRequired: isTotpRequired(store), plugin: { tokenId: connectionId, tokenName: clientName, via: 'mcp' },
+        totpRequired: isTotpRequired(store), plugin: { tokenId: connectionId, tokenName: clientName, via: 'mcp' }, service: null,
       };
       return;
     }
@@ -365,7 +394,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     }
     const raw = readSessionCookie(req.headers.cookie);
     const session = raw ? ctx.accounts.session(raw) : null;
-    req.platform = { session, sessionId: session ? raw : null, totpRequired: session ? isTotpRequired(store) : false, plugin: null };
+    req.platform = { session, sessionId: session ? raw : null, totpRequired: session ? isTotpRequired(store) : false, plugin: null, service: null };
   });
 
   // Public, no session and no rate limit: what the desktop shell and the settings read before anyone signs in.
@@ -381,13 +410,17 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   registerMcpEndpoint(app, {
     conns: ctx.mcpConnections, origin: deps.origin, secret: mcpSecret, version, logError, extraTools: deps.mcpExtraTools, rateLimit: ctx.rateLimit,
   });
+  // The service API (`/api/svc/v1`): the other platforms' entry, with their own keys.
+  await registerSvcFacade(app, {
+    clients: serviceClients, objects: new ServiceObjects(store.db, now), idempotency: new SvcIdempotency(store.db, now),
+    secret: svcSecret, workspaceExists, now, version, logError,
+  });
   // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
   registerPreviewLinks(app, { origin: deps.origin, preview });
   // Spec §5.7, §5.8: the upload and signed download links (no session either), through the cores' own routes.
   setDownloadKey(deps.secretKey);
   setVideoLinkKey(deps.secretKey);
   const uploads = new UploadLinks(store, now);
-  const workspaceExists = (id: string) => { try { ctx.workspaces.get(id); return true; } catch { return false; } };
   if (host) {
     await registerTransferLinks(app, {
       origin: deps.origin, now, uploads, host, audit: ctx.audit, logError,
@@ -400,12 +433,19 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
   if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
 
+  /** Who an audit row of a forwarded request names: the person (requestActor), or the service client. */
+  type AuditWho = ReturnType<typeof requestActor>;
+  const clientWho = (req: FastifyRequest, c: ServiceClientRow): AuditWho => {
+    const a = clientActor(c);
+    return { ...auditActorOf({ userId: a.userId, label: a.label, ip: req.ip, via: 'service', tokenName: c.name }), client: 'service' };
+  };
+
   /**
    * `core.request` (spec §13): a state-changing request a workspace core served, written once it is answered (or the
    * client went away). The route pattern and its params only: never a body, a URL or a query string (signed URLs and
    * tokens travel there).
    */
-  const auditWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, user: User) => {
+  const auditWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, who: AuditWho) => {
     let written = false;
     const write = () => {
       if (written || !host) return;
@@ -414,7 +454,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       const res = reply.raw;
       try {
         ctx.audit.append({
-          ...requestActor(req, user), workspaceId, action: 'core.request',
+          ...who, workspaceId, action: 'core.request',
           target: m?.pattern ?? null,
           details: { method: req.method, status: res.statusCode, params: redactParams(m?.params ?? {}), ...(res.writableFinished ? {} : { aborted: true }) },
         });
@@ -429,7 +469,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
    * later range of a resumed download is not a new download). The download id, the file's name (or `zip`) and the status:
    * never a path of the server.
    */
-  const auditDownloadWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, user: User) => {
+  const auditDownloadWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, who: AuditWho) => {
     let written = false;
     const write = () => {
       if (written || !host) return;
@@ -440,7 +480,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       if (status !== 200 && !(status === 206 && /^bytes=0-/.test(String(req.headers.range ?? '').trim()))) return;
       try {
         ctx.audit.append({
-          ...requestActor(req, user), workspaceId, action: 'export.downloaded', target: m.params.id ?? null,
+          ...who, workspaceId, action: 'export.downloaded', target: m.params.id ?? null,
           details: { project: m.params.slug, download: m.params.id, file: m.pattern === DOWNLOAD_ROUTES.zip ? 'zip' : m.params.name, status },
         });
       } catch (err) { logError(err); }
@@ -458,6 +498,13 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       // Any workspace id that is not a UUID: 404 before the guards.
       const id = workspaceIdOf(req);
       if (!UUID.test(id)) throw notFound();
+      // A service client's in-process call reaches its own workspace's core (the forwarding routes) and nothing else: not
+      // another workspace, not the platform's own routes of this one (members, budgets, its own client settings...).
+      const service = req.platform.service;
+      if (service) {
+        if (id !== service.workspaceId || !FORWARDING_ROUTES.has(req.routeOptions.url ?? '')) throw notFound();
+        return;
+      }
       requireTotpIfNeeded(req);
     });
     // Tripwire: whatever the path parsing above, a handler never sees an `:id` that is not a UUID.
@@ -488,8 +535,19 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
         fwd.removeAllContentTypeParsers();
         fwd.addContentTypeParser('*', passBodyThrough);
         const handler = async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
-          const s = requireTotpIfNeeded(req);
           const id = req.params.id;
+          const service = req.platform.service;
+          if (service) {
+            // The client acts as a member of its workspace (the scope's hook has checked it is its own), audited as itself.
+            if (id !== service.workspaceId) throw notFound();
+            await host.get(id);
+            host.actors.set(req.raw, clientActor(service));
+            host.policyRoles.set(req.raw, 'member');
+            if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, clientWho(req, service));
+            else if (req.method === 'GET') auditDownloadWhenAnswered(req, reply, id, clientWho(req, service));
+            return forward(id, req, reply);
+          }
+          const s = requireTotpIfNeeded(req);
           // The route policy needs the core's own router (the pattern it matches is what decides): it runs inside the core,
           // before any body or handler (WorkspaceHost.authorize). A server admin keeps that reach as a member too, except
           // through the remote MCP: there the membership role counts, and a server admin who is no member is a workspace admin.
@@ -501,8 +559,11 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
           host.actors.set(req.raw, actor);
           host.policyRoles.set(req.raw, policyRole);
           // State-changing requests only: reads and CORS preflights (OPTIONS) change nothing.
-          if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, s.user);
-          else if (req.method === 'GET') auditDownloadWhenAnswered(req, reply, id, s.user);
+          if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, requestActor(req, s.user));
+          else if (req.method === 'GET') auditDownloadWhenAnswered(req, reply, id, requestActor(req, s.user));
+          return forward(id, req, reply);
+        };
+        const forward = async (id: string, req: FastifyRequest, reply: FastifyReply) => {
           reply.hijack();
           await host.forward(id, req.raw, reply.raw).catch((err: unknown) => {
             // The reply is the core's now: an unexpected failure is answered by hand, never by Fastify a second time.
