@@ -26,6 +26,7 @@ import { imageBill, musicBill, recordPaidUsage, sfxBill, voiceBill, type PaidBil
 import type { UsageLedger } from '../usage/usage-ledger.ts';
 import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
+import type { AutomaticProjectOf } from '../automatic-project.ts';
 
 export interface GenerateRoutesContext {
   requireWorkspace: () => WorkspaceStore; vault: SecretsVault; approvals: ApprovalBroker; media: MediaTools; queue: JobQueue;
@@ -34,6 +35,8 @@ export interface GenerateRoutesContext {
   ledger: UsageLedger;
   /** Server phase 2: the platform's paid gate (budgets), asked at the POST and again before the confirmation. Absent: none. */
   paidGate?: CorePaidGate;
+  /** Service API: whether a project is automatic (its generations never raise a card). Absent: none is. */
+  automaticProject?: AutomaticProjectOf;
   /** Server phase 7: the generated file is committed once registered (the project's history has it). */
   git: Pick<Git, 'commitAll'>;
   /** The Higgsfield runner's dependencies (its `http` is never bound to a job's signal: see `VideoRunDeps`). */
@@ -302,7 +305,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
       }
       const preConfirmed = v.confirmed !== undefined ? v.confirmer : null;
       const card = videoCard(c);
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate },
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate, automaticProject: ctx.automaticProject },
         { jobId, projectSlug: v.projectSlug, projectDir: v.projectDir, creativeSlug: null, signal }, VIDEO_RULE, card.title, card.detail, undefined,
         { provider: 'higgsfield', estimatedUsd }, { preConfirmed: preConfirmed !== null });
       if (signal.aborted) return 'cancelled';
@@ -383,7 +386,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     let release = () => {};
     const card = cardOf(b, checked);
     const paid = async () => {
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed !== null });
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate, automaticProject: ctx.automaticProject }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed !== null });
     };
     const http = { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}), apiKey };
     /** A 401/403 from the provider means the key lacks this capability: remembered in memory, then the error goes on. */

@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import { brandKitSchema, effectiveServices, missingCapability, PROVIDER_IDS, serviceCapability, relativeFileSchema, webUrlSchema, type BriefServices, type KeyCapability, type ProviderId, type ServerMessage, type ServiceKind, type WorkspaceSettings } from '@motion-studio/shared';
 import { MCP_TOOLS } from '../agent/launcher.ts';
 import type { ApprovalBroker } from '../approvals/broker.ts';
-import { confirmPaid as confirmPaidShared, type CorePaidGate, type PaidContext, type PaidCost } from '../approvals/confirm-paid.ts';
+import { confirmPaid as confirmPaidShared, type AutomaticPaidDeps, type CorePaidGate, type PaidContext, type PaidCost } from '../approvals/confirm-paid.ts';
 import { MAX_AGENT_BYTES, readConfinedBytes, readConfinedFile } from '../brand/agent-guard.ts';
 import { inspectSiteFonts } from '../brand/site-fonts.ts';
 import { LibraryStore } from '../library/library-store.ts';
@@ -29,7 +29,8 @@ import type { BridgeContext } from './bridge.ts';
 import type { BridgeHandler } from './bridge-routes.ts';
 import { t } from '../i18n.ts';
 
-export interface ProviderToolsDeps {
+/** `AutomaticPaidDeps` (service API): an automatic project's paid calls raise no card, and a job's cap is checked first. */
+export interface ProviderToolsDeps extends AutomaticPaidDeps {
   vault: SecretsVault; approvals: ApprovalBroker; media: MediaTools;
   settings: () => Promise<WorkspaceSettings>; fetch?: typeof fetch; broadcast: (m: ServerMessage) => void;
   /** Downloads of provider-supplied URLs; default: over the injected fetch when there is one, else the pinned-DNS node transport. */

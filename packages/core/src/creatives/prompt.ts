@@ -1,4 +1,5 @@
 import type { CreativeFile, FormatPreset, IdentityBrief, Pin, StorePack, VariantId } from '@motion-studio/shared';
+import { AUTOMATIC_PROMPT_LINE } from '../automatic-project.ts';
 import { BRIEF_TEXT_MAX, assetKindOf, STORE_CAPTION_MAX, agentNamedLabel, formatDisplayName, isUserNamed, languageName, presetOf, statedDurationSec, videoTargetBitrateKbps, type BrandKit, type BriefServices, type Locale } from '@motion-studio/shared';
 import { chatReplyInstruction, replyInstruction } from '../i18n.ts';
 import { findPreset } from '../formats/format-catalog.ts';
@@ -79,6 +80,8 @@ export interface PromptInput {
   reviewTools?: boolean;
   /** Fix turns (user note 6): a video composition far from the brief's duration (the first one found), in seconds. */
   durationOff?: { duration: number; target: number };
+  /** Service API: an automatic project's turn: nobody is watching, so the agent never asks (AUTOMATIC_PROMPT_LINE). */
+  automatic?: boolean;
   /**
    * The formats the agent delivers this turn (spec §2.3, §2.5): primaries only, in the brief's order. Default: every brief
    * format. When some brief formats are left out (carried over or followers), the prompt says Motion Studio handles them.
@@ -819,6 +822,7 @@ export function buildCreativePrompt(i: PromptInput): string {
       '', ...repairRequestSection(i.userWords, i.liveMessages, i.appRequest),
     );
   }
+  if (i.automatic) parts.push('', AUTOMATIC_PROMPT_LINE);
   if (i.variant && (i.kind === 'first' || i.kind === 'iteration')) parts.push('', ...variantSection(i.variant));
   if (i.helper && (i.kind === 'first' || i.kind === 'iteration')) parts.push('', ...helperSection(i.variant?.letter, i.helper));
   if (i.context && i.kind !== 'fix' && i.kind !== 'redirect') parts.push(...contextSections(i.context, contract, brief.services));

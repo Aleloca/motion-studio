@@ -1,4 +1,4 @@
-import type { AsyncLocalStorage } from 'node:async_hooks';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { JobKind, JobSummary, JobWaitReason, PlatformActor } from '@motion-studio/shared';
 import { t } from '../i18n.ts';
@@ -67,7 +67,11 @@ export interface JobSpec {
    * variant run wait for their directions and for the paid-services card). A held job never holds a slot.
    */
   hold?: JobWaitReason;
-  /** Phase 3 of the single agent: the group turn this job is a helper of, and its variant (copied into the summary). */
+  /**
+   * Phase 3 of the single agent: the group turn this job is a helper of, and its variant (copied into the summary). Service
+   * API: absent, the job enqueued inside another job's scope (its `run`, or `inJob`) is that job's child all the same
+   * (`childrenOf`, a job's cost counts its children's), without the summary field the app reads as a helper's.
+   */
   parentJobId?: string;
   variant?: string;
 }
@@ -80,6 +84,8 @@ interface Entry { summary: JobSummary; spec: JobSpec; controller: AbortControlle
 const GATE_REASONS = new Set<JobWaitReason>(['server-queue', 'workspace-queue', 'claude-limit']);
 
 const MAX_KEPT = 100;
+/** Parents whose children `childrenOf` remembers (oldest forgotten first): kept longer than the jobs themselves. */
+const MAX_PARENTS = 1000;
 const ACTIVE = new Set(['queued', 'running']);
 const MAX_CONCURRENCY = 8;
 
@@ -100,6 +106,10 @@ export class JobQueue {
   private readonly actorScope?: AsyncLocalStorage<PlatformActor | null>;
   private readonly gate?: JobGate;
   private unsubscribeGate: (() => void) | null = null;
+  /** The job whose code runs now (its `run`, or a call made for it with `inJob`): a job enqueued there is its child. */
+  private readonly jobScope = new AsyncLocalStorage<string>();
+  /** Service API: each job's children, by parent id (explicit `parentJobId` or the enclosing job). */
+  private readonly children = new Map<string, string[]>();
 
   /**
    * `actorScope` (server phase 2, behind the platform): the scope that names who the current code acts for. A job keeps the
@@ -134,13 +144,16 @@ export class JobQueue {
   enqueue(spec: JobSpec): JobSummary {
     if (this.entries.some((e) => e.spec.key === spec.key && ACTIVE.has(e.summary.state))) throw new JobConflictError(spec.key);
     const actor = this.actorScope?.getStore() ?? null;
+    const id = spec.id ?? randomUUID();
+    const parent = spec.parentJobId ?? this.jobScope.getStore();
+    if (parent !== undefined && parent !== id) this.addChild(parent, id);
     const entry: Entry = {
       spec,
       hold: spec.hold ?? null,
       controller: new AbortController(),
       actor,
       summary: {
-        id: spec.id ?? randomUUID(), key: spec.key, kind: spec.kind, label: spec.label, state: 'queued', createdAt: new Date().toISOString(),
+        id, key: spec.key, kind: spec.kind, label: spec.label, state: 'queued', createdAt: new Date().toISOString(),
         // Task 9: only the user id (never the label, an email), so the page knows who may stop it or answer for it.
         ...(actor ? { startedBy: actor.userId } : {}),
         ...(spec.formats ? { formats: [...spec.formats] } : {}),
@@ -160,7 +173,7 @@ export class JobQueue {
     if (!entry || !ACTIVE.has(entry.summary.state)) return false;
     if (entry.summary.state === 'queued') {
       this.finish(entry, 'cancelled');
-      Promise.resolve().then(() => this.runAs(null, () => entry.spec.onCancelledBeforeStart?.())).catch(() => {}).finally(() => this.pump());
+      Promise.resolve().then(() => this.jobScope.exit(() => this.runAs(null, () => entry.spec.onCancelledBeforeStart?.()))).catch(() => {}).finally(() => this.pump());
     } else {
       entry.controller.abort();
     }
@@ -192,6 +205,19 @@ export class JobQueue {
   }
 
   list(): JobSummary[] { return this.entries.map((e) => ({ ...e.summary })); }
+
+  /** Service API: the jobs enqueued as `jobId`'s children (its helpers, or jobs enqueued inside its scope), oldest first. */
+  childrenOf(jobId: string): string[] { return [...(this.children.get(jobId) ?? [])]; }
+
+  /** Runs `fn` as code of job `jobId` (a bridge call of its agent): a job it enqueues is `jobId`'s child. */
+  inJob<T>(jobId: string, fn: () => T): T { return this.jobScope.run(jobId, fn); }
+
+  private addChild(parent: string, child: string): void {
+    const list = this.children.get(parent);
+    if (list) { list.push(child); return; }
+    this.children.set(parent, [child]);
+    if (this.children.size > MAX_PARENTS) this.children.delete(this.children.keys().next().value!);
+  }
 
   /** Who the code running now acts for (the scope's actor; null without a scope or outside any). */
   currentActor(): PlatformActor | null { return this.actorScope?.getStore() ?? null; }
@@ -324,7 +350,7 @@ export class JobQueue {
     delete entry.summary.estimateSec;
     entry.summary.startedAt = new Date().toISOString();
     this.update(entry);
-    const run = () => entry.spec.run(entry.controller.signal, entry.summary.id);
+    const run = () => this.jobScope.run(entry.summary.id, () => entry.spec.run(entry.controller.signal, entry.summary.id));
     Promise.resolve().then(() => (this.actorScope ? this.actorScope.run(entry.actor, run) : run())).then(
       (outcome) => this.finish(entry, outcome === 'cancelled' ? 'cancelled' : 'succeeded'),
       (err: unknown) => err instanceof JobCancelledError
@@ -358,7 +384,8 @@ export class JobQueue {
     try {
       // In no one's scope: whatever the listener starts (e.g. a queue resumed when a translation ends) never takes the actor
       // of whoever happened to change this job (a request, another job's end).
-      if (this.onUpdate) this.runAs(null, () => this.onUpdate!({ ...entry.summary }));
+      // Nor in any job's scope: a job it enqueues is nobody's child.
+      if (this.onUpdate) this.jobScope.exit(() => this.runAs(null, () => this.onUpdate!({ ...entry.summary })));
     } catch {
       // Swallow listener errors to prevent stranding the queue
     }

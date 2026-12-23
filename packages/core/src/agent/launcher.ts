@@ -215,6 +215,11 @@ export interface LaunchInput {
   services?: BridgeContext['services'];
   /** Creative turns (decision 917): what the agent's app actions act on (see BridgeContext). */
   appScope?: BridgeContext['appScope'];
+  /**
+   * Service API: an automatic project's turn (see BridgeContext.automatic): its bridge context says so, and its Claude account
+   * is not waited for past `deadlineAt` (RunLeaseRequest.deadlineAt).
+   */
+  automatic?: BridgeContext['automatic'];
   /** Phase 3: the coordinator's own tools (`creative-group` jobs only, see BridgeContext). */
   groupTools?: BridgeContext['groupTools'];
   /** Decision 1421: the brief session the run fills (`brief` jobs only, see BridgeContext). */
@@ -465,6 +470,7 @@ export class AgentLauncher {
           jobId: i.jobId, kind: i.kind, projectSlug: i.projectSlug, projectDir: i.projectDir, creativeSlug: i.creativeSlug ?? null,
           ...(i.request.resumeSessionId ? { resumeSessionId: i.request.resumeSessionId } : {}),
           actor, signal: runSignal,
+          ...(i.automatic ? { deadlineAt: i.automatic.deadlineAt } : {}),
           onWaiting: (until) => { void warn(t().jobs.claudeAccountsLimited({ time: clockTime(until) })); },
         });
       }
@@ -491,6 +497,7 @@ export class AgentLauncher {
           ...(i.kind === 'variant-directions' && i.submitVariantDirections ? { submitVariantDirections: i.submitVariantDirections } : {}),
           ...(i.locale ? { locale: i.locale } : {}), ...(i.addNotes ? { addNotes: i.addNotes } : {}),
           ...(i.services ? { services: i.services } : {}),
+          ...(i.automatic ? { automatic: i.automatic } : {}),
           ...(i.kind === 'brand-analysis' && codebases.length > 0 ? { codebases } : {}),
           ...((i.kind === 'creative' || i.kind === 'creative-group') && i.appScope ? { appScope: i.appScope } : {}),
           ...(i.kind === 'creative-group' && i.groupTools ? { groupTools: i.groupTools } : {}),

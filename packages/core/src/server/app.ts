@@ -78,6 +78,8 @@ import type { ProjectRemovalHook } from '../project-removal.ts';
 import { registerProjectRoutes } from './project-routes.ts';
 import { registerUsageRoutes } from './usage-routes.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
+import { jobCostUsd } from '../usage/job-cost.ts';
+import { automaticProjectOf } from '../automatic-project.ts';
 import type { CorePaidGate } from '../approvals/confirm-paid.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
 import { chatReplyInstruction, currentLocale, LanguageController, t } from '../i18n.ts';
@@ -591,6 +593,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const { paidGate, onAppend } = platformHooks(queue, deps);
   // One ledger for the launcher (writes) and the usage report (cached reads); every record reaches the sink when there is one.
   const usageLedger = new UsageLedger({ ...(onAppend ? { onAppend } : {}), ...(deps.logError ? { logError: deps.logError } : {}) });
+  // Service API (spec §5): the automatic projects (the platform's record or the project's own mark), whose jobs never wait
+  // for a person; what an automatic job has spent so far, its children included (its cap, spec §6).
+  const automaticProject = automaticProjectOf(deps.automaticClientOf);
+  const jobSpentUsd = async (c: { projectDir: string; jobId: string }) => (await jobCostUsd(usageLedger, c.projectDir, c.jobId, (id) => queue.childrenOf(id))).costUsd;
   const launcher = new AgentLauncher({
     runner: deps.runner, bridge, approvals, sandbox, usageLedger,
     settings: currentSettings,
@@ -625,7 +631,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     queue, launcher, git: deps.git, media, vault, keyChecks, previews,
     // Phase 13: a redirect cancels the job's open approvals first; the queue and remembered sessions live in the config
     // folder, out of the agent's reach (final review I1).
-    cancelApprovals: (jobId) => approvals.cancelJob(jobId), paidOff: (jobId) => approvals.paidOff(jobId), sideState,
+    cancelApprovals: (jobId) => approvals.cancelJob(jobId), paidOff: (jobId) => approvals.paidOff(jobId), sideState, automaticProject,
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
     model: async () => (await requireWorkspace().readSettings()).model,
     broadcast: (msg) => hub.broadcast(msg),
@@ -659,7 +665,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   transcription.startDetection();
   // Decision 1468: the analyses of the videos that enter a brief.
   const analyses = new VideoAnalysisService({
-    queue, launcher, media, git: deps.git, broadcast: (msg) => hub.broadcast(msg), transcriber: transcription,
+    queue, launcher, media, git: deps.git, broadcast: (msg) => hub.broadcast(msg), transcriber: transcription, automaticProject,
     model: async () => (await requireWorkspace().readSettings()).model,
     ...(deps.analysisFfExec ? { ffExec: deps.analysisFfExec } : {}),
     ...(deps.analysisPrecheckMaxMs !== undefined ? { precheckMaxMs: deps.analysisPrecheckMaxMs } : {}),
@@ -671,7 +677,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // with every other commit) and the job that makes them from a creative's audio mix.
   const subtitleCommits = new SubtitleCommits({ git: deps.git });
   const subtitles = new SubtitlesService({
-    queue, transcriber: transcription, ffmpeg: () => findFfmpeg(), media, turns, commits: subtitleCommits,
+    queue, transcriber: transcription, ffmpeg: () => findFfmpeg(), media, turns, commits: subtitleCommits, automaticProject,
     broadcast: (msg) => hub.broadcast(msg),
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
   });
@@ -1141,7 +1147,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     http: { ...generateHttp, ...(!generateHttp.transport && deps.generateHttp?.fetch ? { transport: fetchTransport(deps.generateHttp.fetch) } : {}) },
     vault, ledger: usageLedger, media, git: deps.git, broadcast: (m) => hub.broadcast(m), ...deps.videoRun,
   };
-  const generateCtx = { requireWorkspace, vault, approvals, media, queue, keyChecks, http: generateHttp, broadcast: (m: ServerMessage) => hub.broadcast(m), ledger: usageLedger, git: deps.git, videoDeps, ...(paidGate ? { paidGate } : {}) };
+  const generateCtx = { requireWorkspace, vault, approvals, media, queue, keyChecks, http: generateHttp, broadcast: (m: ServerMessage) => hub.broadcast(m), ledger: usageLedger, git: deps.git, videoDeps, automaticProject, ...(paidGate ? { paidGate } : {}) };
   registerGenerateRoutes(app, generateCtx);
   // Spec §5: the clips sent to Higgsfield before a stop resume once the workspace is open (after `recoverWorkspace`, above,
   // and once the runner's dependencies exist), each under the person who asked for it. A core lives long (the platform keeps
@@ -1185,14 +1191,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     bridge, approvals,
     ...(deps.logError ? { logError: deps.logError } : {}),
     // Server phase 2: a bridge call runs as its job's actor (the run's starter): its paid calls and the jobs it queues keep it.
-    inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn),
+    // Service API: and inside its job's scope: a job it queues (a Higgsfield clip) is that job's child (its cost counts it).
+    inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), () => queue.inJob(jobId, fn)),
+    // Service API (spec §5): nobody answers for an automatic project's jobs; a paid refusal ends an automatic turn.
+    automaticProject,
+    endAutomaticJob: (jobId, err) => turns.endAutomatic(jobId, err),
     // The config folder holds the bridge tokens: no permission prompt may open it. Final review A-I2: on
     // the server `/proc` neither (another process's environment); each run's denied server data comes with its context.
     protectedRoots: [configDir, ...(requireSandbox ? [PROC_DIR] : [])],
     // Read on every permission prompt: a setting changed mid-job applies to the next one.
     settings: () => requireWorkspace().readSettings(),
     extraTools: {
-      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}), video: videoJobs(generateCtx) }),
+      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}), automaticProject, jobSpentUsd, video: videoJobs(generateCtx) }),
       download_file: downloadTool({ media, broadcast: (m) => hub.broadcast(m) }),
       import_codebase_file: importCodebaseTool({ media, broadcast: (m) => hub.broadcast(m) }),
       ...agentActions.tools(),

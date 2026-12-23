@@ -115,7 +115,7 @@ function harness(review: ReviewHooks = seam(), outcome: (body: ReviewPublishBody
     },
   });
   const settle: Harness['settle'] = async (jobId, o) => {
-    for (const h of hooks) await h({ root: dir, projectSlug: 'acme', projectDir, creativeSlug: slug }, jobId, { state: o.state ?? 'succeeded', savedVersion: o.savedVersion, stopped: o.stopped ?? false });
+    for (const h of hooks) await h({ root: dir, projectSlug: 'acme', projectDir, creativeSlug: slug }, jobId, { state: o.state ?? 'succeeded', savedVersion: o.savedVersion, stopped: o.stopped ?? false, outcome: (o.state ?? 'succeeded') === 'succeeded' ? 'done' : 'failed' });
   };
   return { tools, started, cards, approvals, notes, settle };
 }

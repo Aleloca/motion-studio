@@ -248,7 +248,7 @@ describe('edit_subtitles (spec §6.4)', { timeout: 60_000 }, () => {
 describe('drawn subtitles: start_subtitles({ drawn }) and the style turn (spec §6.2)', { timeout: 60_000 }, () => {
   const ask = async (args: Record<string, unknown>) => {
     expect(await tools.start_subtitles(ctx(), args)).toEqual({ started: true, when: 'after-turn' });
-    await settle(ref, 'turn-1', { state: 'succeeded', savedVersion: 1, stopped: false });
+    await settle(ref, 'turn-1', { state: 'succeeded', savedVersion: 1, stopped: false, outcome: 'done' });
   };
   /** A job of `key` (a turn, a group's turn) that runs until released; `fail`: it then fails. */
   const busy = (key: string, fail = false) => {

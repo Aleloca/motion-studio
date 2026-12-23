@@ -26,6 +26,12 @@ export interface BridgeContext {
    * the run's current process. A permission prompt naming a path inside one is refused without a card. Absent: none.
    */
   deniedRoots?: () => readonly string[];
+  /**
+   * Service API (spec §5): the job is an automatic project's turn: nobody answers a card, a question or a permission prompt.
+   * `maxUsd`: the job's spending cap (absent: none); `deadlineAt`: when its ceiling ends (ms). Set by the turn when it
+   * launches the agent, frozen with the context.
+   */
+  readonly automatic?: Readonly<AutomaticJob>;
   /** Same sink as the turn's onEvent. */
   emit(e: AgentEvent): void;
   /** Aborted when the job is cancelled or ends: in-flight provider calls must stop. */
@@ -108,6 +114,9 @@ export interface VideoAnalysisScope {
   write: (w: VideoAnalysisWrite) => void;
 }
 
+/** Service API: see `BridgeContext.automatic`. */
+export interface AutomaticJob { maxUsd?: number; deadlineAt: number }
+
 /** Decision 1421: see `BridgeContext.briefScope`. */
 export interface BriefScope { root: string; projectSlug: string; projectDir: string; sessionId: string }
 
@@ -134,6 +143,7 @@ export class AgentBridge {
     // A frozen copy: later changes to the caller's object (or to a resolved context) can never flip the flags.
     this.contexts.set(t, Object.freeze({
       ...ctx, sandboxed: ctx.sandboxed === true, autoApproveAtStart: ctx.autoApproveAtStart === true,
+      ...(ctx.automatic ? { automatic: Object.freeze({ ...ctx.automatic }) } : {}),
       ...(ctx.services ? { services: Object.freeze({ ...ctx.services }) } : {}),
       ...(ctx.codebases ? { codebases: Object.freeze([...ctx.codebases]) } : {}),
       ...(ctx.appScope ? { appScope: Object.freeze({ ...ctx.appScope }) } : {}),

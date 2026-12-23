@@ -5,8 +5,51 @@ import { CodedError } from '../workspace-store.ts';
 import type { ApprovalBroker } from './broker.ts';
 import { isAllowedRule, PermissionsStore } from './permissions-store.ts';
 
-/** What a paid action needs to ask: the job it runs in (the agent's bridge context or a core job) and its abort signal. */
-export interface PaidContext { jobId: string; projectSlug: string; projectDir: string; creativeSlug: string | null; signal: AbortSignal }
+/**
+ * What a paid action needs to ask: the job it runs in (the agent's bridge context or a core job) and its abort signal.
+ * `automatic` (service API): the job is an automatic project's (a turn's bridge context says so), with its spending cap.
+ */
+export interface PaidContext { jobId: string; projectSlug: string; projectDir: string; creativeSlug: string | null; signal: AbortSignal; readonly automatic?: { readonly maxUsd?: number } }
+
+/**
+ * Service API (spec §5): the next paid call of an automatic job would take its spend over the job's cap (`maxUsd`). Nothing
+ * was paid: the job ends `needs_confirmation`, and `estimatedUsd` (the call's estimate) tells the client what it needs.
+ */
+export class JobNeedsConfirmation extends Error {
+  constructor(public estimatedUsd: number) {
+    super(`This paid call (about $${estimatedUsd.toFixed(2)}) would take the job over its spending cap: the job ends here and asks for a higher cap.`);
+    this.name = 'JobNeedsConfirmation';
+  }
+}
+
+/** What the paid path knows about automatic projects; absent (single-user, tests): no project is automatic. */
+export interface AutomaticPaidDeps {
+  /** Whether the project is automatic (fail closed: either record says so). */
+  automaticProject?: (p: { projectSlug: string; projectDir: string }) => Promise<boolean>;
+  /** What the job has spent so far, its children included (`jobCostUsd`): read only for a job with a cap. */
+  jobSpentUsd?: (c: PaidContext) => Promise<number>;
+}
+
+/** The estimates of the capped calls confirmed and not over yet, by job: counted as spent until their line is written. */
+const inFlight = new Map<string, number>();
+const addInFlight = (jobId: string, usd: number) => {
+  const n = (inFlight.get(jobId) ?? 0) + usd;
+  if (n > 1e-9) inFlight.set(jobId, n); else inFlight.delete(jobId);
+};
+
+/**
+ * Service API: the cap of an automatic job, checked before anything is asked or paid. `estimatedUsd` plus what the job has
+ * spent (its ledger lines and children's, and the capped calls still running) over `maxUsd` throws JobNeedsConfirmation.
+ * An unknown estimate under a cap is refused (never guessed). Returns what to give back once the call is over.
+ */
+async function checkCap(deps: AutomaticPaidDeps, c: PaidContext, maxUsd: number, estimatedUsd: number | null): Promise<() => void> {
+  if (estimatedUsd === null) throw new ProviderError(403, 'The cost of this paid call is unknown, so it cannot be checked against the job\'s spending cap: do without it.');
+  const spent = (await deps.jobSpentUsd?.(c) ?? 0) + (inFlight.get(c.jobId) ?? 0);
+  if (spent + estimatedUsd > maxUsd + 1e-9) throw new JobNeedsConfirmation(estimatedUsd);
+  addInFlight(c.jobId, estimatedUsd);
+  let done = false;
+  return () => { if (!done) { done = true; addInFlight(c.jobId, -estimatedUsd); } };
+}
 
 /** What the platform's paid gate answers (`ServerDeps.paidGate`): go on (maybe with a warning, and a pass to release), or refuse. */
 export type PaidGateResult = { ok: true; warn?: string; release?: () => void } | { ok: false; code: 'budget-exceeded'; message: string };
@@ -50,14 +93,23 @@ const providerOfRule = (rule: string): PaidProvider => (rule.includes('elevenlab
  * waits for that batch's decision instead of asking. Server phase 7: `preConfirmed` (a cost the person confirmed in their
  * Claude Code) skips the card; the gate still runs.
  */
-export async function confirmPaid(deps: { approvals: ApprovalBroker; settings: () => Promise<WorkspaceSettings>; paidGate?: CorePaidGate }, c: PaidContext, rule: string, title: string, detail: string, batch?: PaidBatch, cost?: PaidCost, opts: { preConfirmed?: boolean } = {}): Promise<() => void> {
+export async function confirmPaid(deps: { approvals: ApprovalBroker; settings: () => Promise<WorkspaceSettings>; paidGate?: CorePaidGate } & AutomaticPaidDeps, c: PaidContext, rule: string, title: string, detail: string, batch?: PaidBatch, cost?: PaidCost, opts: { preConfirmed?: boolean } = {}): Promise<() => void> {
+  // Service API (spec §5): an automatic project's paid call never raises a card (nobody would answer it); a job with a cap
+  // is checked against it first, before the gate takes anything.
+  const automatic = c.automatic !== undefined || (await deps.automaticProject?.(c).catch(() => true) ?? false);
+  const maxUsd = c.automatic?.maxUsd;
+  const uncap = automatic && maxUsd !== undefined ? await checkCap(deps, c, maxUsd, cost?.estimatedUsd ?? null) : null;
   // Server phase 2: the platform's gate (budgets) comes first, whatever the confirmation setting or a stored rule says: a
   // refusal ends the call before any card. Its pass is released here when the confirmation fails, else by the caller once
   // the paid call is over (the returned function).
-  const pass = passPaidGate(deps.paidGate, { jobId: c.jobId, provider: cost?.provider ?? providerOfRule(rule), operation: rule, estimatedUsd: cost?.estimatedUsd ?? null });
+  let pass: PaidPass;
+  try {
+    pass = passPaidGate(deps.paidGate, { jobId: c.jobId, provider: cost?.provider ?? providerOfRule(rule), operation: rule, estimatedUsd: cost?.estimatedUsd ?? null });
+  } catch (err) { uncap?.(); throw err; }
   // Server phase 7: the person already confirmed this cost in their Claude Code (the plugin's `confirm: true`): the gate
-  // only, no card.
-  if (opts.preConfirmed) return pass.release;
+  // only, no card. Service API: so does an automatic project's call (confirmed through the same path).
+  if (uncap) return () => { pass.release(); uncap(); };
+  if (opts.preConfirmed || automatic) return pass.release;
   try {
     await ask(deps, c, rule, title, pass.warn ? `${pass.warn}\n\n${detail}` : detail, batch);
   } catch (err) {

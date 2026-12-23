@@ -8,6 +8,7 @@ import {
   jobRootTag,
 } from '@motion-studio/shared';
 import type { AgentLauncher } from '../agent/launcher.ts';
+import type { AutomaticProjectOf } from '../automatic-project.ts';
 import type { ProjectRef } from '../brand/brand-analysis.ts';
 import { execCommand, type CommandExec } from '../exec.ts';
 import type { Git } from '../git.ts';
@@ -73,6 +74,11 @@ export interface VideoAnalysisDeps {
   transcriber?: Transcriber;
   /** The audio check's base time limit (default PRECHECK_MAX_MS). Test seam. */
   precheckMaxMs?: number;
+  /**
+   * Service API (spec §5): whether a project is automatic. Its analyses never hold for a person: a long video takes the
+   * reduced density, and the transcription is the saved method's (none when it would ask). Absent: none is.
+   */
+  automaticProject?: AutomaticProjectOf;
 }
 
 /** An analysis queued or running: one per content (sha256) and project; every file with that content waits for it. */
@@ -99,6 +105,8 @@ interface Active {
   askPaid: boolean;
   /** The language the person who started it asked for, as a code; null: the app's. */
   language: string | null;
+  /** Service API: an automatic project's analysis: never held, transcribed with the saved method or not at all. */
+  automatic: boolean;
   /** Stopped (a rename, a delete, Stop): never joined again, a new analysis waits for it to settle (decision 1537). */
   cancelled: boolean;
   /** Each file's analysis file as it was when the file joined (decision 1539): a later edit by the user is never overwritten. */
@@ -207,6 +215,8 @@ export class VideoAnalysisService {
     };
     const same = await this.liveEntry(shaKey(ref, hash.sha256));
     if (same) return join_(same);
+    // Service API: nobody answers an automatic project's questions (an unreadable answer counts as automatic: fail closed).
+    const automatic = await (this.deps.automaticProject?.(ref) ?? Promise.resolve(false)).catch(() => true);
     const info = await this.deps.media.probe(abs).catch(() => null);
     // Two triggers at once (a creative made and its first turn): the one that queued first is joined.
     const meanwhile = await this.liveEntry(shaKey(ref, hash.sha256));
@@ -214,15 +224,16 @@ export class VideoAnalysisService {
     const duration = info?.durationSec ?? 0;
     // Decisions 1514, 1547: a video with audio is queued held (`transcription-check`) while its audio is checked in the
     // background; with speech and no method to run, the hold becomes the user's choice. Nothing here waits for it.
-    const check = info?.audio === true && this.deps.transcriber !== undefined;
-    const long = duration > LONG_VIDEO_SEC;
+    // An automatic analysis is never held: no check before a choice, no length to confirm (it takes the reduced density).
+    const check = !automatic && info?.audio === true && this.deps.transcriber !== undefined;
+    const long = !automatic && duration > LONG_VIDEO_SEC;
     const pending: VideoAnalysisPending | null = long ? (() => {
       // Before the scene detection only the time-based frames are known: the estimate counts those (decision 1491).
       const frames = planFrames([], duration, 'full').length, reducedFrames = planFrames([], duration, 'reduced').length;
       return { kind: 'long', frames, reducedFrames, tokens: frames * TOKENS_PER_FRAME, reducedTokens: reducedFrames * TOKENS_PER_FRAME };
     })() : null;
     const entry: Active = {
-      ref, sha: hash.sha256, jobId: '', files: [file], density: long ? null : 'full', pending, overwrite: o.overwrite === true, retried: o.retried === true,
+      ref, sha: hash.sha256, jobId: '', files: [file], density: long ? null : automatic && duration > LONG_VIDEO_SEC ? 'reduced' : 'full', pending, automatic, overwrite: o.overwrite === true, retried: o.retried === true,
       cancelled: false, baseline: new Map([[file, sidecar?.text ?? null]]), transcribe: null, askTranscription: null, precheck: check ? new AbortController() : null,
       check: check ? { abs, duration } : null, askPaid: o.askPaid === true, language: o.language ?? null,
     };
@@ -559,7 +570,7 @@ export class VideoAnalysisService {
         const wav = join(tmp, 'audio.wav');
         if (await extractWav(this.ff, abs, wav, signal, duration)) {
           if ((await silenceRatio(this.ff, wav, duration, signal)) >= SILENCE_NO_SPEECH) kind = 'none-no-speech';
-          else if (this.deps.transcriber && (method = entry.transcribe ?? (entry.askPaid ? await this.freeMethod(duration) : null)) !== 'none') {
+          else if (this.deps.transcriber && (method = entry.transcribe ?? (entry.automatic ? await this.savedMethod(duration) : entry.askPaid ? await this.freeMethod(duration) : null)) !== 'none') {
             // The transcriber's failures are written for the user (its own translated lines, the provider's errors): kept as they are.
             const tr = await this.deps.transcriber.transcribe({ ref, file: primary, jobId, wav, durationSec: duration, signal, ...(method ? { method } : {}) })
               .catch((err: unknown) => { throw (err as Error)?.name === 'AbortError' || signal.aborted ? err : new AnalysisFailure(errText(err)); });
@@ -646,6 +657,12 @@ export class VideoAnalysisService {
    * `askPaid` with no choice made (the audio check asked nothing, failed or ran out of time): what the settings give now when
    * it is free, else no transcript. Told to the transcriber by name, so it resolves nothing itself.
    */
+  /** Service API: an automatic analysis's transcription: the saved method when it runs as it is, else none (nobody to ask). */
+  private async savedMethod(duration: number): Promise<TranscribeMethod | 'none'> {
+    const plan = await this.deps.transcriber?.plan(duration).catch(() => null);
+    return plan && 'run' in plan ? plan.run : 'none';
+  }
+
   private async freeMethod(duration: number): Promise<'whisper' | 'none'> {
     const plan = await this.deps.transcriber?.plan(duration, { askPaid: true }).catch(() => null);
     return plan && 'run' in plan && plan.run === 'whisper' ? 'whisper' : 'none';
