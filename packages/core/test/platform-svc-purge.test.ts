@@ -27,6 +27,7 @@ import { ServerJobGate } from '../src/platform/server-job-gate.ts';
 import { StorageService } from '../src/platform/storage/storage-service.ts';
 import { ServiceClients } from '../src/platform/svc/clients.ts';
 import { serverTrashMove } from '../src/platform/server-trash.ts';
+import { CreativeSideStateStore } from '../src/creatives/creative-side-state.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
@@ -114,6 +115,8 @@ beforeEach(async () => {
   errors = [];
   crashAt = null;
   pauseAt = null;
+  compositionInputs = {};
+  withPicture = true;
   await boot();
 });
 afterEach(async () => {
@@ -177,16 +180,20 @@ const settled = async (who: Who, jobId: string) => {
 };
 
 /** The run writes one still composition per format, a copy of the picture in each composition and in the work folder. */
+/** Inputs a composition takes beside the picture (by file name inside its `assets/`): `null` means no picture at all. */
+let compositionInputs: Record<string, Buffer> = {};
+let withPicture = true;
 const finishWithCopies = (run: ControlledRun) => {
   const block = parseStudioBlock(run.req.prompt)!;
   for (const f of block.formats) {
     const d = join(run.req.cwd, f.compositionDir!);
     mkdirSync(join(d, 'assets'), { recursive: true });
-    writeFileSync(join(d, 'assets', 'photo.png'), PNG);
+    if (withPicture) writeFileSync(join(d, 'assets', 'photo.png'), PNG);
+    for (const [name, bytes] of Object.entries(compositionInputs)) writeFileSync(join(d, 'assets', name), bytes);
     writeFileSync(join(d, 'composition.json'), JSON.stringify({ $schema: 'motion-studio/composition@1', width: f.width, height: f.height, fps: 30, duration: 0, background: '#112233', fonts: [], scenes: [], tracks: [] }));
     const creativeDir = d.slice(0, d.lastIndexOf(`${'/'}outputs${'/'}`));
     mkdirSync(join(creativeDir, 'work'), { recursive: true });
-    writeFileSync(join(creativeDir, 'work', 'picture-copy.png'), PNG);
+    if (withPicture) writeFileSync(join(creativeDir, 'work', 'picture-copy.png'), PNG);
   }
   run.emit({ kind: 'usage', live: false, tokens: { input: 10, output: 100, cacheRead: 0, cacheWrite: 0 }, costUsd: 0.01 });
   run.finish({ write: false });
@@ -480,5 +487,97 @@ describe('true deletion', () => {
     expect(existsSync(foreign)).toBe(true);
     expect(existsSync(other)).toBe(true);
     expect(errors).toEqual([]);
+  });
+  it('only the renders are hunted: a brand logo, a font and another client photo the composition also used stay everywhere', async () => {
+    const s = await setup();
+    const A = svcOf(s.key);
+    const LOGO = Buffer.concat([PNG, Buffer.from('logo')]);
+    const FONT = randomBytes(256);
+    const OTHER = Buffer.concat([PNG, Buffer.from('another client photo')]);
+    const projectId = (await A('POST', '/projects', { externalRef: 'p-in', name: 'Inputs' })).json().projectId as string;
+    const projectDir = projectDirOf(s.ws, projectId);
+    mkdirSync(join(projectDir, 'brand'), { recursive: true });
+    writeFileSync(join(projectDir, 'brand', 'logo.png'), LOGO);
+    const add = async (ref: string, name: string, bytes: Buffer) => {
+      const up = multipart({ externalRef: ref }, { name, type: 'image/png', bytes });
+      const r = await app.inject({ method: 'POST', url: `/api/svc/v1/projects/${projectId}/assets`, headers: { authorization: `Bearer ${s.key}`, ...up.headers }, payload: up.payload });
+      expect(r.statusCode, r.body).toBe(201);
+      return r.json().assetId as string;
+    };
+    const assetId = await add('a-pic', 'patient.png', PNG);
+    const otherId = await add('a-other', 'other.png', OTHER);
+    // A creative whose composition takes the picture, the logo, the font and the other photo; another one without the picture.
+    compositionInputs = { 'logo.png': LOGO, 'font.woff2': FONT, 'other.png': OTHER };
+    const one = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-1', kind: 'single', brief: 'Poster', assetIds: [assetId, otherId] });
+    finishWithCopies(await runner.next(runner.runs.length));
+    expect(await settled(A, one.json().jobId as string)).toMatchObject({ status: 'done' });
+    withPicture = false;
+    const two = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-2', kind: 'single', brief: 'Banner', assetIds: [otherId] });
+    finishWithCopies(await runner.next(runner.runs.length));
+    expect(await settled(A, two.json().jobId as string)).toMatchObject({ status: 'done' });
+    // Another project's download sharing the font.
+    const otherDownload = join(dir, 'downloads', s.ws, '0123456789abcdef');
+    mkdirSync(otherDownload, { recursive: true });
+    writeFileSync(join(otherDownload, 'meta.json'), JSON.stringify({ project: 'elsewhere', createdAt: Date.now() }));
+    writeFileSync(join(otherDownload, 'font.woff2'), FONT);
+
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(200);
+    expect(filesWith(projectDir, PNG_SHA)).toEqual([]);
+    expect(existsSync(join(projectDir, 'brand', 'logo.png'))).toBe(true);
+    expect(existsSync(join(projectDir, 'assets', internalOf(otherId)))).toBe(true);
+    expect((await A('GET', `/projects/${projectId}/assets`)).json().assets.map((a: { assetId: string }) => a.assetId)).toEqual([otherId]);
+    const twoDir = join(projectDir, 'creatives', internalOf(two.json().creativeId as string));
+    expect(filesWith(twoDir, sha(LOGO)).length).toBeGreaterThan(0);
+    expect(filesWith(twoDir, sha(FONT)).length).toBeGreaterThan(0);
+    expect(filesWith(twoDir, sha(OTHER)).length).toBeGreaterThan(0);
+    expect(existsSync(join(otherDownload, 'font.woff2'))).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it('a creative purge removes the sessions known only to the side state and the run records (a stopped turn)', async () => {
+    const s = await setup();
+    const { A, projectId, creativeId, projectDir } = await makeAll(s, 'one');
+    const slug = internalOf(creativeId);
+    const stopped = '33333333-aaaa-4bbb-8ccc-000000000001';
+    const failed = '33333333-aaaa-4bbb-8ccc-000000000002';
+    const file = (await new CreativeSideStateStore(join(dir, 'workspaces', s.ws, '.config')).fileFor(projectDir, slug))!;
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ stoppedSession: { sessionId: stopped, at: new Date().toISOString(), jobId: 'x' } }));
+    p.db.prepare('INSERT INTO agent_runs (id, job_id, workspace_id, project, creative, kind, session_id, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('run-x', 'job-x', s.ws, slugOf(projectId), slug, 'creative', failed, Date.now());
+    const a = fakeSession('acc-1', 'x', stopped, '/sandbox/p');
+    const b = fakeSession('acc-1', 'x', failed, '/sandbox/p');
+    expect((await A('DELETE', `/creatives/${creativeId}`)).statusCode).toBe(200);
+    expect(existsSync(a)).toBe(false);
+    expect(existsSync(b)).toBe(false);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('while a purge runs no job of the project starts, whoever enqueues it, and nothing is written after the outputs go', async () => {
+    const s = await setup();
+    const { A, assetId, creativeId, projectDir } = await makeAll(s, 'one');
+    const cdir = join(projectDir, 'creatives', internalOf(creativeId));
+    const turnKey = coreQueue!.list().find((j) => j.kind === 'creative')!.key;
+    pauseAt = 'remove-outputs';
+    const del = A('DELETE', `/assets/${assetId}`);
+    await vi.waitFor(() => expect(pauseAt).toBeNull());
+    // A settle hook or an auto-run enqueueing a render of the version: refused at the queue, its run never called.
+    let ran = false;
+    const late = coreQueue!.enqueue({
+      key: `render:${turnKey.slice('creative:'.length)}:v1`, kind: 'render', lane: 'render', label: 'late',
+      run: async () => { ran = true; mkdirSync(join(cdir, 'outputs', 'v1'), { recursive: true }); writeFileSync(join(cdir, 'outputs', 'v1', 'late.png'), PNG); },
+    });
+    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === late.id)?.state).toBe('failed'));
+    expect(coreQueue!.list().find((j) => j.id === late.id)?.error).toBe('project-purging');
+    const redirect = await app.inject({ method: 'POST', url: `/api/w/${s.ws}/jobs/${late.id}/redirect`, headers: { cookie: s.cookie }, payload: { clientId: 'c', text: 'x' } });
+    expect(redirect.statusCode, redirect.body).toBe(409);
+    resumePurge();
+    expect((await del).statusCode).toBe(200);
+    expect(ran).toBe(false);
+    expect(existsSync(join(cdir, 'outputs', 'v1'))).toBe(false);
+    expect(filesWith(projectDir, PNG_SHA)).toEqual([]);
+    // Released: the project's jobs start again.
+    const after = coreQueue!.enqueue({ key: `${turnKey}:after`, kind: 'render', lane: 'render', label: 'after', run: async () => {} });
+    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === after.id)?.state).toBe('succeeded'));
   });
 });

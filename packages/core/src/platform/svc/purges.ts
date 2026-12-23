@@ -1,5 +1,7 @@
-import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { CreativeSideStateStore } from '../../creatives/creative-side-state.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { lockScopeOf } from '@motion-studio/shared';
 import type { DownloadArea } from '../../creatives/download-area.ts';
@@ -179,7 +181,21 @@ export class SvcPurges {
       sessionRoots: () => this.sessionRoots(),
       // A duplicate of the purged bytes that is another live asset of the same client stays (the event says how many).
       keepDuplicate: (file) => objects.liveOfProject(ws, slug).some((o) => o.kind === 'asset' && o.internalId === file && o.publicId !== owner.objectId && o.clientId === objects.byPublicId(owner.objectId)?.clientId),
-      cancelJobs: (target) => host.cancelProjectJobs(ws, slug, target.kind === 'creative' ? target.id : undefined),
+      // Every job of the project, a creative's purge too: another creative's agent could be copying its files.
+      cancelJobs: () => host.cancelProjectJobs(ws, slug),
+      sessionIdsOf: async (target) => {
+        const rows = (target.kind === 'creative'
+          ? this.deps.db.prepare('SELECT DISTINCT session_id AS s FROM agent_runs WHERE workspace_id = ? AND project = ? AND creative = ? AND session_id IS NOT NULL').all(ws, slug, target.id!)
+          : this.deps.db.prepare('SELECT DISTINCT session_id AS s FROM agent_runs WHERE workspace_id = ? AND project = ? AND session_id IS NOT NULL').all(ws, slug)) as Array<{ s: string }>;
+        const ids = new Set(rows.map((r) => r.s));
+        // A creative's side state: a stopped turn's session, its group coordinator's, the brief session it forks.
+        if (target.kind === 'creative') {
+          const file = await new CreativeSideStateStore(configDir).fileFor(projectDir, target.id!);
+          const text = file ? await readFile(file, 'utf8').catch(() => '') : '';
+          for (const m of text.matchAll(/"sessionId"\s*:\s*"([A-Za-z0-9-]{8,80})"/g)) ids.add(m[1]!);
+        }
+        return [...ids];
+      },
       storage: storage ? {
         purgeBlobs: (dir) => storage.purgeBlobs(dir),
         purgeUnit: () => storage.purgeUnit(ws, slug),
@@ -189,10 +205,17 @@ export class SvcPurges {
         for (const job of jobsOf(target)) await forgetTurnOutcome(configDir, job.internalId);
         if (target.kind === 'creative') {
           this.deps.db.prepare('DELETE FROM creative_locks WHERE workspace_id = ? AND project = ? AND scope = ?').run(ws, slug, lockScopeOf(target.id!));
+          const file = await new CreativeSideStateStore(configDir).fileFor(projectDir, target.id!);
+          if (file) await rm(file, { force: true });
         }
         if (target.kind === 'project') {
           this.deps.db.prepare('DELETE FROM creative_locks WHERE workspace_id = ? AND project = ?').run(ws, slug);
           await host.integrity.forget(projectDir);
+          // The side state of all its creatives (keyed by the project's real path, as the core saw it).
+          const parent = await realpath(dirname(projectDir)).catch(() => dirname(projectDir));
+          for (const p of new Set([join(parent, slug), resolve(projectDir)])) {
+            await rm(join(configDir, 'creative-state', createHash('sha256').update(p).digest('hex').slice(0, 32)), { recursive: true, force: true });
+          }
         }
       },
       onPurged: async (target, info) => {

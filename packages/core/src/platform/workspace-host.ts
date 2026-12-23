@@ -14,7 +14,7 @@ import type { Git } from '../git.ts';
 import { LanguageController, t } from '../i18n.ts';
 import type { JobQueue } from '../jobs/job-queue.ts';
 import { IntegrityStore } from '../project-integrity.ts';
-import { jobTouches } from '../project-removal.ts';
+import { jobTouches, keyInProject } from '../project-removal.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
 import type { DraftPlatform } from '../creatives/local-sync.ts';
@@ -358,6 +358,16 @@ export class WorkspaceHost {
 
   private isHeld(ws: string, slug: string): boolean { return this.held.has(`${ws}\0${slug}`); }
 
+  /** The held project a job key of the workspace belongs to, or null. */
+  private heldSlugOf(ws: string, key: string): string | null {
+    const root = join(this.opts.dataDir, 'workspaces', ws, 'projects');
+    for (const k of this.held.keys()) {
+      const [w, slug] = k.split('\0') as [string, string];
+      if (w === ws && keyInProject(key, root, slug)) return slug;
+    }
+    return null;
+  }
+
   /** Service API (a revoked client): cancels these jobs of the workspace (the ones still queued or running) and waits. */
   async cancelJobs(ws: string, jobIds: readonly string[], timeoutMs = 120_000): Promise<void> {
     const queue = this.queues.get(ws);
@@ -453,7 +463,12 @@ export class WorkspaceHost {
       },
       // Deleting a project: its folder goes to the Cestino (recorded with who deleted it), `project.deleted` is audited.
       automaticClientOf: (slug) => this.objects.byInternal('project', id, slug, slug)?.clientId ?? null,
-      onQueue: (queue) => { this.queues.set(id, queue); this.opts.baseDeps.onQueue?.(queue); },
+      onQueue: (queue) => {
+        this.queues.set(id, queue);
+        // No job of a project held by a purge starts (settle hooks, auto-runs, queued requests, analyses...).
+        queue.setGuard((spec) => (this.heldSlugOf(id, spec.key) !== null ? 'project-purging' : null));
+        this.opts.baseDeps.onQueue?.(queue);
+      },
       onServiceJobSettled: (jobId) => {
         for (const fn of [...this.jobSettledListeners]) {
           try { fn(id, jobId); } catch { /* a listener never stops the others */ }
@@ -560,9 +575,13 @@ export class WorkspaceHost {
       return refuse(403, 'role', need === 'blocked' ? t().platform.notOnServer : t().platform.roleTooLow);
     }
     // Service API (spec §7): while a project is purged nothing writes into it, whoever asks (people, the MCP, clients).
-    const slugParam = (req.params as Record<string, string> | undefined)?.slug;
-    if (req.method !== 'GET' && req.method !== 'HEAD' && slugParam !== undefined && this.isHeld(workspaceId, slugParam)) {
-      return refuse(409, 'project-purging', t().platform.projectPurging);
+    const routeParams = (req.params as Record<string, string> | undefined) ?? {};
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      if (routeParams.slug !== undefined && this.isHeld(workspaceId, routeParams.slug)) return refuse(409, 'project-purging', t().platform.projectPurging);
+      // Words to a running job (redirect, a console message, stop...): refused when the job is a held project's.
+      const jobId = pattern.startsWith('/api/jobs/') ? routeParams.id : pattern.startsWith('/api/console/') ? routeParams.job : undefined;
+      const key = jobId !== undefined ? this.queues.get(workspaceId)?.list().find((j) => j.id === jobId)?.key : undefined;
+      if (key !== undefined && this.heldSlugOf(workspaceId, key) !== null && !/\/(cancel|stop)$/.test(pattern)) return refuse(409, 'project-purging', t().platform.projectPurging);
     }
     // Task 8 (spec §11): a change to a creative, or to the brand kit, locked by someone else is refused; a free one is taken
     // by this change. The creative lock and the project lock never block each other. Bridge calls never get here: the agent

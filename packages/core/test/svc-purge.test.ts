@@ -41,7 +41,7 @@ function depsFor(dir: string, git: Git, over: Partial<PurgeDeps> = {}): PurgeDep
   const calls: string[] = [];
   return {
     calls, projectDir: dir, journalDir: join(root, 'journals'), git, downloads: new DownloadArea(join(root, 'downloads')), storage: null,
-    trashDir: join(root, 'trash'), purgeProjectTrash: async () => 0, sessionRoots: async () => [join(root, 'claude', 'projects')], keepDuplicate: () => false,
+    trashDir: join(root, 'trash'), purgeProjectTrash: async () => 0, sessionRoots: async () => [join(root, 'claude', 'projects')], keepDuplicate: () => false, sessionIdsOf: async () => [],
     cancelJobs: async (t) => { calls.push(`cancel:${t.kind}`); },
     forgetRecords: async (t) => { calls.push(`records:${t.kind}`); },
     onPurged: async (t) => { calls.push(`purged:${t.kind}`); },

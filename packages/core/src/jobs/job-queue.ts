@@ -171,9 +171,18 @@ export class JobQueue {
     this.entries.unshift(entry);
     this.trim();
     this.update(entry);
+    // Service API (true deletion): a job of a project being purged never starts, whoever enqueues it (a settle hook, an
+    // auto-run, an analysis): it ends at once as failed, its `onFailedBeforeStart` cleaning up.
+    const refused = this.guard?.(spec) ?? null;
+    if (refused !== null) { this.failQueued(id, refused); return { ...entry.summary }; }
     this.pump();
     return { ...entry.summary };
   }
+
+  private guard: ((spec: JobSpec) => string | null) | null = null;
+
+  /** Service API: `guard(spec)` answers why a job must not start (its error), or null; the jobs enqueued from now on ask it. */
+  setGuard(guard: ((spec: JobSpec) => string | null) | null): void { this.guard = guard; }
 
   cancel(id: string): boolean {
     const entry = this.entries.find((e) => e.summary.id === id);

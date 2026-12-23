@@ -44,3 +44,8 @@ export function jobTouches(j: JobSummary, root: string, slug: string, creative?:
   const parts = j.key.split(':');
   return parts.some((p, i) => p === tag && parts[i + 1] === slug && parts[i + 2] === creative);
 }
+
+/** Whether a job key (any state) belongs to project `slug` of workspace `root`, by `projectBusy`'s rule. */
+export function keyInProject(key: string, root: string, slug: string): boolean {
+  return projectBusy([{ key, state: 'queued' } as JobSummary], root, slug);
+}
