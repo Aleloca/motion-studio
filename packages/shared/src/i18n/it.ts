@@ -5003,6 +5003,8 @@ export const it: Messages = {
     emailInvalid: 'Inserisci un indirizzo email valido.',
     selfChange: 'Non puoi togliere a te stesso i diritti di amministratore né disattivare il tuo account.',
     roleRequired: 'Devi essere amministratore di questo spazio di lavoro.',
+    serviceWebhookUrlInvalid: 'L\'indirizzo del webhook deve essere un indirizzo https pubblico.',
+    serviceClientRevoked: 'Questo client di servizio è stato revocato.',
     limitAboveServer: (p) => `Il limite dello spazio di lavoro non può superare quello del server: al massimo ${p.max}.`,
     roleTooLow: 'Il tuo ruolo in questo spazio di lavoro non lo consente.',
     lockedBy: (p) => `La sta modificando ${p.name}: chiedi di subentrare, oppure aspetta che finisca.`,

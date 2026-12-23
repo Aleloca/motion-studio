@@ -13,7 +13,8 @@ export type PlatformErrorCode =
   | 'review-not-found' | 'review-link-exists' | 'review-read-only' | 'review-round-closed' | 'review-not-yours'
   | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'invalid-client' | 'totp-required' | 'bad-totp'
   | 'plugin-retired'
-  | 'workspace-gone' | 'name-mismatch' | 'trash-busy' | 'connector-not-allowed' | 'mcp-not-allowed';
+  | 'workspace-gone' | 'name-mismatch' | 'trash-busy' | 'connector-not-allowed' | 'mcp-not-allowed'
+  | 'webhook-url' | 'service-client-revoked';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {

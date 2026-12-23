@@ -114,6 +114,24 @@ describe('platform db', () => {
     p.close();
   });
 
+  it('v17: the service tables exist and a v16 database upgrades with its rows kept', () => {
+    const p = openPlatformDb(dir);
+    addUser(p.db, 'u1');
+    p.db.prepare(`INSERT INTO workspaces (id, name, created_at, created_by) VALUES ('w1','W',1,'u1')`).run();
+    p.db.exec(`DROP TABLE svc_outbox; DROP TABLE svc_idempotency; DROP TABLE service_objects; DROP TABLE service_clients; DELETE FROM schema_version WHERE version >= 17;`);
+    p.close();
+    const again = openPlatformDb(dir);
+    const names = (again.db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as { name: string }[]).map((r) => r.name);
+    for (const t of ['service_clients', 'service_objects', 'svc_idempotency', 'svc_outbox']) expect(names).toContain(t);
+    expect(again.db.prepare('SELECT id, name FROM workspaces').all()).toEqual([{ id: 'w1', name: 'W' }]);
+    expect(again.db.prepare('SELECT COUNT(*) AS n FROM users').get()).toEqual({ n: 1 });
+    again.db.prepare(`INSERT INTO service_clients (id, workspace_id, name, key_prefix, key_hash, created_by, created_at) VALUES ('c1','w1','Trion','mss_abcdefgh','h','u1',1)`).run();
+    expect(() => again.db.prepare(`INSERT INTO service_objects (public_id, client_id, kind, external_ref, workspace_id, internal_id, created_at) VALUES ('p','c1','video','x','w1','i',1)`).run()).toThrow();
+    again.db.prepare(`DELETE FROM workspaces WHERE id = 'w1'`).run();
+    expect(again.db.prepare('SELECT COUNT(*) AS n FROM service_clients').get()).toEqual({ n: 0 });
+    again.close();
+  });
+
   it('deleting a user cascades to sessions and memberships', () => {
     const p = openPlatformDb(dir);
     addUser(p.db, 'u1');

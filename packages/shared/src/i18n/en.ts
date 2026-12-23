@@ -5071,6 +5071,8 @@ export const en = {
     emailInvalid: 'Enter a valid email address.',
     selfChange: 'You cannot remove your own administrator rights or disable your own account.',
     roleRequired: 'You need to be an administrator of this workspace.',
+    serviceWebhookUrlInvalid: 'The webhook address must be a public https address.',
+    serviceClientRevoked: 'This service client was revoked.',
     limitAboveServer: (p: { max: number }) => `A workspace limit cannot be above the server's: at most ${p.max}.`,
     roleTooLow: 'Your role in this workspace does not allow this.',
     lockedBy: (p: { name: string }) => `${p.name} is editing this right now: ask to take over, or wait until they are done.`,

@@ -34,6 +34,8 @@ import { registerPreviewForward } from './preview-forward.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
 import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
 import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts';
+import { registerServiceClientRoutes } from './svc/client-routes.ts';
+import { ServiceClients } from './svc/clients.ts';
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
@@ -272,6 +274,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       now, ...claudeOpts, audit: ctx.audit, onChanged: () => { claudeOpts?.onChanged?.(); backupSoon(); },
     });
 
+  // The platforms that call the service API with their own key (keys and webhook secrets live only in the database).
+  const serviceClients = new ServiceClients(store.db, deps.secretKey, now, backupSoon);
+
   // The queue limits (spec §17): the gate the cores wait at, the one the routes change. Final review B1-M4: only a gate the
   // cores really wait at (the deps' or the host's); without one the limit routes are not registered (no limits that
   // nothing enforces).
@@ -463,6 +468,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     registerBudgetRoutes(scope, ctx, budgets);
     registerClaudeAccountWorkspaceRoutes(scope, ctx, claudeAccounts);
+    registerServiceClientRoutes(scope, ctx, serviceClients);
     if (jobGate) registerQueueLimitWorkspaceRoutes(scope, ctx, jobGate);
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.

@@ -7,7 +7,7 @@ const DAY = 86_400_000;
  * The audit's `client` of a request: a person's own Claude through the remote MCP (`via`; `plugin` for the local plugin's
  * rows, before 0.3.0), the desktop app (Electron's user agent) or a browser.
  */
-export function clientOf(userAgent: string | undefined, via?: 'plugin' | 'mcp'): 'browser' | 'desktop' | 'plugin' | 'mcp' {
+export function clientOf(userAgent: string | undefined, via?: 'plugin' | 'mcp' | 'service'): 'browser' | 'desktop' | 'plugin' | 'mcp' | 'service' {
   if (via) return via;
   return /\bElectron\//.test(userAgent ?? '') ? 'desktop' : 'browser';
 }
@@ -17,7 +17,7 @@ export function clientOf(userAgent: string | undefined, via?: 'plugin' | 'mcp'):
  * the local plugin, retired at 0.3.0 (no request carries it any more; older records still read).
  */
 export interface PluginVia {
-  via?: 'plugin' | 'mcp';
+  via?: 'plugin' | 'mcp' | 'service';
   tokenName?: string;
 }
 
@@ -29,6 +29,10 @@ export interface PluginVia {
  */
 export function auditActorOf(a: { userId: string; label: string; ip?: string | null } & PluginVia):
   Pick<AuditEntryInput, 'actorType' | 'actorId' | 'actorLabel' | 'ip' | 'client'> {
+  // A service client (a platform with its own key) is its own kind of actor: the client's name, `service` as the client.
+  if (a.via === 'service') {
+    return { actorType: 'client', actorId: a.userId, actorLabel: a.tokenName ?? a.label, ip: a.ip ?? null, client: 'service' };
+  }
   if (a.via === 'plugin' || a.via === 'mcp') {
     return { actorType: 'plugin', actorId: a.userId, actorLabel: `${a.label} · ${a.tokenName ?? '?'}`, ip: a.ip ?? null, client: a.via };
   }

@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -413,6 +413,60 @@ const MIGRATIONS: Record<number, string> = {
     DROP TABLE workspace_usage;
     ALTER TABLE workspace_usage_v16 RENAME TO workspace_usage;
     CREATE INDEX workspace_usage_workspace_month ON workspace_usage (workspace_id, month);
+  `,
+  17: `
+    CREATE TABLE IF NOT EXISTS service_clients (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      key_prefix TEXT NOT NULL,
+      key_hash TEXT NOT NULL,
+      prev_key_hash TEXT,
+      prev_key_until INTEGER,
+      webhook_url TEXT,
+      webhook_secret_enc TEXT,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER,
+      revoked_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS service_clients_workspace ON service_clients (workspace_id);
+    CREATE INDEX IF NOT EXISTS service_clients_key_hash ON service_clients (key_hash);
+    CREATE TABLE IF NOT EXISTS service_objects (
+      public_id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL REFERENCES service_clients(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('project','asset','creative','job')),
+      external_ref TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
+      project_slug TEXT,
+      internal_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      purged_at INTEGER,
+      UNIQUE (client_id, kind, external_ref)
+    );
+    CREATE TABLE IF NOT EXISTS svc_idempotency (
+      client_id TEXT NOT NULL REFERENCES service_clients(id) ON DELETE CASCADE,
+      route TEXT NOT NULL,
+      key TEXT NOT NULL,
+      body_hash TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending','done')),
+      response_status INTEGER,
+      response_body TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (client_id, route, key)
+    );
+    CREATE TABLE IF NOT EXISTS svc_outbox (
+      event_id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL REFERENCES service_clients(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_at INTEGER NOT NULL,
+      delivered_at INTEGER,
+      failed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS svc_outbox_due ON svc_outbox (next_at) WHERE delivered_at IS NULL AND failed_at IS NULL;
   `,
 };
 
