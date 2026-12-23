@@ -3,6 +3,7 @@ import type { CreativeDetail, JobSummary } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { TurnOutcome } from '../../creatives/creative-turns.ts';
 import { KeyedMutex } from '../../keyed-mutex.ts';
+import { McpToolError } from '../mcp/tools/registry.ts';
 import { SVC_KIND_FORMATS, svcCreativeBody, svcCreativeInput, type SvcCreativeInput } from './brief.ts';
 import { SvcError } from './errors.ts';
 import { registerSvcRoute, type SvcContext } from './facade.ts';
@@ -104,12 +105,16 @@ const assetFilesOf = (ctx: SvcContext, project: Pick<SvcObject, 'projectSlug'>) 
 const tracked = new Map<string, Map<string, { internalId: string; creativePath: string }>>();
 const slots = new KeyedMutex();
 
+/**
+ * Whether a tracked job still takes a place. Fails closed: only `not-found` (its creative or project is gone) frees the
+ * place; any other error counts the job as still active.
+ */
 async function stillActive(ctx: SvcContext, e: { internalId: string; creativePath: string }): Promise<boolean> {
   try {
     const r = await ctx.call<CoreJobRead>('GET', `${e.creativePath}/jobs/${enc(e.internalId)}`);
     return r.job !== null && (r.job.state === 'queued' || r.job.state === 'running');
-  } catch {
-    return false;
+  } catch (err) {
+    return !(err instanceof McpToolError && err.status === 404);
   }
 }
 
@@ -187,11 +192,12 @@ registerSvcRoute({
       const body = svcCreativeBody(b, assetFilesOf(ctx, project));
       return withJobSlot(ctx, async () => {
         const made = await ctx.call<{ slug: string; job: JobSummary | null }>('POST', `${projectPath(project)}/creatives`, { ...body, ...(b.maxUsd !== undefined ? { maxUsd: b.maxUsd } : {}) });
+        // Checked before the creative is recorded: a retry never finds a creative without its job.
+        if (!made.job) throw new SvcError(500, 'internal', 'Something went wrong on the server.');
         const creative = ctx.objects.add({
           clientId: ctx.client.id, kind: 'creative', externalRef: b.externalRef, workspaceId: project.workspaceId, projectSlug: project.projectSlug, internalId: made.slug,
           meta: { kind: b.kind, format: body.brief.formats[0]!, slides: b.kind === 'carousel' ? body.brief.formats.length : null },
         });
-        if (!made.job) throw new SvcError(500, 'internal', 'Something went wrong on the server.');
         const job = ctx.objects.add({
           clientId: ctx.client.id, kind: 'job', externalRef: null, workspaceId: project.workspaceId, projectSlug: project.projectSlug, internalId: made.job.id,
           meta: { creativeId: creative.publicId },

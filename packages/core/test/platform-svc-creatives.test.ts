@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { JobSummary } from '@motion-studio/shared';
+import { exportJobPrefixOf, type JobSummary } from '@motion-studio/shared';
+import { z } from 'zod';
 import { parseStudioBlock } from '../src/creatives/prompt.ts';
 import { Git } from '../src/git.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
@@ -20,6 +21,9 @@ import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { ServerJobGate } from '../src/platform/server-job-gate.ts';
 import { ServiceClients } from '../src/platform/svc/clients.ts';
+import { registerSvcRoute } from '../src/platform/svc/facade.ts';
+import { withJobSlot } from '../src/platform/svc/routes-creatives.ts';
+import type { JobQueue } from '../src/jobs/job-queue.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { WorkspaceVault } from '../src/platform/workspace-vault.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
@@ -39,6 +43,35 @@ let runner: ControlledRunner;
 let origin: string;
 let providerCalls: string[];
 let n = 0;
+/** The workspace core's job queue (one workspace per test). */
+let coreQueue: JobQueue | null;
+/** Ends the export jobs the test route started. */
+let releaseExports: () => void;
+
+/**
+ * A test-only service route standing in for Task 6's export: it starts, through `withJobSlot`, an export job of the client's
+ * creative (`mode: 'export'`, key under the creative's export prefix, held until `releaseExports`), or tracks a job whose
+ * creative the core cannot read (`mode: 'broken'`: a slug the core refuses with 400).
+ */
+registerSvcRoute({
+  method: 'POST', path: '/test-slot', schema: z.object({ creativeId: z.string(), mode: z.enum(['export', 'broken']) }),
+  openapi: { summary: 'test only' },
+  handler: async (ctx, req) => {
+    const b = req.body as { creativeId: string; mode: 'export' | 'broken' };
+    const creative = ctx.objects.get(ctx.client.id, 'creative', b.creativeId)!;
+    return withJobSlot(ctx, async () => {
+      if (b.mode === 'broken') {
+        const job = ctx.objects.add({ clientId: ctx.client.id, kind: 'job', externalRef: null, workspaceId: creative.workspaceId, projectSlug: creative.projectSlug, internalId: '0b3c9a4e-1111-4222-8333-944455556666', meta: { creativeId: creative.publicId } });
+        return { job, creative: { ...creative, internalId: 'Not A Slug' }, result: { status: 201, body: { jobId: job.publicId } } };
+      }
+      const turnKey = coreQueue!.list().find((j) => j.kind === 'creative' && j.key.endsWith(`:${creative.internalId}`))!.key;
+      const held = new Promise<void>((resolve) => { const prev = releaseExports; releaseExports = () => { prev(); resolve(); }; });
+      const started = coreQueue!.enqueue({ key: `${exportJobPrefixOf(turnKey)}abcd`, kind: 'export', lane: 'export', label: 'export', run: async () => { await held; } });
+      const job = ctx.objects.add({ clientId: ctx.client.id, kind: 'job', externalRef: null, workspaceId: creative.workspaceId, projectSlug: creative.projectSlug, internalId: started.id, meta: { creativeId: creative.publicId } });
+      return { job, creative, result: { status: 201, body: { jobId: job.publicId } } };
+    });
+  },
+});
 
 const fakeFetch = (async (url: string) => {
   providerCalls.push(String(url));
@@ -50,11 +83,14 @@ beforeEach(async () => {
   key = randomBytes(32);
   runner = new ControlledRunner();
   providerCalls = [];
+  coreQueue = null;
+  releaseExports = () => {};
   p = openPlatformDb(dir);
   host = new WorkspaceHost({
     dataDir: dir, store: p, secretKey: key, jobGate: new ServerJobGate({ store: p }),
     baseDeps: {
       git: new Git(), runner, doctor: async () => [], sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [],
+      onQueue: (q) => { coreQueue = q; },
       media: NoMediaTools, mcpCommand: [process.execPath, join(dir, 'never-started-mcp.mjs')],
       providerHttp: { fetch: fakeFetch, lookup: async () => [{ address: '93.184.216.34', family: 4 as const }] },
       fontsHttp: { fetch: async () => new Response('no', { status: 404 }) },
@@ -68,6 +104,7 @@ beforeEach(async () => {
   host.setPlatformPort(address.port);
 });
 afterEach(async () => {
+  releaseExports();
   for (const r of runner.runs) r.end();
   await app?.close();
   p?.close();
@@ -296,5 +333,33 @@ describe('creatives and jobs', () => {
     finishRun(await runner.next(0));
     await s.coreState(ids[0]!, 'succeeded');
     expect((await s.A('POST', `/projects/${pid}/creatives`, carousel('c5'))).statusCode).toBe(201);
+  });
+  it('an export job of the client\'s creative counts toward the 4', async () => {
+    const s = await setup();
+    oneAgentAtATime();
+    const pid = await s.project(s.A, 'site-6');
+    const made: Array<{ creativeId: string; jobId: string }> = [];
+    for (let i = 1; i <= 3; i++) made.push((await s.A('POST', `/projects/${pid}/creatives`, carousel(`e${i}`))).json());
+    const exp = await s.A('POST', '/test-slot', { creativeId: made[0]!.creativeId, mode: 'export' });
+    expect(exp.statusCode, exp.body).toBe(201);
+    // The core's job route sees the creative's export job.
+    expect((await s.A('GET', `/jobs/${exp.json().jobId}`)).json()).toMatchObject({ status: 'running' });
+    const fifth = await s.A('POST', `/projects/${pid}/creatives`, carousel('e5'));
+    expect([fifth.statusCode, fifth.json().error?.code]).toEqual([429, 'rate-limited']);
+    // The export ends: its place is free.
+    releaseExports();
+    await s.coreState(exp.json().jobId, 'succeeded');
+    expect((await s.A('POST', `/projects/${pid}/creatives`, carousel('e5'))).statusCode).toBe(201);
+  });
+
+  it('the limit fails closed: a tracked job the core cannot read (not a 404) still takes its place', async () => {
+    const s = await setup();
+    oneAgentAtATime();
+    const pid = await s.project(s.A, 'site-7');
+    const made: Array<{ creativeId: string; jobId: string }> = [];
+    for (let i = 1; i <= 3; i++) made.push((await s.A('POST', `/projects/${pid}/creatives`, carousel(`f${i}`))).json());
+    expect((await s.A('POST', '/test-slot', { creativeId: made[0]!.creativeId, mode: 'broken' })).statusCode).toBe(201);
+    const fifth = await s.A('POST', `/projects/${pid}/creatives`, carousel('f5'));
+    expect([fifth.statusCode, fifth.json().error?.code]).toEqual([429, 'rate-limited']);
   });
 });

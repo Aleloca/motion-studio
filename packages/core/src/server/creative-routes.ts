@@ -3,7 +3,7 @@ import { recoverRenameJournal } from '../library/rename-recovery.ts';
 import { lstat, readdir, rm } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, exportDate, type ExportDownload, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey } from '@motion-studio/shared';
+import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, exportDate, type ExportDownload, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey, exportJobPrefixOf } from '@motion-studio/shared';
 import { z } from 'zod';
 import { brandJobKey } from '../brand/brand-analysis.ts';
 import type { BriefClaim, BriefSessionService } from '../brief/brief-session.ts';
@@ -812,7 +812,9 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     const ref = await refOf(req.params.slug, req.params.c);
     await ref.store.get(ref.creativeSlug); // 404 for unknown creatives
     const job = ctx.jobs().find((j) => j.id === req.params.id) ?? null;
-    if (job && job.key !== creativeJobKey(ref.root, ref.projectSlug, ref.creativeSlug)) throw new WorkspaceError(404, t().errors.notFound);
+    // The creative's turns and its exports (decision 974: one key per export, under the creative's prefix).
+    const key = creativeJobKey(ref.root, ref.projectSlug, ref.creativeSlug);
+    if (job && job.key !== key && !job.key.startsWith(exportJobPrefixOf(key)!)) throw new WorkspaceError(404, t().errors.notFound);
     const outcome = await ctx.svcJobs.outcome(ref, req.params.id);
     const cost = (await ctx.svcJobs.costs(ref.projectDir, [req.params.id])).get(req.params.id)!;
     return { job, outcome, costUsd: cost.costUsd, final: cost.final };

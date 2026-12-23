@@ -340,6 +340,8 @@ export interface ServerDeps {
   analysisFfExec?: CommandExec;
   /** The base time limit of the video analyses' audio check (default 60 s). Test seam. */
   analysisPrecheckMaxMs?: number;
+  /** Test seam: told the core's job queue once it exists. */
+  onQueue?: (queue: JobQueue) => void;
   /** Test seam: told the video analysis service once it exists. */
   onVideoAnalyses?: (s: VideoAnalysisService) => void;
   /** Test seam: told the subtitles service once it exists (and the creative turns, for its style turn). */
@@ -498,6 +500,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       if (job.kind === 'localize' && job.state !== 'queued' && job.state !== 'running') afterOtherJob?.(job.key, job.state);
     },
   });
+  deps.onQueue?.(queue);
   /**
    * Server phase 4, Task 9 (spec §10, §11; ruling T8-E): behind the platform, a job is acted on (its approvals answered, it
    * stopped, cancelled, redirected or written to) only by the person who started it, a workspace admin or a server admin.
