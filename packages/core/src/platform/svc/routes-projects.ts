@@ -254,7 +254,7 @@ registerSvcRoute({
   method: 'POST', path: '/projects/:p/assets',
   openapi: {
     summary: 'Add an asset',
-    description: `Either JSON { url, externalRef, fileName? } (an https address, fetched by the server; no private addresses; at most ${MAX_ASSET_MB} MB) or multipart/form-data with the part \`file\` and the field \`externalRef\`. One asset per externalRef: a repeat answers 200 with the existing asset; the externalRef of a purged asset stays taken (409 conflict). DELETE /assets/:a purges an asset.`,
+    description: `Either JSON { url, externalRef, fileName? } (an https address, fetched by the server; no private addresses; at most ${MAX_ASSET_MB} MB) or multipart/form-data with the part \`file\` and the field \`externalRef\` (one multipart upload at a time per client, two on the server: 429 rate-limited). One asset per externalRef: a repeat answers 200 with the existing asset; the externalRef of a purged asset stays taken (409 conflict). DELETE /assets/:a purges an asset.`,
     responses: { 201: { description: 'Added', schema: assetOut }, 200: { description: 'Already there', schema: assetOut } },
   },
   handler: async (ctx, req) => {

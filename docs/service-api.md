@@ -15,8 +15,9 @@ A workspace admin creates a **client** in the app (**Platforms**), gives it a na
 
 - Keys look like `mss_...`. Send `Authorization: Bearer mss_...` on every request. No cookies, no CSRF, JSON only (a file upload is multipart). A key opens nothing outside `/api/svc/v1`.
 - A client sees and changes only the projects it created, and their creatives, assets and jobs. It never sees the workspace's other projects. Anything else answers `404 not-found`.
+- People never change a client's projects: in the app, through the remote MCP or otherwise. The workspace's admins can read them and stop their jobs; members and viewers do not see them at all.
 - Costs and budgets are the workspace's. Spending is recorded under the client's name.
-- Admins **rotate** the key (the old one keeps working for 24 hours, so you can switch without a gap), rotate the webhook secret, change the URL, or **revoke** the client. Revoking stops the key at once and cancels the client's running jobs. Its projects stay, and an admin can purge them from the app.
+- Admins **rotate** the key (the old one keeps working for 24 hours, so you can switch without a gap; only the latest old key does: a second rotation within those 24 hours ends the oldest key at once), rotate the webhook secret, change the URL, or **revoke** the client. Revoking stops the key at once and cancels the client's running jobs. Its projects stay, and an admin can purge them from the app.
 - `GET /ping` answers the client's name: use it to check a key.
 
 ### Ids and external references
@@ -65,6 +66,7 @@ A **job** that fails carries its own `error` in `GET /jobs/:j` and in the webhoo
 - A creative takes **one turn at a time**: a turn on a creative that is busy answers `409 conflict`.
 - A job has a ceiling of **45 minutes**, then it fails with `timeout`.
 - Files: assets up to 200 MB. A URL must be `https`; private addresses are refused.
+- Multipart uploads: **one at a time** per client, and two at a time on the whole server; another one meanwhile answers `429 rate-limited` with `Retry-After`.
 - A carousel has 1 to 20 slides.
 
 ### Creatives: kinds and formats
@@ -79,7 +81,7 @@ A **job** that fails carries its own `error` in `GET /jobs/:j` and in the webhoo
 
 A wrong pairing answers `invalid-request`.
 
-- **Still images use still presets.** Carousels, singles and stories are still images, so the creative's formats are the catalog's still presets of the same pixel size: whatever you asked, `files[].format` shows `instagram-image-4x5`, `instagram-image-1x1` or `instagram-story-image-9x16` (for a carousel, with the slide's instance suffix after the first). A reel is the only video. `GET /creatives/:c` keeps reporting the format you asked for.
+- **Still images use still presets.** Carousels, singles and stories are still images, so the creative's formats are the catalog's still presets of the same pixel size: whatever you asked, `files[].format` shows `instagram-image-4x5`, `instagram-image-1x1` or `instagram-story-image-9x16`. A carousel's slides are instances of that format: slide 1 is the bare format (`instagram-image-4x5`), slide `n` from 2 on is `instagram-image-4x5@<n>` (`instagram-image-4x5@2`, `@3`, ...). A reel is the only video. `GET /creatives/:c` keeps reporting the format you asked for.
 - **A carousel's slide is its position**: `slides[i]` is slide `i + 1` and format instance `i + 1`; `files[].slide` is that 1-based position (`null` for the other kinds).
 - Agent questions in these projects are never asked: the agent decides and states its assumptions. Tool prompts are denied, so the agent goes on without that tool.
 
@@ -147,6 +149,8 @@ A picture may show a patient, so every `DELETE` (`/assets/:a`, `/creatives/:c`, 
 
 The answer is `200 { "purged": true }` once done, or `202 { "jobId" }` when it takes longer than 30 seconds (follow it with `GET /jobs/:j`). The `asset.purged`, `creative.purged` or `project.purged` event follows either way. A purge is a recoverable job: after a restart it resumes where it stopped.
 
+A purge that fails (its job ends `failed`, or the `DELETE` answers an error) is **not** done: the object stays live. The server tries it again by itself, from where it stopped, after 30 seconds and then less often (at most every hour); you can also send the same `DELETE` again at any time to retry it at once. Only the `*.purged` event, or `410 purged` on the id, says it is gone.
+
 **What is removed**
 
 - the file and its metadata, its description and analysis;
@@ -158,6 +162,8 @@ The answer is `200 { "purged": true }` once done, or `202 { "jobId" }` when it t
 - in the server's bucket: the blobs no manifest names any more, and the old versions of those keys (see [versioning](#for-self-hosters)).
 
 A purged creative also loses its folder, brief, caption, compositions and job records. A purged project loses its whole folder, its unit in the bucket with every blob, and its downloads.
+
+Text is the exception: the brief, caption and composition text of a purged asset's or creative's versions stay in the project's git history (never media: see the limits below) until the whole project is purged.
 
 **While it runs**, the project is held: new jobs and imports in it answer `409 conflict`, and its running jobs are cancelled first. **After it**, the ids answer `410 purged`, and their `externalRef` **stays taken**: a new object with it answers `409 conflict`. Audit lines and webhooks keep ids, never a file name you gave.
 
@@ -173,5 +179,6 @@ A purged creative also loses its folder, brief, caption, compositions and job re
 - **Object versioning.** True deletion removes the purged files' old versions from the bucket too, if it keeps versions. The access key then needs to list and delete versions (`s3:ListBucketVersions`, `s3:DeleteObjectVersion`). Use no Object Lock or retention rule: a version that cannot be deleted keeps a purged picture. See [Self-hosting](self-hosting.md).
 - **Migration.** The service API adds tables to `platform.sqlite` (migration 17). Copy the file before the first start of a version that has it.
 - **A new default format**, `instagram-story-image-9x16` (Instagram, Story image 9:16, 1080x1920), joins the built-in catalog: stories made through the API use it.
-- **Download links** of exports are made on `PLATFORM_ORIGIN` (else the request's own address): set it to the public address clients reach.
+- **Set `PLATFORM_ORIGIN`** to the public address clients reach: the download links of exports are made on it. Unset, `GET /jobs/:j` makes them on the request's own address, and the webhooks on the address the server listens on (its bind address, usually unreachable from outside).
+- **People and client projects.** A client's projects are its own: nobody changes them in the app or through the remote MCP. Workspace admins can open them read-only and stop their jobs; members and viewers do not see them.
 - **Jobs need the workspace's Claude account** like any agent work: with none, a job fails with `no-claude-account`.
