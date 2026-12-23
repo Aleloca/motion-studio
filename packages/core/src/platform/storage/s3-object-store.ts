@@ -157,6 +157,35 @@ export class S3ObjectStore implements ObjectStore {
     } while (token);
   }
 
+  async *versions(prefix: string): AsyncIterable<{ key: string; versionId: string }> {
+    let marker: { key: string; version: string } | undefined;
+    do {
+      const q = `?versions&max-keys=${this.pageSize}&prefix=${encodeURIComponent(prefix)}${marker ? `&key-marker=${encodeURIComponent(marker.key)}&version-id-marker=${encodeURIComponent(marker.version)}` : ''}`;
+      const res = await this.send('GET', this.url('', q));
+      if (!res.ok) await this.fail(res, `LIST VERSIONS ${prefix}`);
+      const xml = await res.text();
+      if (!/<ListVersionsResult[\s>]/.test(xml)) throw new StorageError('protocol', `LIST VERSIONS ${prefix}: not a listing`);
+      for (const m of xml.matchAll(/<(Version|DeleteMarker)>([\s\S]*?)<\/\1>/g)) {
+        const key = tag(m[2]!, 'Key');
+        const versionId = tag(m[2]!, 'VersionId');
+        if (key === undefined || versionId === undefined) throw new StorageError('protocol', `LIST VERSIONS ${prefix}: a malformed entry`);
+        yield { key, versionId };
+      }
+      if (tag(xml, 'IsTruncated') === 'true') {
+        const key = tag(xml, 'NextKeyMarker');
+        const version = tag(xml, 'NextVersionIdMarker');
+        if (!key || version === undefined) throw new StorageError('protocol', `LIST VERSIONS ${prefix}: truncated listing without a marker`);
+        marker = { key, version };
+      } else marker = undefined;
+    } while (marker);
+  }
+
+  async deleteVersion(key: string, versionId: string): Promise<void> {
+    const res = await this.send('DELETE', this.url(key, `?versionId=${encodeURIComponent(versionId)}`));
+    if (!res.ok && res.status !== 404) await this.fail(res, `DELETE ${key} (a version)`);
+    await res.body?.cancel();
+  }
+
   async delete(key: string): Promise<void> {
     const res = await this.send('DELETE', this.url(key));
     if (!res.ok && res.status !== 404) await this.fail(res, `DELETE ${key}`);

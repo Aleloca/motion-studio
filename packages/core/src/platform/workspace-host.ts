@@ -12,7 +12,9 @@ import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
 import type { Git } from '../git.ts';
 import { LanguageController, t } from '../i18n.ts';
+import type { JobQueue } from '../jobs/job-queue.ts';
 import { IntegrityStore } from '../project-integrity.ts';
+import { jobTouches } from '../project-removal.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
 import type { DraftPlatform } from '../creatives/local-sync.ts';
@@ -155,6 +157,8 @@ export class WorkspaceHost {
   /** Monthly budgets: every core's paid gate and usage sink go through this one instance (its reservations are in memory). */
   readonly budgets: Budgets;
   private readonly instances = new Map<string, Instance>();
+  /** Each built core's job queue (Service API: a purge or a revoke cancels jobs in it). */
+  private readonly queues = new Map<string, JobQueue>();
   private readonly sockets = new Map<string, Set<LiveSocket>>();
   private readonly build: typeof buildServer;
   /**
@@ -322,6 +326,36 @@ export class WorkspaceHost {
     if (!(await stat(join(dir, 'project.json')).catch(() => null))?.isFile()) throw new PlatformError(404, 'not-found', t().errors.notFound);
   }
 
+  /**
+   * Service API (true deletion): cancels every queued or running job of the workspace that may write into project `slug`
+   * (into its creative `creative` when given), as a person's cancel, and waits until they all ended. A core not built has no
+   * job. Throws when a job is still running after `timeoutMs` (the purge is tried again).
+   */
+  async cancelProjectJobs(ws: string, slug: string, creative?: string, timeoutMs = 120_000): Promise<void> {
+    const queue = this.queues.get(ws);
+    if (!queue) return;
+    const root = join(this.opts.dataDir, 'workspaces', ws, 'projects');
+    await this.cancelAndWait(queue, queue.list().filter((j) => jobTouches(j, root, slug, creative)).map((j) => j.id), timeoutMs);
+  }
+
+  /** Service API (a revoked client): cancels these jobs of the workspace (the ones still queued or running) and waits. */
+  async cancelJobs(ws: string, jobIds: readonly string[], timeoutMs = 120_000): Promise<void> {
+    const queue = this.queues.get(ws);
+    if (!queue) return;
+    const ids = new Set(jobIds);
+    await this.cancelAndWait(queue, queue.list().filter((j) => ids.has(j.id) && (j.state === 'queued' || j.state === 'running')).map((j) => j.id), timeoutMs);
+  }
+
+  private async cancelAndWait(queue: JobQueue, ids: string[], timeoutMs: number): Promise<void> {
+    for (const id of ids) queue.cancel(id);
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<'late'>((ok) => { timer = setTimeout(() => ok('late'), timeoutMs); timer.unref(); });
+    try {
+      const r = await Promise.race([Promise.all(ids.map((id) => queue.whenSettled(id))), late]);
+      if (r === 'late') throw new Error(`${ids.length} job(s) did not end within ${Math.round(timeoutMs / 1000)} s of their cancel`);
+    } finally { clearTimeout(timer); }
+  }
+
   /** Hears the workspace's platform events (lock changes); returns the unsubscribe. */
   subscribe(workspaceId: string, fn: (m: ServerMessage) => void): () => void {
     const set = this.listeners.get(workspaceId) ?? new Set();
@@ -399,6 +433,7 @@ export class WorkspaceHost {
       },
       // Deleting a project: its folder goes to the Cestino (recorded with who deleted it), `project.deleted` is audited.
       automaticClientOf: (slug) => this.objects.byInternal('project', id, slug, slug)?.clientId ?? null,
+      onQueue: (queue) => { this.queues.set(id, queue); this.opts.baseDeps.onQueue?.(queue); },
       onServiceJobSettled: (jobId) => {
         for (const fn of [...this.jobSettledListeners]) {
           try { fn(id, jobId); } catch { /* a listener never stops the others */ }
@@ -610,6 +645,7 @@ export class WorkspaceHost {
     clearInterval(this.sweepTimer);
     const all = [...this.instances.values()];
     this.instances.clear();
+    this.queues.clear();
     await Promise.allSettled(all.map(async (i) => (await i.ready).close()));
   }
 }

@@ -35,7 +35,15 @@ export const SVC_MESSAGES = {
   idempotencyConflict: 'This Idempotency-Key was already used with another body.',
   idempotencyInProgress: 'A request with this Idempotency-Key is still in progress.',
   idempotencyKeyInvalid: 'The Idempotency-Key must be 1 to 255 visible ASCII characters.',
+  purged: 'This object was purged: it is gone for good.',
+  purging: 'A purge of this project is running: retry once it ends.',
 } as const;
+
+/** 410 `purged`: the object was purged (spec §7); its id and its externalRef stay taken. */
+export const purgedError = (): SvcError => new SvcError(410, 'purged', SVC_MESSAGES.purged);
+
+/** 409 `conflict`: a new object with the externalRef of a purged one (refs are never reused). */
+export const refPurgedError = (): SvcError => new SvcError(409, 'conflict', 'This externalRef belonged to an object that was purged: refs of purged objects are never reused.');
 
 /** The status, code, message and Retry-After of whatever was thrown: an inner call's refusal or a core/platform error. */
 function partsOf(err: unknown): { status: number; code: string; message: string; retryAfterSec?: number } | null {

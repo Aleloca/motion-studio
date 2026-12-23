@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { assertNotRealUserData } from '../app-config.ts';
@@ -19,6 +19,16 @@ const recordSchema = z.object({ projectSlug: z.string(), creativeSlug: z.string(
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
+/** The record file of job `jobId` in a core's config folder; null for a name the queue never makes. */
+const recordFileOf = (configDir: string, jobId: string): string | null =>
+  JOB_ID.test(jobId) ? join(configDir, 'turn-outcomes', `${sha(jobId).slice(0, 32)}.json`) : null;
+
+/** Service API (true deletion): removes the outcome record of job `jobId` from a core's config folder (none: nothing to do). */
+export async function forgetTurnOutcome(configDir: string, jobId: string): Promise<void> {
+  const file = recordFileOf(configDir, jobId);
+  if (file) await rm(file, { force: true });
+}
+
 /**
  * Service API (spec §4, "Job status"): how each turn of an automatic project ended, kept after the job queue forgets it (it
  * keeps 100 jobs, and none across a restart), so `GET /jobs/:j` still answers its status, version and error. One small file
@@ -30,7 +40,7 @@ export class TurnOutcomeStore {
   constructor(private readonly configDir: string | null) { if (configDir !== null) assertNotRealUserData(configDir); }
 
   private file(jobId: string): string | null {
-    return this.configDir === null || !JOB_ID.test(jobId) ? null : join(this.configDir, 'turn-outcomes', `${sha(jobId).slice(0, 32)}.json`);
+    return this.configDir === null ? null : recordFileOf(this.configDir, jobId);
   }
 
   async record(ref: CreativeRef, jobId: string, outcome: TurnOutcome): Promise<void> {

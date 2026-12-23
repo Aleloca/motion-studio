@@ -9,6 +9,8 @@ import type { ServiceClientRow, ServiceClients } from './clients.ts';
 import { SVC_MESSAGES, SvcError, svcErrorBody, toSvcError } from './errors.ts';
 import { withIdempotency, type SvcIdempotency } from './idempotency.ts';
 import type { ServiceObjects } from './objects.ts';
+import type { SvcPurges } from './purges.ts';
+import type { CreativeLocks } from '../creative-locks.ts';
 
 export { SvcError } from './errors.ts';
 export { withIdempotency } from './idempotency.ts';
@@ -37,6 +39,10 @@ export interface SvcContext {
   origin: string;
   /** The export downloads of a workspace (the folder the signed links serve from). */
   downloads: (workspaceId: string) => DownloadArea;
+  /** True deletion (spec §7): the purges of the clients' objects. */
+  purges: SvcPurges;
+  /** The creative locks (a purge respects them); absent without a workspace host. */
+  locks?: Pick<CreativeLocks, 'peek'>;
 }
 
 export interface SvcRouteDef {
@@ -127,6 +133,8 @@ export interface SvcFacadeDeps {
   /** `PLATFORM_ORIGIN`; unset, each request's own origin. */
   origin?: string | undefined;
   downloads: (workspaceId: string) => DownloadArea;
+  purges: SvcPurges;
+  locks?: Pick<CreativeLocks, 'peek'>;
   workspaceExists: (id: string) => boolean;
   now: () => number;
   version: string;
@@ -171,7 +179,7 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
         handler: async (req: FastifyRequest, reply: FastifyReply) => {
           const client = req.svc!.client;
           const ctx: SvcContext = {
-            client, objects: deps.objects, downloads: deps.downloads,
+            client, objects: deps.objects, downloads: deps.downloads, purges: deps.purges, ...(deps.locks ? { locks: deps.locks } : {}),
             origin: deps.origin ? new URL(deps.origin).origin : `${req.protocol}://${req.host}`,
             call: createSvcCaller(app, { secret: deps.secret, clientId: client.id, ip: req.ip, host: req.headers.host }),
           };

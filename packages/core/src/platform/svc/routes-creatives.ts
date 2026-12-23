@@ -5,7 +5,7 @@ import type { TurnOutcome } from '../../creatives/creative-turns.ts';
 import { KeyedMutex } from '../../keyed-mutex.ts';
 import { McpToolError } from '../mcp/tools/registry.ts';
 import { SVC_KIND_FORMATS, svcCreativeBody, svcCreativeInput, type SvcCreativeInput } from './brief.ts';
-import { SvcError } from './errors.ts';
+import { purgedError, refPurgedError, SVC_MESSAGES, SvcError } from './errors.ts';
 import { svcExportFiles, type SvcFile } from './export-files.ts';
 import { registerSvcRoute, type SvcContext } from './facade.ts';
 import type { SvcKind, SvcObject } from './objects.ts';
@@ -81,11 +81,27 @@ export function svcJobView(job: JobSummary | null, outcome: TurnOutcome | null, 
 const notFound = () => new SvcError(404, 'not-found', 'Not found.');
 const conflict = (message: string) => new SvcError(409, 'conflict', message);
 
-/** The client's own live object of that kind in its workspace (404 for anything else). */
+/** The client's own live object of that kind in its workspace (410 `purged` for one purged, 404 for anything else). */
 export function own(ctx: SvcContext, kind: SvcKind, publicId: string): SvcObject {
-  const o = ctx.objects.get(ctx.client.id, kind, publicId);
+  const o = ctx.objects.getAny(ctx.client.id, kind, publicId);
   if (!o || o.workspaceId !== ctx.client.workspaceId) throw notFound();
+  if (o.purgedAt !== null) throw purgedError();
   return o;
+}
+
+/**
+ * The client's live object with that externalRef (null: none). One whose object was purged refuses the new one (409
+ * `conflict`): refs of purged objects are never reused.
+ */
+export function existingByRef(ctx: SvcContext, kind: SvcKind, ref: string): SvcObject | null {
+  const o = ctx.objects.byRefAny(ctx.client.id, kind, ref);
+  if (o && o.purgedAt !== null) throw refPurgedError();
+  return o;
+}
+
+/** 409 `conflict` while a purge of the project runs: nothing new starts in it meanwhile. */
+export function notPurging(ctx: SvcContext, o: Pick<SvcObject, 'workspaceId' | 'projectSlug'>): void {
+  if (ctx.purges.busy(o.workspaceId, o.projectSlug)) throw new SvcError(409, 'conflict', SVC_MESSAGES.purging);
 }
 export const param = (req: FastifyRequest, name: string): string => (req.params as Record<string, string>)[name] ?? '';
 export const projectPath = (o: SvcObject) => `/api/w/${enc(o.workspaceId)}/projects/${enc(o.projectSlug)}`;
@@ -106,6 +122,11 @@ export type SvcJobBody = ReturnType<typeof svcJobView> & { files?: SvcFile[] };
  * and its children ended, every cost known).
  */
 export async function readSvcJob(ctx: SvcContext, job: SvcObject): Promise<{ body: SvcJobBody; final: boolean }> {
+  if (job.meta?.purge) {
+    const p = await ctx.purges.status(job);
+    const status: SvcJobStatus = p.status === 'running' ? 'running' : p.status === 'done' ? 'done' : 'failed';
+    return { body: { jobId: job.publicId, status, costUsd: 0, ...(p.status === 'failed' ? { error: { code: p.error.code, message: p.error.message } } : {}) }, final: true };
+  }
   const creative = creativeOfJob(ctx, job);
   const r = await ctx.call<CoreJobRead>('GET', `${creativePath(creative)}/jobs/${enc(job.internalId)}`);
   const view = svcJobView(r.job, r.outcome, { costUsd: r.costUsd }, job);
@@ -194,14 +215,14 @@ registerSvcRoute({
   method: 'POST', path: '/projects/:p/creatives', schema: svcCreativeInput,
   openapi: {
     summary: 'Create a creative',
-    description: `Starts the server's agent on it at once (an automatic turn: nobody is asked anything). kind and format pair as: carousel and single take ${SVC_KIND_FORMATS.single.join(', ')} (the first is the default); story and reel take ${SVC_KIND_FORMATS.reel.join(', ')}. A carousel has 1 to 20 slides, one format instance per slide in order. assetIds are this client's assets of the project. maxUsd caps the job's paid services: going over ends it needs_confirmation. One creative per externalRef: a repeat answers 200 with the existing creative and its first job. At most ${SVC_JOB_LIMIT} jobs of a client queued or running at once (429 rate-limited).`,
+    description: `Starts the server's agent on it at once (an automatic turn: nobody is asked anything). kind and format pair as: carousel and single take ${SVC_KIND_FORMATS.single.join(', ')} (the first is the default); story and reel take ${SVC_KIND_FORMATS.reel.join(', ')}. A carousel has 1 to 20 slides, one format instance per slide in order. assetIds are this client's assets of the project. maxUsd caps the job's paid services: going over ends it needs_confirmation. One creative per externalRef: a repeat answers 200 with the existing creative and its first job; the externalRef of a purged creative stays taken (409 conflict). At most ${SVC_JOB_LIMIT} jobs of a client queued or running at once (429 rate-limited).`,
     responses: { 201: { description: 'Created; the job runs', schema: createdOut }, 200: { description: 'Already there', schema: createdOut } },
   },
   handler: async (ctx, req) => {
     const project = own(ctx, 'project', param(req, 'p'));
     const b = req.body as SvcCreativeInput;
     return creating.run(`${ctx.client.id}\0creative\0${b.externalRef}`, async () => {
-      const existing = ctx.objects.byRef(ctx.client.id, 'creative', b.externalRef);
+      const existing = existingByRef(ctx, 'creative', b.externalRef);
       if (existing) {
         if (existing.projectSlug !== project.projectSlug) throw conflict('This externalRef is already used for a creative of another project.');
         const first = ctx.objects.listForProject(ctx.client.id, project.projectSlug).find((o) => o.kind === 'job' && o.meta?.creativeId === existing.publicId);
@@ -209,6 +230,7 @@ registerSvcRoute({
       }
       const body = svcCreativeBody(b, assetFilesOf(ctx, project));
       return withJobSlot(ctx, async () => {
+        notPurging(ctx, project);
         const made = await ctx.call<{ slug: string; job: JobSummary | null }>('POST', `${projectPath(project)}/creatives`, { ...body, ...(b.maxUsd !== undefined ? { maxUsd: b.maxUsd } : {}) });
         // Checked before the creative is recorded: a retry never finds a creative without its job.
         if (!made.job) throw new SvcError(500, 'internal', 'Something went wrong on the server.');
@@ -263,6 +285,7 @@ registerSvcRoute({
         return `assets/${file}`;
       });
       return withJobSlot(ctx, async () => {
+        notPurging(ctx, creative);
         const started = await ctx.call<JobSummary>('POST', `${creativePath(creative)}/turns`, {
           text: b.instruction, ...(attachments.length ? { attachments } : {}), ...(b.maxUsd !== undefined ? { maxUsd: b.maxUsd } : {}),
         });
@@ -276,7 +299,7 @@ registerSvcRoute({
     const turnRef = b.externalRef;
     if (turnRef === undefined) return start();
     return creating.run(`${ctx.client.id}\0job\0${turnRef}`, async () => {
-      const existing = ctx.objects.byRef(ctx.client.id, 'job', turnRef);
+      const existing = existingByRef(ctx, 'job', turnRef);
       if (existing) {
         if (existing.meta?.creativeId !== creative.publicId) throw conflict('This externalRef is already used for a job of another creative.');
         return { status: 200, body: { jobId: existing.publicId } };
@@ -309,7 +332,7 @@ registerSvcRoute({
   handler: async (ctx, req) => {
     const q = req.query as z.infer<typeof usageQuery>;
     const projects = new Map(ctx.objects.listForClient(ctx.client.id, 'project').filter((o) => o.workspaceId === ctx.client.workspaceId).map((o) => [o.projectSlug, o]));
-    let jobs = ctx.objects.listForClient(ctx.client.id, 'job').filter((o) => o.workspaceId === ctx.client.workspaceId && projects.has(o.projectSlug));
+    let jobs = ctx.objects.listForClient(ctx.client.id, 'job').filter((o) => o.workspaceId === ctx.client.workspaceId && projects.has(o.projectSlug) && !o.meta?.purge);
     if (q.projectId !== undefined) {
       const project = own(ctx, 'project', q.projectId);
       jobs = jobs.filter((o) => o.projectSlug === project.projectSlug);

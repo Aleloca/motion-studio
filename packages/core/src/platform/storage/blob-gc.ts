@@ -4,7 +4,7 @@
  * never means deletion. The caller must keep snapshots of the unit from running meanwhile (StorageService.gcAll).
  */
 import { forgetRemoteState, MANIFEST_SCHEMA } from './folder-mirror.ts';
-import type { ObjectStore } from './object-store.ts';
+import { deleteForGood, type ObjectStore } from './object-store.ts';
 
 const SHA = /^[0-9a-f]{64}$/;
 
@@ -48,4 +48,29 @@ export async function gcBlobs(store: ObjectStore, prefix: string, olderThanMs: n
     if (doomed.length > 0) forgetRemoteState(prefix);
   }
   return deleted;
+}
+
+/**
+ * Service API (true deletion): deletes at once, whatever their age, every blob of the unit that its current manifest does not
+ * name, and in a versioned bucket every stored version of those keys (the blobs a purge took out of the folder, the copies
+ * of earlier clean-ups included). Throws when the manifest is missing or cannot be trusted: a purge never claims a blob is
+ * gone on a guess. The caller must keep snapshots of the unit from running meanwhile. Returns how many keys it deleted.
+ */
+export async function purgeUnreferencedBlobs(store: ObjectStore, prefix: string): Promise<number> {
+  const keep = await referenced(store, prefix);
+  const blobsPrefix = `${prefix}/blobs/`;
+  if (keep === null) {
+    // A unit never mirrored has nothing to purge; one with blobs but no manifest to check them against is an error.
+    for await (const o of store.list(blobsPrefix)) throw new Error(`${prefix}: the manifest cannot be read, so blob ${o.key} cannot be checked against it`);
+    return 0;
+  }
+  const doomed = new Set<string>();
+  for await (const o of store.list(blobsPrefix)) if (!keep.has(o.key.slice(blobsPrefix.length))) doomed.add(o.key);
+  if (store.versions) for await (const v of store.versions(blobsPrefix)) if (!keep.has(v.key.slice(blobsPrefix.length))) doomed.add(v.key);
+  try {
+    for (const key of doomed) await deleteForGood(store, key);
+  } finally {
+    if (doomed.size > 0) forgetRemoteState(prefix);
+  }
+  return doomed.size;
 }

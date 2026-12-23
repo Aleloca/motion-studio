@@ -100,8 +100,58 @@ export class ServiceObjects {
     this.db.prepare('UPDATE service_objects SET purged_at = ? WHERE public_id = ? AND purged_at IS NULL').run(this.now(), publicId);
   }
 
+  /**
+   * The client's object of that kind, purged or live (null for another client's or an unknown id): a purged one answers
+   * `purged`, never `not-found`.
+   */
+  getAny(clientId: string, kind: SvcKind, publicId: string): SvcObject | null {
+    return this.oneAny('public_id = ? AND client_id = ? AND kind = ?', publicId, clientId, kind);
+  }
+
+  /** The client's object with that external ref, purged or live: a purged object's ref stays taken. */
+  byRefAny(clientId: string, kind: SvcKind, externalRef: string): SvcObject | null {
+    return this.oneAny('client_id = ? AND kind = ? AND external_ref = ?', clientId, kind, externalRef);
+  }
+
+  /** Any object by its public id, purged or live (the purges' own bookkeeping). */
+  byPublicId(publicId: string): SvcObject | null {
+    return this.oneAny('public_id = ?', publicId);
+  }
+
+  /**
+   * Marks purged, in one step, the objects `publicIds` (those still live) and runs `then` only when at least one was
+   * live: a purge's ownership rows and its event are written together, once.
+   */
+  markPurgedThen(publicIds: readonly string[], then: () => void): boolean {
+    this.db.exec('BEGIN');
+    try {
+      let changed = 0;
+      for (const id of publicIds) changed += Number(this.db.prepare('UPDATE service_objects SET purged_at = ? WHERE public_id = ? AND purged_at IS NULL').run(this.now(), id).changes);
+      if (changed > 0) then();
+      this.db.exec('COMMIT');
+      return changed > 0;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /** Every live object of a project of the workspace (whichever client's), the purges' own job rows left out. */
+  liveOfProject(workspaceId: string, projectSlug: string): SvcObject[] {
+    return (this.db.prepare(
+      `SELECT * FROM service_objects WHERE workspace_id = ? AND project_slug = ? AND purged_at IS NULL
+       AND (meta IS NULL OR json_extract(meta, '$.purge') IS NULL) ORDER BY created_at, public_id`,
+    ).all(workspaceId, projectSlug) as unknown as Raw[]).map(toObject);
+  }
+
   private one(where: string, ...args: string[]): SvcObject | null {
     const r = this.db.prepare(`SELECT * FROM service_objects WHERE ${where} AND purged_at IS NULL LIMIT 1`).get(...args) as unknown as Raw | undefined;
+    return r ? toObject(r) : null;
+  }
+
+  /** The live row first, else the latest purged one. */
+  private oneAny(where: string, ...args: string[]): SvcObject | null {
+    const r = this.db.prepare(`SELECT * FROM service_objects WHERE ${where} ORDER BY purged_at IS NOT NULL, purged_at DESC LIMIT 1`).get(...args) as unknown as Raw | undefined;
     return r ? toObject(r) : null;
   }
 }

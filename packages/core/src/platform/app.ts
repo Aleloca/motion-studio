@@ -41,10 +41,13 @@ import { registerSvcFacade, SVC_PREFIX } from './svc/facade.ts';
 import { SvcIdempotency } from './svc/idempotency.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
 import { ServiceObjects } from './svc/objects.ts';
+import { SvcPurges } from './svc/purges.ts';
+import type { PurgeStep } from '../purge/purge.ts';
 import { jobEventProducer, startWebhookWorker, SvcOutbox } from './svc/webhooks.ts';
 import './svc/routes-projects.ts'; // registers the service API's project routes (before the façade is built)
 import './svc/routes-creatives.ts'; // and its creatives, turns, jobs and usage routes
 import './svc/routes-export.ts'; // and its export route
+import './svc/routes-purge.ts'; // and its true deletion routes
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
@@ -128,6 +131,10 @@ export interface PlatformDeps {
    * default the real network, 5 s and 30 s).
    */
   webhooks?: { fetch?: SafeFetchDeps; intervalMs?: number; sweepMs?: number };
+  /** Service API, test seam: after each step of each purge (a test makes one throw, as a crash would). */
+  purgeAfterStep?: (step: PurgeStep) => Promise<void>;
+  /** Service API, test seam: the wait before a purge answers 202 (default 30 s). */
+  purgeWaitMs?: number;
 }
 
 /** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
@@ -301,6 +308,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // Service API (spec §8): the events waiting for the clients' webhooks.
   const svcOutbox = new SvcOutbox(store.db, now);
   const workspaceExists = (id: string) => { try { ctx.workspaces.get(id); return true; } catch { return false; } };
+  const downloadsOf = (id: string) => new DownloadArea(join(deps.dataDir, 'downloads', id), now);
 
   // The queue limits (spec §17): the gate the cores wait at, the one the routes change. Final review B1-M4: only a gate the
   // cores really wait at (the deps' or the host's); without one the limit routes are not registered (no limits that
@@ -308,6 +316,12 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   const jobGate: ServerJobGate | null = deps.jobGate ?? host?.jobGate ?? null;
 
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
+  // Service API (spec §7): true deletion of the clients' assets, creatives and projects (recoverable jobs).
+  const svcPurges = new SvcPurges({
+    dataDir: deps.dataDir, objects: serviceObjects, outbox: svcOutbox, db: store.db, audit: ctx.audit, host: host ?? null,
+    storage: deps.storage ?? null, downloads: downloadsOf, logError, ...(deps.purgeAfterStep ? { afterStep: deps.purgeAfterStep } : {}),
+    ...(deps.purgeWaitMs !== undefined ? { waitMs: deps.purgeWaitMs } : {}),
+  });
   const onError = platformErrorReply(logError);
   // `frameworkErrors`: a URL that does not decode is answered by the router itself (before any hook); it gets the same
   // `{ code, error }` shape, except on the preview host, which the platform never answers with its own: a bare 400 there.
@@ -433,7 +447,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // The service API (`/api/svc/v1`): the other platforms' entry, with their own keys.
   await registerSvcFacade(app, {
     clients: serviceClients, objects: serviceObjects, idempotency: new SvcIdempotency(store.db, now),
-    secret: svcSecret, origin: deps.origin, downloads: (id) => new DownloadArea(join(deps.dataDir, 'downloads', id), now), workspaceExists, now, version, logError,
+    secret: svcSecret, origin: deps.origin, downloads: downloadsOf, purges: svcPurges, ...(host ? { locks: host.locks } : {}), workspaceExists, now, version, logError,
   });
   // Spec §8: each settled job of a client becomes its event (with the body `GET /jobs/:j` answers), from every core.
   if (host) {
@@ -446,7 +460,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     const jobEvents = jobEventProducer({
       outbox: svcOutbox, objects: serviceObjects, clients: serviceClients, signal: webhooksClosing.signal, now, logError,
       contextFor: (client) => ({
-        client, objects: serviceObjects, origin: eventOrigin(), downloads: (id) => new DownloadArea(join(deps.dataDir, 'downloads', id), now),
+        client, objects: serviceObjects, origin: eventOrigin(), downloads: downloadsOf, purges: svcPurges,
         call: createSvcCaller(app, { secret: svcSecret, clientId: client.id, ip: '127.0.0.1', host: undefined }),
       }),
     });
@@ -462,6 +476,8 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     });
     app.addHook('preClose', async () => { unsubscribe(); if (sweepTimer) clearInterval(sweepTimer); });
   }
+  // Spec §7: the purges a restart cut (or that failed) run again from where they stopped, once the app is ready.
+  if (host) app.addHook('onReady', async () => { setImmediate(() => { svcPurges.resume().catch(logError); }); });
   // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
   registerPreviewLinks(app, { origin: deps.origin, preview });
   // Spec §5.7, §5.8: the upload and signed download links (no session either), through the cores' own routes.
@@ -562,7 +578,11 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     registerBudgetRoutes(scope, ctx, budgets);
     registerClaudeAccountWorkspaceRoutes(scope, ctx, claudeAccounts);
-    registerServiceClientRoutes(scope, ctx, serviceClients, svcOutbox);
+    registerServiceClientRoutes(scope, ctx, serviceClients, svcOutbox, {
+      objects: serviceObjects, purges: svcPurges,
+      // A revoked client's running jobs are cancelled as a person's cancel (spec §1).
+      cancelJobs: async (ws, jobIds) => { await host?.cancelJobs(ws, jobIds); },
+    });
     if (jobGate) registerQueueLimitWorkspaceRoutes(scope, ctx, jobGate);
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.

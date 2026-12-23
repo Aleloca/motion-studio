@@ -30,3 +30,17 @@ export function projectBusy(jobs: readonly JobSummary[], root: string, slug: str
     return parts.some((p, i) => p === tag && parts[i + 1] === slug);
   });
 }
+
+/**
+ * Service API (true deletion): whether a queued or running job may write into project `slug` of workspace `root` (any of
+ * its jobs, as `projectBusy` reads them) or, with `creative`, into that creative (its key names the creative right after the
+ * project: turns, renders, exports, subtitles...).
+ */
+export function jobTouches(j: JobSummary, root: string, slug: string, creative?: string): boolean {
+  if (j.state !== 'queued' && j.state !== 'running') return false;
+  if (!projectBusy([j], root, slug)) return false;
+  if (creative === undefined) return true;
+  const tag = jobRootTag(root);
+  const parts = j.key.split(':');
+  return parts.some((p, i) => p === tag && parts[i + 1] === slug && parts[i + 2] === creative);
+}

@@ -4,8 +4,21 @@ import { isPrivateHost } from '../../brand/brand-store.ts';
 import { t } from '../../i18n.ts';
 import { parseBody, userActor, type PlatformContext } from '../auth-routes.ts';
 import { PlatformError, requireTotpIfNeeded } from '../guards.ts';
+import { z } from 'zod';
 import type { ServiceClients } from './clients.ts';
+import type { ServiceObjects } from './objects.ts';
+import type { SvcPurges } from './purges.ts';
 import type { SvcOutbox } from './webhooks.ts';
+
+/** What the client screen's revoke and purge need beside the clients. */
+export interface ServiceClientRouteDeps {
+  objects: ServiceObjects;
+  purges: SvcPurges;
+  /** Cancels these jobs of the workspace (the queued or running ones) as a person's cancel, and waits until they ended. */
+  cancelJobs: (workspaceId: string, jobIds: string[]) => Promise<void>;
+}
+
+const purgeProjectsBody = z.object({ projectIds: z.array(z.string().min(1).max(100)).min(1).max(500).optional() }).strict();
 
 /**
  * A webhook goes to a public https address only (the core's own safe-URL check for private hosts), on the default port
@@ -25,7 +38,7 @@ function checkWebhookUrl(raw: string | null | undefined): string | null {
  * `/api/w/:id/service-clients` (workspace administrators): the platforms that call the service API with their own key.
  * The key and the webhook secret are in the answer that makes them, once; no other answer carries them.
  */
-export function registerServiceClientRoutes(scope: FastifyInstance, ctx: PlatformContext, clients: ServiceClients, outbox: SvcOutbox): void {
+export function registerServiceClientRoutes(scope: FastifyInstance, ctx: PlatformContext, clients: ServiceClients, outbox: SvcOutbox, svc: ServiceClientRouteDeps): void {
   const requireAdmin = (req: FastifyRequest, id: string) => {
     const s = requireTotpIfNeeded(req);
     const role = ctx.workspaces.roleOf(s.user, id);
@@ -97,11 +110,44 @@ export function registerServiceClientRoutes(scope: FastifyInstance, ctx: Platfor
     };
   });
 
+  // Spec §1: revoking stops the key at once and cancels the client's running jobs (a person's cancel: a paid clip that still
+  // arrives is kept, as today). Its projects stay, until an admin purges them (below).
   scope.delete<{ Params: { id: string; cid: string } }>('/:id/service-clients/:cid', async (req) => {
     const s = requireAdmin(req, req.params.id);
     const c = clientOf(req.params.id, req.params.cid);
     clients.revoke(c.id);
     record(req, s, req.params.id, 'service_client.revoked', c.id, c.name);
+    const jobs = svc.objects.listForClient(c.id, 'job').filter((o) => o.workspaceId === c.workspaceId).map((o) => o.internalId);
+    if (jobs.length > 0) await svc.cancelJobs(c.workspaceId, jobs);
     return { ok: true };
+  });
+
+  // Spec §1, §7: an admin purges a client's projects (revoked or not), all of them or `projectIds`. Each is a purge job: the
+  // answer lists the ones done within the wait (`purged`) and the ones still running (`pending`, with the job).
+  scope.post<{ Params: { id: string; cid: string } }>('/:id/service-clients/:cid/purge-projects', async (req) => {
+    const s = requireAdmin(req, req.params.id);
+    const c = clientOf(req.params.id, req.params.cid);
+    const body = parseBody(purgeProjectsBody, req.body);
+    const targets = body.projectIds
+      ? body.projectIds.map((id) => {
+        const o = svc.objects.getAny(c.id, 'project', id);
+        if (!o || o.workspaceId !== c.workspaceId) throw new PlatformError(404, 'not-found', t().errors.notFound);
+        return o;
+      })
+      : svc.objects.listForClient(c.id, 'project').filter((o) => o.workspaceId === c.workspaceId);
+    const actor = userActor(s.user, req);
+    const deadline = Date.now() + svc.purges.waitMs;
+    const started = await Promise.all(targets.map(async (o) => ({ o, run: o.purgedAt === null ? await svc.purges.start(o, actor) : null })));
+    ctx.audit.append({ ...actor, action: 'service_client.projects_purged', workspaceId: req.params.id, target: c.id, details: { projectIds: targets.map((o) => o.publicId) } });
+    const projects = [];
+    for (const { o, run } of started) {
+      if (!run) { projects.push({ projectId: o.publicId, status: 'purged' as const }); continue; }
+      const outcome = await Promise.race([
+        run.done.then(() => 'purged' as const, (err: unknown) => (err instanceof Error && (err as { apiCode?: string }).apiCode === 'purge-incomplete' ? 'incomplete' as const : 'failed' as const)),
+        new Promise<'pending'>((ok) => { setTimeout(() => ok('pending'), Math.max(0, deadline - Date.now())).unref(); }),
+      ]);
+      projects.push({ projectId: o.publicId, status: outcome, ...(outcome === 'purged' ? {} : { jobId: run.jobId }) });
+    }
+    return { projects };
   });
 }

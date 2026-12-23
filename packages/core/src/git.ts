@@ -242,6 +242,42 @@ export class Git {
     return (await this.must(dir, ['rev-parse', 'HEAD'])).trim();
   }
 
+  /**
+   * Service API (true deletion): the id the repository gives the bytes of `absFile` as a blob (`hash-object`, no filters,
+   * nothing written), so a purge can look for those bytes in the repository after the file is gone.
+   */
+  blobIdOf(dir: string, absFile: string): Promise<string> {
+    return this.lock.run(resolve(dir), async () => {
+      await this.assertSafe(dir);
+      return (await this.must(dir, ['hash-object', '--no-filters', '--', absFile])).trim();
+    });
+  }
+
+  /**
+   * Service API (true deletion): where the blob `oid` still is in the repository. `history`: the index or any commit reachable
+   * from a ref or a reflog has it (only a history rewrite could take it out: the purge fails loudly). Otherwise an
+   * unreachable copy (a file staged and then unstaged by the automatic policy) is pruned, loose or packed; `gone` when the
+   * repository no longer holds the bytes at all, `stuck` when they could not be removed.
+   */
+  dropBlob(dir: string, oid: string): Promise<'gone' | 'history' | 'stuck'> {
+    return this.lock.run(resolve(dir), async () => {
+      if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) throw new Error(`not a git object id: ${oid}`);
+      await this.assertSafe(dir);
+      const present = async () => (await this.exec('git', [...HARDENED, 'cat-file', '-e', `${oid}^{blob}`], { cwd: dir, env: hardenedGitEnv(dir) })).code === 0;
+      if (!(await present())) return 'gone';
+      const staged = (await this.must(dir, ['ls-files', '-s', '-z'])).split('\0').some((l) => l.split(/\s+/)[1] === oid);
+      const hasRefs = (await this.must(dir, ['for-each-ref', '--count=1', '--format=x'])).trim() !== '' || (await this.head(dir)) !== null;
+      const reachable = hasRefs && (await this.must(dir, ['rev-list', '--objects', '--all', '--reflog'])).split('\n').some((l) => l.slice(0, oid.length) === oid);
+      if (staged || reachable) return 'history';
+      await this.must(dir, ['prune', '--expire=now']);
+      if (!(await present())) return 'gone';
+      // Packed: a full repack leaves unreachable objects out of the new pack, then the old packs go.
+      await this.must(dir, ['repack', '-a', '-d', '-q']);
+      await this.must(dir, ['prune', '--expire=now']);
+      return (await present()) ? 'stuck' : 'gone';
+    });
+  }
+
   /** The project's HEAD commit (null in a repository without commits), after the same safety checks as every call. */
   headOf(dir: string): Promise<string | null> {
     return this.lock.run(resolve(dir), async () => {

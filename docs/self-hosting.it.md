@@ -11,6 +11,7 @@ Il server di Motion Studio è un'unica immagine Docker, `ghcr.io/aleloca/motion-
 - **Due nomi host** che puntano all'host: uno per l'app, uno per l'anteprima dal vivo (vedi [DNS](#dns)).
 - **HTTPS.** O un reverse proxy già presente sull'host in Docker (Caddy, nginx, Traefik), o il file compose standalone, che ha un suo Caddy sulle porte 80 e 443.
 - **Un bucket compatibile S3** (Hetzner Object Storage, AWS S3, MinIO…) con una chiave che possa leggere, scrivere, elencare e cancellare. Tiene i backup; il server funziona anche senza, con i dati solo sul disco dell'host, ma non è adatto alla produzione.
+  - **Versioni degli oggetti.** La cancellazione definitiva dell'API di servizio (la foto di un cliente eliminata per sempre) cancella anche le vecchie versioni dei file eliminati quando il bucket le conserva: la chiave deve allora poter elencare le versioni (`s3:ListBucketVersions`) e cancellarle (`s3:DeleteObjectVersion`). Tieni il versioning spento se la chiave non ha questi permessi, e non usare Object Lock o regole di conservazione sul bucket: una versione che non si può cancellare conserva una foto eliminata.
 - **Un account Claude** per gli agenti (il token di un abbonamento Claude da `claude setup-token`, o una API key). Si aggiunge dopo, nell'app, mai in un file.
 
 ## Dimensionamento

@@ -226,7 +226,7 @@ describe('job events (durable)', () => {
     const job = objects.add({ ...base, kind: 'job', externalRef: null, internalId: '11111111-1111-4111-8111-111111111111', meta: { creativeId: creative.publicId } });
     const state = { reads: 0, core: async (): Promise<unknown> => ({ job: null, outcome: { state: 'succeeded', savedVersion: 1, stopped: false, outcome: 'done' }, costUsd: 0.25, final: true }) };
     const ctx = (): SvcContext => ({
-      client, objects, origin: 'https://ms.test', downloads: () => { throw new Error('not used'); },
+      client, objects, origin: 'https://ms.test', downloads: () => { throw new Error('not used'); }, purges: null as unknown as SvcContext['purges'],
       call: (async () => { state.reads++; return state.core(); }) as SvcContext['call'],
     });
     let closing = new AbortController();

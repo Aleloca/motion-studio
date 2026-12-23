@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { BlockedUrlError, RedirectRefusedError, safeFetch, type SafeFetchDeps } from '../../providers/safe-fetch.ts';
 import { McpToolError } from '../mcp/tools/registry.ts';
+import { SvcError } from './errors.ts';
 import type { ServiceClientRow, ServiceClients } from './clients.ts';
 import type { SvcFile } from './export-files.ts';
 import type { SvcContext } from './facade.ts';
@@ -311,8 +312,9 @@ export function jobEventProducer(deps: JobEventDeps): { settled(workspaceId: str
       try {
         read = await readSvcJob(ctx, job);
       } catch (err) {
-        // Its creative (or project) is gone: there is nothing to tell any more.
-        if (err instanceof McpToolError && err.status === 404) { deps.outbox.skipJob(job.publicId); return; }
+        // Its creative (or project) is gone or purged: there is nothing to tell any more.
+        const gone = (err instanceof McpToolError && err.status === 404) || (err instanceof SvcError && (err.status === 404 || err.status === 410));
+        if (gone) { deps.outbox.skipJob(job.publicId); return; }
         throw err;
       }
       if (deps.signal.aborted) return;

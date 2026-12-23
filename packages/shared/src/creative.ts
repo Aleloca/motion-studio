@@ -313,6 +313,11 @@ export const versionEntrySchema = z.object({
   /** Server phase 7: the name of the person whose push (`origin: 'local'`) or MCP draft (`origin: 'mcp'`) made the version. */
   author: z.string().max(200).optional(),
   /**
+   * Service API (true deletion): an asset this version used was purged, and with it the version's outputs and compositions.
+   * The version stays in the history; it cannot be exported again (a new turn makes a new version). Absent: nothing purged.
+   */
+  assetRemoved: z.literal(true).optional(),
+  /**
    * Localization overlays of this version (Phase 12): one per language and format instance. `hash` is the overlay file's hash;
    * `stale` lists the ids (clips, `<clipId>.<key>` params) whose source text changed since the translation; `voice` says what
    * the voices of that language do. Absent on versions without localizations.
