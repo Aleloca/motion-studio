@@ -106,8 +106,8 @@ export interface PurgeJournal {
    */
   shas?: string[];
   /**
-   * Contents never hunted (`protectedShas`): the project's library and brand files and every composition input, as found
-   * when the purge started (the bucket step adds what it finds then).
+   * A creative's or a project's purge: contents never hunted (`protectedShas`), the project's library and brand files and
+   * every composition input, as found when the purge started (the bucket step adds what it finds then). Unused by an asset's.
    */
   protectedShas?: string[];
   /** The project folder as the agents saw it (their sessions' `cwd`), and a creative's session ids. */
@@ -210,15 +210,15 @@ async function renderShas(outputsDir: string): Promise<string[]> {
 }
 
 /**
- * The contents a purge never hunts beyond the target's own folders (by construction, whatever a render copies verbatim,
- * an identity format's vector file for one): every file under `brand/`, `references/` and `assets/` (but `exceptAsset`, the
- * purged asset's file), and every file of every composition's input tree (`…/compositions/…`) of every creative, drafts
- * included. The caller takes the purged asset's own sha out of it: that one is always hunted.
+ * The contents a creative's or a project's purge never hunts beyond the target's own folders (by construction, whatever a
+ * render copies verbatim, an identity format's vector file for one): every file under `brand/`, `references/` and `assets/`,
+ * and every file of every composition's input tree (`…/compositions/…`) of every creative, drafts included. An asset's
+ * purge does not use it (`huntedRenders`).
  */
-async function protectedShas(dir: string, exceptAsset?: string): Promise<Set<string>> {
+async function protectedShas(dir: string): Promise<Set<string>> {
   const out = new Set<string>();
   for (const rel of await filesUnder(dir, (r) => r === '.git' || r === '.studio/cache')) {
-    const library = /^(?:brand|references|assets)\//.test(rel) && rel !== `assets/${exceptAsset ?? ''}`;
+    const library = /^(?:brand|references|assets)\//.test(rel);
     const input = /^(?:creatives\/[^/]+\/outputs|\.studio\/drafts)\/(?:.*\/)?compositions\//.test(rel);
     if (!library && !input) continue;
     const x = await shaOrNull(join(dir, rel));
@@ -229,6 +229,22 @@ async function protectedShas(dir: string, exceptAsset?: string): Promise<Set<str
 
 /** `shas` minus the protected contents. */
 const unprotected = (shas: Iterable<string>, prot: ReadonlySet<string>): string[] => [...shas].filter((x) => !prot.has(x));
+
+/**
+ * The renders of one version that used a purged asset (`versionDir`, its `outputs/vN`) whose every copy goes: all of them
+ * but a verbatim passthrough of one of that same version's own inputs (an identity format's vector file, the brand logo SVG
+ * its composition took). Whatever else equals such a render (a library or brand file, another composition's input) is a copy
+ * of the purged pixels and goes too.
+ */
+async function huntedRenders(versionDir: string): Promise<string[]> {
+  const inputs = new Set<string>();
+  for (const rel of await filesUnder(versionDir)) {
+    if (!/(^|\/)compositions\//.test(rel)) continue;
+    const x = await shaOrNull(join(versionDir, rel));
+    if (x) inputs.add(x);
+  }
+  return unprotected(await renderShas(versionDir), inputs);
+}
 
 /** `assets/<file>` inside the project, or a refusal for a name that would leave it. */
 function assetPath(projectDir: string, file: string): string {
@@ -357,7 +373,8 @@ async function removeCopies(deps: PurgeDeps, j: PurgeJournal): Promise<void> {
 
 /**
  * Removes, outside the project, every copy of `shas` (the purged asset and rendered outputs): files in the workspace's
- * trash, and whole downloads holding one. `shas` are already free of the protected contents.
+ * trash, and whole downloads holding one. `shas` are already free of what the purge keeps (`protectedShas` for a
+ * creative or a project, a version's verbatim passthroughs for an asset: `huntedRenders`).
  */
 async function sweepElsewhere(deps: PurgeDeps, shas: ReadonlySet<string>): Promise<void> {
   if (shas.size === 0) return;
@@ -383,9 +400,10 @@ async function cwdsOf(dir: string): Promise<string[]> {
 
 /**
  * Finds the versions whose outputs hold a copy of the asset (again, at the bucket step: a render made meanwhile) and adds
- * their rendered outputs' shas to the hunt.
+ * their rendered outputs' shas to the hunt (`huntedRenders`: all but a verbatim passthrough of the same version's inputs).
+ * The hunt only grows: a sha once hunted stays hunted.
  */
-async function detectVersions(deps: PurgeDeps, j: PurgeJournal, fresh = false): Promise<void> {
+async function detectVersions(deps: PurgeDeps, j: PurgeJournal): Promise<void> {
   if (!j.sha256) return;
   const dir = deps.projectDir;
   const known = new Map((j.versions ?? []).map((v) => [`${v.creative}/${v.n}`, v]));
@@ -398,13 +416,10 @@ async function detectVersions(deps: PurgeDeps, j: PurgeJournal, fresh = false): 
     if (await shaOrNull(join(dir, rel)) === j.sha256) known.set(key, { creative: m[1]!, n: Number(m[2]) });
   }
   j.versions = [...known.values()];
-  const prot = new Set([...(j.protectedShas ?? []), ...(fresh ? await protectedShas(dir) : [])]);
-  prot.delete(j.sha256);
   const shas = new Set(j.shas ?? []);
-  for (const v of j.versions) for (const x of unprotected(await renderShas(join(creativeDir(dir, v.creative), 'outputs', `v${v.n}`)), prot)) shas.add(x);
+  for (const v of j.versions) for (const x of await huntedRenders(join(creativeDir(dir, v.creative), 'outputs', `v${v.n}`))) shas.add(x);
   shas.add(j.sha256);
-  j.shas = [...shas].filter((x) => x === j.sha256 || !prot.has(x));
-  j.protectedShas = [...prot];
+  j.shas = [...shas];
 }
 
 /** Removes the outputs of the versions that used the asset, marks them, then every other copy of their renders. */
@@ -463,9 +478,6 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
       j.gitOid = (await hasGit()) ? await deps.git.blobIdOf(dir, abs) : null;
       j.versions = [];
       j.shas = [j.sha256];
-      const prot = await protectedShas(dir, target.id);
-      prot.delete(j.sha256);
-      j.protectedShas = [...prot];
       await detectVersions(deps, j);
       return;
     }
@@ -578,7 +590,7 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
       // a restart): the jobs, the versions that used the asset, the copies, the sessions.
       await deps.cancelJobs(target);
       if (target.kind === 'asset') {
-        await detectVersions(deps, j, true);
+        await detectVersions(deps, j);
         await removeOutputs(deps, j);
         await sweepElsewhere(deps, new Set(j.shas ?? []));
       }

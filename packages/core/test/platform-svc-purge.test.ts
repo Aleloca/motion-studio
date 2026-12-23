@@ -18,6 +18,7 @@ import { noteCoreTemp } from '../src/core-temps.ts';
 import { parseStudioBlock } from '../src/creatives/prompt.ts';
 import { Git } from '../src/git.ts';
 import type { JobQueue } from '../src/jobs/job-queue.ts';
+import { LibraryStore } from '../src/library/library-store.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import type { PurgeStep } from '../src/purge/purge.ts';
 import { Accounts } from '../src/platform/accounts.ts';
@@ -605,6 +606,70 @@ describe('true deletion', () => {
     expect(existsSync(join(projectDir, 'brand', 'logo.svg'))).toBe(true);
     expect(existsSync(join(projectDir, 'assets', internalOf(logo.json().assetId as string)))).toBe(true);
     expect((await A('GET', `/projects/${projectId}/assets`)).json().assets.map((a: { assetId: string }) => a.assetId)).toContain(logo.json().assetId);
+    expect(existsSync(join(other, 'logo.svg'))).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it('an asset purge takes a render of the affected version the agent registered in the library, with its entry', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, creativeId, projectDir } = await makeAll(s, 'one', { export: true });
+    const cdir = join(projectDir, 'creatives', internalOf(creativeId));
+    const renderBytes = readFileSync(join(cdir, 'outputs', 'v1', readdirSync(join(cdir, 'outputs', 'v1')).find((f) => f.endsWith('.png'))!));
+    writeFileSync(join(projectDir, 'assets', 'registered-render.png'), renderBytes);
+    await new LibraryStore(projectDir, NoMediaTools).registerAssets([{ file: 'registered-render.png', origin: 'generated' }]);
+    expect((await new LibraryStore(projectDir, NoMediaTools).listAssets()).map((a) => a.file)).toContain('registered-render.png');
+
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(200);
+    expect(filesWith(projectDir, sha(renderBytes))).toEqual([]);
+    expect((await new LibraryStore(projectDir, NoMediaTools).listAssets()).map((a) => a.file)).not.toContain('registered-render.png');
+    expect((await A('GET', `/projects/${projectId}/assets`)).json().assets).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it('an asset purge takes a render of the affected version another creative\'s composition reused as an input', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, creativeId, projectDir } = await makeAll(s, 'one', { export: true });
+    const cdir = join(projectDir, 'creatives', internalOf(creativeId));
+    const renderBytes = readFileSync(join(cdir, 'outputs', 'v1', readdirSync(join(cdir, 'outputs', 'v1')).find((f) => f.endsWith('.png'))!));
+    withPicture = false;
+    compositionInputs = { 'previous-render.png': renderBytes };
+    const two = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-two', kind: 'single', brief: 'Banner' });
+    expect(two.statusCode, two.body).toBe(201);
+    finishWithCopies(await runner.next(runner.runs.length));
+    expect(await settled(A, two.json().jobId as string)).toMatchObject({ status: 'done' });
+    const twoDir = join(projectDir, 'creatives', internalOf(two.json().creativeId as string));
+    expect(filesWith(join(twoDir, 'outputs', 'v1', 'compositions'), sha(renderBytes)).length).toBeGreaterThan(0);
+
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(200);
+    expect(filesWith(projectDir, sha(renderBytes))).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it('an asset purge keeps a render that passes one of its own version\'s inputs through verbatim (an identity logo SVG)', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, creativeId, projectDir } = await makeAll(s, 'one');
+    const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="8" height="8" fill="#654321"/></svg>');
+    writeFileSync(join(projectDir, 'brand', 'logo.svg'), SVG);
+    // The affected version (it used the picture) also takes the brand logo; its identity output is that SVG, verbatim.
+    const cdir = join(projectDir, 'creatives', internalOf(creativeId));
+    const format = readdirSync(join(cdir, 'outputs', 'v1', 'compositions'))[0]!;
+    writeFileSync(join(cdir, 'outputs', 'v1', 'compositions', format, 'assets', 'logo.svg'), SVG);
+    mkdirSync(join(cdir, 'outputs', 'v1', format), { recursive: true });
+    writeFileSync(join(cdir, 'outputs', 'v1', format, 'logo.svg'), SVG);
+    const up = multipart({ externalRef: 'a-logo' }, { name: 'logo.svg', type: 'image/svg+xml', bytes: SVG });
+    const logo = await app.inject({ method: 'POST', url: `/api/svc/v1/projects/${projectId}/assets`, headers: { authorization: `Bearer ${s.key}`, ...up.headers }, payload: up.payload });
+    expect(logo.statusCode, logo.body).toBe(201);
+    const other = join(dir, 'downloads', s.ws, 'fedcba9876543211');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'meta.json'), JSON.stringify({ project: 'elsewhere', createdAt: Date.now() }));
+    writeFileSync(join(other, 'logo.svg'), SVG);
+
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(200);
+    expect(filesWith(projectDir, PNG_SHA)).toEqual([]);
+    expect(existsSync(join(cdir, 'outputs', 'v1'))).toBe(false);
+    expect(existsSync(join(projectDir, 'brand', 'logo.svg'))).toBe(true);
+    expect(existsSync(join(projectDir, 'assets', internalOf(logo.json().assetId as string)))).toBe(true);
+    expect((await A('GET', `/projects/${projectId}/assets`)).json().assets.map((a: { assetId: string }) => a.assetId)).toEqual([logo.json().assetId]);
     expect(existsSync(join(other, 'logo.svg'))).toBe(true);
     expect(errors).toEqual([]);
   });

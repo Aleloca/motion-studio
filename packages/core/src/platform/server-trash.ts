@@ -14,8 +14,8 @@ const dayOf = (d: Date) => d.toISOString().slice(0, 10);
  * (its own dated folder each time, so a name is never overwritten). Outside `workspaces/`, so it is in no mirrored unit.
  * `rename`; on `EXDEV` a recursive copy, then the removal.
  */
-export interface TrashOps { rename: typeof rename; cp: typeof cp }
-export const TRASH_OPS: TrashOps = { rename, cp };
+export interface TrashOps { rename: typeof rename; cp: typeof cp; /** Test seam: writes the project marker. */ writeFile?: typeof writeFile }
+export const TRASH_OPS: TrashOps = { rename, cp, writeFile };
 const REAL_OPS = TRASH_OPS;
 
 /**
@@ -26,8 +26,13 @@ export async function serverTrashMove(dataDir: string, workspaceId: string, absP
   const name = basename(absPath);
   if (name === '' || name === '.' || name === '..') throw new Error(`Cannot trash ${JSON.stringify(absPath)}`);
   const folder = join(dataDir, 'trash', workspaceId, `${dayOf(now())}-${randomBytes(4).toString('hex')}`);
+  // Service API (true deletion): which project it came from, so purging that project takes its trash with it. Written
+  // before the move, inside the same dated folder: an entry is never there unmarked (a failed write moves nothing).
+  const project = projectOf(dataDir, workspaceId, absPath);
+  if (project !== null && name === FROM) throw new Error(`Cannot trash ${JSON.stringify(absPath)}`);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   try {
+    if (project !== null) await (ops.writeFile ?? writeFile)(join(folder, FROM), JSON.stringify({ project }), { mode: 0o600 });
     await moveFolder(absPath, join(folder, name), ops);
   } catch (err) {
     // No empty or half-copied dated folder is left; the source is untouched.
@@ -36,9 +41,6 @@ export async function serverTrashMove(dataDir: string, workspaceId: string, absP
   }
   // After a copy the source is still there (a rename moved it): removed only once the copy succeeded.
   await rm(absPath, { recursive: true, force: true });
-  // Service API (true deletion): which project it came from, so purging that project takes its trash with it.
-  const project = projectOf(dataDir, workspaceId, absPath);
-  if (project !== null) await writeFile(join(folder, FROM), JSON.stringify({ project }), { mode: 0o600 }).catch(() => {});
   return folder;
 }
 

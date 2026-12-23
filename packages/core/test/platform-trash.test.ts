@@ -16,7 +16,7 @@ import { NoMediaTools } from '../src/media/media-tools.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
-import { purgeTrash, serverTrash, serverTrashMove } from '../src/platform/server-trash.ts';
+import { purgeTrash, purgeTrashOf, serverTrash, serverTrashMove, TRASH_OPS, type TrashOps } from '../src/platform/server-trash.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 
@@ -102,6 +102,21 @@ describe('server trash', () => {
     expect(basename(folder)).toMatch(/^2026-12-12-[0-9a-f]{8}$/);
     expect(await readFile(join(folder, 'promo', 'f.txt'), 'utf8')).toBe('body');
     expect(existsSync(join(dir, 'src', 'promo'))).toBe(false);
+  });
+
+  it('a project file is never in the trash without its project marker: a failed marker write moves nothing', async () => {
+    const src = join(dir, 'workspaces', 'ws1', 'projects', 'proj', 'brand', 'old.png');
+    mkdirSync(dirname(src), { recursive: true });
+    writeFileSync(src, 'pixels');
+    const failing: TrashOps = { ...TRASH_OPS, writeFile: (async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); }) as unknown as TrashOps['writeFile'] };
+    await expect(serverTrashMove(dir, 'ws1', src, undefined, failing)).rejects.toThrow('disk full');
+    expect(await readFile(src, 'utf8')).toBe('pixels');
+    expect(readdirSync(join(dir, 'trash', 'ws1'))).toEqual([]);
+    // Written: the marker is there with the entry, and the project's purge takes the folder.
+    const folder = await serverTrashMove(dir, 'ws1', src);
+    expect(JSON.parse(await readFile(join(folder, '.from-project.json'), 'utf8'))).toEqual({ project: 'proj' });
+    expect(await purgeTrashOf(dir, 'ws1', 'proj')).toBe(1);
+    expect(existsSync(folder)).toBe(false);
   });
 
   it("a name already in today's trash folder gets its own dated folder", async () => {
