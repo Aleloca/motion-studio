@@ -14,7 +14,7 @@ import { DEFAULT_FORMATS, formatDisplayName, type ConversationEntry, type Creati
 import { AppConfigStore } from '../src/app-config.ts';
 import { ApprovalBroker } from '../src/approvals/broker.ts';
 import { AgentBridge, type BridgeContext } from '../src/bridge/bridge.ts';
-import { AgentActionService, APP_ACTIONS_PER_TURN } from '../src/creatives/agent-actions.ts';
+import { AgentActionService, APP_ACTIONS_PER_TURN, AUTOMATIC_NO_VARIANTS } from '../src/creatives/agent-actions.ts';
 import type { CreativeTurnService } from '../src/creatives/creative-turns.ts';
 import { parseStudioBlock } from '../src/creatives/prompt.ts';
 import { Git } from '../src/git.ts';
@@ -440,6 +440,18 @@ describe('render and ★', () => {
 });
 
 describe('variants', () => {
+  it('an automatic project adds no variant: refused, no group, no card (service API, spec §5)', async () => {
+    const file = join(base, 'ws', 'acme', 'project.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), automatic: { clientId: 'client-1' } }));
+    const slug = await create();
+    const run = await runOf(slug);
+    const res = await bridge(run, 'add_variant', { direction: 'Più ironico' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toBe(AUTOMATIC_NO_VARIANTS);
+    expect((await detail(slug)).creative.variantOf ?? null).toBeNull();
+    expect((await app.inject('/api/approvals')).json()).toEqual([]);
+  });
+
   it('add_variant makes a group and starts the new variant; no cap (decision 978); the own working variant cannot be discarded', async () => {
     const slug = await create();
     const run = await runOf(slug);

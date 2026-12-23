@@ -42,11 +42,13 @@ describe('job cost', () => {
     await ledger.append(dir, paid(child, 0.245));
     await ledger.append(dir, paid(other.id, 1));
     const active = (id: string) => ['queued', 'running'].includes(queue.list().find((j) => j.id === id)?.state ?? '');
-    expect(await jobCostUsd(ledger, dir, turn.id, (id) => queue.childrenOf(id), active)).toEqual({ costUsd: 0.545, final: false });
+    expect(await jobCostUsd(ledger, dir, turn.id, (id) => queue.childrenOf(id), { active })).toEqual({ costUsd: 0.545, final: false });
     release();
     await queue.whenIdle();
-    expect(await jobCostUsd(ledger, dir, turn.id, (id) => queue.childrenOf(id), active)).toEqual({ costUsd: 0.545, final: true });
+    expect(await jobCostUsd(ledger, dir, turn.id, (id) => queue.childrenOf(id), { active })).toEqual({ costUsd: 0.545, final: true });
     expect(queue.childrenOf(other.id)).toEqual([]);
+    // What a spending cap counts: the paid services only, not the agent's Claude run.
+    expect((await jobCostUsd(ledger, dir, turn.id, (id) => queue.childrenOf(id), { paidOnly: true })).costUsd).toBe(0.245);
   });
 
   it('a call made for a job (inJob) queues its children; an explicit parent counts too', async () => {

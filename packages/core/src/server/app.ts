@@ -594,9 +594,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // One ledger for the launcher (writes) and the usage report (cached reads); every record reaches the sink when there is one.
   const usageLedger = new UsageLedger({ ...(onAppend ? { onAppend } : {}), ...(deps.logError ? { logError: deps.logError } : {}) });
   // Service API (spec §5): the automatic projects (the platform's record or the project's own mark), whose jobs never wait
-  // for a person; what an automatic job has spent so far, its children included (its cap, spec §6).
+  // for a person; what an automatic job has spent so far on paid services, its children included (its cap, spec §6).
   const automaticProject = automaticProjectOf(deps.automaticClientOf);
-  const jobSpentUsd = async (c: { projectDir: string; jobId: string }) => (await jobCostUsd(usageLedger, c.projectDir, c.jobId, (id) => queue.childrenOf(id))).costUsd;
+  const jobSpentUsd = async (c: { projectDir: string; jobId: string }) => (await jobCostUsd(usageLedger, c.projectDir, c.jobId, (id) => queue.childrenOf(id), { paidOnly: true })).costUsd;
   const launcher = new AgentLauncher({
     runner: deps.runner, bridge, approvals, sandbox, usageLedger,
     settings: currentSettings,
@@ -1183,7 +1183,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   // Decision 917: the agent's actions on the app (creative turns only), through the same services as the routes above.
   const agentActions = new AgentActionService({
-    turns, edits, renders, localize, variantRuns,
+    turns, edits, renders, localize, variantRuns, automaticProject,
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
   });
   agentActions.setGroupPlan((jobId) => groups.planOf(jobId), (jobId, v) => groups.pointedIn(jobId, v));
@@ -1211,7 +1211,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       ...subtitleTranslateTools(),
       ...subtitlesTools({ subtitles, translate: subtitleTranslate, turns, commits: subtitleCommits, broadcast: (m) => hub.broadcast(m) }),
       // Server phase 5: the review loop (check_feedback, share_with_client, reply), only with the platform's review seam.
-      ...(deps.review && reviewPublish ? reviewTools({ review: deps.review, publish: reviewPublish, approvals, turns, actorOf: actorOfJob, presets: presetsNow }) : {}),
+      ...(deps.review && reviewPublish ? reviewTools({ review: deps.review, publish: reviewPublish, approvals, turns, actorOf: actorOfJob, presets: presetsNow, automaticProject }) : {}),
     },
   });
   registerBriefRoutes(app, { requireWorkspace, briefs, configDir });

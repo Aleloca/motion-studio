@@ -7,10 +7,12 @@ const round = (usd: number) => Number(usd.toFixed(6));
  * app, and the paid services it called) plus those of its children, theirs included (`childrenOf`, e.g. the Higgsfield clips
  * its agent started). A line with no known cost counts 0.
  *
- * `final`: nothing more will be added: no job of the tree is still queued or running (`active`, when the caller knows) and
- * every line has a known cost. Without `active`, only the second half is checked.
+ * `final`: nothing more will be added: no job of the tree is still queued or running (`opts.active`, when the caller knows)
+ * and every line has a known cost. Without `active`, only the second half is checked. `opts.paidOnly`: only the paid
+ * services' lines (`paid`, `transcription`), not the agent's Claude runs (what a job's spending cap counts).
  */
-export async function jobCostUsd(ledger: UsageLedger, projectDir: string, jobId: string, childrenOf: (id: string) => string[], active?: (id: string) => boolean): Promise<{ costUsd: number; final: boolean }> {
+export async function jobCostUsd(ledger: UsageLedger, projectDir: string, jobId: string, childrenOf: (id: string) => string[], opts: { active?: (id: string) => boolean; paidOnly?: boolean } = {}): Promise<{ costUsd: number; final: boolean }> {
+  const { active } = opts;
   const tree = new Set<string>();
   const visit = (id: string) => {
     if (tree.has(id)) return;
@@ -22,6 +24,7 @@ export async function jobCostUsd(ledger: UsageLedger, projectDir: string, jobId:
   let final = active ? ![...tree].some((id) => active(id)) : true;
   for (const r of await ledger.read(projectDir)) {
     if (!tree.has(r.jobId)) continue;
+    if (opts.paidOnly && r.kind !== 'paid' && r.kind !== 'transcription') continue;
     if (r.costUsd === null) final = false;
     else costUsd += r.costUsd;
   }

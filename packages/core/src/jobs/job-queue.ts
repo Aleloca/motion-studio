@@ -53,6 +53,13 @@ export interface JobSpec {
    * long render never blocks an agent turn. Its queued jobs carry `queuePosition` (jobs of the lane ahead of them).
    */
   lane?: string;
+  /**
+   * Service API: called each time the gate refuses the job (its reason, and `until` for an account's reset). It must not
+   * change the queue synchronously (defer: it is called while the queue pumps).
+   */
+  onGateRefusal?: (r: { reason: JobWaitReason; until?: number }) => void;
+  /** Service API: called when the job is failed while still queued (`failQueued`; run() never starts). Errors are swallowed. */
+  onFailedBeforeStart?: (error: string) => void | Promise<void>;
   /** Called when the job is cancelled while still queued (run() never starts). Errors are swallowed. The queue is pumped after it settles; a whenIdle() called after the cancel may resolve before the hook finishes. */
   onCancelledBeforeStart?: () => void | Promise<void>;
   /**
@@ -177,6 +184,18 @@ export class JobQueue {
     } else {
       entry.controller.abort();
     }
+    return true;
+  }
+
+  /**
+   * Service API: ends a job that is still queued as `failed` with `error` (an automatic job past its deadline, or one that
+   * could only start after it); run() never starts and `onFailedBeforeStart` cleans up. False for a job not queued.
+   */
+  failQueued(id: string, error: string): boolean {
+    const entry = this.entries.find((e) => e.summary.id === id);
+    if (!entry || entry.summary.state !== 'queued') return false;
+    this.finish(entry, 'failed', error);
+    Promise.resolve().then(() => this.jobScope.exit(() => this.runAs(null, () => entry.spec.onFailedBeforeStart?.(error)))).catch(() => {}).finally(() => this.pump());
     return true;
   }
 
@@ -321,6 +340,7 @@ export class JobQueue {
   private applyRefusal(entry: Entry, r: Admission & { ok: false }): void {
     const s = entry.summary;
     const until = r.until !== undefined ? new Date(r.until).toISOString() : undefined;
+    try { entry.spec.onGateRefusal?.({ reason: r.reason, ...(r.until !== undefined ? { until: r.until } : {}) }); } catch { /* a faulty listener must not strand the queue */ }
     if (s.waitReason === r.reason && s.queuePosition === r.position && s.waitUntil === until && s.estimateSec === r.estimateSec) return;
     s.waitReason = r.reason;
     if (r.position !== undefined) s.queuePosition = r.position; else delete s.queuePosition;

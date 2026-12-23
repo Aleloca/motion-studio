@@ -9,6 +9,7 @@ import { canFollow, effectiveServices, servicesForFormats, checkLink, effectiveL
 import type { AgentLauncher } from '../agent/launcher.ts';
 import { detachLinksUnder } from '../agent/protected-links.ts';
 import { RunLockedError } from '../agent/run-hooks.ts';
+import { ProjectQuarantinedError } from '../project-integrity.ts';
 import { JobNeedsConfirmation } from '../approvals/confirm-paid.ts';
 import { AUTOMATIC_JOB_CEILING_MS, type AutomaticProjectOf } from '../automatic-project.ts';
 import { noteCoreChange } from '../core-changes.ts';
@@ -123,9 +124,9 @@ export type TurnSettledHook = (ref: CreativeRef, jobId: string, outcome: TurnSet
 /** Task 14: a new version `n` was saved (by the turn `jobId`, or by a direct edit: null), for the hooks that note it in the chat. */
 export type VersionSavedHook = (ref: CreativeRef, n: number, jobId: string | null) => Promise<void>;
 /** Service API: how an automatic turn was made to end early (its ceiling, its cap, the workspace budget). */
-type AutomaticEnding = { outcome: 'failed'; errorCode: string; message: string } | { outcome: 'needs_confirmation'; estimatedUsd: number; message: string };
-/** Service API: an automatic turn from its start request until it settles. */
-interface AutomaticTurn { maxUsd?: number; deadlineAt: number; stop: AbortController; ending: AutomaticEnding | null }
+type AutomaticEnding = { outcome: 'failed'; errorCode: string; retryAfter?: string; message: string } | { outcome: 'needs_confirmation'; estimatedUsd: number; message: string };
+/** Service API: an automatic turn from its start request until it settles (`ceiling`: its timer, armed when it is queued). */
+interface AutomaticTurn { maxUsd?: number; deadlineAt: number; stop: AbortController; ending: AutomaticEnding | null; ceiling?: ReturnType<typeof setTimeout> }
 
 /** Phase 15: what a variant group shares and propagates (spec §2): the brief (minus each variant's links), title and codebases. */
 export interface SharedBrief {
@@ -450,11 +451,15 @@ export class CreativeTurnService {
     return true;
   }
 
-  /** The first ending wins: the turn's run is stopped, and its job ends as the ending says (`startLocked`'s run). */
+  /**
+   * The first ending wins: a turn still queued fails at once (`onFailedBeforeStart`), a running one is stopped and its job
+   * ends as the ending says (`startLocked`'s run).
+   */
   private stopAutomatic(jobId: string, ending: AutomaticEnding): void {
     const auto = this.automaticTurns.get(jobId);
     if (!auto || auto.ending) return;
     auto.ending = ending;
+    if (this.deps.queue.failQueued(jobId, ending.message)) return;
     auto.stop.abort();
   }
 
@@ -1079,7 +1084,6 @@ export class CreativeTurnService {
         run: async (signal, id) => {
           const automaticTurn = this.automaticTurns.get(id);
           const turnSignal = automaticTurn ? AbortSignal.any([signal, automaticTurn.stop.signal]) : signal;
-          const ceiling = automaticTurn ? setTimeout(() => this.stopAutomatic(id, { outcome: 'failed', errorCode: 'timeout', message: t().jobs.automaticTimeout }), Math.max(0, automaticTurn.deadlineAt - Date.now())) : undefined;
           try {
             const outcome = await this.run(ref, store, before.status, message, turnSignal, id, formats);
             if (outcome === 'cancelled' && automaticTurn?.ending && !signal.aborted) {
@@ -1092,14 +1096,29 @@ export class CreativeTurnService {
             return outcome;
           } catch (err) {
             this.paused.add(key);
-            const code = (err as { apiCode?: unknown }).apiCode;
+            // Service API: an integrity quarantine is coded too (a workspace admin sees it in the app).
+            const code = err instanceof ProjectQuarantinedError ? 'project-quarantined' : (err as { apiCode?: unknown }).apiCode;
             const retryAfter = (err as { retryAfter?: unknown }).retryAfter;
             if (typeof code === 'string') this.failures.set(id, { errorCode: code, ...(typeof retryAfter === 'string' ? { retryAfter } : {}) });
             throw err;
-          } finally {
-            clearTimeout(ceiling);
           }
         },
+        // Service API: an automatic turn the gate holds for a Claude account's reset later than its deadline fails now,
+        // saying when to try again (spec §5). Deferred: the queue is pumping.
+        ...(automatic ? {
+          onGateRefusal: (r: { reason: JobWaitReason; until?: number }) => {
+            const at = this.automaticTurns.get(jobId)?.deadlineAt;
+            if (r.reason !== 'claude-limit' || r.until === undefined || at === undefined || r.until <= at) return;
+            const retryAfter = new Date(r.until).toISOString();
+            queueMicrotask(() => this.stopAutomatic(jobId, { outcome: 'failed', errorCode: 'claude-unavailable', retryAfter, message: t().platform.claudeUnavailable({ time: retryAfter }) }));
+          },
+          onFailedBeforeStart: (text: string) => this.locks.run(key, async () => {
+            if (this.isActive(key)) return;
+            await live.serial(async () => { await this.drainLive(ref, store, live); live.phase = 'ended'; });
+            for (const m of live.messages) m.settle('dropped');
+            await this.cancelled(ref, store, before.status, (await store.readVersions(ref.creativeSlug)).length > 0, undefined, undefined, { level: 'error', text });
+          }),
+        } : {}),
         onCancelledBeforeStart: () => this.locks.run(key, async () => {
           // A new start() may have won the lock after the cancel: the creative belongs to that job now.
           if (this.isActive(key)) return;
@@ -1115,6 +1134,12 @@ export class CreativeTurnService {
       this.automaticTurns.delete(jobId);
       if (helper) { this.helpers.delete(jobId); setHelperTag(ref.projectDir, ref.creativeSlug, null); }
       throw err;
+    }
+    // Service API: the ceiling runs from the start request, queued or running (spec §5); cleared when the turn settles.
+    const automaticTurn = this.automaticTurns.get(jobId);
+    if (automaticTurn) {
+      automaticTurn.ceiling = setTimeout(() => this.stopAutomatic(jobId, { outcome: 'failed', errorCode: 'timeout', message: t().jobs.automaticTimeout }), Math.max(0, automaticTurn.deadlineAt - Date.now()));
+      automaticTurn.ceiling.unref?.();
     }
     void this.deps.queue.whenSettled(job.id).then((settled) => { this.noAdd.delete(job.id); this.appTurns.delete(job.id); return this.turnSettled(ref, job.id, settled?.state); });
     return job;
@@ -1540,7 +1565,8 @@ export class CreativeTurnService {
             // Decision 917: the agent's app actions (the `studio` server's tools), and a duration problem's way out (user note 6).
             appActions: this.deps.launcher.mcpActive(),
             // Server phase 5: the review loop's tools, only behind the platform's review seam.
-            ...(this.deps.launcher.reviewToolsActive?.() ? { reviewTools: true } : {}),
+            // Service API: not in an automatic turn (nobody can approve a publication there).
+            ...(this.deps.launcher.reviewToolsActive?.() && !automaticTurn ? { reviewTools: true } : {}),
             ...(kind === 'fix' && durationOff ? { durationOff } : {}),
             ...(automaticTurn ? { automatic: true } : {}),
           });
@@ -2467,6 +2493,7 @@ export class CreativeTurnService {
     await this.briefAfterJob(ref);
     // Service API: how it ended, for the job's view (an automatic turn's ending, a coded failure).
     const ending = this.automaticTurns.get(jobId)?.ending ?? null;
+    clearTimeout(this.automaticTurns.get(jobId)?.ceiling);
     const failure = this.failures.get(jobId);
     this.automaticTurns.delete(jobId);
     this.failures.delete(jobId);
@@ -2474,7 +2501,7 @@ export class CreativeTurnService {
     if (state === 'cancelled') settled.outcome = 'cancelled';
     else if (state !== 'succeeded') {
       if (ending?.outcome === 'needs_confirmation') Object.assign(settled, { outcome: 'needs_confirmation', estimatedUsd: ending.estimatedUsd });
-      else if (ending) Object.assign(settled, { outcome: 'failed', errorCode: ending.errorCode });
+      else if (ending) Object.assign(settled, { outcome: 'failed', errorCode: ending.errorCode, ...(ending.retryAfter ? { retryAfter: ending.retryAfter } : {}) });
       else Object.assign(settled, { outcome: 'failed', ...failure });
     }
     // Decision 917: what the agent asked to do after its turn (duplicates, renders, a follow-up turn…), before the queue.
@@ -2585,16 +2612,17 @@ export class CreativeTurnService {
   /**
    * `unsavedN`: the version the cancelled turn was writing (review M8): its folder goes unless that version was saved, so
    * the core's drafts (and the agent's partial work) are not committed with the state. Never given by a turn that did not
-   * start (another job holds the creative then).
+   * start (another job holds the creative then). `note`: the chat line instead of "cancelled" (service API: an automatic turn
+   * failed before it started).
    */
-  private async cancelled(ref: CreativeRef, store: CreativeStore, previous: CreativeStatus, hasVersions: boolean, stopped?: CreativeFile['stoppedSession'], unsavedN?: number): Promise<'cancelled'> {
+  private async cancelled(ref: CreativeRef, store: CreativeStore, previous: CreativeStatus, hasVersions: boolean, stopped?: CreativeFile['stoppedSession'], unsavedN?: number, note?: { level: 'info' | 'error'; text: string }): Promise<'cancelled'> {
     if (unsavedN !== undefined) await this.clearStaleOutputs(store, ref.creativeSlug, unsavedN, await store.readVersions(ref.creativeSlug)).catch(() => {});
     const restored: CreativeStatus = previous === 'ready' || previous === 'incomplete' || previous === 'draft'
       ? previous : hasVersions ? 'ready' : 'draft';
     // Phase 13 (spec §3): the stopped turn's session is remembered for the next turn (only when its agent had started one).
     await store.update(ref.creativeSlug, { status: restored, error: null });
     if (stopped) await this.side.update(ref.projectDir, ref.creativeSlug, () => ({ stoppedSession: stopped }));
-    await store.appendConversation(ref.creativeSlug, { type: 'system', at: now(), level: 'info', text: t().jobs.cancelledNote });
+    await store.appendConversation(ref.creativeSlug, { type: 'system', at: now(), ...(note ?? { level: 'info' as const, text: t().jobs.cancelledNote }) });
     await this.commitState(ref, t().jobs.stateCommit({ title: await this.titleOf(store, ref.creativeSlug) }));
     this.changed(ref);
     return 'cancelled';

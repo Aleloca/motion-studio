@@ -26,7 +26,10 @@ export class JobNeedsConfirmation extends Error {
 export interface AutomaticPaidDeps {
   /** Whether the project is automatic (fail closed: either record says so). */
   automaticProject?: (p: { projectSlug: string; projectDir: string }) => Promise<boolean>;
-  /** What the job has spent so far, its children included (`jobCostUsd`): read only for a job with a cap. */
+  /**
+   * What the job has spent so far on paid services, its children included (`jobCostUsd` with `paidOnly`: the agent's own
+   * Claude lines are not capped): read only for a job with a cap.
+   */
   jobSpentUsd?: (c: PaidContext) => Promise<number>;
 }
 
@@ -39,16 +42,22 @@ const addInFlight = (jobId: string, usd: number) => {
 
 /**
  * Service API: the cap of an automatic job, checked before anything is asked or paid. `estimatedUsd` plus what the job has
- * spent (its ledger lines and children's, and the capped calls still running) over `maxUsd` throws JobNeedsConfirmation.
- * An unknown estimate under a cap is refused (never guessed). Returns what to give back once the call is over.
+ * spent on paid services (its ledger lines and children's, and the capped calls still running) over `maxUsd` throws
+ * JobNeedsConfirmation. The call's estimate is reserved first, synchronously, and the other calls in flight are read with it:
+ * two calls checked at once never both see the room only one of them fits in. An unknown estimate under a cap is refused
+ * (never guessed). Returns what to give back once the call is over.
  */
 async function checkCap(deps: AutomaticPaidDeps, c: PaidContext, maxUsd: number, estimatedUsd: number | null): Promise<() => void> {
   if (estimatedUsd === null) throw new ProviderError(403, 'The cost of this paid call is unknown, so it cannot be checked against the job\'s spending cap: do without it.');
-  const spent = (await deps.jobSpentUsd?.(c) ?? 0) + (inFlight.get(c.jobId) ?? 0);
-  if (spent + estimatedUsd > maxUsd + 1e-9) throw new JobNeedsConfirmation(estimatedUsd);
   addInFlight(c.jobId, estimatedUsd);
   let done = false;
-  return () => { if (!done) { done = true; addInFlight(c.jobId, -estimatedUsd); } };
+  const undo = () => { if (!done) { done = true; addInFlight(c.jobId, -estimatedUsd); } };
+  const others = (inFlight.get(c.jobId) ?? 0) - estimatedUsd;
+  try {
+    const spent = await deps.jobSpentUsd?.(c) ?? 0;
+    if (others + spent + estimatedUsd > maxUsd + 1e-9) throw new JobNeedsConfirmation(estimatedUsd);
+  } catch (err) { undo(); throw err; }
+  return undo;
 }
 
 /** What the platform's paid gate answers (`ServerDeps.paidGate`): go on (maybe with a warning, and a pass to release), or refuse. */

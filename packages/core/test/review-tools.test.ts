@@ -22,7 +22,7 @@ import { CreativeStore } from '../src/creatives/creative-store.ts';
 import type { TurnSettledHook } from '../src/creatives/creative-turns.ts';
 import type { ReviewHooks, ReviewPublishBody } from '../src/creatives/review-publish.ts';
 import { reviewSection } from '../src/creatives/prompt.ts';
-import { reviewTools } from '../src/creatives/review-tools.ts';
+import { AUTOMATIC_NO_PUBLISH, reviewTools } from '../src/creatives/review-tools.ts';
 import { Git } from '../src/git.ts';
 import { t } from '../src/i18n.ts';
 import { AuditLog } from '../src/platform/audit.ts';
@@ -186,6 +186,17 @@ describe('check_feedback', () => {
 });
 
 describe('share_with_client', () => {
+  it('an automatic turn is refused at once: no card, nothing published (service API, spec §5)', async () => {
+    reviews.create(WS, 'acme', slug, 'it', ann);
+    await version(1);
+    const h = harness();
+    const r = await h.tools.share_with_client({ ...ctx(), automatic: { deadlineAt: Date.now() + 60_000 } }, { version: 1, changelog: 'x' });
+    expect(r).toEqual({ ok: false, note: AUTOMATIC_NO_PUBLISH });
+    expect(h.approvals.pending()).toEqual([]);
+    expect(h.cards).toEqual([]);
+    expect(h.started).toEqual([]);
+  });
+
   it('share_with_client asks the starter; declined → no job; approved → a round is published with the changelog', async () => {
     const { link } = reviews.create(WS, 'acme', slug, 'it', ann);
     await version(1);
