@@ -394,6 +394,22 @@ describe('true deletion', () => {
     expect(statSync(dir).isDirectory()).toBe(true);
     expect(errors).toEqual([]);
   });
+  it('M6: a revoke whose jobs are slow to stop still answers 200 (the key is revoked), saying the jobs are still stopping', async () => {
+    const s = await setup();
+    const A = svcOf(s.key);
+    const projectId = (await A('POST', '/projects', { externalRef: 'p-s', name: 'Slow' })).json().projectId as string;
+    const made = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-s', kind: 'single', brief: 'A poster' });
+    expect(made.statusCode, made.body).toBe(201);
+    await runner.next(0);
+    vi.spyOn(host, 'cancelJobs').mockRejectedValueOnce(new Error('1 job(s) did not end within 120 s of their cancel'));
+    const revoke = await app.inject({ method: 'DELETE', url: `/api/w/${s.ws}/service-clients/${s.clientId}`, headers: { cookie: s.cookie } });
+    expect(revoke.statusCode, revoke.body).toBe(200);
+    expect(revoke.json()).toEqual({ ok: true, jobsStillStopping: true });
+    expect((await A('GET', '/ping')).statusCode).toBe(401);
+    expect(errors.map(String).join('\n')).toContain('did not end');
+    errors = [];
+  });
+
   it('every copy of the renders that used the asset goes too: review copies, other downloads, the trash; and the agents\' sessions', async () => {
     const s = await setup();
     const { A, projectId, assetId, creativeId, projectDir } = await makeAll(s, 'one', { export: true });

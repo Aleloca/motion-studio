@@ -451,6 +451,9 @@ const MIGRATIONS: Record<number, string> = {
     );
     CREATE INDEX IF NOT EXISTS service_objects_client_kind ON service_objects (client_id, kind, created_at);
     CREATE INDEX IF NOT EXISTS service_objects_job_event ON service_objects (workspace_id) WHERE kind = 'job' AND event_at IS NULL AND purged_at IS NULL;
+    -- Every request of a person to a project asks whether it is a client's (byInternal), every settled job whose it is.
+    CREATE INDEX IF NOT EXISTS service_objects_internal ON service_objects (workspace_id, project_slug, kind, internal_id);
+    CREATE INDEX IF NOT EXISTS service_objects_workspace_internal ON service_objects (workspace_id, internal_id);
     CREATE TABLE IF NOT EXISTS svc_idempotency (
       client_id TEXT NOT NULL REFERENCES service_clients(id) ON DELETE CASCADE,
       route TEXT NOT NULL,

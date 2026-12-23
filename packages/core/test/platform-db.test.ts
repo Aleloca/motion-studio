@@ -29,6 +29,15 @@ describe('platform db', () => {
     p.close();
   });
 
+  it('M5: the service objects are looked up by their internal id through an index', () => {
+    const p = openPlatformDb(dir);
+    const plan = (sql: string) => (p.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join(' ');
+    expect(plan(`SELECT * FROM service_objects WHERE kind = 'project' AND workspace_id = 'w' AND project_slug = 's' AND internal_id = 's' AND purged_at IS NULL`))
+      .toContain('service_objects_internal');
+    expect(plan(`SELECT * FROM service_objects WHERE kind = 'job' AND workspace_id = 'w' AND internal_id = 'j' AND purged_at IS NULL`)).toMatch(/USING INDEX service_objects_/);
+    p.close();
+  });
+
   it('migrating twice is a no-op', () => {
     openPlatformDb(dir).close();
     const p = openPlatformDb(dir);

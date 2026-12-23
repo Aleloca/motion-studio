@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeCodeRunner } from '../src/agent/claude-code-runner.ts';
-import { Git } from '../src/git.ts';
+import { Git, hasLongEncodedRun } from '../src/git.ts';
+import { execCommand, type CommandExec } from '../src/exec.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
 import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
@@ -189,12 +190,47 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
     put(root, 'creatives/c/img.json', `{"logo":"data:image/png;base64,iVBORw0KGgo="}`);
     put(root, 'creatives/c/run.json', `{"x":"${'QUJD'.repeat(400)}"}`);
     put(root, 'creatives/c/fine.json', '{"ok":1}');
+    // M3: base64 wrapped at 76 columns (MIME) is one run, whitespace ignored.
+    put(root, 'creatives/c/wrapped.md', ('QUJD'.repeat(19) + '\n').repeat(20));
     execFileSync('git', ['add', '-A', '-f'], { cwd: root });
     writeFileSync(join(root, 'creatives/c/big.json'), '{}'); // the working file no longer says what was staged
     await vet(git, root);
     const left = staged(root).filter((f) => f.startsWith('creatives/c/'));
     expect(left).toContain('creatives/c/fine.json');
-    for (const f of ['creatives/c/a.json', 'creatives/c/big.json', 'creatives/c/img.json', 'creatives/c/run.json']) expect(left, f).not.toContain(f);
+    for (const f of ['creatives/c/a.json', 'creatives/c/big.json', 'creatives/c/img.json', 'creatives/c/run.json', 'creatives/c/wrapped.md']) expect(left, f).not.toContain(f);
+  });
+
+  it('M2: the add whose refusal is matched on git\'s English text runs in the C locale', async () => {
+    const root = join(dir, 'm2');
+    mkdirSync(root, { recursive: true });
+    const adds: Array<NodeJS.ProcessEnv | undefined> = [];
+    const exec: CommandExec = (cmd, args, opts) => {
+      if (args.includes('add') && !args.includes('-A')) adds.push(opts?.env);
+      return execCommand(cmd, args, opts);
+    };
+    const git = new Git(exec);
+    git.setAutomaticPolicy(() => true);
+    await git.init(root);
+    put(root, '.gitignore', 'ignored.json\n');
+    put(root, 'ignored.json', '{}');
+    put(root, 'ok.json', '{}');
+    expect(await git.commitPaths(root, ['ignored.json', 'ok.json'], 'm2')).not.toBeNull();
+    expect(adds.length).toBeGreaterThan(0);
+    for (const env of adds) expect(env).toMatchObject({ LC_ALL: 'C', LANG: 'C' });
+    expect(tracked(root)).toContain('ok.json');
+  });
+
+  it('M3: the encoded-run check is one linear scan that ignores whitespace and keeps the 1000 threshold', () => {
+    expect(hasLongEncodedRun('A'.repeat(999))).toBe(false);
+    expect(hasLongEncodedRun('A'.repeat(1000))).toBe(true);
+    expect(hasLongEncodedRun(`${'ab'.repeat(300)} \n\t ${'cd'.repeat(200)}`)).toBe(true);
+    expect(hasLongEncodedRun('0123456789abcdef'.repeat(63))).toBe(true); // hex is in the alphabet
+    expect(hasLongEncodedRun(`${'A'.repeat(999)}"${'A'.repeat(999)}`)).toBe(false); // a quote breaks the run
+    // A pathological input (runs of 999 broken by one character) is decided in linear time.
+    const big = `${'A'.repeat(999)}.`.repeat(1000);
+    const at = performance.now();
+    expect(hasLongEncodedRun(big)).toBe(false);
+    expect(performance.now() - at).toBeLessThan(500);
   });
 
   it('project.json says automatic but the platform has no record: the policy is still on', async () => {

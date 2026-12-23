@@ -14,10 +14,12 @@ import type { SvcOutbox } from './webhooks.ts';
 export interface ServiceClientRouteDeps {
   objects: ServiceObjects;
   purges: SvcPurges;
-  /** Cancels these jobs of the workspace (the queued or running ones) as a person's cancel, and waits until they ended. */
   /** What the client cost its workspace this UTC month, in USD. */
   monthUsd: (c: { id: string; workspaceId: string }) => number;
+  /** Cancels these jobs of the workspace (the queued or running ones) as a person's cancel, and waits until they ended. */
   cancelJobs: (workspaceId: string, jobIds: string[]) => Promise<void>;
+  /** Logs a server-side failure (never a key, a secret or a client's file name). */
+  logError?: (err: unknown) => void;
 }
 
 const purgeProjectsBody = z.object({ projectIds: z.array(z.string().min(1).max(100)).min(1).max(500).optional() }).strict();
@@ -125,7 +127,13 @@ export function registerServiceClientRoutes(scope: FastifyInstance, ctx: Platfor
     clients.revoke(c.id);
     record(req, s, req.params.id, 'service_client.revoked', c.id, c.name);
     const jobs = svc.objects.listForClient(c.id, 'job').filter((o) => o.workspaceId === c.workspaceId).map((o) => o.internalId);
-    if (jobs.length > 0) await svc.cancelJobs(c.workspaceId, jobs);
+    // The key is revoked already: a job slow to stop (past the cancel's wait) is no failure of the revoke (M6).
+    if (jobs.length > 0) {
+      try { await svc.cancelJobs(c.workspaceId, jobs); } catch (err) {
+        svc.logError?.(err);
+        return { ok: true, jobsStillStopping: true };
+      }
+    }
     return { ok: true };
   });
 

@@ -583,6 +583,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       monthUsd: (c) => budgets.costOfActor(c.workspaceId, `client:${c.id}`),
       // A revoked client's running jobs are cancelled as a person's cancel (spec §1).
       cancelJobs: async (ws, jobIds) => { await host?.cancelJobs(ws, jobIds); },
+      logError,
     });
     if (jobGate) registerQueueLimitWorkspaceRoutes(scope, ctx, jobGate);
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));

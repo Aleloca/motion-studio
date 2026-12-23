@@ -63,6 +63,24 @@ function subcommand(args: string[]): string {
 const AUTOMATIC_TEXT_EXT = new Set(['json', 'jsonl', 'md', 'txt', 'html', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'yml', 'yaml', 'csv']);
 const AUTOMATIC_NAMES = new Set(['.gitignore', '.gitkeep', '.gitattributes']);
 const AUTOMATIC_MAX_BYTES = 1024 * 1024;
+/** The longest run of encoding-alphabet characters an automatic project's text may hold (base64, base64url, hex). */
+const AUTOMATIC_MAX_ENCODED_RUN = 1000;
+
+/**
+ * Whether `text` holds a run of at least 1000 base64/base64url characters (hex is a part of that alphabet), whitespace
+ * ignored: a payload wrapped over lines or broken by spaces still counts as one run. One linear scan, never a regex.
+ */
+export function hasLongEncodedRun(text: string): boolean {
+  let run = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) continue; // whitespace: neither counts nor breaks
+    const inAlphabet = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 43 || c === 47 || c === 61 || c === 95 || c === 45;
+    if (!inAlphabet) { run = 0; continue; }
+    if (++run >= AUTOMATIC_MAX_ENCODED_RUN) return true;
+  }
+  return false;
+}
 /**
  * Never committed in an automatic project, whatever the file: the library (`assets/`, `references/`: the client's media,
  * their metadata and their analysis transcripts). Only their deletion is.
@@ -108,7 +126,7 @@ export class Git {
     const size = Number((await this.must(dir, ['cat-file', '-s', e.sha])).trim());
     if (!Number.isFinite(size) || size > AUTOMATIC_MAX_BYTES) return false;
     const text = await this.must(dir, ['cat-file', 'blob', e.sha]);
-    return !text.includes('\0') && !/data:(?:image|video|audio)\//i.test(text) && !/[A-Za-z0-9+/=_-]{1000,}/.test(text);
+    return !text.includes('\0') && !/data:(?:image|video|audio)\//i.test(text) && !hasLongEncodedRun(text);
   }
 
   /**
@@ -233,7 +251,8 @@ export class Git {
     for (const rel of relPaths) {
       const st = await lstat(join(dir, rel)).catch(() => null);
       if (st?.isFile() && !allowedName(rel)) continue; // refused by name: never added
-      const r = await this.exec('git', [...HARDENED, 'add', '--', `:(literal)${rel}`], { cwd: dir, env: hardenedGitEnv(dir) });
+      // The refusal is matched on git's English text: the C locale keeps it English whatever the server's language (M2).
+      const r = await this.exec('git', [...HARDENED, 'add', '--', `:(literal)${rel}`], { cwd: dir, env: { ...hardenedGitEnv(dir), LC_ALL: 'C', LANG: 'C' } });
       if (r.notFound) throw new Error(t().errors.gitNotFound);
       // Only a path git itself refuses as ignored (or that is nowhere) is skipped; any other failure (index.lock...) surfaces.
       if (r.code !== 0 && !/ignored by one of your \.gitignore|did not match any files/.test(r.stderr)) {
