@@ -29,6 +29,11 @@ export interface PurgeTarget {
   projectSlug: string;
   /** The asset's file inside `assets/`, or the creative's slug; absent for a project. */
   id?: string;
+  /**
+   * An asset's sha256 as recorded when it was added: when its file is already gone, the purge still hunts its copies by it
+   * (outputs, copies, trash, downloads, blobs). Without the file and this, the purge cannot be complete.
+   */
+  sha256?: string;
 }
 
 export interface PurgeDeps {
@@ -98,7 +103,7 @@ export interface PurgeJournal {
   target: PurgeTarget;
   startedAt: string;
   done: PurgeStep[];
-  /** The asset's sha256 and its git blob id (null: the file was already gone when the purge started). */
+  /** The asset's sha256 (its file's, or the one recorded when it was added) and its git blob id (null: unknown). */
   sha256?: string | null;
   gitOid?: string | null;
   /** The versions whose outputs held a copy of the asset. */
@@ -508,9 +513,17 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
       j.cwds = await cwdsOf(dir);
       const abs = assetPath(dir, target.id!);
       const st = await lstat(abs).catch(() => null);
-      if (!st?.isFile()) { j.sha256 = null; j.gitOid = null; j.versions = []; j.shas = []; return; }
-      j.sha256 = await sha256Of(abs);
-      j.gitOid = (await hasGit()) ? await deps.git.blobIdOf(dir, abs) : null;
+      if (st?.isFile()) {
+        j.sha256 = await sha256Of(abs);
+        j.gitOid = (await hasGit()) ? await deps.git.blobIdOf(dir, abs) : null;
+      } else if (target.sha256 && /^[0-9a-f]{64}$/.test(target.sha256)) {
+        // Final review I2: the file is gone (removed by hand, a person's delete...), its copies may not be: hunted by the
+        // hash recorded when it was added. Its git blob id is unknown (an automatic project never commits media).
+        j.sha256 = target.sha256;
+        j.gitOid = null;
+      } else {
+        throw incomplete('The asset\'s file is gone and its content was never recorded: its copies cannot be looked for.');
+      }
       j.versions = [];
       j.shas = [j.sha256];
       await detectVersions(deps, j);

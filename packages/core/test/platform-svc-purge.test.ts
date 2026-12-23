@@ -299,6 +299,21 @@ describe('true deletion', () => {
     expect(store.keys()).toContain(`${prefixTwo}blobs/${PNG_SHA}`);
   });
 
+  it('I2: the asset\'s file removed by hand: its recorded hash still purges every copy (outputs, downloads)', async () => {
+    const s = await setup();
+    const { A, assetId, projectDir } = await makeAll(s, 'gone', { export: true });
+    const meta = JSON.parse((p.db.prepare('SELECT meta FROM service_objects WHERE public_id = ?').get(assetId) as { meta: string }).meta) as { sha256: string };
+    expect(meta.sha256).toBe(PNG_SHA);
+    rmSync(join(projectDir, 'assets', internalOf(assetId)));
+    expect(filesWith(projectDir, PNG_SHA).length).toBeGreaterThan(0);
+    expect(downloadsOf(s.ws)).toHaveLength(1);
+    const del = await A('DELETE', `/assets/${assetId}`);
+    expect(del.statusCode, del.body).toBe(200);
+    expect(filesWith(projectDir, PNG_SHA)).toEqual([]);
+    expect(downloadsOf(s.ws)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
   it('a purge resumes after a restart', async () => {
     const s = await setup();
     const { A, assetId, projectDir } = await makeAll(s, 'one');

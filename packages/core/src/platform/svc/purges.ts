@@ -264,7 +264,9 @@ export class SvcPurges {
 
 function targetOf(o: SvcObject): PurgeTarget {
   if (o.kind === 'project') return { kind: 'project', projectSlug: o.projectSlug };
-  return { kind: o.kind as 'asset' | 'creative', projectSlug: o.projectSlug, id: o.internalId };
+  // Final review I2: an asset's stored hash (recorded when it was added) lets its copies be hunted once its file is gone.
+  const sha256 = o.kind === 'asset' && typeof o.meta?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(o.meta.sha256) ? o.meta.sha256 : undefined;
+  return { kind: o.kind as 'asset' | 'creative', projectSlug: o.projectSlug, id: o.internalId, ...(sha256 ? { sha256 } : {}) };
 }
 
 /** The promise's value (an Error when it failed), or `late` after `ms`. */

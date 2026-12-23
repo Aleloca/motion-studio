@@ -43,6 +43,11 @@ export interface SvcContext {
   purges: SvcPurges;
   /** The creative locks (a purge respects them); absent without a workspace host. */
   locks?: Pick<CreativeLocks, 'peek'>;
+  /**
+   * The server's data folder: an asset's stored content is hashed there (a purge finds its copies even once the file is
+   * gone), and uploads are staged in its `tmp/`. Absent (tests of the routes alone): neither.
+   */
+  dataDir?: string;
 }
 
 export interface SvcRouteDef {
@@ -135,6 +140,8 @@ export interface SvcFacadeDeps {
   downloads: (workspaceId: string) => DownloadArea;
   purges: SvcPurges;
   locks?: Pick<CreativeLocks, 'peek'>;
+  /** See `SvcContext.dataDir`. */
+  dataDir?: string;
   workspaceExists: (id: string) => boolean;
   now: () => number;
   version: string;
@@ -180,6 +187,7 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
           const client = req.svc!.client;
           const ctx: SvcContext = {
             client, objects: deps.objects, downloads: deps.downloads, purges: deps.purges, ...(deps.locks ? { locks: deps.locks } : {}),
+            ...(deps.dataDir !== undefined ? { dataDir: deps.dataDir } : {}),
             origin: deps.origin ? new URL(deps.origin).origin : `${req.protocol}://${req.host}`,
             call: createSvcCaller(app, { secret: deps.secret, clientId: client.id, ip: req.ip, host: req.headers.host }),
           };

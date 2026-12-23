@@ -1,4 +1,7 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { join } from 'node:path';
 import type { FastifyRequest } from 'fastify';
 import type { AssetEntry, BrandKit, ProjectFile } from '@motion-studio/shared';
 import { z } from 'zod';
@@ -35,6 +38,12 @@ const assetOut = z.object({
 });
 
 const notFound = () => new SvcError(404, 'not-found', 'Not found.');
+
+/** The sha256 of a file's bytes, read as a stream. */
+const sha256OfFile = (abs: string): Promise<string> => new Promise((resolve, reject) => {
+  const h = createHash('sha256');
+  createReadStream(abs).on('data', (c) => h.update(c)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+});
 const invalid = (message: string) => new SvcError(400, 'invalid-request', message);
 
 /** The client's own project behind a public id (404 for anything else), and the core's path to it. */
@@ -187,8 +196,11 @@ async function registered(ctx: SvcContext, project: SvcObject, path: string, ref
     }
     if (ctx.purges.busy(project.workspaceId, project.projectSlug)) throw new SvcError(409, 'conflict', SVC_MESSAGES.purging);
     const { file } = await add();
+    // Final review I2: the stored content's hash, so a purge still finds every copy once the file itself is gone.
+    const sha256 = ctx.dataDir !== undefined ? await sha256OfFile(join(ctx.dataDir, 'workspaces', project.workspaceId, 'projects', project.projectSlug, 'assets', ...file.split('/'))).catch(() => null) : null;
     const object = ctx.objects.add({
       clientId: ctx.client.id, kind: 'asset', externalRef: ref, workspaceId: project.workspaceId, projectSlug: project.projectSlug, internalId: file,
+      ...(sha256 ? { meta: { sha256 } } : {}),
     });
     return { status: 201, body: assetView(object, await entryOf(ctx, path, file)) };
   });

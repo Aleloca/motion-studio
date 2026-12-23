@@ -72,6 +72,36 @@ describe('purge (core)', () => {
     expect(hasObject(dir, oidOf(PNG))).toBe(true);
   });
 
+  it('I2: the asset file already gone, its recorded hash still hunts the copies (project, trash, downloads)', async () => {
+    const git = new Git();
+    const { slug, dir } = await project(git);
+    rmSync(join(dir, 'assets', 'patient.png'));
+    mkdirSync(join(dir, 'creatives'), { recursive: true });
+    writeFileSync(join(dir, 'references-copy.png'), PNG);
+    mkdirSync(join(root, 'trash', 'old'), { recursive: true });
+    writeFileSync(join(root, 'trash', 'old', 'p.png'), PNG);
+    const dl = join(root, 'downloads', '0123456789abcdef');
+    mkdirSync(dl, { recursive: true });
+    writeFileSync(join(dl, 'meta.json'), JSON.stringify({ project: slug, createdAt: Date.now() }));
+    writeFileSync(join(dl, 'p.png'), PNG);
+    const deps = depsFor(dir, git);
+    await purge(deps, { kind: 'asset', projectSlug: slug, id: 'patient.png', sha256: sha(PNG) });
+    expect(existsSync(join(dir, 'references-copy.png'))).toBe(false);
+    expect(existsSync(join(root, 'trash', 'old', 'p.png'))).toBe(false);
+    expect(existsSync(dl)).toBe(false);
+    expect(deps.calls).toContain('purged:asset');
+  });
+
+  it('I2: the asset file gone and no recorded hash: purge-incomplete, never claimed done', async () => {
+    const git = new Git();
+    const { slug, dir } = await project(git);
+    rmSync(join(dir, 'assets', 'patient.png'));
+    const deps = depsFor(dir, git);
+    await expect(purge(deps, { kind: 'asset', projectSlug: slug, id: 'patient.png' })).rejects.toMatchObject({ apiCode: 'purge-incomplete' });
+    expect(deps.calls).not.toContain('purged:asset');
+    expect((await pendingPurges(deps.journalDir))[0]).toMatchObject({ error: { code: 'purge-incomplete' } });
+  });
+
   it('an unreachable copy of the bytes in git (staged once, then unstaged) is pruned', async () => {
     const git = new Git();
     const { slug, dir } = await project(git);

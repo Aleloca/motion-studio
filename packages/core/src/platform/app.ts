@@ -448,6 +448,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   await registerSvcFacade(app, {
     clients: serviceClients, objects: serviceObjects, idempotency: new SvcIdempotency(store.db, now),
     secret: svcSecret, origin: deps.origin, downloads: downloadsOf, purges: svcPurges, ...(host ? { locks: host.locks } : {}), workspaceExists, now, version, logError,
+    dataDir: deps.dataDir,
   });
   // Spec §8: each settled job of a client becomes its event (with the body `GET /jobs/:j` answers), from every core.
   if (host) {
