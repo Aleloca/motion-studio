@@ -1,12 +1,16 @@
 import { Buffer } from 'node:buffer';
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { FastifyRequest } from 'fastify';
 import type { AssetEntry, BrandKit, ProjectFile } from '@motion-studio/shared';
 import { z } from 'zod';
 import { KeyedMutex } from '../../keyed-mutex.ts';
-import { McpToolError } from '../mcp/tools/registry.ts';
+import { McpToolError, type McpCallOptions } from '../mcp/tools/registry.ts';
 import { purgedError, refPurgedError, SVC_MESSAGES, SvcError } from './errors.ts';
 import { registerSvcRoute, SVC_MAX_FILE_BYTES, type SvcContext } from './facade.ts';
 import type { SvcObject } from './objects.ts';
@@ -172,6 +176,46 @@ registerSvcRoute({
   },
 });
 
+/** Final review I5: the most multipart uploads at once, per client and on the whole server (more: 429 `rate-limited`). */
+export const SVC_UPLOADS_PER_CLIENT = 1;
+export const SVC_UPLOADS_PER_SERVER = 2;
+const uploading = new Map<string, number>();
+let uploadingTotal = 0;
+
+/** A place for one upload of the client, or 429; returns its release (idempotent). */
+function takeUploadSlot(clientId: string): () => void {
+  if ((uploading.get(clientId) ?? 0) >= SVC_UPLOADS_PER_CLIENT || uploadingTotal >= SVC_UPLOADS_PER_SERVER) {
+    throw new SvcError(429, 'rate-limited', 'Too many uploads at once: retry when the current one ends.', { retryAfter: 5 }, 5);
+  }
+  uploading.set(clientId, (uploading.get(clientId) ?? 0) + 1);
+  uploadingTotal++;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    uploadingTotal--;
+    const n = (uploading.get(clientId) ?? 1) - 1;
+    if (n > 0) uploading.set(clientId, n); else uploading.delete(clientId);
+  };
+}
+
+/** A `filename` parameter as browsers encode it (the HTML form encoding: `"`, CR and LF escaped). */
+const formFileName = (name: string) => name.replace(/"/g, '%22').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+
+/** One file part of `multipart/form-data`, read from `file` as it streams, with its exact length. */
+function multipartStream(file: string, meta: { name: string; type: string; size: number }): NonNullable<McpCallOptions['stream']> {
+  const boundary = `----svc${randomBytes(12).toString('hex')}`;
+  const type = /^[\w.+-]+\/[\w.+-]+$/.test(meta.type) ? meta.type : 'application/octet-stream';
+  const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${formFileName(meta.name)}"\r\nContent-Type: ${type}\r\n\r\n`);
+  const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
+  async function* parts() {
+    yield head;
+    yield* createReadStream(file);
+    yield tail;
+  }
+  return { body: Readable.from(parts()), contentType: `multipart/form-data; boundary=${boundary}`, contentLength: String(head.length + meta.size + tail.length) };
+}
+
 /** The core answers a file too big with 413: the API says 400. */
 function sizeRefusal(err: unknown): never {
   if (err instanceof McpToolError && err.status === 413) throw invalid(`The file is larger than ${MAX_ASSET_MB} MB.`);
@@ -216,28 +260,39 @@ registerSvcRoute({
   handler: async (ctx, req) => {
     const { object, path } = ownProject(ctx, req);
     if (req.isMultipart()) {
-      let ref: string | null = null;
-      let file: { name: string; type: string; bytes: Buffer } | null = null;
-      for await (const part of req.parts()) {
-        if (part.type === 'field') {
-          if (part.fieldname === 'externalRef' && typeof part.value === 'string') ref = part.value.trim();
-          continue;
+      // Final review I5: one upload per client and two per server at once; the file goes to a temp file and on to the core
+      // as a stream (never held in memory), and the temp file is always removed.
+      const release = takeUploadSlot(ctx.client.id);
+      const tmpDir = join(ctx.dataDir ?? tmpdir(), 'tmp', 'svc-uploads');
+      let tmp: string | null = null;
+      try {
+        let ref: string | null = null;
+        let file: { name: string; type: string; size: number } | null = null;
+        for await (const part of req.parts()) {
+          if (part.type === 'field') {
+            if (part.fieldname === 'externalRef' && typeof part.value === 'string') ref = part.value.trim();
+            continue;
+          }
+          if (part.fieldname !== 'file' || file) { part.file.resume(); continue; }
+          await mkdir(tmpDir, { recursive: true, mode: 0o700 });
+          tmp = join(tmpDir, `${randomBytes(12).toString('hex')}.part`);
+          const ok = await pipeline(part.file, createWriteStream(tmp, { mode: 0o600 })).then(() => true, () => false);
+          if (!ok || part.file.truncated) throw invalid(`The file is larger than ${MAX_ASSET_MB} MB.`);
+          file = { name: part.filename || 'file', type: part.mimetype, size: (await stat(tmp)).size };
         }
-        if (part.fieldname !== 'file' || file) { part.file.resume(); continue; }
-        const bytes = await part.toBuffer().catch(() => null);
-        if (!bytes || part.file.truncated) throw invalid(`The file is larger than ${MAX_ASSET_MB} MB.`);
-        file = { name: part.filename || 'file', type: part.mimetype, bytes };
+        const parsedRef = externalRef.safeParse(ref ?? '');
+        if (!parsedRef.success) throw invalid('externalRef: a reference of 1 to 200 characters is required.');
+        if (!file || tmp === null) throw invalid('file: the file is missing.');
+        const upload = file;
+        const staged = tmp;
+        return await registered(ctx, object, path, parsedRef.data, async () => {
+          const r = await ctx.call<{ assets: AssetEntry[] }>('POST', `${path}/assets`, undefined, { stream: multipartStream(staged, upload) }).catch(sizeRefusal);
+          return { file: r.assets[0]!.file };
+        });
+      } finally {
+        release();
+        if (tmp !== null) await rm(tmp, { force: true }).catch(() => {});
       }
-      const parsedRef = externalRef.safeParse(ref ?? '');
-      if (!parsedRef.success) throw invalid('externalRef: a reference of 1 to 200 characters is required.');
-      if (!file) throw invalid('file: the file is missing.');
-      const upload = file;
-      return registered(ctx, object, path, parsedRef.data, async () => {
-        const form = new FormData();
-        form.append('file', new Blob([new Uint8Array(upload.bytes)], { type: upload.type }), upload.name);
-        const r = await ctx.call<{ assets: AssetEntry[] }>('POST', `${path}/assets`, undefined, { multipart: form }).catch(sizeRefusal);
-        return { file: r.assets[0]!.file };
-      });
     }
     const parsed = assetUrlBody.safeParse(req.body);
     if (!parsed.success) throw invalid('body: { url, externalRef } or a multipart upload is required.');

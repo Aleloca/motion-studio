@@ -5,7 +5,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -220,5 +220,43 @@ describe('assets', () => {
     expect((await A('POST', `/projects/${id}/assets`, noRef.payload as never, noRef.headers)).statusCode).toBe(400);
     const noFile = multipart({ externalRef: 'z' });
     expect((await A('POST', `/projects/${id}/assets`, noFile.payload as never, noFile.headers)).statusCode).toBe(400);
+    // Final review I5: staged in a temp file, passed on as a stream; no temp file is left, after a refusal neither.
+    expect(readFileSync(join(projectDir(id), 'assets', 'shot.png')).equals(PNG)).toBe(true);
+    const staging = join(dir, 'tmp', 'svc-uploads');
+    expect(existsSync(staging) ? readdirSync(staging) : []).toEqual([]);
+  });
+
+  it('I5: one upload per client and two per server at once (429 rate-limited); a big file arrives whole', async () => {
+    const { A, B, ws, projectDir } = await setup();
+    const C = (() => {
+      const k = new ServiceClients(p.db, key).create(ws, 'Third', (p.db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string }).id, null).key;
+      return (method: 'POST', url: string, payload: unknown, headers: Record<string, string>) =>
+        app.inject({ method, url: `/api/svc/v1${url}`, headers: { authorization: `Bearer ${k}`, ...headers }, payload: payload as never });
+    })();
+    const ids = await Promise.all([A, B].map(async (who, i) => (await who('POST', '/projects', { externalRef: `u${i}`, name: `U${i}` })).json().projectId as string));
+    const cId = (await C('POST', '/projects', { externalRef: 'u2', name: 'U2' }, {})).json().projectId as string;
+    const bytes = Buffer.concat([PNG, randomBytes(8 * 1024 * 1024)]);
+    const up = (ref: string) => multipart({ externalRef: ref }, { name: `${ref}.png`, type: 'image/png', bytes });
+    // The same client twice at once: one waits its turn (429).
+    const same = await Promise.all([up('s1'), up('s2')].map((b) => A('POST', `/projects/${ids[0]}/assets`, b.payload as never, b.headers)));
+    expect(same.map((r) => r.statusCode).sort()).toEqual([201, 429]);
+    const refused = same.find((r) => r.statusCode === 429)!;
+    expect(refused.json().error.code).toBe('rate-limited');
+    expect(refused.headers['retry-after']).toBeDefined();
+    // Three clients at once: the server takes two.
+    const [t1, t2, t3] = [up('t1'), up('t2'), up('t3')];
+    const three = await Promise.all([
+      A('POST', `/projects/${ids[0]}/assets`, t1.payload as never, t1.headers),
+      B('POST', `/projects/${ids[1]}/assets`, t2.payload as never, t2.headers),
+      C('POST', `/projects/${cId}/assets`, t3.payload, t3.headers),
+    ].map(async (r) => (await r).statusCode));
+    expect(three.filter((c) => c === 201)).toHaveLength(2);
+    expect(three.filter((c) => c === 429)).toHaveLength(1);
+    // Freed once done: the next one goes through, byte for byte.
+    const next = up('n1');
+    expect((await A('POST', `/projects/${ids[0]}/assets`, next.payload as never, next.headers)).statusCode).toBe(201);
+    expect(readFileSync(join(projectDir(ids[0]!), 'assets', 'n1.png')).equals(bytes)).toBe(true);
+    const staging = join(dir, 'tmp', 'svc-uploads');
+    expect(existsSync(staging) ? readdirSync(staging) : []).toEqual([]);
   });
 });
