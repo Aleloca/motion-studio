@@ -72,7 +72,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'draftPlatform' | 'projectRemoval' | 'automaticClientOf'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'draftPlatform' | 'projectRemoval' | 'automaticClientOf' | 'onServiceJobSettled'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -173,6 +173,8 @@ export class WorkspaceHost {
   readonly reviews: ReviewStore;
   /** Who hears each workspace's platform events (its core's hub, through `externalEvents`). */
   private readonly listeners = new Map<string, Set<(m: ServerMessage) => void>>();
+  /** Service API (webhooks): told each job of a core that may be a service client's once it settled. */
+  private readonly jobSettledListeners = new Set<(workspaceId: string, jobId: string) => void>();
   private readonly sweepTimer: NodeJS.Timeout;
   /**
    * The projects' Cestino: every core's project deletion and the server admin's Cestino routes go through this one
@@ -331,6 +333,15 @@ export class WorkspaceHost {
     };
   }
 
+  /**
+   * Service API (webhooks): hears every core's settled jobs that may be a service client's (`ServerDeps.onServiceJobSettled`),
+   * the cores built later included. Returns the unsubscribe.
+   */
+  onServiceJobSettled(fn: (workspaceId: string, jobId: string) => void): () => void {
+    this.jobSettledListeners.add(fn);
+    return () => { this.jobSettledListeners.delete(fn); };
+  }
+
   /** Sends a platform event to the workspace's sockets (through its core's hub, when it is running). */
   broadcast(workspaceId: string, message: ServerMessage): void {
     for (const fn of [...(this.listeners.get(workspaceId) ?? [])]) {
@@ -388,6 +399,11 @@ export class WorkspaceHost {
       },
       // Deleting a project: its folder goes to the Cestino (recorded with who deleted it), `project.deleted` is audited.
       automaticClientOf: (slug) => this.objects.byInternal('project', id, slug, slug)?.clientId ?? null,
+      onServiceJobSettled: (jobId) => {
+        for (const fn of [...this.jobSettledListeners]) {
+          try { fn(id, jobId); } catch { /* a listener never stops the others */ }
+        }
+      },
       projectRemoval: {
         remove: async ({ slug, name, projectDir, actor, underLock }) => {
           const recordId = await this.projectTrash.remove(id, slug, name, projectDir, actor?.label ?? null, underLock);

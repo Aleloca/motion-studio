@@ -78,6 +78,11 @@ export class ServiceObjects {
     return this.one('kind = ? AND workspace_id = ? AND project_slug = ? AND internal_id = ?', kind, workspaceId, projectSlug, internalId);
   }
 
+  /** The live job object of a core job of the workspace (job ids are unique in a workspace): whichever client owns it. */
+  jobByInternal(workspaceId: string, jobId: string): SvcObject | null {
+    return this.one('kind = ? AND workspace_id = ? AND internal_id = ?', 'job', workspaceId, jobId);
+  }
+
   listForProject(clientId: string, projectSlug: string): SvcObject[] {
     return (this.db.prepare(
       'SELECT * FROM service_objects WHERE client_id = ? AND project_slug = ? AND purged_at IS NULL ORDER BY created_at, public_id',

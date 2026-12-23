@@ -35,12 +35,13 @@ import type { ServerJobGate } from './server-job-gate.ts';
 import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
 import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts';
 import { registerServiceClientRoutes } from './svc/client-routes.ts';
-import { SVC_INTERNAL_HEADER, svcInternalSignIn } from './svc/caller.ts';
+import { createSvcCaller, SVC_INTERNAL_HEADER, svcInternalSignIn } from './svc/caller.ts';
 import { clientActor, ServiceClients, type ServiceClientRow } from './svc/clients.ts';
 import { registerSvcFacade, SVC_PREFIX } from './svc/facade.ts';
 import { SvcIdempotency } from './svc/idempotency.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
 import { ServiceObjects } from './svc/objects.ts';
+import { jobEventProducer, startWebhookWorker, SvcOutbox } from './svc/webhooks.ts';
 import './svc/routes-projects.ts'; // registers the service API's project routes (before the façade is built)
 import './svc/routes-creatives.ts'; // and its creatives, turns, jobs and usage routes
 import './svc/routes-export.ts'; // and its export route
@@ -56,6 +57,7 @@ import {
 } from './guards.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import { registerTrashRoutes } from './trash-routes.ts';
+import type { SafeFetchDeps } from '../providers/safe-fetch.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
 import { DOWNLOAD_ROUTES } from '../server/download-routes.ts';
 import { WorkspaceAccessError, Workspaces } from './workspaces.ts';
@@ -121,6 +123,8 @@ export interface PlatformDeps {
   fetchClientMetadata?: (url: string) => Promise<unknown>;
   /** More remote MCP tool modules, beside the platform's own (tests). */
   mcpExtraTools?: Array<(add: AddMcpTool) => void>;
+  /** Service API webhooks (spec §8): the safe fetch's seams and the worker's interval (tests; default the real network, 5 s). */
+  webhooks?: { fetch?: SafeFetchDeps; intervalMs?: number };
 }
 
 /** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
@@ -290,6 +294,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
 
   // The platforms that call the service API with their own key (keys and webhook secrets live only in the database).
   const serviceClients = new ServiceClients(store.db, deps.secretKey, now, backupSoon);
+  const serviceObjects = new ServiceObjects(store.db, now);
+  // Service API (spec §8): the events waiting for the clients' webhooks.
+  const svcOutbox = new SvcOutbox(store.db, now);
   const workspaceExists = (id: string) => { try { ctx.workspaces.get(id); return true; } catch { return false; } };
 
   // The queue limits (spec §17): the gate the cores wait at, the one the routes change. Final review B1-M4: only a gate the
@@ -328,6 +335,11 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       } finally { storage.close(); }
     });
   }
+  // Service API webhooks: before the cores close (a job they cancel on the way out is no client's cancel: no event), the
+  // events still waiting for their final cost are dropped and the deliveries in flight given up (still due after a restart).
+  const webhooksClosing = new AbortController();
+  const webhookWorker = startWebhookWorker({ outbox: svcOutbox, clients: serviceClients, fetch: deps.webhooks?.fetch ?? {}, now, ...(deps.webhooks?.intervalMs ? { intervalMs: deps.webhooks.intervalMs } : {}) });
+  app.addHook('preClose', async () => { webhooksClosing.abort(); await webhookWorker.stop(); });
   // The cores first (they cancel their jobs and close their sockets), so the platform's server is not held open by them.
   if (host) app.addHook('preClose', async () => host.close());
   // After the cores (their queues have let go of it): the reset timer stops.
@@ -416,9 +428,26 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   });
   // The service API (`/api/svc/v1`): the other platforms' entry, with their own keys.
   await registerSvcFacade(app, {
-    clients: serviceClients, objects: new ServiceObjects(store.db, now), idempotency: new SvcIdempotency(store.db, now),
+    clients: serviceClients, objects: serviceObjects, idempotency: new SvcIdempotency(store.db, now),
     secret: svcSecret, origin: deps.origin, downloads: (id) => new DownloadArea(join(deps.dataDir, 'downloads', id), now), workspaceExists, now, version, logError,
   });
+  // Spec §8: each settled job of a client becomes its event (with the body `GET /jobs/:j` answers), from every core.
+  if (host) {
+    /** The signed download links of an export's event: on `PLATFORM_ORIGIN`, else the address the platform listens on. */
+    const eventOrigin = () => {
+      if (deps.origin) return new URL(deps.origin).origin;
+      const a = app.server.address();
+      return a && typeof a === 'object' ? `http://${a.family === 'IPv6' ? `[${a.address}]` : a.address}:${a.port}` : 'http://localhost';
+    };
+    const unsubscribe = host.onServiceJobSettled(jobEventProducer({
+      outbox: svcOutbox, objects: serviceObjects, clients: serviceClients, signal: webhooksClosing.signal, logError,
+      contextFor: (client) => ({
+        client, objects: serviceObjects, origin: eventOrigin(), downloads: (id) => new DownloadArea(join(deps.dataDir, 'downloads', id), now),
+        call: createSvcCaller(app, { secret: svcSecret, clientId: client.id, ip: '127.0.0.1', host: undefined }),
+      }),
+    }));
+    app.addHook('preClose', async () => unsubscribe());
+  }
   // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
   registerPreviewLinks(app, { origin: deps.origin, preview });
   // Spec §5.7, §5.8: the upload and signed download links (no session either), through the cores' own routes.
@@ -519,7 +548,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     registerBudgetRoutes(scope, ctx, budgets);
     registerClaudeAccountWorkspaceRoutes(scope, ctx, claudeAccounts);
-    registerServiceClientRoutes(scope, ctx, serviceClients);
+    registerServiceClientRoutes(scope, ctx, serviceClients, svcOutbox);
     if (jobGate) registerQueueLimitWorkspaceRoutes(scope, ctx, jobGate);
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.

@@ -98,6 +98,22 @@ function creativeOfJob(ctx: SvcContext, job: SvcObject): SvcObject {
   return creative;
 }
 
+/** What `GET /jobs/:j` answers of a job. */
+export type SvcJobBody = ReturnType<typeof svcJobView> & { files?: SvcFile[] };
+
+/**
+ * A job of the client as `GET /jobs/:j` answers it (the webhooks send the same body), and whether its cost is final (the job
+ * and its children ended, every cost known).
+ */
+export async function readSvcJob(ctx: SvcContext, job: SvcObject): Promise<{ body: SvcJobBody; final: boolean }> {
+  const creative = creativeOfJob(ctx, job);
+  const r = await ctx.call<CoreJobRead>('GET', `${creativePath(creative)}/jobs/${enc(job.internalId)}`);
+  const view = svcJobView(r.job, r.outcome, { costUsd: r.costUsd }, job);
+  const download = r.job?.export?.download;
+  const files: SvcFile[] | undefined = job.meta?.export && view.status === 'done' && download ? await svcExportFiles(ctx, job, creative, download) : undefined;
+  return { body: files ? { ...view, files } : view, final: r.final };
+}
+
 /** The client's asset ids of this project → their file inside `assets/`. */
 const assetFilesOf = (ctx: SvcContext, project: Pick<SvcObject, 'projectSlug'>) =>
   new Map(ctx.objects.listForProject(ctx.client.id, project.projectSlug).filter((o) => o.kind === 'asset').map((o) => [o.publicId, o.internalId]));
@@ -277,15 +293,7 @@ registerSvcRoute({
     description: 'status is queued, running, done, failed, needs_confirmation or cancelled. An export job that is done carries files: [{ slide, format, url, expiresAt, sha256, bytes }] (slide is the 1-based position of a carousel\'s slide, else null; the links last 24 hours; sha256 is that of the bytes the link serves). costUsd is the job\'s cost so far (the agent\'s Claude estimate and the paid services, its children included). needs_confirmation carries estimatedUsd: start a new turn with a higher maxUsd. failed carries error { code, message, retryAfter? }.',
     responses: { 200: { description: 'The job', schema: jobOut } },
   },
-  handler: async (ctx, req) => {
-    const job = own(ctx, 'job', param(req, 'j'));
-    const creative = creativeOfJob(ctx, job);
-    const r = await ctx.call<CoreJobRead>('GET', `${creativePath(creative)}/jobs/${enc(job.internalId)}`);
-    const view = svcJobView(r.job, r.outcome, { costUsd: r.costUsd }, job);
-    const download = r.job?.export?.download;
-    const files: SvcFile[] | undefined = job.meta?.export && view.status === 'done' && download ? await svcExportFiles(ctx, job, creative, download) : undefined;
-    return { status: 200, body: files ? { ...view, files } : view };
-  },
+  handler: async (ctx, req) => ({ status: 200, body: (await readSvcJob(ctx, own(ctx, 'job', param(req, 'j')))).body }),
 });
 
 const JOB_COSTS_BATCH = 200;

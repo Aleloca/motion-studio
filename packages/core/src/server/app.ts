@@ -115,6 +115,12 @@ export interface ServerDeps {
   projectRemoval?: ProjectRemovalHook;
   /** Service API: the client that made the project `slug` (the platform's own record), or null. An automatic project is never archived or trashed, whatever its project.json says. */
   automaticClientOf?: (slug: string) => string | null;
+  /**
+   * Service API (webhooks, spec §8): a job that may be a service client's has settled: a turn of an automatic project once
+   * its outcome is recorded, or an export job (succeeded, failed or cancelled; possibly told more than once). Its errors are
+   * ignored. Set by the platform's WorkspaceHost. Absent: nothing.
+   */
+  onServiceJobSettled?: (jobId: string) => void;
   appConfig: AppConfigStore;
   git: Git;
   runner: AgentRunner;
@@ -485,6 +491,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   let afterOtherJob: ((key: string, state: string) => void) | null = null;
   /** Aborted when the core closes, before its jobs are cancelled (the Higgsfield runner tells it from a person's cancel). */
   const shutdown = new AbortController();
+  const serviceJobSettled = (jobId: string) => { try { deps.onServiceJobSettled?.(jobId); } catch { /* the platform's listener never stops the core */ } };
   const queue = new JobQueue({
     // `export` (decision 974): an export waits for its renders without taking an agent turn's slot or the render lane.
     // `coordinator` (phase 3 of the single agent): a group turn waits for its helpers without taking the main slots they need;
@@ -498,6 +505,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     onUpdate: (job) => {
       hub.broadcast({ type: 'job', job });
       if (job.kind === 'localize' && job.state !== 'queued' && job.state !== 'running') afterOtherJob?.(job.key, job.state);
+      if (job.kind === 'export' && job.state !== 'queued' && job.state !== 'running') serviceJobSettled(job.id);
     },
   });
   deps.onQueue?.(queue);
@@ -645,7 +653,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
   // Service API (spec §4): how each turn of an automatic project ended, for `GET /jobs/:j` after the queue forgets the job.
   const turnOutcomes = new TurnOutcomeStore(configDir);
-  turns.onTurnSettled(async (ref, jobId, outcome) => { if (await automaticProject(ref)) await turnOutcomes.record(ref, jobId, outcome); });
+  turns.onTurnSettled(async (ref, jobId, outcome) => {
+    if (!(await automaticProject(ref))) return;
+    await turnOutcomes.record(ref, jobId, outcome);
+    serviceJobSettled(jobId);
+  });
   const svcJobs = {
     outcome: (ref: Pick<CreativeRef, 'projectSlug' | 'creativeSlug'>, jobId: string) => turnOutcomes.get(ref, jobId),
     costs: (projectDir: string, jobIds: readonly string[]) => jobCostsUsd(usageLedger, projectDir, jobIds, (id) => queue.childrenOf(id), { active: (id) => queue.list().some((j) => j.id === id && (j.state === 'queued' || j.state === 'running')) }),

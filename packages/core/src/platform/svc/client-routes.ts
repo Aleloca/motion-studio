@@ -5,6 +5,7 @@ import { t } from '../../i18n.ts';
 import { parseBody, userActor, type PlatformContext } from '../auth-routes.ts';
 import { PlatformError, requireTotpIfNeeded } from '../guards.ts';
 import type { ServiceClients } from './clients.ts';
+import type { SvcOutbox } from './webhooks.ts';
 
 /** A webhook goes to a public https address only (the core's own safe-URL check for private hosts). */
 function checkWebhookUrl(raw: string | null | undefined): string | null {
@@ -21,7 +22,7 @@ function checkWebhookUrl(raw: string | null | undefined): string | null {
  * `/api/w/:id/service-clients` (workspace administrators): the platforms that call the service API with their own key.
  * The key and the webhook secret are in the answer that makes them, once; no other answer carries them.
  */
-export function registerServiceClientRoutes(scope: FastifyInstance, ctx: PlatformContext, clients: ServiceClients): void {
+export function registerServiceClientRoutes(scope: FastifyInstance, ctx: PlatformContext, clients: ServiceClients, outbox: SvcOutbox): void {
   const requireAdmin = (req: FastifyRequest, id: string) => {
     const s = requireTotpIfNeeded(req);
     const role = ctx.workspaces.roleOf(s.user, id);
@@ -79,6 +80,18 @@ export function registerServiceClientRoutes(scope: FastifyInstance, ctx: Platfor
     const { webhookSecret } = clients.rotateWebhookSecret(c.id);
     record(req, s, req.params.id, 'service_client.webhook_secret_rotated', c.id, c.name);
     return { client: view(clients.get(c.id)!), webhookSecret };
+  });
+
+  // Spec §8: the events given up after 24 hours of failed deliveries, the latest first (each with the body that was sent).
+  scope.get<{ Params: { id: string; cid: string } }>('/:id/service-clients/:cid/failed-events', async (req) => {
+    requireAdmin(req, req.params.id);
+    const c = clientOf(req.params.id, req.params.cid);
+    return {
+      events: outbox.failed(c.id).map((r) => ({
+        eventId: r.eventId, type: r.type, createdAt: new Date(r.createdAt).toISOString(), attempts: r.attempts,
+        failedAt: new Date(r.failedAt!).toISOString(), event: JSON.parse(r.body) as unknown,
+      })),
+    };
   });
 
   scope.delete<{ Params: { id: string; cid: string } }>('/:id/service-clients/:cid', async (req) => {

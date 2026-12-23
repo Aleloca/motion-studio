@@ -257,6 +257,7 @@ describe('platform admin routes', () => {
     const fakeHost = {
       closeSocketsOf: (u: string, w?: string) => { closed.push([u, w]); }, close: async () => {},
       locks: { releaseAllOf: (u: string, w?: string) => { released.push([u, w]); } },
+      onServiceJobSettled: () => () => {},
     };
     const other = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: fakeHost as unknown as WorkspaceHost });
     try {
