@@ -95,6 +95,7 @@ async function boot(): Promise<void> {
   });
   app = await buildPlatformApp({
     dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, storage, log: () => {}, logError: (e) => { errors.push(e); },
+    webhooks: { sweepMs: 250 }, purgeRetryBaseMs: 300,
     purgeAfterStep: async (step) => {
       if (step === pauseAt) { pauseAt = null; await new Promise<void>((ok) => { resumePurge = ok; }); }
       if (step === crashAt) { crashAt = null; throw new Error(`crash after ${step}`); }
@@ -312,6 +313,20 @@ describe('true deletion', () => {
     expect(filesWith(projectDir, PNG_SHA)).toEqual([]);
     expect(downloadsOf(s.ws)).toEqual([]);
     expect(errors).toEqual([]);
+  });
+
+  it('M4: a failed purge is tried again by the sweep, without a restart or another DELETE', async () => {
+    const s = await setup();
+    const { A, assetId, projectDir } = await makeAll(s, 'retry');
+    crashAt = 'remove-outputs';
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(500);
+    // The sweep (every 250 ms here) runs it again once its backoff (300 ms here) is over.
+    await vi.waitFor(() => expect(outboxOf(s.clientId).filter((e) => e.type === 'asset.purged')).toHaveLength(1), { timeout: 20_000, interval: 200 });
+    expect(filesWith(projectDir, PNG_SHA)).toEqual([]);
+    expect(readdirSync(join(dir, 'purges', s.ws)).filter((f) => f.startsWith('purge-'))).toEqual([]);
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(410);
+    expect(errors.map(String).join('\n')).toContain('purge step remove-outputs failed');
+    errors = [];
   });
 
   it('a purge resumes after a restart', async () => {

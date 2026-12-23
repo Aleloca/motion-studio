@@ -49,7 +49,13 @@ export interface SvcPurgesDeps {
   afterStep?: (step: PurgeStep) => Promise<void>;
   /** The wait before a purge answers 202 (default 30 s). Test seam. */
   waitMs?: number;
+  /** The first backoff of a failed purge's retry (default `PURGE_RETRY_BASE_MS`). Test seam. */
+  retryBaseMs?: number;
 }
+
+/** A failed purge is tried again by the sweep after this, doubling with each failure up to `PURGE_RETRY_MAX_MS` (M4). */
+export const PURGE_RETRY_BASE_MS = 30_000;
+export const PURGE_RETRY_MAX_MS = 60 * 60_000;
 
 export interface PurgeStarted { jobId: string; done: Promise<PurgeResult> }
 
@@ -70,6 +76,8 @@ export class SvcPurges {
   /** Purges started (running or waiting for their turn) per project. */
   private readonly projects = new Map<string, number>();
   private readonly serial = new KeyedMutex();
+  /** M4: the purges that failed in this process (by purge id): how many times, and when the sweep may try again. */
+  private readonly retries = new Map<string, { failures: number; nextAt: number }>();
 
   constructor(private readonly deps: SvcPurgesDeps) {}
 
@@ -136,12 +144,18 @@ export class SvcPurges {
     return j.error ? { status: 'failed', error: j.error } : { status: 'running' };
   }
 
-  /** At start-up: every purge a restart cut (or that failed) is run again from where it stopped. */
+  /**
+   * Every purge a restart cut, or that failed, is run again from where it stopped (none running twice): at start-up, and
+   * from the platform's sweep (M4), where one that failed in this process waits its backoff first (30 s, doubling, at most
+   * an hour).
+   */
   async resume(): Promise<void> {
+    const now = Date.now();
     for (const ws of await readdir(join(this.deps.dataDir, 'purges')).catch(() => [] as string[])) {
       for (const j of await pendingPurges(this.journalDir(ws))) {
         const owner = j.owner as Owner | undefined;
         if (!owner?.objectId || !owner.jobId || this.running.has(owner.objectId)) continue;
+        if ((this.retries.get(j.id)?.nextAt ?? 0) > now) continue;
         void this.run(ws, j.target, j.id, owner).done.catch(() => {});
       }
     }
@@ -155,7 +169,12 @@ export class SvcPurges {
     const done = this.serial.run(pkey, () => purge(this.depsFor(ws, target.projectSlug, owner), target, id, owner as unknown as Record<string, unknown>));
     const started: PurgeStarted = { jobId: owner.jobId, done };
     this.running.set(owner.objectId, started);
-    done.catch((err: unknown) => this.deps.logError(err)).finally(() => {
+    done.then(() => { this.retries.delete(id); }, (err: unknown) => {
+      const failures = (this.retries.get(id)?.failures ?? 0) + 1;
+      const base = this.deps.retryBaseMs ?? PURGE_RETRY_BASE_MS;
+      this.retries.set(id, { failures, nextAt: Date.now() + Math.min(PURGE_RETRY_MAX_MS, base * 2 ** (failures - 1)) });
+      this.deps.logError(err);
+    }).finally(() => {
       release();
       if (this.running.get(owner.objectId) === started) this.running.delete(owner.objectId);
       const n = (this.projects.get(pkey) ?? 1) - 1;

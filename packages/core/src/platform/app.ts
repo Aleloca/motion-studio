@@ -136,6 +136,8 @@ export interface PlatformDeps {
   purgeAfterStep?: (step: PurgeStep) => Promise<void>;
   /** Service API, test seam: the wait before a purge answers 202 (default 30 s). */
   purgeWaitMs?: number;
+  /** Service API, test seam: the first backoff before the sweep retries a failed purge (default 30 s). */
+  purgeRetryBaseMs?: number;
 }
 
 /** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
@@ -322,6 +324,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     dataDir: deps.dataDir, objects: serviceObjects, outbox: svcOutbox, db: store.db, audit: ctx.audit, host: host ?? null,
     storage: deps.storage ?? null, downloads: downloadsOf, logError, ...(deps.purgeAfterStep ? { afterStep: deps.purgeAfterStep } : {}),
     ...(deps.purgeWaitMs !== undefined ? { waitMs: deps.purgeWaitMs } : {}),
+    ...(deps.purgeRetryBaseMs !== undefined ? { retryBaseMs: deps.purgeRetryBaseMs } : {}),
   });
   const onError = platformErrorReply(logError);
   // `frameworkErrors`: a URL that does not decode is answered by the router itself (before any hook); it gets the same
@@ -477,7 +480,11 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     let sweepTimer: NodeJS.Timeout | null = null;
     app.addHook('onReady', async () => {
       setImmediate(sweep);
-      sweepTimer = setInterval(sweep, deps.webhooks?.sweepMs ?? 30_000);
+      // M4: and the purges that failed are tried again (each after its backoff; one running is never started twice).
+      sweepTimer = setInterval(() => {
+        sweep();
+        if (!webhooksClosing.signal.aborted) svcPurges.resume().catch(logError);
+      }, deps.webhooks?.sweepMs ?? 30_000);
       sweepTimer.unref();
     });
     app.addHook('preClose', async () => { unrecord(); unsubscribe(); if (sweepTimer) clearInterval(sweepTimer); });
