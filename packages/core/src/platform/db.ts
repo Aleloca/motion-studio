@@ -442,8 +442,10 @@ const MIGRATIONS: Record<number, string> = {
       internal_id TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       purged_at INTEGER,
+      meta TEXT,
       UNIQUE (client_id, kind, external_ref)
     );
+    CREATE INDEX IF NOT EXISTS service_objects_client_kind ON service_objects (client_id, kind, created_at);
     CREATE TABLE IF NOT EXISTS svc_idempotency (
       client_id TEXT NOT NULL REFERENCES service_clients(id) ON DELETE CASCADE,
       route TEXT NOT NULL,

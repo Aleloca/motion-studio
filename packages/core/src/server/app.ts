@@ -78,7 +78,8 @@ import type { ProjectRemovalHook } from '../project-removal.ts';
 import { registerProjectRoutes } from './project-routes.ts';
 import { registerUsageRoutes } from './usage-routes.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
-import { jobCostUsd } from '../usage/job-cost.ts';
+import { jobCostsUsd, jobCostUsd } from '../usage/job-cost.ts';
+import { TurnOutcomeStore } from '../creatives/turn-outcomes.ts';
 import { automaticProjectOf } from '../automatic-project.ts';
 import type { CorePaidGate } from '../approvals/confirm-paid.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
@@ -639,6 +640,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     ...(deps.agentContract ? { agentContract: deps.agentContract } : {}),
     ...(deps.previewFramesPerTurn !== undefined ? { previewFramesPerTurn: deps.previewFramesPerTurn } : {}),
   });
+  // Service API (spec §4): how each turn of an automatic project ended, for `GET /jobs/:j` after the queue forgets the job.
+  const turnOutcomes = new TurnOutcomeStore(configDir);
+  turns.onTurnSettled(async (ref, jobId, outcome) => { if (await automaticProject(ref)) await turnOutcomes.record(ref, jobId, outcome); });
+  const svcJobs = {
+    outcome: (ref: Pick<CreativeRef, 'projectSlug' | 'creativeSlug'>, jobId: string) => turnOutcomes.get(ref, jobId),
+    costs: (projectDir: string, jobIds: readonly string[]) => jobCostsUsd(usageLedger, projectDir, jobIds, (id) => queue.childrenOf(id), { active: (id) => queue.list().some((j) => j.id === id && (j.state === 'queued' || j.state === 'running')) }),
+  };
 
   // Decisions 1421–1422: the brief sessions, in the config folder (in memory without an explicit one, like the side state).
   const briefs = new BriefSessionService({
@@ -1113,7 +1121,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   };
   const exportDoneOfRequest = (ref: CreativeRef, outcome: ExportOutcome, req: FastifyRequest) => exportDone(ref, outcome, front.actor(req) ?? null);
   const exportJobs = new ExportJobService({ queue, onDone: (ref, outcome, jobId) => exportDone(ref, outcome, actorOfJob(jobId)) });
-  registerCreativeRoutes(app, { ...review, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
+  registerCreativeRoutes(app, { ...review, actor: (req) => front.actor(req) ?? null, svcJobs, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
   registerStorePackRoutes(app, { requireWorkspace, turns, renders, media, downloads: deps.downloads, exportDone: exportDoneOfRequest });
   registerDownloadRoutes(app, { downloads: deps.downloads });
 

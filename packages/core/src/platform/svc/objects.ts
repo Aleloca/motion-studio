@@ -13,16 +13,32 @@ export interface SvcObject {
   projectSlug: string;
   internalId: string;
   purgedAt: string | null;
+  /** When the client made it (ISO). */
+  createdAt: string;
+  /** What the object says of itself beside its ids (a creative's kind and format, a job's creative); null: nothing. */
+  meta: Record<string, unknown> | null;
 }
+
+/** What `add` takes: the object without what the table sets itself. */
+export type NewSvcObject = Omit<SvcObject, 'publicId' | 'purgedAt' | 'createdAt' | 'meta'> & { meta?: Record<string, unknown> };
 
 interface Raw {
   public_id: string; client_id: string; kind: SvcKind; external_ref: string | null; workspace_id: string;
-  project_slug: string | null; internal_id: string; created_at: number; purged_at: number | null;
+  project_slug: string | null; internal_id: string; created_at: number; purged_at: number | null; meta: string | null;
 }
+
+const metaOf = (raw: string | null): Record<string, unknown> | null => {
+  if (raw === null) return null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
+  } catch { return null; }
+};
 
 const toObject = (r: Raw): SvcObject => ({
   publicId: r.public_id, clientId: r.client_id, kind: r.kind, externalRef: r.external_ref, workspaceId: r.workspace_id,
   projectSlug: r.project_slug ?? '', internalId: r.internal_id, purgedAt: r.purged_at === null ? null : new Date(r.purged_at).toISOString(),
+  createdAt: new Date(r.created_at).toISOString(), meta: metaOf(r.meta),
 });
 
 const KIND_LETTER: Record<SvcKind, string> = { project: 'p', asset: 'a', creative: 'c', job: 'j' };
@@ -37,13 +53,15 @@ export class ServiceObjects {
   constructor(private readonly db: DatabaseSync, private readonly now: () => number = Date.now) {}
 
   /** Throws on a second object of the same client, kind and external ref (the table's unique key). */
-  add(o: Omit<SvcObject, 'publicId' | 'purgedAt'>): SvcObject {
+  add(o: NewSvcObject): SvcObject {
     const publicId = newPublicId(o.kind);
+    const at = this.now();
+    const { meta, ...rest } = o;
     this.db.prepare(
-      `INSERT INTO service_objects (public_id, client_id, kind, external_ref, workspace_id, project_slug, internal_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(publicId, o.clientId, o.kind, o.externalRef, o.workspaceId, o.projectSlug, o.internalId, this.now());
-    return { ...o, publicId, purgedAt: null };
+      `INSERT INTO service_objects (public_id, client_id, kind, external_ref, workspace_id, project_slug, internal_id, created_at, meta)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(publicId, o.clientId, o.kind, o.externalRef, o.workspaceId, o.projectSlug, o.internalId, at, meta ? JSON.stringify(meta) : null);
+    return { ...rest, publicId, purgedAt: null, createdAt: new Date(at).toISOString(), meta: meta ?? null };
   }
 
   /** The client's own live object of that kind; null for another client's, a purged one, or an unknown id. */
@@ -64,6 +82,13 @@ export class ServiceObjects {
     return (this.db.prepare(
       'SELECT * FROM service_objects WHERE client_id = ? AND project_slug = ? AND purged_at IS NULL ORDER BY created_at, public_id',
     ).all(clientId, projectSlug) as unknown as Raw[]).map(toObject);
+  }
+
+  /** Every live object of that kind the client made, oldest first. */
+  listForClient(clientId: string, kind: SvcKind): SvcObject[] {
+    return (this.db.prepare(
+      'SELECT * FROM service_objects WHERE client_id = ? AND kind = ? AND purged_at IS NULL ORDER BY created_at, public_id',
+    ).all(clientId, kind) as unknown as Raw[]).map(toObject);
   }
 
   markPurged(publicId: string): void {

@@ -2,6 +2,18 @@ import type { UsageLedger } from './usage-ledger.ts';
 
 const round = (usd: number) => Number(usd.toFixed(6));
 
+/** The job and all its descendants. */
+function treeOf(jobId: string, childrenOf: (id: string) => string[]): Set<string> {
+  const tree = new Set<string>();
+  const visit = (id: string) => {
+    if (tree.has(id)) return;
+    tree.add(id);
+    for (const child of childrenOf(id)) visit(child);
+  };
+  visit(jobId);
+  return tree;
+}
+
 /**
  * Service API (spec §6): what job `jobId` cost, in USD: its own ledger lines (the agent's Claude runs, an estimate as in the
  * app, and the paid services it called) plus those of its children, theirs included (`childrenOf`, e.g. the Higgsfield clips
@@ -13,13 +25,7 @@ const round = (usd: number) => Number(usd.toFixed(6));
  */
 export async function jobCostUsd(ledger: UsageLedger, projectDir: string, jobId: string, childrenOf: (id: string) => string[], opts: { active?: (id: string) => boolean; paidOnly?: boolean } = {}): Promise<{ costUsd: number; final: boolean }> {
   const { active } = opts;
-  const tree = new Set<string>();
-  const visit = (id: string) => {
-    if (tree.has(id)) return;
-    tree.add(id);
-    for (const child of childrenOf(id)) visit(child);
-  };
-  visit(jobId);
+  const tree = treeOf(jobId, childrenOf);
   let costUsd = 0;
   let final = active ? ![...tree].some((id) => active(id)) : true;
   for (const r of await ledger.read(projectDir)) {
@@ -29,4 +35,22 @@ export async function jobCostUsd(ledger: UsageLedger, projectDir: string, jobId:
     else costUsd += r.costUsd;
   }
   return { costUsd: round(costUsd), final };
+}
+
+/** `jobCostUsd` of several jobs of one project, with one read of its ledger. */
+export async function jobCostsUsd(ledger: UsageLedger, projectDir: string, jobIds: readonly string[], childrenOf: (id: string) => string[], opts: { active?: (id: string) => boolean } = {}): Promise<Map<string, { costUsd: number; final: boolean }>> {
+  const trees = new Map(jobIds.map((id) => [id, treeOf(id, childrenOf)] as const));
+  const lines = await ledger.read(projectDir);
+  const out = new Map<string, { costUsd: number; final: boolean }>();
+  for (const [jobId, tree] of trees) {
+    let costUsd = 0;
+    let final = opts.active ? ![...tree].some((id) => opts.active!(id)) : true;
+    for (const r of lines) {
+      if (!tree.has(r.jobId)) continue;
+      if (r.costUsd === null) final = false;
+      else costUsd += r.costUsd;
+    }
+    out.set(jobId, { costUsd: round(costUsd), final });
+  }
+  return out;
 }

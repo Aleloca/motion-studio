@@ -41,6 +41,7 @@ import { registerSvcFacade, SVC_PREFIX } from './svc/facade.ts';
 import { SvcIdempotency } from './svc/idempotency.ts';
 import { ServiceObjects } from './svc/objects.ts';
 import './svc/routes-projects.ts'; // registers the service API's project routes (before the façade is built)
+import './svc/routes-creatives.ts'; // and its creatives, turns, jobs and usage routes
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';

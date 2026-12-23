@@ -115,6 +115,8 @@ export interface BriefPatch {
  */
 export interface TurnSettled {
   state: string | undefined; savedVersion: number | null; stopped: boolean;
+  /** Decision 1060: no output changed; `savedVersion` is the latest version, kept (no new version). */
+  unchanged?: true;
   outcome: 'done' | 'failed' | 'needs_confirmation' | 'cancelled';
   estimatedUsd?: number; errorCode?: string; retryAfter?: string;
 }
@@ -155,6 +157,8 @@ class LiveTurn extends LiveSession {
   savedVersion = false;
   /** Decision 917: the number of the version it saved (the app actions kept for after the turn act on it). */
   savedN: number | null = null;
+  /** Decision 1060: no output changed, so `savedN` is the latest version kept, not a new one. */
+  kept = false;
   /**
    * Report 41: the version the turn writes (`n`, recorded only at its end) and the formats whose composition passed the agent's
    * check: `hash` is the composition as it is on disk (what the storyboard and live preview reload and compare: they serve these,
@@ -1866,6 +1870,7 @@ export class CreativeTurnService {
     }
     o.live.savedVersion = true;
     o.live.savedN = latest.n;
+    o.live.kept = true;
     const brief = Boolean(await this.side.pendingBrief(ref.projectDir, slug));
     // As the saved path: a turn with no agent says what it was asked, and a late Stop is told.
     if (o.noAgent && o.request) await store.appendConversation(slug, { type: 'system', at: now(), level: 'info', text: `${o.request} · ${j.noAgentNeeded}` });
@@ -2497,7 +2502,7 @@ export class CreativeTurnService {
     const failure = this.failures.get(jobId);
     this.automaticTurns.delete(jobId);
     this.failures.delete(jobId);
-    const settled: TurnSettled = { state, savedVersion: live?.savedN ?? null, stopped: live?.stopped ?? false, outcome: 'done' };
+    const settled: TurnSettled = { state, savedVersion: live?.savedN ?? null, stopped: live?.stopped ?? false, outcome: 'done', ...(live?.kept ? { unchanged: true as const } : {}) };
     if (state === 'cancelled') settled.outcome = 'cancelled';
     else if (state !== 'succeeded') {
       if (ending?.outcome === 'needs_confirmation') Object.assign(settled, { outcome: 'needs_confirmation', estimatedUsd: ending.estimatedUsd });
