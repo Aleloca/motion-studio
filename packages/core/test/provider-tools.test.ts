@@ -10,7 +10,12 @@ import type { BridgeContext } from '../src/bridge/bridge.ts';
 import { DEFAULT_FORMATS, servicesForFormats } from '@motion-studio/shared';
 import { availableTools, providerTools } from '../src/bridge/provider-tools.ts';
 import { LibraryStore } from '../src/library/library-store.ts';
-import { NoMediaTools } from '../src/media/media-tools.ts';
+import { NoMediaTools, type MediaTools } from '../src/media/media-tools.ts';
+import { JobQueue } from '../src/jobs/job-queue.ts';
+import { fetchTransport } from '../src/providers/safe-fetch.ts';
+import { videoJobs } from '../src/server/generate-routes.ts';
+import { pendingVideos } from '../src/providers/higgsfield-run.ts';
+import { UsageLedger } from '../src/usage/usage-ledger.ts';
 import { MemoryVault } from '../src/secrets/vault.ts';
 import { testConfigDir } from './helpers/core-app.ts';
 
@@ -951,5 +956,142 @@ describe('paid usage in the ledger (report 66)', () => {
     await approvals.decide(approvals.pending()[0]!.id, 'deny');
     expect(await denied).toBe(403);
     expect(await lines()).toEqual([]);
+  });
+});
+
+describe('generate_video (the server agent, Higgsfield)', () => {
+  const HF = 'https://api.higgsfield.ai';
+  const CLIP = 'https://cdn.example/clip.mp4';
+  const videoMedia: MediaTools = { ...NoMediaTools, available: true, probe: async () => ({ width: 1920, height: 1080, durationSec: 5 }) as never };
+  let hf: string[];
+  let hfState: string;
+  let clipDown: boolean;
+  let queue: JobQueue;
+  let ledger: UsageLedger;
+  const hfJson = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json' } });
+  const hfFetch = (async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    hf.push(`${method} ${url}`);
+    if (url === CLIP && clipDown) return new Response('gone', { status: 500 });
+    if (url === CLIP) return new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200, headers: { 'content-type': 'video/mp4' } });
+    if (url.startsWith(`${HF}/estimate/`)) return hfJson({ usd: 0.245 });
+    if (url.endsWith('/cancel')) { hfState = 'canceled'; return hfJson({}); }
+    if (url.endsWith('/status')) return hfJson(hfState === 'completed' ? { status: hfState, video: { url: CLIP } } : { status: hfState });
+    if (method === 'DELETE') return new Response(null, { status: 204 });
+    if (method === 'POST' && url.startsWith(HF)) return hfJson({ request_id: 'req-1', cancel_url: `${HF}/requests/req-1/cancel` });
+    return new Response('no', { status: 404 });
+  }) as unknown as typeof fetch;
+  const KEY = { HIGGSFIELD_API_KEY: 'kid:ksecret-0123456789' };
+  const videoTools = (o: { keys?: Record<string, string>; settings?: Record<string, unknown>; waitMs?: number } = {}) => {
+    const vault = new MemoryVault(o.keys ?? KEY);
+    const http = { fetch: hfFetch, transport: fetchTransport(hfFetch), lookup: publicLookup };
+    const video = videoJobs({ queue, media: videoMedia, http, videoDeps: { http, vault, ledger, media: videoMedia, git: { commitAll: async () => null }, broadcast: (m) => messages.push(m), pollMs: 1 } });
+    return providerTools({
+      vault, approvals, media: videoMedia, fetch: hfFetch, lookup: publicLookup, broadcast: (m) => messages.push(m), ledger, video,
+      settings: async () => workspaceSettingsSchema.parse({ schemaVersion: 1, ...o.settings }), ...(o.waitMs !== undefined ? { videoWaitMs: o.waitMs } : {}),
+    });
+  };
+  const KLING = { model: 'kling-4.5', prompt: 'A red fox in the snow', duration_sec: 5, resolution: '480p-draft', name: 'fox' };
+  const videoAssets = async () => (await new LibraryStore(projectDir, videoMedia).listAssets()).filter((a) => a.file.endsWith('.mp4'));
+
+  beforeEach(() => {
+    setLocale('en');
+    hf = []; hfState = 'completed'; clipDown = false;
+    queue = new JobQueue({ concurrency: 2, lanes: { video: 2 } });
+    ledger = new UsageLedger();
+  });
+  afterEach(async () => {
+    setLocale('it');
+    for (const j of queue.list()) queue.cancel(j.id);
+    await queue.whenIdle();
+  });
+
+  it('is refused when the brief turns video clips off, before any Higgsfield call or card', async () => {
+    const e = await videoTools().generate_video!({ ...ctx, services: effectiveServices({ services: { video: 'none' } }) }, KLING).catch((x: unknown) => x) as { status: number; message: string };
+    expect(e).toMatchObject({ status: 403, message: "Video clips are turned off in this creative's brief: tell the user they are off and that they can change this with the Services button" });
+    expect(hf).toEqual([]);
+    expect(approvals.pending()).toEqual([]);
+  });
+
+  it('is refused without the Higgsfield key, with no estimate asked', async () => {
+    const e = await videoTools({ keys: {} }).generate_video!(ctx, KLING).catch((x: unknown) => x) as { status: number; message: string };
+    expect(e.message).toContain('Higgsfield');
+    expect(hf).toEqual([]);
+    expect(approvals.pending()).toEqual([]);
+  });
+
+  it('is not available to the jobs that have no paid tools', async () => {
+    expect(await videoTools().generate_video!({ ...ctx, kind: 'describe' }, KLING).catch(status)).toBe(403);
+    expect(hf).toEqual([]);
+  });
+
+  it('refuses a picture that is not in the Assets before the estimate', async () => {
+    const e = await videoTools().generate_video!(ctx, { model: 'kling-4.5', prompt: 'move', image: 'generated/missing.png' }).catch((x: unknown) => x) as { status: number; message: string };
+    expect(e).toMatchObject({ status: 400, message: 'The picture generated/missing.png is not in the Assets' });
+    expect(hf).toEqual([]);
+  });
+
+  it('asks the card with the estimate, runs Kling as a video job and returns the clip', async () => {
+    const enqueue = vi.spyOn(queue, 'enqueue');
+    const pending = videoTools().generate_video!(ctx, KLING);
+    await waitForPending();
+    const [req] = approvals.pending();
+    expect(req).toMatchObject({ jobId: 'j1', kind: 'provider', toolName: 'provider:video-higgsfield', creativeSlug: 'c1' });
+    expect(hf.filter((u) => !u.includes('/estimate/'))).toEqual([]);
+    await approvals.decide(req!.id, 'once');
+    const out = await pending;
+    expect(out).toEqual({ file: 'assets/generated/fox.mp4', durationSec: 5, model: 'kling-4.5' });
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ lane: 'video', kind: 'asset-generation' }));
+    expect(queue.list()).toEqual([expect.objectContaining({ kind: 'asset-generation', state: 'succeeded' })]);
+    expect(await videoAssets()).toEqual([expect.objectContaining({ file: 'generated/fox.mp4', provider: 'higgsfield' })]);
+    const usage = (await ledger.read(projectDir)).filter((r) => r.paid?.service === 'video');
+    expect(usage).toEqual([expect.objectContaining({ costUsd: 0.245, creativeSlug: 'c1' })]);
+  });
+
+  it('a declined card sends nothing to Higgsfield and queues no job', async () => {
+    const pending = videoTools().generate_video!(ctx, KLING);
+    await waitForPending();
+    await approvals.decide(approvals.pending()[0]!.id, 'deny');
+    expect(await pending.catch(status)).toBe(403);
+    expect(hf.every((u) => u.includes('/estimate/'))).toBe(true);
+    expect(queue.list()).toEqual([]);
+  });
+
+  it('answers pending once the wait is over; the job goes on and the clip lands in the Assets later', async () => {
+    hfState = 'in_progress';
+    const out = await videoTools({ settings: { confirmPaidProviders: false }, waitMs: 30 }).generate_video!(ctx, KLING);
+    expect(out).toEqual({ pending: true, note: expect.stringContaining('Assets') });
+    expect(queue.list()).toEqual([expect.objectContaining({ state: 'running' })]);
+    expect(await videoAssets()).toEqual([]);
+    hfState = 'completed';
+    await queue.whenIdle();
+    expect(queue.list()).toEqual([expect.objectContaining({ state: 'succeeded' })]);
+    expect(await videoAssets()).toEqual([expect.objectContaining({ file: 'generated/fox.mp4' })]);
+  });
+
+  it('a failure after the clip was billed is told to the agent as on its way, not as an error (final review M-f)', async () => {
+    clipDown = true;
+    const out = await videoTools({ settings: { confirmPaidProviders: false } }).generate_video!(ctx, KLING);
+    expect(out).toEqual({ pending: true, note: expect.stringContaining('Assets') });
+    expect(queue.list()).toEqual([expect.objectContaining({ state: 'failed' })]);
+    expect((await ledger.read(projectDir)).filter((r) => r.paid?.service === 'video')).toHaveLength(1);
+    expect(await pendingVideos(projectDir).list()).toEqual([expect.objectContaining({ requestId: 'req-1', billed: true })]);
+  });
+
+  it('a clip stopped from the jobs list is told to the agent as stopped', async () => {
+    hfState = 'in_progress';
+    const pending = videoTools({ settings: { confirmPaidProviders: false } }).generate_video!(ctx, KLING);
+    await vi.waitFor(() => expect(queue.list()).toEqual([expect.objectContaining({ state: 'running' })]), { timeout: 10_000 });
+    await vi.waitFor(() => expect(hf.some((u) => u.endsWith('/status'))).toBe(true), { timeout: 10_000 });
+    queue.cancel(queue.list()[0]!.id);
+    expect(await pending.catch((e: { status: number; message: string }) => e)).toMatchObject({ status: 409, message: "The clip's job was stopped: no clip was added to the Assets." });
+    expect(hf).toContain(`POST ${HF}/requests/req-1/cancel`);
+    expect(await videoAssets()).toEqual([]);
+  });
+
+  it('the agent tools list it, off when the brief turns video clips off', async () => {
+    expect((await availableTools(new MemoryVault(KEY))).join('\n')).toMatch(/generate_video:.*Higgsfield.*\(ready\)/);
+    expect((await availableTools(new MemoryVault({}))).join('\n')).toMatch(/generate_video:.*not configured/);
+    expect((await availableTools(new MemoryVault(KEY), { video: 'none' })).join('\n')).toMatch(/generate_video:.*off for this creative/);
   });
 });

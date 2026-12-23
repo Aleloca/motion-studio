@@ -58,10 +58,17 @@ const claude = (costUsd: number): UsageRecord => ({
   tokens: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0 }, costUsd, models: [], durationMs: 1000, outcome: 'ok',
   sessionId: null, cumulativeCostUsd: null, cumulativeModels: [],
 });
-const caps = (c: Partial<{ totalUsd: number | null; openaiUsd: number | null; elevenlabsUsd: number | null }>) =>
-  budgets.setCaps(ws, { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, ...c }, ADMIN);
+const caps = (c: Partial<{ totalUsd: number | null; openaiUsd: number | null; elevenlabsUsd: number | null; higgsfieldUsd: number | null }>) =>
+  budgets.setCaps(ws, { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null, ...c }, ADMIN);
 
 describe('Budgets', () => {
+  it('caps Higgsfield spending like the other providers', () => {
+    caps({ higgsfieldUsd: 1 });
+    expect(budgets.caps(ws).higgsfieldUsd).toBe(1);
+    expect(budgets.check(ws, 'higgsfield', 2)).toMatchObject({ ok: false, code: 'budget-exceeded' });
+    expect(budgets.check(ws, 'higgsfield', 0.5)).toMatchObject({ ok: true });
+    expect(budgets.check(ws, 'openai', 5)).toMatchObject({ ok: true });
+  });
   it('without caps every call passes, with no warning', () => {
     budgets.record(ws, paid('openai', 50), ACTOR, 'promo');
     expect(budgets.check(ws, 'openai', 10)).toMatchObject({ ok: true });
@@ -165,7 +172,7 @@ describe('Budgets', () => {
     expect(() => budgets.record(ws, { ...paid('openai', 0), costUsd: Number.NaN }, ACTOR, 'promo')).not.toThrow();
     expect(() => budgets.record(ws, { ...paid('openai', 0), costUsd: Number.POSITIVE_INFINITY }, ACTOR, 'promo')).not.toThrow();
     expect(() => budgets.record(ws, { ...claude(0), costUsd: Number.NaN }, ACTOR, 'promo')).not.toThrow();
-    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0 });
+    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0 });
     expect(budgets.check(ws, 'openai', 0.5).ok).toBe(true);
   });
 
@@ -200,8 +207,8 @@ describe('Budgets', () => {
     expect(budgets.check(ws, 'openai', null)).toMatchObject({ ok: false });
     clock = Date.UTC(2027, 0, 1, 0, 0, 0);
     expect(currentUtcMonth(now)).toBe('2027-01');
-    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0 });
-    expect(budgets.spent(ws, '2026-12')).toEqual({ total: 1, openai: 1, elevenlabs: 0 });
+    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0 });
+    expect(budgets.spent(ws, '2026-12')).toEqual({ total: 1, openai: 1, elevenlabs: 0, higgsfield: 0 });
     expect(budgets.check(ws, 'openai', 0.5)).toMatchObject({ ok: true });
   });
 
@@ -250,7 +257,7 @@ describe('Budgets', () => {
     caps({ totalUsd: 1, openaiUsd: 1 });
     budgets.record(ws, claude(25), ACTOR, 'promo');
     budgets.record(ws, claude(5), ACTOR, 'promo');
-    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0 });
+    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0 });
     expect(budgets.check(ws, 'openai', 0.5)).toMatchObject({ ok: true });
     expect(budgets.view(ws).claude).toEqual({ runs: 2, costUsd: 30 });
     const rows = p.db.prepare('SELECT provider, kind, cost_usd FROM workspace_usage WHERE workspace_id = ?').all(ws);
@@ -260,12 +267,12 @@ describe('Budgets', () => {
   });
 
   it('view: caps, spent, month, warn and blocked scopes', () => {
-    caps({ totalUsd: 20, openaiUsd: 5, elevenlabsUsd: 10 });
+    caps({ totalUsd: 20, openaiUsd: 5, elevenlabsUsd: 10, higgsfieldUsd: null });
     budgets.record(ws, paid('openai', 5), ACTOR, 'promo');
     budgets.record(ws, paid('elevenlabs', 8.5), ACTOR, 'promo');
     expect(budgets.view(ws)).toEqual({
-      caps: { totalUsd: 20, openaiUsd: 5, elevenlabsUsd: 10 },
-      spent: { total: 13.5, openai: 5, elevenlabs: 8.5 },
+      caps: { totalUsd: 20, openaiUsd: 5, elevenlabsUsd: 10, higgsfieldUsd: null },
+      spent: { total: 13.5, openai: 5, elevenlabs: 8.5, higgsfield: 0 },
       month: '2026-12', warn: true, blocked: ['openai'], claude: { runs: 0, costUsd: 0 },
     });
   });
@@ -273,7 +280,7 @@ describe('Budgets', () => {
 
 describe('a cap of 0 = disabled', () => {
   it('the view neither warns nor lists it as used up; the gate still refuses', () => {
-    caps({ openaiUsd: 0, elevenlabsUsd: 10 });
+    caps({ openaiUsd: 0, elevenlabsUsd: 10, higgsfieldUsd: null });
     expect(budgets.view(ws)).toMatchObject({ caps: { openaiUsd: 0 }, warn: false, blocked: [] });
     expect(budgets.check(ws, 'openai', 0.01)).toMatchObject({ ok: false, code: 'budget-exceeded' });
     // The other scopes keep their warnings.
@@ -308,9 +315,9 @@ describe('budget routes', () => {
     const mc = await login('wm@x.test', '10.3.0.1');
     const get = await app!.inject({ method: 'GET', url, headers: { cookie: mc } });
     expect(get.statusCode).toBe(200);
-    expect(get.json()).toMatchObject({ caps: { totalUsd: null, openaiUsd: null, elevenlabsUsd: null }, month: '2026-12', warn: false, blocked: [] });
+    expect(get.json()).toMatchObject({ caps: { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, month: '2026-12', warn: false, blocked: [] });
 
-    const body = { totalUsd: 50, openaiUsd: 20, elevenlabsUsd: null };
+    const body = { totalUsd: 50, openaiUsd: 20, elevenlabsUsd: null, higgsfieldUsd: null };
     const denied = await app!.inject({ method: 'PUT', url, payload: body, headers: { cookie: mc } });
     expect(denied.statusCode).toBe(403);
     expect(denied.json().code).toBe('role');
@@ -322,7 +329,7 @@ describe('budget routes', () => {
     expect(budgets.caps(ws)).toEqual(body);
     const changed = audit.query({ workspaceId: ws, action: 'budget.changed' }).entries;
     expect(changed).toHaveLength(1);
-    expect(changed[0]).toMatchObject({ actorId: admin.id, actorLabel: 'wa@x.test', details: { from: { totalUsd: null, openaiUsd: null, elevenlabsUsd: null }, to: body } });
+    expect(changed[0]).toMatchObject({ actorId: admin.id, actorLabel: 'wa@x.test', details: { from: { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, to: body } });
 
     for (const bad of [{ ...body, totalUsd: -1 }, { ...body, openaiUsd: 'x' }, { totalUsd: 1 }, { ...body, extra: 1 }]) {
       expect((await app!.inject({ method: 'PUT', url, payload: bad, headers: { cookie: ac } })).statusCode).toBe(400);
@@ -346,7 +353,7 @@ describe('WorkspaceHost wiring', () => {
       const deps = seen[0]!;
       caps({ openaiUsd: 1 });
       deps.usageSink!({ projectDir: join(dir, 'workspaces', ws, 'projects', 'promo'), record: paid('openai', 0.5, 'j-1'), actor: ACTOR });
-      expect(budgets.spent(ws)).toEqual({ total: 0.5, openai: 0.5, elevenlabs: 0 });
+      expect(budgets.spent(ws)).toEqual({ total: 0.5, openai: 0.5, elevenlabs: 0, higgsfield: 0 });
       expect(audit.query({ workspaceId: ws, action: 'service.call' }).entries[0]!.details).toMatchObject({ project: 'promo', job: 'j-1' });
       const pass = deps.paidGate!({ provider: 'openai', operation: 'provider:openai-images', estimatedUsd: 0.4, actor: ACTOR, jobId: 'j-2' });
       expect(pass.ok).toBe(true);

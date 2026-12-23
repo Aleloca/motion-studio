@@ -10,6 +10,7 @@ import { inspectSiteFonts } from '../brand/site-fonts.ts';
 import { LibraryStore } from '../library/library-store.ts';
 import type { MediaTools } from '../media/media-tools.ts';
 import { saveGeneratedFile } from '../providers/files.ts';
+import { checkVideo, type CheckedVideo, type VideoRequest } from '../providers/higgsfield.ts';
 import { installGoogleFont } from '../providers/google-fonts.ts';
 import { elevenlabsMusic, elevenlabsSoundEffect, elevenlabsVoices, MUSIC_MODEL, validateMusic, validateSoundEffect } from '../providers/elevenlabs-audio.ts';
 import { namedPermission, ProviderError } from '../providers/http.ts';
@@ -42,6 +43,34 @@ export interface ProviderToolsDeps {
    * the core resolves the job's actor (the run's starter). Absent: none.
    */
   paidGate?: CorePaidGate;
+  /** The core's video jobs (`videoJobs` in generate-routes.ts): absent, `generate_video` is unavailable. */
+  video?: AgentVideoJobs;
+  /** How long `generate_video` waits for its clip before answering `pending` (default `AGENT_VIDEO_WAIT_MS`; tests shorten it). */
+  videoWaitMs?: number;
+}
+
+/**
+ * The longest `generate_video` waits for its clip (the agent's MCP tool timeout is 15 minutes): past it the tool answers that
+ * the clip is still being made, and its job goes on.
+ */
+export const AGENT_VIDEO_WAIT_MS = 12 * 60_000;
+const VIDEO_RULE = 'provider:video-higgsfield';
+
+/**
+ * How a `video` job started for the agent ended: its clip, stopped (by the person, or the server is stopping), failed after the
+ * clip was billed (`pending`: the resume fetches it), or an error.
+ */
+export type VideoJobOutcome = { file: string } | { cancelled: true } | { stopped: true } | { pending: true } | { error: Error };
+/** What `generate_video` asks of the core: the same approval card, estimate and `video` job as the Generate route. */
+export interface AgentVideoJobs {
+  card(c: CheckedVideo): { title: string; detail: string };
+  /** Higgsfield's estimate (USD) for the request; image to video: refused (400) when the picture is not in the Assets. */
+  estimate(c: CheckedVideo, apiKey: string, projectDir: string, signal: AbortSignal): Promise<number>;
+  /**
+   * Queues the confirmed request as a `video`-lane job of the current actor. `release` (the budget gate's pass) is then the
+   * job's to free, also when the job is stopped before it starts or cannot be queued.
+   */
+  start(r: { projectSlug: string; projectDir: string; creativeSlug: string | null; checked: CheckedVideo; confirmedUsd: number; release: () => void }): { jobId: string; outcome: Promise<VideoJobOutcome> };
 }
 
 /** Network access of one job: every request (API call or download) also stops when the job is cancelled. */
@@ -59,7 +88,7 @@ export function jobHttp(deps: { fetch?: typeof fetch; transport?: Transport; loo
 /** inspect_site_fonts calls allowed per job (each may take up to 30 s and a few MB of reads). */
 export const SITE_FONTS_CALLS_PER_JOB = 5;
 
-const LABEL = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash' } as const;
+const LABEL = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield' } as const;
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const VOICE = /^[A-Za-z0-9_-]{1,64}$/;
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], label: () => string): T | undefined => {
@@ -208,6 +237,35 @@ export function providerTools(deps: ProviderToolsDeps): Record<string, BridgeHan
       const changed = size.width !== Number(a.width) || size.height !== Number(a.height);
       return { file: `assets/${file}`, width: img.width, height: img.height, ...(changed ? { note: t().providers.nearestSize } : {}) };
     },
+    generate_video: async (c, a) => {
+      allowed(c, 'generate_video');
+      await service(c, 'video');
+      const video = deps.video;
+      if (!video) throw new ProviderError(403, t().errors.toolUnavailable);
+      // The picture is a path inside the project's Assets (`generated/x.png`), as in the Generate dialog.
+      const image = s(a.image, 500) || undefined;
+      const checked = checkVideo({
+        model: a.model as VideoRequest['model'], mode: image ? 'image' : 'text', prompt: s(a.prompt, 5000), ...(image ? { image } : {}),
+        ...(a.duration_sec !== undefined ? { durationSec: num(a.duration_sec) } : {}), ...(a.aspect_ratio !== undefined ? { aspectRatio: s(a.aspect_ratio, 10) } : {}),
+        ...(a.resolution !== undefined ? { resolution: s(a.resolution, 20) } : {}), ...(typeof a.audio === 'boolean' ? { audio: a.audio } : {}), ...(s(a.name, 60) ? { name: s(a.name, 60) } : {}),
+      });
+      const apiKey = await keyOf('higgsfield');
+      // Higgsfield's price is the cost: an estimate that fails refuses the call (an unknown cost is never confirmed).
+      const estimatedUsd = await video.estimate(checked, apiKey, c.projectDir, c.signal);
+      alive(c);
+      const card = video.card(checked);
+      const release = await confirmPaid(c, VIDEO_RULE, card.title, card.detail, { provider: 'higgsfield', estimatedUsd });
+      try { alive(c); } catch (e) { release(); throw e; }
+      // From here the clip is the job's (it can be stopped from the jobs list); the tool only waits for it.
+      const job = video.start({ projectSlug: c.projectSlug, projectDir: c.projectDir, creativeSlug: c.creativeSlug, checked, confirmedUsd: estimatedUsd, release });
+      const waitMs = deps.videoWaitMs ?? AGENT_VIDEO_WAIT_MS;
+      const out = await waitForClip(job.outcome, waitMs, c.signal);
+      alive(c);
+      if (out === 'waiting' || 'stopped' in out || 'pending' in out) return { pending: true, note: t().providers.video.agentPending };
+      if ('cancelled' in out) throw new ProviderError(409, t().providers.video.agentStopped);
+      if ('error' in out) throw out.error;
+      return { file: `assets/${out.file}`, durationSec: checked.durationSec, model: checked.model };
+    },
     tts: async (c, a) => {
       allowed(c, 'tts');
       // A voice names its provider (I1): OpenAI's voices are a fixed list, any other id is an ElevenLabs one. With no
@@ -346,6 +404,18 @@ export function providerTools(deps: ProviderToolsDeps): Record<string, BridgeHan
       throw e;
     }
   }) as BridgeHandler]));
+}
+
+/** The job's outcome, or 'waiting' once `ms` have passed or the call is aborted (the job goes on either way). */
+function waitForClip(outcome: Promise<VideoJobOutcome>, ms: number, signal: AbortSignal): Promise<VideoJobOutcome | 'waiting'> {
+  return new Promise((resolve) => {
+    const done = (v: VideoJobOutcome | 'waiting') => { clearTimeout(timer); signal.removeEventListener('abort', onAbort); resolve(v); };
+    const onAbort = () => done('waiting');
+    const timer = setTimeout(() => done('waiting'), ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    void outcome.then(done);
+  });
 }
 
 /** One translated voice of a localize turn's batch: `key` identifies it in the result, `label` is shown on the card. */
@@ -488,7 +558,9 @@ export interface PaidService { kind: ServiceKind; provider: 'openai' | 'elevenla
  */
 export function paidServicePlan(deps: Pick<ProviderToolsDeps, 'vault' | 'keyChecks'>): (services?: BriefServices) => Promise<PaidService[]> {
   const h = paidHelpers(deps);
-  const RULE: Record<Exclude<ServiceKind, 'voice'>, string> = { images: 'provider:openai-images', music: 'provider:music-elevenlabs', sfx: 'provider:sfx-elevenlabs' };
+  // Video clips are not on the card: each clip asks its own card with Higgsfield's estimate (spec §8), which a list of
+  // services without prices cannot stand for.
+  const RULE: Record<Exclude<ServiceKind, 'voice' | 'video'>, string> = { images: 'provider:openai-images', music: 'provider:music-elevenlabs', sfx: 'provider:sfx-elevenlabs' };
   return async (services) => {
     const configured = await h.configured();
     const out: PaidService[] = [];
@@ -512,8 +584,8 @@ export function paidServicePlan(deps: Pick<ProviderToolsDeps, 'vault' | 'keyChec
  */
 export async function availableTools(vault: SecretsVault, services?: BriefServices, keyChecks?: KeyCheckCache, paidOff = false): Promise<string[]> {
   const s = effectiveServices({ services });
-  const [openai, eleven, pexels, unsplash] = await Promise.all((['openai', 'elevenlabs', 'pexels', 'unsplash'] as const).map(async (p) => Boolean(await vault.get(p))));
-  const keyed: Record<keyof typeof LABEL, boolean> = { openai: openai!, elevenlabs: eleven!, pexels: pexels!, unsplash: unsplash! };
+  const [openai, eleven, pexels, unsplash, higgsfield] = await Promise.all((['openai', 'elevenlabs', 'pexels', 'unsplash', 'higgsfield'] as const).map(async (p) => Boolean(await vault.get(p))));
+  const keyed: Record<keyof typeof LABEL, boolean> = { openai: openai!, elevenlabs: eleven!, pexels: pexels!, unsplash: unsplash!, higgsfield: higgsfield! };
   /** null when usable; otherwise why not (with a key: the permission the check found missing). */
   const blocked = (p: keyof typeof LABEL, capability: KeyCapability): { noKey: true } | { permission: string } | { refused: string } | null => {
     if (!keyed[p]) return { noKey: true };
@@ -539,6 +611,7 @@ export async function availableTools(vault: SecretsVault, services?: BriefServic
     `- tts: voice-over with OpenAI or ElevenLabs ${off(s.voice === 'none', () => status(voiceOptions, voiceNoKey))}`,
     `- sound_effect: sound effects with ElevenLabs ${off(s.sfx === 'none', () => status([['elevenlabs', 'sfx']], 'the ElevenLabs key is missing'))}`,
     `- music: music tracks with ElevenLabs ${off(s.music === 'none', () => status([['elevenlabs', 'music']], 'the ElevenLabs key is missing'))}`,
+    `- generate_video: video clips with Higgsfield (Kling 4.5, Seedance 2.5, MiniMax H3), from a prompt or from a picture in the assets; asks the user to confirm Higgsfield's price and waits up to 12 minutes for the clip ${off(s.video === 'none', () => status([['higgsfield', 'video']], 'the Higgsfield key is missing'))}`,
     `- list_voices: ElevenLabs voices of the account (free) ${off(s.voice === 'none' || s.voice === 'openai', () => status([['elevenlabs', 'voices']], 'the ElevenLabs key is missing'))}`,
     `- stock_search / stock_download: photos and videos from Pexels and Unsplash ${off(s.images === 'none', () => status([['pexels', 'search'], ['unsplash', 'search']], 'no Pexels or Unsplash key'))}`,
     '- fonts_fetch: Google Fonts fonts (ready)',

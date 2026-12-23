@@ -11,7 +11,7 @@ import { formatNumber, useLocale, useT } from '../../i18n.tsx';
 import { collapse, enter, pulse } from '../../motion/index.ts';
 import { Button, CountdownRing, Tag, toast } from '../../ui/index.ts';
 
-const PROVIDER_NAME: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash' };
+const PROVIDER_NAME: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield' };
 const ms = (iso: string) => new Date(iso).getTime();
 
 export interface PaidBatchCardProps {

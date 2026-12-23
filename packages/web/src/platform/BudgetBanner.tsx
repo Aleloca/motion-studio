@@ -29,7 +29,7 @@ export function useBudget(refreshKey: unknown = 0): { budget: BudgetView | null;
 
 /** The cap of one scope (null: no cap; 0: the scope is disabled). */
 export function capOfScope(budget: BudgetView, scope: BudgetScope): number | null {
-  return scope === 'total' ? budget.caps.totalUsd : scope === 'openai' ? budget.caps.openaiUsd : budget.caps.elevenlabsUsd;
+  return scope === 'total' ? budget.caps.totalUsd : scope === 'openai' ? budget.caps.openaiUsd : scope === 'elevenlabs' ? budget.caps.elevenlabsUsd : budget.caps.higgsfieldUsd;
 }
 
 export function useScopeNames(): Record<BudgetScope, string> {

@@ -1,4 +1,4 @@
-import type { AssetEntry } from '@motion-studio/shared';
+import { VIDEO_ASPECTS, VIDEO_MODELS, type AssetEntry, type VideoModel } from '@motion-studio/shared';
 import { z } from 'zod';
 import { workspaceId } from './account.ts';
 import { jsonResult, projectArg, projectPath, routes, usd, wsArg, wsPath, type AtProject, type AtWs } from './common.ts';
@@ -7,7 +7,7 @@ import { errorResult, textResult, type AddMcpTool, type McpContext, type McpResu
 
 /**
  * Remote MCP, Task 7 (spec §5.4): the provider services, on the workspace's own keys. The paid ones (`generate_image`,
- * `tts`, `sound_effect`, `music`) keep the plugin's protocol and wording: without `confirm` the server's estimate is the
+ * `generate_video`, `tts`, `sound_effect`, `music`) keep the plugin's protocol and wording: without `confirm` the server's estimate is the
  * answer, for the person to agree to; with `confirm: true` and the `max_usd` they agreed to, the estimate is asked again
  * and the call runs only when it is within it (sent as `confirmedUsd`; the workspace budget gate still applies on the
  * server). A tool never confirms by itself. The files land in the project's Assets.
@@ -19,7 +19,7 @@ const GENERATE = `POST ${P}/generate`;
 interface Estimate { estimatedUsd: number | null; provider: string; title: string; detail: string; warn?: string }
 
 /** The request the paid tools send: the UI's body of the generate route. */
-interface GenerateRequest { kind: 'image' | 'voice' | 'sfx' | 'music'; provider: 'openai' | 'elevenlabs'; prompt?: string; text?: string; options: Record<string, unknown> }
+interface GenerateRequest { kind: 'image' | 'voice' | 'sfx' | 'music' | 'video'; provider: 'openai' | 'elevenlabs' | 'higgsfield'; prompt?: string; text?: string; options: Record<string, unknown> }
 
 type PaidArgs = AtProject & { confirm?: boolean; max_usd?: number };
 
@@ -35,7 +35,7 @@ async function generate(ctx: McpContext, a: PaidArgs, req: GenerateRequest): Pro
   const base = await projectPath(ctx, a);
   const url = `${base}/generate`;
   const est = await ctx.call<Estimate>('POST', url, { ...req, estimate: true });
-  const label = est.provider === 'openai' ? 'OpenAI' : est.provider === 'elevenlabs' ? 'ElevenLabs' : est.provider;
+  const label = est.provider === 'openai' ? 'OpenAI' : est.provider === 'elevenlabs' ? 'ElevenLabs' : est.provider === 'higgsfield' ? 'Higgsfield' : est.provider;
   if (est.estimatedUsd === null) {
     return errorResult(`The cost of this generation (${est.title}) is not known in advance, so it cannot be confirmed from here. Ask the user to run it in the Motion Studio app.`);
   }
@@ -78,6 +78,23 @@ export function registerServiceTools(add: AddMcpTool): void {
     },
     run: async (ctx, a: PaidArgs & { prompt: string; width: number; height: number; quality?: string; background?: string; name?: string }) =>
       generate(ctx, a, { kind: 'image', provider: 'openai', prompt: a.prompt, options: { width: a.width, height: a.height, quality: a.quality, background: a.background, name: a.name } }),
+  });
+
+  add({
+    name: 'generate_video',
+    description: `Generate a video clip with Higgsfield and add it to the project's Assets, from the prompt alone or animating a picture. Models: kling-4.5 (Kling 4.5: careful motion, a cheap 480p-draft to try first); seedance-2.5 (Seedance 2.5: scene audio, set audio: true); minimax-h3 (MiniMax H3: 2K, short clips). A picture from the chat is sent first with upload_link (scope 'library', the default); then pass in image the path upload_status reports for it (assets/…). ${PAID}`,
+    routes: paidRoutes,
+    input: {
+      ...at, model: z.enum(Object.keys(VIDEO_MODELS) as [VideoModel, ...VideoModel[]]), prompt: z.string(),
+      image: z.string().optional().describe('the picture to animate (jpeg, png, webp or gif in the Assets), as list_assets or upload_status give it, e.g. assets/generated/x.png'),
+      duration_sec: z.number().int().optional(), aspect_ratio: z.enum(VIDEO_ASPECTS).optional(), resolution: z.string().optional().describe('per model: kling-4.5 1080p or 480p-draft; seedance-2.5 480p, 720p or 1080p; minimax-h3 2K'),
+      audio: z.boolean().optional().describe('seedance-2.5 only'), name: nameArg, confirm: confirmArg, max_usd: maxUsdArg,
+    },
+    run: async (ctx, a: PaidArgs & { model: VideoModel; prompt: string; image?: string; duration_sec?: number; aspect_ratio?: string; resolution?: string; audio?: boolean; name?: string }) =>
+      generate(ctx, a, { kind: 'video', provider: 'higgsfield', prompt: a.prompt, options: {
+        model: a.model, mode: a.image ? 'image' : 'text', image: a.image, durationSec: a.duration_sec, aspectRatio: a.aspect_ratio, resolution: a.resolution,
+        ...(VIDEO_MODELS[a.model].audio ? { audio: a.audio } : {}), name: a.name,
+      } }),
   });
 
   add({

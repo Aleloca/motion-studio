@@ -112,7 +112,7 @@ A request is `{ model, mode: 'text' | 'image', prompt, image?, durationSec, aspe
 - When: at the POST (it answers `estimate: true` and feeds the first budget check, as `paidOf` does today, but async)
   and again inside the job just before the confirmation. The card shows the job's figure. With `confirmedUsd` (the
   connector), a job estimate above it fails the job before anything is spent, saying the price moved; the person asks
-  again. The figure confirmed is the one recorded.
+  again. What is recorded is the job's estimate, never above the confirmed figure.
 - The estimate is the cost on the approval card, in the connector's answer and in the budget gate. It is what the usage
   line records (`costUsd`), with `units: { amount: durationSec, unit: 'seconds' }` and the model's endpoint as `model`.
 - An estimate that fails (network, 5xx) refuses the generation: an unknown cost is never confirmed (video never takes

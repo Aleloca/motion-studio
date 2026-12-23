@@ -44,6 +44,7 @@ const briefShape = (formats: z.ZodType<string[]>) => ({
   services: z.object({
     images: z.enum(SERVICE_CHOICES.images), voice: z.enum(SERVICE_CHOICES.voice),
     music: z.enum(SERVICE_CHOICES.music), sfx: z.enum(SERVICE_CHOICES.sfx),
+    video: z.enum(SERVICE_CHOICES.video),
   }).partial().optional(),
   /** The languages of the creative (Phase 12); absent: no localization. `extra` has up to 10 languages, never the primary. */
   locales: z.object({

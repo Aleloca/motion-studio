@@ -261,11 +261,11 @@ describe('brand and codebase context', () => {
     const withServices = { ...creative, brief: { ...creative.brief, services: { images: 'stock' as const, voice: 'elevenlabs' as const, music: 'none' as const } } };
     for (const kind of ['first', 'iteration'] as const) {
       const p = buildCreativePrompt({ ...v2, creative: withServices, kind, userText: 'x', context: { ...context, tools } });
-      expect(p).toContain('Services for this creative: images stock only; voice ElevenLabs; music none; sound effects auto.');
+      expect(p).toContain('Services for this creative: images stock only; voice ElevenLabs; music none; sound effects auto; video clips auto.');
       expect(p).toContain('If the user asks for a disabled service, tell them it is off and that they can change it with the Services button.');
     }
     // An old brief: every service auto.
-    expect(buildCreativePrompt({ ...v2, kind: 'first', context: { ...context, tools } })).toContain('Services for this creative: images auto; voice auto; music auto; sound effects auto.');
+    expect(buildCreativePrompt({ ...v2, kind: 'first', context: { ...context, tools } })).toContain('Services for this creative: images auto; voice auto; music auto; sound effects auto; video clips auto.');
     // Without the tools (no MCP) there is nothing to choose from.
     expect(buildCreativePrompt({ ...v2, creative: withServices, kind: 'first', context })).not.toContain('Services for this creative');
   });

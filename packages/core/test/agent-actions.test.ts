@@ -523,6 +523,8 @@ describe('scope and limits', () => {
     const run = await runOf(slug);
     expect((await bridge(run, 'update_brief', { durationSec: 10, projectSlug: 'other' })).statusCode).toBe(400);
     expect((await bridge(run, 'update_brief', {})).statusCode).toBe(400);
+    expect((await bridge(run, 'update_brief', { services: { video: 'openai' } })).statusCode).toBe(400);
+    expect((await bridge(run, 'update_brief', { services: { video: 'none' } })).statusCode).toBe(200);
     expect((await bridge(run, 'duplicate_format', { format: '../../etc' })).statusCode).toBe(400);
     expect((await detail(slug)).creative.brief.durationSec).toBe(6);
   });

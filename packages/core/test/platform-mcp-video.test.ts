@@ -412,7 +412,7 @@ describe('video analysis through the MCP', { timeout: 120_000 }, () => {
   it('the workspace budget still refuses a confirmed transcription', async () => {
     const s = await setup('openai');
     await openaiKey(s);
-    new Budgets(p, new AuditLog(p)).setCaps(s.ws.id, { totalUsd: COST / 2, openaiUsd: null, elevenlabsUsd: null }, { userId: s.ada.user.id, label: 'Ada' });
+    new Budgets(p, new AuditLog(p)).setCaps(s.ws.id, { totalUsd: COST / 2, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, { userId: s.ada.user.id, label: 'Ada' });
     const m = await connect(s.mia.token);
     const r = await call(m, 'analyze_video', { ...s.at, transcription: 'openai', confirm: true, max_usd: 1 });
     expect(r.isError, text(r)).toBe(true);

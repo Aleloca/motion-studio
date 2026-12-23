@@ -66,6 +66,41 @@ describe('platform db', () => {
     again.close();
   });
 
+  it('v16: keys, usage and budgets of a v15 database are kept, and Higgsfield is accepted', () => {
+    const p = openPlatformDb(dir);
+    addUser(p.db, 'u1');
+    p.db.prepare(`INSERT INTO workspaces (id, name, created_at, created_by) VALUES ('w1','W',1,'u1')`).run();
+    // Back to v15's tables (the old CHECKs, no higgsfield_usd), with a key, a budget and two usage rows.
+    p.db.exec(`DROP TABLE workspace_secrets; DROP TABLE workspace_budgets; DROP TABLE workspace_usage; DELETE FROM schema_version WHERE version >= 16;
+      CREATE TABLE workspace_secrets (workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL CHECK (provider IN ('openai','elevenlabs','pexels','unsplash')), value_enc TEXT NOT NULL, set_by TEXT,
+        set_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, provider));
+      CREATE TABLE workspace_budgets (workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, total_usd REAL, openai_usd REAL,
+        elevenlabs_usd REAL, updated_by TEXT, updated_at INTEGER NOT NULL);
+      CREATE TABLE workspace_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        month TEXT NOT NULL, provider TEXT NOT NULL CHECK (provider IN ('openai','elevenlabs','claude')), cost_usd REAL NOT NULL, kind TEXT NOT NULL,
+        project TEXT, job_id TEXT, actor_id TEXT, at INTEGER NOT NULL);
+      CREATE INDEX workspace_usage_workspace_month ON workspace_usage (workspace_id, month);
+      INSERT INTO workspace_secrets VALUES ('w1', 'openai', 'sealed', 'u1', 5);
+      INSERT INTO workspace_budgets VALUES ('w1', 20, 5, 10, 'u1', 6);
+      INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, project, job_id, actor_id, at) VALUES
+        ('w1', '2026-12', 'openai', 0.5, 'images', 'acme', 'j1', 'u1', 7), ('w1', '2026-12', 'claude', 1.25, 'creative', NULL, NULL, 'u1', 8);`);
+    p.close();
+    const again = openPlatformDb(dir);
+    expect(again.db.prepare('SELECT workspace_id, provider, value_enc, set_by, set_at FROM workspace_secrets').all())
+      .toEqual([{ workspace_id: 'w1', provider: 'openai', value_enc: 'sealed', set_by: 'u1', set_at: 5 }]);
+    expect(again.db.prepare('SELECT * FROM workspace_budgets').all())
+      .toEqual([{ workspace_id: 'w1', total_usd: 20, openai_usd: 5, elevenlabs_usd: 10, higgsfield_usd: null, updated_by: 'u1', updated_at: 6 }]);
+    expect(again.db.prepare('SELECT id, workspace_id, month, provider, cost_usd, kind, project, job_id, actor_id, at FROM workspace_usage ORDER BY id').all()).toEqual([
+      { id: 1, workspace_id: 'w1', month: '2026-12', provider: 'openai', cost_usd: 0.5, kind: 'images', project: 'acme', job_id: 'j1', actor_id: 'u1', at: 7 },
+      { id: 2, workspace_id: 'w1', month: '2026-12', provider: 'claude', cost_usd: 1.25, kind: 'creative', project: null, job_id: null, actor_id: 'u1', at: 8 },
+    ]);
+    again.db.exec(`INSERT INTO workspace_secrets VALUES ('w1', 'higgsfield', 'sealed2', 'u1', 9);
+      INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, at) VALUES ('w1', '2026-12', 'higgsfield', 0.2, 'video', 10);`);
+    expect(() => again.db.exec(`INSERT INTO workspace_secrets VALUES ('w1', 'nope', 'x', NULL, 1)`)).toThrow();
+    again.close();
+  });
+
   it('v14: upload links keep only the token hash, and go with their connection', () => {
     const p = openPlatformDb(dir);
     addUser(p.db, 'u1');

@@ -11,21 +11,21 @@ export function currentUtcMonth(now: () => number = Date.now): string {
 }
 
 const WARN_RATIO = 0.8;
-const NO_CAPS: BudgetCaps = { totalUsd: null, openaiUsd: null, elevenlabsUsd: null };
-const SCOPE_ORDER: BudgetScope[] = ['openai', 'elevenlabs', 'total'];
-const SCOPE_LABEL: Record<PaidProvider, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' };
+const NO_CAPS: BudgetCaps = { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null };
+const SCOPE_ORDER: BudgetScope[] = ['openai', 'elevenlabs', 'higgsfield', 'total'];
+const SCOPE_LABEL: Record<PaidProvider, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield' };
 
 /** Sums of REAL money columns, rounded to micro-dollars so 9.9 + 0.1 compares equal to 10. */
 const round = (usd: number) => Math.round(usd * 1e6) / 1e6;
 const usd = (n: number) => n.toFixed(2);
 const capOf = (caps: BudgetCaps, scope: BudgetScope): number | null =>
-  scope === 'total' ? caps.totalUsd : scope === 'openai' ? caps.openaiUsd : caps.elevenlabsUsd;
+  scope === 'total' ? caps.totalUsd : scope === 'openai' ? caps.openaiUsd : scope === 'elevenlabs' ? caps.elevenlabsUsd : caps.higgsfieldUsd;
 const scopeLabel = (scope: BudgetScope) => (scope === 'total' ? t().platform.budgetScopeTotal : SCOPE_LABEL[scope]);
 
 /** An estimate the gate passed and the paid call has not settled yet (recorded, or released on failure/cancel). */
 interface Reservation { provider: PaidProvider; amount: number; jobId: string | null }
 
-interface CapsRow { total_usd: number | null; openai_usd: number | null; elevenlabs_usd: number | null }
+interface CapsRow { total_usd: number | null; openai_usd: number | null; elevenlabs_usd: number | null; higgsfield_usd: number | null }
 
 /**
  * Monthly budgets of the workspaces (spec §2.7, §16): caps per paid provider and in total, in USD, per UTC calendar month,
@@ -45,18 +45,18 @@ export class Budgets {
   private get db() { return this.store.db; }
 
   caps(ws: string): BudgetCaps {
-    const r = this.db.prepare('SELECT total_usd, openai_usd, elevenlabs_usd FROM workspace_budgets WHERE workspace_id = ?').get(ws) as CapsRow | undefined;
-    return r ? { totalUsd: r.total_usd, openaiUsd: r.openai_usd, elevenlabsUsd: r.elevenlabs_usd } : { ...NO_CAPS };
+    const r = this.db.prepare('SELECT total_usd, openai_usd, elevenlabs_usd, higgsfield_usd FROM workspace_budgets WHERE workspace_id = ?').get(ws) as CapsRow | undefined;
+    return r ? { totalUsd: r.total_usd, openaiUsd: r.openai_usd, elevenlabsUsd: r.elevenlabs_usd, higgsfieldUsd: r.higgsfield_usd } : { ...NO_CAPS };
   }
 
   /** Saves the caps (`budget.changed` in the audit, with the caps before and after). */
   setCaps(ws: string, caps: BudgetCaps, actor: { userId: string; label: string; ip?: string | null } & PluginVia): BudgetCaps {
     const before = this.caps(ws);
     this.db.prepare(
-      `INSERT INTO workspace_budgets (workspace_id, total_usd, openai_usd, elevenlabs_usd, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO workspace_budgets (workspace_id, total_usd, openai_usd, elevenlabs_usd, higgsfield_usd, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (workspace_id) DO UPDATE SET total_usd = excluded.total_usd, openai_usd = excluded.openai_usd,
-         elevenlabs_usd = excluded.elevenlabs_usd, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-    ).run(ws, caps.totalUsd, caps.openaiUsd, caps.elevenlabsUsd, actor.userId, this.now());
+         elevenlabs_usd = excluded.elevenlabs_usd, higgsfield_usd = excluded.higgsfield_usd, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    ).run(ws, caps.totalUsd, caps.openaiUsd, caps.elevenlabsUsd, caps.higgsfieldUsd, actor.userId, this.now());
     const after = this.caps(ws);
     this.audit.append({
       ...auditActorOf(actor), workspaceId: ws,
@@ -73,7 +73,8 @@ export class Budgets {
     const by = Object.fromEntries(rows.map((r) => [r.provider, round(r.usd)])) as Partial<Record<PaidProvider, number>>;
     const openai = by.openai ?? 0;
     const elevenlabs = by.elevenlabs ?? 0;
-    return { total: round(openai + elevenlabs), openai, elevenlabs };
+    const higgsfield = by.higgsfield ?? 0;
+    return { total: round(openai + elevenlabs + higgsfield), openai, elevenlabs, higgsfield };
   }
 
   /** Claude's runs of `month` and the cost Claude Code reported: shown apart, never capped. */
@@ -85,7 +86,7 @@ export class Budgets {
   }
 
   private pendingOf(ws: string): Record<PaidProvider, number> {
-    const out: Record<PaidProvider, number> = { openai: 0, elevenlabs: 0 };
+    const out: Record<PaidProvider, number> = { openai: 0, elevenlabs: 0, higgsfield: 0 };
     for (const r of this.pending.get(ws) ?? []) out[r.provider] += r.amount;
     return out;
   }
@@ -102,8 +103,8 @@ export class Budgets {
     const spent = this.spent(ws);
     const pend = this.pendingOf(ws);
     const used: Record<'total' | PaidProvider, number> = {
-      openai: spent.openai + pend.openai, elevenlabs: spent.elevenlabs + pend.elevenlabs,
-      total: spent.total + pend.openai + pend.elevenlabs,
+      openai: spent.openai + pend.openai, elevenlabs: spent.elevenlabs + pend.elevenlabs, higgsfield: spent.higgsfield + pend.higgsfield,
+      total: spent.total + pend.openai + pend.elevenlabs + pend.higgsfield,
     };
     let warn: { scope: BudgetScope; percent: number; cap: number } | null = null;
     for (const scope of [provider, 'total'] as const) {

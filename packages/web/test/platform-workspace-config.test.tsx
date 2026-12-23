@@ -37,7 +37,7 @@ function server(routes: Record<string, (req: Req) => Response>) {
 }
 const open = (hash: string) => history.replaceState(null, '', `/w/${WS1}/${hash}`);
 const budget = (over: Record<string, unknown> = {}) => ({
-  caps: { totalUsd: null, openaiUsd: null, elevenlabsUsd: null }, spent: { total: 0, openai: 0, elevenlabs: 0 }, month: '2026-12', warn: false, blocked: [], claude: { runs: 0, costUsd: 0 }, ...over,
+  caps: { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, spent: { total: 0, openai: 0, elevenlabs: 0, higgsfield: 0 }, month: '2026-12', warn: false, blocked: [], claude: { runs: 0, costUsd: 0 }, ...over,
 });
 const B = `/api/w/${WS1}/budget`;
 const CB = `/api/w/${WS1}/codebases`;
@@ -53,7 +53,7 @@ describe('budget screen', () => {
     open('#/settings/budget');
     const seen = server({
       'GET /api/auth/me': () => reply(200, meOf('admin')),
-      [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: 50, openaiUsd: null, elevenlabsUsd: null }, spent: { total: 12.5, openai: 10, elevenlabs: 2.5 }, claude: { runs: 3, costUsd: 1.25 } })),
+      [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: 50, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, spent: { total: 12.5, openai: 10, elevenlabs: 2.5, higgsfield: 0 }, claude: { runs: 3, costUsd: 1.25 } })),
       [`PUT ${B}`]: () => reply(200, budget()),
     });
     render(<App />);
@@ -64,12 +64,12 @@ describe('budget screen', () => {
     await userEvent.type(screen.getByLabelText('Cap for OpenAI'), '20');
     await userEvent.clear(total);
     await userEvent.click(screen.getByRole('button', { name: 'Save caps' }));
-    await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ totalUsd: null, openaiUsd: 20, elevenlabsUsd: null }));
+    await waitFor(() => expect(seen.find((r) => r.method === 'PUT')?.body).toEqual({ totalUsd: null, openaiUsd: 20, elevenlabsUsd: null, higgsfieldUsd: null }));
   });
 
   it('a member reads it: no inputs, no save', async () => {
     open('#/settings/budget');
-    server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: 50, openaiUsd: null, elevenlabsUsd: null } })) });
+    server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: 50, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null } })) });
     render(<App />);
     expect(await screen.findByText('$50.00')).toBeTruthy();
     expect(screen.queryByLabelText('Cap for Total')).toBeNull();
@@ -79,7 +79,7 @@ describe('budget screen', () => {
 
   it('a cap of 0 reads as Disabled, not as a limit reached', async () => {
     open('#/settings/budget');
-    server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: null, openaiUsd: 0, elevenlabsUsd: null } })) });
+    server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: null, openaiUsd: 0, elevenlabsUsd: null, higgsfieldUsd: null } })) });
     render(<App />);
     const row = (await screen.findByRole('cell', { name: 'OpenAI' })).closest('tr')!;
     expect(within(row).getByText('Disabled')).toBeTruthy();
@@ -112,7 +112,7 @@ describe('budget banner', () => {
   });
   it('is absent when a cap of 0 only disables a provider', async () => {
     open('#/');
-    const off = budget({ caps: { totalUsd: null, openaiUsd: 0, elevenlabsUsd: null }, blocked: ['openai'] });
+    const off = budget({ caps: { totalUsd: null, openaiUsd: 0, elevenlabsUsd: null, higgsfieldUsd: null }, blocked: ['openai'] });
     const seen = server({ 'GET /api/auth/me': () => reply(200, meOf('member')), [`GET ${B}`]: () => reply(200, off) });
     render(<App />);
     await waitFor(() => expect(seen.some((r) => r.url === B)).toBe(true));

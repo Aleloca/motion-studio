@@ -71,7 +71,7 @@ Motion Studio is a server a team shares. **Workspaces** hold **projects**; you r
 - Assets: \`list_assets\`, \`read_asset\`, \`update_asset\`, \`delete_asset\`, \`register_assets\`, \`upload_link\` and \`upload_status\` (files from the person's computer), \`import_from_url\`.
 - Videos: \`analyze_video\` (the server's Claude watches a video of assets/ and transcribes it, on the workspace's Claude account), \`get_video_analysis\` (the result again, with fresh links). To analyse a file attached to the chat, send it first with \`upload_link\`. Do not analyse or transcribe it yourself, even if you can, unless the person asks: the team finds the server's analysis next to the video in the app.
 - Brand: \`get_brand\`, \`fonts_fetch\`; edit the kit with \`open_brand_draft\`.
-- Services: \`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` (paid: \`guide\` topic \`paid\`), \`list_voices\`, \`stock_search\`, \`stock_download\`.
+- Services: \`generate_image\`, \`generate_video\`, \`tts\`, \`sound_effect\`, \`music\` (paid: \`guide\` topic \`paid\`), \`list_voices\`, \`stock_search\`, \`stock_download\`.
 - Subtitles: \`start_subtitles\`, \`get_subtitles\`, \`update_subtitles\`, \`mark_subtitles_timing_checked\`.
 - \`export\`: download links for the person (24 h). Review: \`create_review_link\`, \`set_review_link_status\`, \`regenerate_review_link\`, \`share_with_client\`, \`check_feedback\`, \`reply\`.
 - Locks: \`list_locks\`, \`lock\`, \`unlock\`, \`request_takeover\`, \`answer_takeover\`. Jobs: \`wait_job\`, \`cancel_job\`. Read-outs: \`get_budget\`, \`get_usage\`, \`render_engine_status\`.
@@ -98,7 +98,7 @@ Never leave a note without a reply, and never reply in another language than the
 
 const PAID = `# Paid services
 
-\`generate_image\`, \`tts\`, \`sound_effect\`, \`music\` and a paid \`start_subtitles\` run on the workspace's provider keys and spend its budget.
+\`generate_image\`, \`generate_video\`, \`tts\`, \`sound_effect\`, \`music\` and a paid \`start_subtitles\` run on the workspace's provider keys and spend its budget.
 
 The protocol, always:
 1. Call the tool **without** \`confirm\`. It only answers the estimated cost (and the budget's warning when the workspace is at 80% or more). Nothing runs, nothing is spent.
@@ -191,7 +191,7 @@ work/                       the creative's working folder: notes and sources, ne
 - Bring a file of the project's Assets into a composition with \`copy_from_assets\`; files from the person's computer arrive in Assets through \`upload_link\`.
 - Formats that follow another one (linked formats) are not in the draft: Motion Studio fills them in from the one they follow. Do not create them.
 - Each format is a dedicated **recomposition** (adapted layout, resized text, safe zones respected), never a crop of a master: width and height are the format's (\`list_formats\`).
-- **Never render media and never install renderers** (Remotion, Playwright, Puppeteer, headless browsers, animation libraries). The services (\`generate_image\`, \`tts\`, \`sound_effect\`, \`music\`, \`stock_search\`, \`fonts_fetch\`) prepare assets; the paid ones ask the person first.
+- **Never render media and never install renderers** (Remotion, Playwright, Puppeteer, headless browsers, animation libraries). The services (\`generate_image\`, \`generate_video\`, \`tts\`, \`sound_effect\`, \`music\`, \`stock_search\`, \`fonts_fetch\`) prepare assets; the paid ones ask the person first.
 - \`validate_draft\` runs the server's own checks: fix every problem it lists before \`save_draft\`. Advisory warnings (a layer that looks like it uses the network) do not block. \`preview_draft\` gives the person a link to watch it.
 
 ${COMPOSITION_RULES}

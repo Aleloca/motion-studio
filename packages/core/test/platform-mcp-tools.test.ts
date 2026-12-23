@@ -65,9 +65,18 @@ let providerCalls: string[];
 const clients: Client[] = [];
 
 const media: MediaTools = { ...NoMediaTools, available: true, probe: async () => ({ width: 8, height: 8, durationSec: null }) as never };
-const fakeFetch = (async (url: string) => {
+const HF = 'https://api.higgsfield.ai';
+const CLIP = 'https://cdn.example/clip.mp4';
+let hfSubmits: string[];
+const hfJson = (o: unknown) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } });
+const fakeFetch = (async (url: string, init?: RequestInit) => {
   providerCalls.push(url);
   if (url.startsWith('https://api.openai.com/v1/images')) return new Response(JSON.stringify({ data: [{ b64_json: PNG.toString('base64') }] }), { status: 200 });
+  if (url.startsWith(`${HF}/estimate/`)) return hfJson({ usd: '0.25' });
+  if (url.endsWith('/status')) return hfJson({ status: 'completed', video: { url: CLIP } });
+  if (url === CLIP) return new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200 });
+  if (url.startsWith(HF) && init?.method === 'DELETE') return new Response(null, { status: 204 });
+  if (url.startsWith(HF)) { hfSubmits.push(url); return hfJson({ request_id: 'req-1', cancel_url: `${HF}/requests/req-1/cancel` }); }
   return new Response('no', { status: 404 });
 }) as unknown as typeof fetch;
 
@@ -75,6 +84,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'ms-mcp-tools-'));
   key = randomBytes(32);
   providerCalls = [];
+  hfSubmits = [];
   hold.on = false;
   jobWait.pollMs = 25;
   jobWait.maxMs = 10_000;
@@ -86,7 +96,7 @@ beforeEach(async () => {
     dataDir: dir, store: p, secretKey: key,
     baseDeps: {
       git: new Git(), runner: new ClaudeCodeRunner([process.execPath, FAKE], { killGraceMs: 200 }), doctor: async () => [],
-      sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [], media, generateHttp: { fetch: fakeFetch },
+      sandbox: async () => ({ available: true, reason: 'test' }), chromeInstaller: null, uiOrigins: () => [], media, generateHttp: { fetch: fakeFetch, lookup: async () => [{ address: '142.250.180.3', family: 4 }] }, videoRun: { pollMs: 1 },
     },
   });
   app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: (e) => { console.error(e); } });
@@ -245,6 +255,28 @@ describe('the project tools through the MCP', { timeout: 120_000 }, () => {
     // The spend is the workspace's, confirmed through the MCP (no approval card), in the audit as Mia's via mcp.
     const row = new AuditLog(p).query({ workspaceId: s.ws.id }).entries.find((e) => e.action === 'service.call');
     expect(row).toMatchObject({ actorId: s.mia.user.id, actorLabel: `${s.mia.user.email} · Claude`, details: expect.objectContaining({ confirmedBy: 'mcp' }) });
+  });
+
+  it('generate_video through the real route: estimate first, audio dropped for Kling, a clip lands in assets; a missing picture is refused before any submit', async () => {
+    const s = await setup();
+    await new WorkspaceVault(p, key, s.ws.id).set('higgsfield', 'hf-id:hf-secret-0123456789');
+    const m = await connect(s.mia.token);
+    const args = { ...s.at, model: 'kling-4.5', prompt: 'A red fox', duration_sec: 5, resolution: '480p-draft', audio: true };
+    const asked = await call(m, 'generate_video', args);
+    expect(asked.isError, text(asked)).toBeFalsy();
+    expect(text(asked)).toMatch(/max_usd: 0\.25/);
+    expect(hfSubmits).toEqual([]);
+    expect(await s.jobs()).toEqual([]);
+
+    const ok = await call(m, 'generate_video', { ...args, confirm: true, max_usd: 0.25 });
+    expect(ok.isError, text(ok)).toBeFalsy();
+    expect(text(ok)).toMatch(/New files in Assets:\n- assets\/.+\.mp4/);
+    expect(hfSubmits).toHaveLength(1);
+
+    const submitsBefore = hfSubmits.length;
+    const missing = await call(m, 'generate_video', { ...args, image: 'generated/nope.png', confirm: true, max_usd: 0.25 });
+    expect(missing.isError).toBe(true);
+    expect(hfSubmits).toHaveLength(submitsBefore);
   });
 
   it('export of a slow render returns {done:false, job}; wait_job returns the signed links', async () => {

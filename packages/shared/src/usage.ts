@@ -19,9 +19,9 @@ export const usageKindSchema = z.enum(['creative', 'brand-analysis', 'describe',
 export type ClaudeUsageKind = Exclude<z.infer<typeof usageKindSchema>, 'transcription' | 'paid'>;
 export const CLAUDE_USAGE_KINDS = usageKindSchema.options.filter((k): k is ClaudeUsageKind => k !== 'transcription' && k !== 'paid');
 
-export const paidProviderSchema = z.enum(['openai', 'elevenlabs']);
+export const paidProviderSchema = z.enum(['openai', 'elevenlabs', 'higgsfield']);
 export type PaidProvider = z.infer<typeof paidProviderSchema>;
-export const paidServiceSchema = z.enum(['images', 'voice', 'music', 'sfx', 'transcription']);
+export const paidServiceSchema = z.enum(['images', 'voice', 'music', 'sfx', 'transcription', 'video']);
 export type PaidService = z.infer<typeof paidServiceSchema>;
 /** `images`: a count of pictures, only when the provider gave no token usage for them. */
 export const paidUnitSchema = z.enum(['tokens', 'characters', 'seconds', 'minutes', 'images']);

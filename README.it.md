@@ -30,7 +30,7 @@ App open-source sopra Claude Code che trasforma un brief in video di motion grap
 - **Dal brief alle varianti:** un brief, fino a cinque direzioni creative affiancate, ognuna con tutti i formati.
 - **Modifiche in chat o a mano:** chiedi le modifiche all'agente, oppure cambia la composizione direttamente nell'editor.
 - **Il tuo brand:** letto dal tuo sito o dalla tua codebase (palette, font, loghi, tono).
-- **Immagini, voce e musica:** generate con le tue chiavi dei provider, chiedendo sempre prima di una chiamata a pagamento.
+- **Immagini, voce, musica e clip video:** generate con le tue chiavi dei provider (OpenAI, ElevenLabs, Higgsfield), chiedendo sempre prima di una chiamata a pagamento.
 - **Ogni formato ricomposto:** un layout dedicato per ogni canale, non un ritaglio.
 - **Lingue e sottotitoli:** traduci fino a 10 lingue; i sottotitoli si trascrivono sul server e si esportano in .srt o .vtt.
 - **Esportazione:** un mp4 per i video e un'immagine per le fisse, con nomi e cartelle per formato.

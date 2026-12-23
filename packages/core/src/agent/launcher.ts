@@ -49,8 +49,8 @@ export const BRIEF_TOOLS = ['list_formats', 'source_format', 'fill_brief'] as co
  */
 export const REVIEW_TOOLS = ['check_feedback', 'share_with_client', 'reply'] as const;
 export const MCP_TOOLS: Record<AgentJobKind, string[]> = {
-  creative: ['report_progress', 'validate_composition', 'preview_frames', 'read_brand_kit', 'generate_image', 'tts', 'sound_effect', 'music', 'list_voices', 'stock_search', 'stock_download', 'fonts_fetch', ...APP_ACTION_TOOLS, ...SUBTITLE_TOOLS, ...REVIEW_TOOLS],
-  console: ['report_progress', 'read_brand_kit', 'generate_image', 'tts', 'sound_effect', 'music', 'list_voices', 'stock_search', 'stock_download', 'fonts_fetch'],
+  creative: ['report_progress', 'validate_composition', 'preview_frames', 'read_brand_kit', 'generate_image', 'generate_video', 'tts', 'sound_effect', 'music', 'list_voices', 'stock_search', 'stock_download', 'fonts_fetch', ...APP_ACTION_TOOLS, ...SUBTITLE_TOOLS, ...REVIEW_TOOLS],
+  console: ['report_progress', 'read_brand_kit', 'generate_image', 'generate_video', 'tts', 'sound_effect', 'music', 'list_voices', 'stock_search', 'stock_download', 'fonts_fetch'],
   'brand-analysis': ['report_progress', 'read_brand_kit', 'fonts_fetch', 'download_file', 'inspect_site_fonts', 'import_codebase_file'],
   describe: ['report_progress'],
   // Phase 12: the translation turn. No composition-writing tool, no paid provider tool: the core makes the voices.

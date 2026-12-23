@@ -43,14 +43,15 @@ beforeEach(() => {
 });
 
 describe('ServicesSelector', () => {
-  it('shows four rows with their choices; an old brief reads as all auto', () => {
+  it('shows five rows with their choices; an old brief reads as all auto', () => {
     render(en(<ServicesSelector value={undefined} configured={null} onChange={() => {}} />));
-    expect(screen.getAllByRole('radiogroup')).toHaveLength(4);
+    expect(screen.getAllByRole('radiogroup')).toHaveLength(5);
     expect(within(group('Images')).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Auto', 'OpenAI', 'Stock only', 'Off']);
     expect(within(group('Voice')).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Auto', 'OpenAI', 'ElevenLabs', 'Off']);
     expect(within(group('Music')).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Auto', 'ElevenLabs', 'Off']);
     expect(within(group('Sound effects')).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Auto', 'ElevenLabs', 'Off']);
-    for (const g of ['Images', 'Voice', 'Music', 'Sound effects']) expect(option(g, 'Auto').getAttribute('aria-checked')).toBe('true');
+    expect(within(group('Video clips')).getAllByRole('radio').map((r) => r.textContent)).toEqual(['Auto', 'Higgsfield', 'Off']);
+    for (const g of ['Images', 'Voice', 'Music', 'Sound effects', 'Video clips']) expect(option(g, 'Auto').getAttribute('aria-checked')).toBe('true');
   });
 
   it('disables a provider without its key and says why, next to the row', () => {

@@ -67,6 +67,7 @@ const label = z.string().trim().min(1).max(60);
 const servicesSchema = z.strictObject({
   images: briefSchema.shape.services.unwrap().shape.images, voice: briefSchema.shape.services.unwrap().shape.voice,
   music: briefSchema.shape.services.unwrap().shape.music, sfx: briefSchema.shape.services.unwrap().shape.sfx,
+  video: briefSchema.shape.services.unwrap().shape.video,
 });
 const inputs = {
   update_brief: z.strictObject({

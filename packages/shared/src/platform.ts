@@ -269,15 +269,16 @@ export const budgetCapsSchema = z.strictObject({
   totalUsd: budgetCapSchema,
   openaiUsd: budgetCapSchema,
   elevenlabsUsd: budgetCapSchema,
+  higgsfieldUsd: budgetCapSchema,
 });
 export type BudgetCaps = z.infer<typeof budgetCapsSchema>;
 
 /** A cap's scope: one paid provider, or the total of them. */
-export const budgetScopeSchema = z.enum(['total', 'openai', 'elevenlabs']);
+export const budgetScopeSchema = z.enum(['total', 'openai', 'elevenlabs', 'higgsfield']);
 export type BudgetScope = z.infer<typeof budgetScopeSchema>;
 
 /** What the paid services cost this month (estimates at list price, as recorded). */
-export const budgetSpentSchema = z.object({ total: z.number(), openai: z.number(), elevenlabs: z.number() });
+export const budgetSpentSchema = z.object({ total: z.number(), openai: z.number(), elevenlabs: z.number(), higgsfield: z.number() });
 export type BudgetSpent = z.infer<typeof budgetSpentSchema>;
 
 /**

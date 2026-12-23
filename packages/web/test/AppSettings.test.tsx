@@ -79,7 +79,7 @@ describe('App settings · navigation', () => {
     const names = within(nav).getAllByRole('button').map((b) => b.textContent ?? '');
     expect(names.map((n) => n.replace(/[0-9. of]+$/, ''))).toEqual(['General', 'System check', 'Paid services', 'Video transcription', 'Usage', 'Notifications', 'Updates']);
     expect(screen.queryByText(/tokens/i)).toBeNull();
-    await waitFor(() => expect(within(nav).getByText('2 of 4')).toBeTruthy());
+    await waitFor(() => expect(within(nav).getByText('2 of 5')).toBeTruthy());
     await userEvent.click(within(nav).getByRole('button', { name: /^Notifications/ }));
     expect(location.hash).toBe('#/settings/notifications');
   });

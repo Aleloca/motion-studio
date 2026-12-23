@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { usageRecordSchema, type UsageRecord } from '@motion-studio/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { imageBill, musicBill, PAID_PRICES, paidRecord, recordPaidUsage, sfxBill, sttBill, voiceBill } from '../src/usage/paid-usage.ts';
+import { imageBill, musicBill, PAID_PRICES, paidRecord, recordPaidUsage, sfxBill, sttBill, videoBill, voiceBill } from '../src/usage/paid-usage.ts';
 import { UsageLedger, usageLedgerFile } from '../src/usage/usage-ledger.ts';
 import { buildUsageReport, defaultUsageRange } from '../src/usage/usage-report.ts';
 import { sumUsage } from '../src/usage/usage-tracker.ts';
@@ -20,6 +20,9 @@ beforeAll(() => { previousTz = process.env.TZ; process.env.TZ = 'Europe/Rome'; }
 afterAll(() => { if (previousTz === undefined) delete process.env.TZ; else process.env.TZ = previousTz; });
 
 describe('paid bills', () => {
+  it('video: the seconds asked at the confirmed estimate', () => {
+    expect(videoBill('kling-video/v4.5-preview/text-to-video', 5, 0.245)).toEqual({ provider: 'higgsfield', service: 'video', model: 'kling-video/v4.5-preview/text-to-video', units: { amount: 5, unit: 'seconds' }, costUsd: 0.245 });
+  });
   it('images: the tokens of `usage` (text and image input, output) at token prices', () => {
     const b = imageBill({ input_tokens: 1000, output_tokens: 4000, input_tokens_details: { text_tokens: 200, image_tokens: 800 } }, { quality: 'high', width: 1024, height: 1024 });
     expect(b).toMatchObject({ provider: 'openai', service: 'images', model: 'gpt-image-2', units: { amount: 5000, unit: 'tokens' }, inputTokens: 1000, outputTokens: 4000 });
@@ -88,6 +91,7 @@ describe('buildUsageReport · paid services', () => {
     expect(p.byService).toEqual([
       { provider: 'openai', calls: 2, costUsd: expect.closeTo(imageCost + 0.0303, 9), units: [{ unit: 'tokens', amount: 1000 }, { unit: 'characters', amount: 2000 }] },
       { provider: 'elevenlabs', calls: 3, costUsd: expect.closeTo(0.04 + 0.075 + 0.003667, 9), units: [{ unit: 'characters', amount: 500 }, { unit: 'seconds', amount: 30 }, { unit: 'minutes', amount: 1 }] },
+      { provider: 'higgsfield', calls: 0, costUsd: 0, units: [] },
     ]);
     expect(p.byKind).toEqual([
       { service: 'images', calls: 1, costUsd: expect.closeTo(imageCost, 9), units: [{ unit: 'tokens', amount: 1000 }] },
@@ -95,6 +99,7 @@ describe('buildUsageReport · paid services', () => {
       { service: 'music', calls: 1, costUsd: 0.075, units: [{ unit: 'seconds', amount: 30 }] },
       { service: 'sfx', calls: 0, costUsd: 0, units: [] },
       { service: 'transcription', calls: 1, costUsd: 0.003667, units: [{ unit: 'minutes', amount: 1 }] },
+      { service: 'video', calls: 0, costUsd: 0, units: [] },
     ]);
     expect(p.byProject).toEqual([
       { slug: 'acme', name: 'Acme', calls: 2, costUsd: expect.closeTo(imageCost + 0.0303, 9) },
@@ -130,7 +135,7 @@ describe('buildUsageReport · paid services', () => {
     expect(r.paid.calls).toBe(0);
     expect(r.paid.costUsd).toBe(0);
     expect(r.paid.byDay).toHaveLength(7);
-    expect(r.paid.byService.map((s) => s.provider)).toEqual(['openai', 'elevenlabs']);
+    expect(r.paid.byService.map((s) => s.provider)).toEqual(['openai', 'elevenlabs', 'higgsfield']);
   });
 });
 

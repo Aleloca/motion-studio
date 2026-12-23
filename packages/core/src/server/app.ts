@@ -43,7 +43,7 @@ import { AgentActionService } from '../creatives/agent-actions.ts';
 import { VariantFanout } from '../creatives/variant-fanout.ts';
 import { COORDINATOR_LANE, GroupTurnService } from '../creatives/group-turn.ts';
 import { LocalizeService, ProjectActivity } from '../localization/localize-turn.ts';
-import type { LookupFn, Transport } from '../providers/safe-fetch.ts';
+import { fetchTransport, type LookupFn, type Transport } from '../providers/safe-fetch.ts';
 import { agentCodebases } from '../codebases.ts';
 import type { Git } from '../git.ts';
 import { JobConflictError, JobQueue } from '../jobs/job-queue.ts';
@@ -59,7 +59,8 @@ import { assertAgentFolders, CodedError, WorkspaceError, WorkspaceStore } from '
 import { recoverWorkspace, registerCreativeRoutes, type RecoverOptions } from './creative-routes.ts';
 import { noTrash, type TrashFn } from '../trash.ts';
 import { registerFontsRoutes } from './fonts-routes.ts';
-import { registerGenerateRoutes } from './generate-routes.ts';
+import { registerGenerateRoutes, resumeVideoJobs, videoJobs } from './generate-routes.ts';
+import type { VideoRunDeps } from '../providers/higgsfield-run.ts';
 import { registerVoicesRoutes } from './voices-routes.ts';
 import { KeyCheckCache } from '../providers/key-check.ts';
 import { GoogleFontsCatalog } from '../providers/google-fonts-catalog.ts';
@@ -171,6 +172,10 @@ export interface ServerDeps {
   fontsHttp?: HttpDeps;
   /** Network of the Assets Generate jobs (tests inject a fake fetch; default: the real one). */
   generateHttp?: Pick<HttpDeps, 'fetch' | 'transport' | 'lookup' | 'timeoutMs'>;
+  /** The Higgsfield runner's polling (tests shorten it; default: every 5 s, for at most 30 minutes). Its network is `generateHttp`. */
+  videoRun?: Pick<VideoRunDeps, 'pollMs' | 'maxPollMs' | 'sleep' | 'now'>;
+  /** How often the pending Higgsfield clips are looked for again while the core runs (default every 10 minutes). Test seam. */
+  videoResumeEveryMs?: number;
   /** Network of the voice list and previews (tests inject a fake fetch; default: the real one through the safe transport). */
   voicesHttp?: HttpDeps;
   /** Network of a localize turn's translated voices (tests inject a fake fetch; default: the real one). */
@@ -471,13 +476,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Render jobs have their own lane of one slot (Task 5 M3): a render never blocks an agent turn, nor waits for one.
   /** Phase 13: a creative's translation turn ended: the creative's queue may start (set once the turn service exists). */
   let afterOtherJob: ((key: string, state: string) => void) | null = null;
+  /** Aborted when the core closes, before its jobs are cancelled (the Higgsfield runner tells it from a person's cancel). */
+  const shutdown = new AbortController();
   const queue = new JobQueue({
     // `export` (decision 974): an export waits for its renders without taking an agent turn's slot or the render lane.
     // `coordinator` (phase 3 of the single agent): a group turn waits for its helpers without taking the main slots they need;
     // two at a time (review minor 4): with the main lane's default two, at most four Claude processes.
     // `video-analysis` (decision 1481): the videos' analyses, one at a time per project (a slot group), never in a turn's slot:
     // a creative's first turn waits for them. `subtitles` (decision 1640): one subtitles job at a time, app-wide.
-    concurrency: 2, lanes: { render: 1, generate: 2, export: 2, [COORDINATOR_LANE]: 2, [ANALYSIS_LANE]: 2, [SUBTITLES_LANE]: 1 },
+    // `video` (Higgsfield clips): minutes each, so they never hold the slots of the other generations.
+    concurrency: 2, lanes: { render: 1, generate: 2, video: 2, export: 2, [COORDINATOR_LANE]: 2, [ANALYSIS_LANE]: 2, [SUBTITLES_LANE]: 1 },
     actorScope,
     ...(deps.jobGate ? { gate: deps.jobGate } : {}),
     onUpdate: (job) => {
@@ -762,6 +770,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // preClose, registered before the websocket plugin's own preClose, so clients still
   // receive the final 'cancelled' job updates before their sockets are closed.
   app.addHook('preClose', async () => {
+    // Before the jobs are cancelled: a Higgsfield clip already sent stops without being cancelled there (resumed at the next open).
+    shutdown.abort();
     approvals.cancelAll();
     // Render jobs too: each kills its browser and ffmpeg groups and removes its temp files before it settles.
     for (const j of queue.list()) queue.cancel(j.id);
@@ -1112,7 +1122,36 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   registerVoicesRoutes(app, { vault, http: deps.voicesHttp ?? { fetch: globalThis.fetch }, signer: new UrlSigner(deps.signedUrlTtlMs), keyChecks, apiBase });
   registerCompositionsZipRoute(app, { requireWorkspace });
   registerStockRoutes(app, { requireWorkspace, vault, keyChecks, media, git: deps.git, broadcast: (m) => hub.broadcast(m), http: deps.stockHttp ?? {} });
-  registerGenerateRoutes(app, { requireWorkspace, vault, approvals, media, queue, keyChecks, http: deps.generateHttp ?? { fetch: globalThis.fetch }, broadcast: (m) => hub.broadcast(m), ledger: usageLedger, git: deps.git, ...(paidGate ? { paidGate } : {}) });
+  const generateHttp = deps.generateHttp ?? { fetch: globalThis.fetch };
+  // Never bound to a job's signal: the runner cancels through Higgsfield and keeps following a clip already paid for.
+  const videoDeps: VideoRunDeps = {
+    shutdown: shutdown.signal,
+    http: { ...generateHttp, ...(!generateHttp.transport && deps.generateHttp?.fetch ? { transport: fetchTransport(deps.generateHttp.fetch) } : {}) },
+    vault, ledger: usageLedger, media, git: deps.git, broadcast: (m) => hub.broadcast(m), ...deps.videoRun,
+  };
+  const generateCtx = { requireWorkspace, vault, approvals, media, queue, keyChecks, http: generateHttp, broadcast: (m: ServerMessage) => hub.broadcast(m), ledger: usageLedger, git: deps.git, videoDeps, ...(paidGate ? { paidGate } : {}) };
+  registerGenerateRoutes(app, generateCtx);
+  // Spec §5: the clips sent to Higgsfield before a stop resume once the workspace is open (after `recoverWorkspace`, above,
+  // and once the runner's dependencies exist), each under the person who asked for it. A core lives long (the platform keeps
+  // it until the process restarts), so the pending file is looked at again every 10 minutes: a clip that timed out, a submit
+  // Higgsfield did not confirm, a download that failed are fetched again; a request a run already follows is skipped.
+  let sweeping = false;
+  const resumePending = async () => {
+    if (!workspace || sweeping || shutdown.signal.aborted) return;
+    const ws = workspace;
+    sweeping = true;
+    try {
+      const projects = (await ws.listProjects()).filter((p) => p.ok).map((p) => ({ slug: p.slug, dir: ws.projectDir(p.slug) }));
+      await resumeVideoJobs(generateCtx, projects);
+    } catch (err) {
+      console.warn(`Motion Studio: the pending Higgsfield clips could not be resumed: ${(err as Error).message}`);
+    } finally { sweeping = false; }
+  };
+  await resumePending();
+  const resumeTimer = setInterval(() => { void resumePending(); }, deps.videoResumeEveryMs ?? 10 * 60_000);
+  resumeTimer.unref();
+  // Cleared when the core closes (preClose aborts `shutdown` first).
+  shutdown.signal.addEventListener('abort', () => clearInterval(resumeTimer), { once: true });
   let localSync: LocalSyncService | undefined;
   registerProjectRoutes(app, {
     requireWorkspace, jobKeyOf: projectJobKey, broadcast: (m) => hub.broadcast(m),
@@ -1140,7 +1179,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // Read on every permission prompt: a setting changed mid-job applies to the next one.
     settings: () => requireWorkspace().readSettings(),
     extraTools: {
-      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}) }),
+      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}), video: videoJobs(generateCtx) }),
       download_file: downloadTool({ media, broadcast: (m) => hub.broadcast(m) }),
       import_codebase_file: importCodebaseTool({ media, broadcast: (m) => hub.broadcast(m) }),
       ...agentActions.tools(),

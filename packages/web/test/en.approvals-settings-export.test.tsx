@@ -39,7 +39,7 @@ describe('approvals, settings and export in English', () => {
     expect(screen.getByRole('heading', { name: 'Paid services' })).toBeTruthy();
     await waitFor(() => screen.getByText('Saved in the workspace'));
     expect(screen.getByText('From the PEXELS_API_KEY environment variable')).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: 'Add key' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Add key' })).toHaveLength(3);
     expect(screen.getByRole('navigation', { name: 'Settings sections' })).toBeTruthy();
   });
   it('exports with English labels and singular/plural counts', async () => {

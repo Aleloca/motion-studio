@@ -7,8 +7,8 @@ import { Page, Section, useCanManage, useErrorText } from './common.tsx';
 import { apiBase } from './base.ts';
 import { call } from './session.ts';
 
-const SCOPES: BudgetScope[] = ['total', 'openai', 'elevenlabs'];
-const KEY: Record<BudgetScope, keyof BudgetCaps> = { total: 'totalUsd', openai: 'openaiUsd', elevenlabs: 'elevenlabsUsd' };
+const SCOPES: BudgetScope[] = ['total', 'openai', 'elevenlabs', 'higgsfield'];
+const KEY: Record<BudgetScope, keyof BudgetCaps> = { total: 'totalUsd', openai: 'openaiUsd', elevenlabs: 'elevenlabsUsd', higgsfield: 'higgsfieldUsd' };
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
 /** `/w/<id>/#/settings/budget`: the monthly caps and what was spent; every member reads it, only an admin edits. */
@@ -38,7 +38,7 @@ function CapsForm({ budget, reload }: { budget: BudgetView; reload(): void }) {
   const canEdit = useCanManage();
   const names = useScopeNames();
   const text = (n: number | null) => (n === null ? '' : String(n));
-  const [draft, setDraft] = useState<Record<BudgetScope, string>>({ total: text(budget.caps.totalUsd), openai: text(budget.caps.openaiUsd), elevenlabs: text(budget.caps.elevenlabsUsd) });
+  const [draft, setDraft] = useState<Record<BudgetScope, string>>({ total: text(budget.caps.totalUsd), openai: text(budget.caps.openaiUsd), elevenlabs: text(budget.caps.elevenlabsUsd), higgsfield: text(budget.caps.higgsfieldUsd) });
   const [problem, setProblem] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
