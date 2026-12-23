@@ -91,6 +91,8 @@ Since 0.3.0 the plugin no longer signs in by itself: it needs the connector abov
 
 The npm package `@motion-studio/cli` no longer starts Motion Studio: it only says that Motion Studio now runs on a server.
 
+Other platforms (Trion, ...) can have graphics and videos made by Motion Studio through a stable API with their own key, signed webhooks and true deletion: see [Service API](docs/service-api.md).
+
 ## Language
 
 Motion Studio is available in English and Italian. The language is one setting for the whole server: an admin changes it in **Settings → General → Language**. To add another language, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language).
