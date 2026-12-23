@@ -126,7 +126,8 @@ export class ServiceObjects {
     this.db.exec('BEGIN');
     try {
       let changed = 0;
-      for (const id of publicIds) changed += Number(this.db.prepare('UPDATE service_objects SET purged_at = ? WHERE public_id = ? AND purged_at IS NULL').run(this.now(), id).changes);
+      // The internal id (an asset's file name, a creative's slug) goes too: a purged row keeps no name a client gave.
+      for (const id of publicIds) changed += Number(this.db.prepare("UPDATE service_objects SET purged_at = ?, internal_id = 'purged:' || public_id WHERE public_id = ? AND purged_at IS NULL").run(this.now(), id).changes);
       if (changed > 0) then();
       this.db.exec('COMMIT');
       return changed > 0;

@@ -124,7 +124,9 @@ const anyCase = (ext: string): string => [...ext].map((c) => (c >= 'a' && c <= '
  * An automatic project's extra `.gitignore` lines (service API): no media is ever committed, so deleting the project for
  * good never needs a history rewrite. Bracket patterns: git's own matching is case-sensitive unless `core.ignorecase`.
  */
-export const AUTOMATIC_MEDIA_IGNORE = `# Automatic project: media never enters git
+export const AUTOMATIC_MEDIA_IGNORE = `# Automatic project: media never enters git, nor the library (its files, metadata and analyses)
+/assets/
+/references/
 ${MEDIA_EXTENSIONS.map((e) => `*.${anyCase(e)}`).join('\n')}
 `;
 

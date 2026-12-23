@@ -10,6 +10,7 @@ import type { IntegrityStore } from '../../project-integrity.ts';
 import { newPurgeId, pendingPurges, purge, readJournal, type PurgeDeps, type PurgeResult, type PurgeStep, type PurgeTarget } from '../../purge/purge.ts';
 import type { AuditEntryInput } from '@motion-studio/shared';
 import type { AuditLog } from '../audit.ts';
+import { purgeTrashOf } from '../server-trash.ts';
 import type { StorageService } from '../storage/storage-service.ts';
 import { CodedError } from '../../workspace-store.ts';
 import { SvcError } from './errors.ts';
@@ -34,6 +35,8 @@ export interface SvcPurgesDeps {
   /** The cores' side: their jobs, their one Git, the integrity records. Null without a workspace host (nothing to purge). */
   host: {
     cancelProjectJobs(ws: string, slug: string, creative?: string): Promise<void>;
+    /** Refuses every change to the project through the core's routes until released (409). */
+    holdProject(ws: string, slug: string): () => void;
     readonly git: Git;
     readonly integrity: Pick<IntegrityStore, 'forget'>;
   } | null;
@@ -70,6 +73,12 @@ export class SvcPurges {
 
   /** How long a purge's answer waits for it. */
   get waitMs(): number { return this.deps.waitMs ?? SVC_PURGE_WAIT_MS; }
+
+  /** Claude Code's session folders of the server's accounts (`<dataDir>/claude-accounts/<id>/projects`). */
+  private async sessionRoots(): Promise<string[]> {
+    const root = join(this.deps.dataDir, 'claude-accounts');
+    return (await readdir(root).catch(() => [] as string[])).map((id) => join(root, id, 'projects'));
+  }
 
   private journalDir(ws: string): string { return join(this.deps.dataDir, 'purges', ws); }
 
@@ -139,10 +148,13 @@ export class SvcPurges {
   private run(ws: string, target: PurgeTarget, id: string, owner: Owner): PurgeStarted {
     const pkey = `${ws}\0${target.projectSlug}`;
     this.projects.set(pkey, (this.projects.get(pkey) ?? 0) + 1);
+    // Held for the purge's whole length: nobody (people, the MCP, previews, clients) writes into the project meanwhile.
+    const release = this.deps.host?.holdProject(ws, target.projectSlug) ?? (() => {});
     const done = this.serial.run(pkey, () => purge(this.depsFor(ws, target.projectSlug, owner), target, id, owner as unknown as Record<string, unknown>));
     const started: PurgeStarted = { jobId: owner.jobId, done };
     this.running.set(owner.objectId, started);
     done.catch((err: unknown) => this.deps.logError(err)).finally(() => {
+      release();
       if (this.running.get(owner.objectId) === started) this.running.delete(owner.objectId);
       const n = (this.projects.get(pkey) ?? 1) - 1;
       if (n > 0) this.projects.set(pkey, n); else this.projects.delete(pkey);
@@ -162,6 +174,11 @@ export class SvcPurges {
     };
     return {
       projectDir, journalDir: this.journalDir(ws), git: host.git, downloads: this.deps.downloads(ws),
+      trashDir: join(this.deps.dataDir, 'trash', ws),
+      purgeProjectTrash: () => purgeTrashOf(this.deps.dataDir, ws, slug),
+      sessionRoots: () => this.sessionRoots(),
+      // A duplicate of the purged bytes that is another live asset of the same client stays (the event says how many).
+      keepDuplicate: (file) => objects.liveOfProject(ws, slug).some((o) => o.kind === 'asset' && o.internalId === file && o.publicId !== owner.objectId && o.clientId === objects.byPublicId(owner.objectId)?.clientId),
       cancelJobs: (target) => host.cancelProjectJobs(ws, slug, target.kind === 'creative' ? target.id : undefined),
       storage: storage ? {
         purgeBlobs: (dir) => storage.purgeBlobs(dir),
@@ -178,7 +195,7 @@ export class SvcPurges {
           await host.integrity.forget(projectDir);
         }
       },
-      onPurged: async (target) => {
+      onPurged: async (target, info) => {
         const object = objects.byPublicId(owner.objectId);
         if (!object) return;
         const project = target.kind === 'project' ? object : objects.byInternal('project', ws, slug, slug);
@@ -190,6 +207,7 @@ export class SvcPurges {
           this.deps.outbox.enqueue(object.clientId, EVENT[target.kind], {
             ...(project ? { projectId: project.publicId } : {}), ...(idField ? { [idField]: object.publicId } : {}),
             ...(object.externalRef !== null ? { externalRef: object.externalRef } : {}),
+            ...(info.keptDuplicates > 0 ? { keptDuplicates: info.keptDuplicates } : {}),
           });
           // Ids only: never a file name a client gave.
           this.deps.audit.append({

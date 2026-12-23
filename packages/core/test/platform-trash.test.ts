@@ -64,7 +64,8 @@ describe('server trash', () => {
     const dated = readdirSync(join(dir, 'trash', ws.id));
     expect(dated).toHaveLength(1);
     expect(dated[0]).toMatch(/^\d{4}-\d{2}-\d{2}-[0-9a-f]{8}$/);
-    expect(readdirSync(join(dir, 'trash', ws.id, dated[0]!))).toEqual([slug]);
+    // Beside the entry, the marker of the project it came from (a purge of that project takes its trash).
+    expect(readdirSync(join(dir, 'trash', ws.id, dated[0]!)).sort()).toEqual(['.from-project.json', slug].sort());
   });
 
   it('the library reference sweep runs: an abandoned reference goes to the server trash, not to trash-unavailable', async () => {

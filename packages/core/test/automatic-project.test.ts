@@ -123,18 +123,18 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
 
   it('a nested .gitignore that re-allows media does not let it in; unknown, binary and big files stay out', async () => {
     const { git, root } = await autoProject();
-    put(root, 'assets/.gitignore', '!*.png\n!*.jfif\n');
-    put(root, 'assets/a.png', BIN);
-    put(root, 'assets/photo.jfif', 'text that looks fine');
-    put(root, 'assets/scan', BIN);
-    put(root, 'assets/big.json', `{"x":"${'a'.repeat(2 * 1024 * 1024)}"}`);
-    put(root, 'assets/bin.json', BIN);
-    put(root, 'assets/ok.json', '{"ok":true}');
-    put(root, 'assets/pic.svg', '<svg/>');
+    put(root, 'creatives/c/.gitignore', '!*.png\n!*.jfif\n');
+    put(root, 'creatives/c/a.png', BIN);
+    put(root, 'creatives/c/photo.jfif', 'text that looks fine');
+    put(root, 'creatives/c/scan', BIN);
+    put(root, 'creatives/c/big.json', `{"x":"${'a'.repeat(2 * 1024 * 1024)}"}`);
+    put(root, 'creatives/c/bin.json', BIN);
+    put(root, 'creatives/c/ok.json', '{"ok":true}');
+    put(root, 'creatives/c/pic.svg', '<svg/>');
     expect(await git.commitAll(root, 'work')).not.toBeNull();
     const files = tracked(root);
-    expect(files).toEqual(expect.arrayContaining(['project.json', 'assets/ok.json', 'assets/.gitignore']));
-    for (const f of ['assets/a.png', 'assets/photo.jfif', 'assets/scan', 'assets/big.json', 'assets/bin.json', 'assets/pic.svg']) expect(files, f).not.toContain(f);
+    expect(files).toEqual(expect.arrayContaining(['project.json', 'creatives/c/ok.json', 'creatives/c/.gitignore']));
+    for (const f of ['creatives/c/a.png', 'creatives/c/photo.jfif', 'creatives/c/scan', 'creatives/c/big.json', 'creatives/c/bin.json', 'creatives/c/pic.svg']) expect(files, f).not.toContain(f);
   });
 
   it('with the .gitignore deleted nothing media is committed; commitPaths skips a refused path without failing', async () => {
@@ -144,13 +144,13 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
     put(root, 'creatives/c/notes.md', 'hello');
     await git.commitAll(root, 'work');
     expect(tracked(root).filter((f) => /jpg/i.test(f))).toEqual([]);
-    put(root, 'assets/c.mp4', BIN);
-    put(root, 'assets/c.json', '{}');
-    const sha = await git.commitPaths(root, ['assets/c.mp4', 'assets/c.json'], 'paths');
+    put(root, 'creatives/c/c.mp4', BIN);
+    put(root, 'creatives/c/c.json', '{}');
+    const sha = await git.commitPaths(root, ['creatives/c/c.mp4', 'creatives/c/c.json'], 'paths');
     expect(sha).not.toBeNull();
-    expect(tracked(root)).toContain('assets/c.json');
-    expect(tracked(root)).not.toContain('assets/c.mp4');
-    expect(await git.commitPaths(root, ['assets/c.mp4'], 'only media')).toBeNull();
+    expect(tracked(root)).toContain('creatives/c/c.json');
+    expect(tracked(root)).not.toContain('creatives/c/c.mp4');
+    expect(await git.commitPaths(root, ['creatives/c/c.mp4'], 'only media')).toBeNull();
   });
 
   it('removing `automatic` from project.json lifts neither the Git policy nor the no-trash guard', async () => {
@@ -159,9 +159,9 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
     const pj = JSON.parse(execFileSync('cat', [file], { encoding: 'utf8' })) as Record<string, unknown>;
     delete pj.automatic;
     writeFileSync(file, JSON.stringify(pj, null, 2));
-    put(root, 'assets/a.png', BIN);
+    put(root, 'creatives/c/a.png', BIN);
     await git.commitAll(root, 'edited');
-    expect(tracked(root)).not.toContain('assets/a.png');
+    expect(tracked(root)).not.toContain('creatives/c/a.png');
     expect((await person('POST', `/projects/${slug}/archive`)).statusCode).toBe(409);
     expect((await person('DELETE', `/projects/${slug}`)).statusCode).toBe(409);
   });
@@ -171,38 +171,38 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
 
   it('decides from the staged blob: a file renamed or removed after `add` (atomic writes) is still refused', async () => {
     const { git, root } = await autoProject();
-    put(root, 'assets/x.png.tmp-1a2b', BIN);
-    put(root, 'assets/y.png', BIN);
+    put(root, 'creatives/c/x.png.tmp-1a2b', BIN);
+    put(root, 'creatives/c/y.png', BIN);
     execFileSync('git', ['add', '-A', '-f'], { cwd: root });
-    expect(staged(root)).toEqual(expect.arrayContaining(['assets/x.png.tmp-1a2b', 'assets/y.png']));
-    renameSync(join(root, 'assets/x.png.tmp-1a2b'), join(root, 'assets/x.png'));
-    unlinkSync(join(root, 'assets/y.png'));
+    expect(staged(root)).toEqual(expect.arrayContaining(['creatives/c/x.png.tmp-1a2b', 'creatives/c/y.png']));
+    renameSync(join(root, 'creatives/c/x.png.tmp-1a2b'), join(root, 'creatives/c/x.png'));
+    unlinkSync(join(root, 'creatives/c/y.png'));
     await vet(git, root);
-    expect(staged(root).filter((f) => f.startsWith('assets/'))).toEqual([]);
+    expect(staged(root).filter((f) => f.startsWith('creatives/c/'))).toEqual([]);
   });
 
   it('a nested .gitattributes cannot make PNG bytes named a.json pass; a blob truncated after staging and a data: URI are refused', async () => {
     const { git, root } = await autoProject();
-    put(root, 'assets/.gitattributes', '*.json diff\n');
-    put(root, 'assets/a.json', BIN);
-    put(root, 'assets/big.json', `{"x":"${'a b '.repeat(600_000)}"}`);
-    put(root, 'assets/img.json', `{"logo":"data:image/png;base64,iVBORw0KGgo="}`);
-    put(root, 'assets/run.json', `{"x":"${'QUJD'.repeat(400)}"}`);
-    put(root, 'assets/fine.json', '{"ok":1}');
+    put(root, 'creatives/c/.gitattributes', '*.json diff\n');
+    put(root, 'creatives/c/a.json', BIN);
+    put(root, 'creatives/c/big.json', `{"x":"${'a b '.repeat(600_000)}"}`);
+    put(root, 'creatives/c/img.json', `{"logo":"data:image/png;base64,iVBORw0KGgo="}`);
+    put(root, 'creatives/c/run.json', `{"x":"${'QUJD'.repeat(400)}"}`);
+    put(root, 'creatives/c/fine.json', '{"ok":1}');
     execFileSync('git', ['add', '-A', '-f'], { cwd: root });
-    writeFileSync(join(root, 'assets/big.json'), '{}'); // the working file no longer says what was staged
+    writeFileSync(join(root, 'creatives/c/big.json'), '{}'); // the working file no longer says what was staged
     await vet(git, root);
-    const left = staged(root).filter((f) => f.startsWith('assets/'));
-    expect(left).toContain('assets/fine.json');
-    for (const f of ['assets/a.json', 'assets/big.json', 'assets/img.json', 'assets/run.json']) expect(left, f).not.toContain(f);
+    const left = staged(root).filter((f) => f.startsWith('creatives/c/'));
+    expect(left).toContain('creatives/c/fine.json');
+    for (const f of ['creatives/c/a.json', 'creatives/c/big.json', 'creatives/c/img.json', 'creatives/c/run.json']) expect(left, f).not.toContain(f);
   });
 
   it('project.json says automatic but the platform has no record: the policy is still on', async () => {
     const { git, root } = await autoProject();
     p.db.prepare('DELETE FROM service_objects').run();
-    put(root, 'assets/a.png', BIN);
+    put(root, 'creatives/c/a.png', BIN);
     await git.commitAll(root, 'x');
-    expect(tracked(root)).not.toContain('assets/a.png');
+    expect(tracked(root)).not.toContain('creatives/c/a.png');
   });
 
   it('a real git failure of commitPaths surfaces instead of committing fewer paths', async () => {
@@ -228,8 +228,35 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
     const { git, person, dirOf } = await setup();
     const made = (await person('POST', '/projects', { name: 'Plain' })).json();
     const root = dirOf(made.slug);
-    put(root, 'assets/a.png', BIN);
+    put(root, 'creatives/c/a.png', BIN);
     await git.commitAll(root, 'media');
-    expect(tracked(root)).toContain('assets/a.png');
+    expect(tracked(root)).toContain('creatives/c/a.png');
+  });
+  it('nothing under assets/ or references/ is ever committed (files, library metadata, analysis transcripts)', async () => {
+    const { git, root } = await autoProject();
+    put(root, 'assets/assets.json', '{"schemaVersion":1,"assets":[{"file":"patient.png"}]}');
+    put(root, 'assets/.analysis/clip.mp4.md', '# Transcript\nThe patient says...');
+    put(root, 'references/references.json', '{}');
+    put(root, 'assets/.gitignore', '!*\n');
+    put(root, 'creatives/c/notes.md', 'hello');
+    await git.commitAll(root, 'work');
+    expect(tracked(root).filter((f) => /^(assets|references)\//.test(f))).toEqual([]);
+    expect(tracked(root)).toContain('creatives/c/notes.md');
+    expect(await git.commitPaths(root, ['assets/assets.json', 'references/references.json'], 'library')).toBeNull();
+  });
+
+  it('a refused media file leaves no object in the repository (it is pruned once unstaged)', async () => {
+    const { git, root } = await autoProject();
+    unlinkSync(join(root, '.gitignore'));
+    const bytes = Buffer.concat([BIN, randomBytes(64)]);
+    put(root, 'creatives/c/work/photo.dat.json', bytes);
+    put(root, 'creatives/c/notes.md', 'hello');
+    const oid = execFileSync('git', ['hash-object', '--stdin'], { input: bytes }).toString().trim();
+    await git.commitAll(root, 'work');
+    expect(tracked(root)).not.toContain('creatives/c/work/photo.dat.json');
+    expect(() => execFileSync('git', ['cat-file', '-e', oid], { cwd: root, stdio: 'pipe' })).toThrow();
+    const loose = execFileSync('git', ['count-objects', '-v'], { cwd: root, encoding: 'utf8' });
+    const objects = execFileSync('find', ['.git/objects', '-type', 'f', '-path', `*/${oid.slice(0, 2)}/${oid.slice(2)}`], { cwd: root, encoding: 'utf8' });
+    expect(objects.trim(), loose).toBe('');
   });
 });

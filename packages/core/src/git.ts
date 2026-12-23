@@ -63,6 +63,11 @@ function subcommand(args: string[]): string {
 const AUTOMATIC_TEXT_EXT = new Set(['json', 'jsonl', 'md', 'txt', 'html', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'yml', 'yaml', 'csv']);
 const AUTOMATIC_NAMES = new Set(['.gitignore', '.gitkeep', '.gitattributes']);
 const AUTOMATIC_MAX_BYTES = 1024 * 1024;
+/**
+ * Never committed in an automatic project, whatever the file: the library (`assets/`, `references/`: the client's media,
+ * their metadata and their analysis transcripts). Only their deletion is.
+ */
+const AUTOMATIC_NEVER = /^(?:assets|references)\//;
 const allowedName = (rel: string): boolean => {
   const base = rel.split('/').pop()!.toLowerCase();
   if (AUTOMATIC_NAMES.has(base)) return true;
@@ -99,7 +104,7 @@ export class Git {
 
   /** Whether a staged blob may be committed in an automatic project: text of at most 1 MB, with no embedded media. */
   private async blobAllowed(dir: string, e: { path: string; mode: string; sha: string }): Promise<boolean> {
-    if ((e.mode !== '100644' && e.mode !== '100755') || !allowedName(e.path)) return false;
+    if ((e.mode !== '100644' && e.mode !== '100755') || !allowedName(e.path) || AUTOMATIC_NEVER.test(e.path)) return false;
     const size = Number((await this.must(dir, ['cat-file', '-s', e.sha])).trim());
     if (!Number.isFinite(size) || size > AUTOMATIC_MAX_BYTES) return false;
     const text = await this.must(dir, ['cat-file', 'blob', e.sha]);
@@ -110,7 +115,9 @@ export class Git {
    * Unstages everything of the index an automatic project may not commit; returns those paths. Decided on the staged
    * blobs themselves (the working tree may change after `add`): a deletion (`D`) is always kept; anything else must be a
    * regular file, an allowed text name, at most 1 MB, with no NUL byte and no embedded media (a `data:` URI of an
-   * image, video or audio, or a base64-looking run of 1000+ characters).
+   * image, video or audio, or a base64-looking run of 1000+ characters), never under `assets/` or `references/`. `add`
+   * wrote the refused blobs into `.git/objects` (and the bucket mirrors that folder): once unstaged they are unreachable,
+   * and pruned at once, so no copy of the bytes stays in the repository.
    */
   private async unstageDisallowed(dir: string): Promise<Set<string>> {
     const drop = new Set<string>();
@@ -118,6 +125,7 @@ export class Git {
       if (e.status !== 'D' && !(await this.blobAllowed(dir, e))) drop.add(e.path);
     }
     await this.unstagePaths(dir, [...drop]);
+    if (drop.size > 0) await this.must(dir, ['prune', '--expire=now']);
     return drop;
   }
 
@@ -275,6 +283,14 @@ export class Git {
       await this.must(dir, ['repack', '-a', '-d', '-q']);
       await this.must(dir, ['prune', '--expire=now']);
       return (await present()) ? 'stuck' : 'gone';
+    });
+  }
+
+  /** Service API (true deletion): removes every unreachable object of the repository now (`prune --expire=now`). */
+  pruneUnreachable(dir: string): Promise<void> {
+    return this.lock.run(resolve(dir), async () => {
+      await this.assertSafe(dir);
+      await this.must(dir, ['prune', '--expire=now']);
     });
   }
 

@@ -26,6 +26,7 @@ import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { ServerJobGate } from '../src/platform/server-job-gate.ts';
 import { StorageService } from '../src/platform/storage/storage-service.ts';
 import { ServiceClients } from '../src/platform/svc/clients.ts';
+import { serverTrashMove } from '../src/platform/server-trash.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import type { RenderCompositionOptions, RenderEngine, RenderResult } from '../src/render/renderer.ts';
@@ -53,6 +54,9 @@ let errors: unknown[];
 let n = 0;
 /** A step that throws once, as a crash there would (the purge's journal keeps what was done). */
 let crashAt: PurgeStep | null;
+/** A step a purge waits after until `resumePurge()` (the test acts while the purge runs). */
+let pauseAt: PurgeStep | null = null;
+let resumePurge: () => void = () => {};
 
 const fakeEngine = {
   info: async () => ({ kind: 'injected' }),
@@ -89,7 +93,10 @@ async function boot(): Promise<void> {
   });
   app = await buildPlatformApp({
     dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, storage, log: () => {}, logError: (e) => { errors.push(e); },
-    purgeAfterStep: async (step) => { if (step === crashAt) { crashAt = null; throw new Error(`crash after ${step}`); } },
+    purgeAfterStep: async (step) => {
+      if (step === pauseAt) { pauseAt = null; await new Promise<void>((ok) => { resumePurge = ok; }); }
+      if (step === crashAt) { crashAt = null; throw new Error(`crash after ${step}`); }
+    },
   });
   await app.listen({ port: 0, host: '127.0.0.1' });
 }
@@ -106,6 +113,7 @@ beforeEach(async () => {
   store = new MemoryObjectStore();
   errors = [];
   crashAt = null;
+  pauseAt = null;
   await boot();
 });
 afterEach(async () => {
@@ -211,6 +219,17 @@ const outboxOf = (clientId: string) => (p.db.prepare('SELECT type, body FROM svc
   .map((r) => ({ type: r.type, ...JSON.parse(r.body) as Record<string, unknown> }));
 const blobKeys = (prefix: string) => store.keys().filter((k) => k.startsWith(prefix) && k.includes('/blobs/'));
 
+
+/** A transcript of an agent session, as Claude Code keeps it for --resume: the picture it read, as base64. */
+function fakeSession(account: string, folder: string, id: string, cwd: string): string {
+  const d = join(dir, 'claude-accounts', account, 'projects', folder);
+  mkdirSync(d, { recursive: true });
+  const file = join(d, `${id}.jsonl`);
+  writeFileSync(file, `${JSON.stringify({ type: 'user', sessionId: id, cwd, message: { content: [{ type: 'image', source: { type: 'base64', data: PNG.toString('base64') } }] } })}\n`);
+  return file;
+}
+const sessionFolderOf = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-');
+
 describe('true deletion', () => {
   it('purges every copy, output, download and blob of an asset', async () => {
     const s = await setup();
@@ -278,7 +297,7 @@ describe('true deletion', () => {
     crashAt = 'remove-copies';
     const del = await A('DELETE', `/assets/${assetId}`);
     expect(del.statusCode).toBe(500);
-    expect(errors.map(String).join('\n')).toContain('crash after remove-copies');
+    expect(errors.map(String).join('\n')).toContain('purge step remove-copies failed');
     errors = [];
     // Cut after the copies went: the asset answers as live still (nothing claimed done), the journal is kept.
     expect(readdirSync(join(dir, 'purges', s.ws)).filter((f) => f.startsWith('purge-'))).toHaveLength(1);
@@ -365,6 +384,101 @@ describe('true deletion', () => {
     expect(twice.json()).toEqual({ projects: [{ projectId, status: 'purged' }] });
     expect((await app.inject({ method: 'POST', url: `/api/w/${s.ws}/service-clients/${s.clientId}/purge-projects`, headers: { cookie: s.cookie }, payload: { projectIds: ['p_nope'] } })).statusCode).toBe(404);
     expect(statSync(dir).isDirectory()).toBe(true);
+    expect(errors).toEqual([]);
+  });
+  it('every copy of the renders that used the asset goes too: review copies, other downloads, the trash; and the agents\' sessions', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, creativeId, projectDir } = await makeAll(s, 'one', { export: true });
+    const cdir = join(projectDir, 'creatives', internalOf(creativeId));
+    const render = readdirSync(join(cdir, 'outputs', 'v1')).find((f) => f.endsWith('.png'))!;
+    const renderBytes = readFileSync(join(cdir, 'outputs', 'v1', render));
+    // A review round's copy (other folder, same bytes), a download of another export, the trash (a copy of each).
+    mkdirSync(join(cdir, 'outputs', 'review', 'round-1'), { recursive: true });
+    writeFileSync(join(cdir, 'outputs', 'review', 'round-1', 'post.png'), renderBytes);
+    const other = join(dir, 'downloads', s.ws, 'abcdef0123456789');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'meta.json'), JSON.stringify({ project: 'elsewhere', createdAt: Date.now() }));
+    writeFileSync(join(other, 'copy.png'), renderBytes);
+    const trashed = join(dir, 'trash', s.ws, '2026-12-01-0123abcd');
+    mkdirSync(trashed, { recursive: true });
+    writeFileSync(join(trashed, 'old-render.png'), renderBytes);
+    writeFileSync(join(trashed, 'old-asset.png'), PNG);
+    writeFileSync(join(trashed, 'unrelated.png'), randomBytes(32));
+    // Sessions: one in the project's folder, one whose lines ran in the project (another folder name), one elsewhere.
+    const inFolder = fakeSession('acc-1', sessionFolderOf(projectDir), '11111111-aaaa-4bbb-8ccc-000000000001', projectDir);
+    const byCwd = fakeSession('acc-2', 'sandbox-path', '11111111-aaaa-4bbb-8ccc-000000000002', `${projectDir}/creatives`);
+    const unrelated = fakeSession('acc-1', '-elsewhere', '11111111-aaaa-4bbb-8ccc-000000000003', '/elsewhere');
+    await storage.syncWorkspace(s.ws);
+
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(200);
+    expect(filesWith(projectDir, sha(renderBytes))).toEqual([]);
+    expect(existsSync(other)).toBe(false);
+    expect(filesWith(join(dir, 'trash'), PNG_SHA)).toEqual([]);
+    expect(filesWith(join(dir, 'trash'), sha(renderBytes))).toEqual([]);
+    expect(existsSync(join(trashed, 'unrelated.png'))).toBe(true);
+    expect(existsSync(inFolder)).toBe(false);
+    expect(existsSync(byCwd)).toBe(false);
+    expect(existsSync(unrelated)).toBe(true);
+    const prefix = `workspaces/${s.ws}/projects/${slugOf(projectId)}/`;
+    expect(blobKeys(prefix).filter((k) => k.endsWith(sha(renderBytes)))).toEqual([]);
+    // The purged row keeps no file name the client gave.
+    expect(JSON.stringify(p.db.prepare('SELECT * FROM service_objects WHERE public_id = ?').get(assetId))).not.toContain('patient');
+    expect(errors).toEqual([]);
+  });
+
+  it('a duplicate in the library goes, unless it is another live asset of the client (kept, and the event says so)', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, projectDir } = await makeAll(s, 'one');
+    // The client's second asset with the same bytes, and a copy the agent registered in the library.
+    const up = multipart({ externalRef: 'a-twin' }, { name: 'twin.png', type: 'image/png', bytes: PNG });
+    const twin = await app.inject({ method: 'POST', url: `/api/svc/v1/projects/${projectId}/assets`, headers: { authorization: `Bearer ${s.key}`, ...up.headers }, payload: up.payload });
+    expect(twin.statusCode, twin.body).toBe(201);
+    writeFileSync(join(projectDir, 'assets', 'agent-copy.png'), PNG);
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(200);
+    expect(filesWith(projectDir, PNG_SHA).map((f) => basename(f))).toEqual([internalOf(twin.json().assetId as string)]);
+    expect(outboxOf(s.clientId).find((e) => e.type === 'asset.purged')).toMatchObject({ assetId, keptDuplicates: 1 });
+    expect((await A('GET', `/projects/${projectId}/assets`)).json().assets.map((a: { assetId: string }) => a.assetId)).toEqual([twin.json().assetId]);
+  });
+
+  it('while a purge runs, nothing writes into the project: a person\'s change answers 409', async () => {
+    const s = await setup();
+    const { A, projectId, assetId } = await makeAll(s, 'one');
+    const slug = slugOf(projectId);
+    pauseAt = 'remove-copies';
+    const del = A('DELETE', `/assets/${assetId}`);
+    await vi.waitFor(() => expect(pauseAt).toBeNull());
+    const write = await app.inject({ method: 'PUT', url: `/api/w/${s.ws}/projects/${slug}`, headers: { cookie: s.cookie }, payload: { description: 'x' } });
+    expect(write.statusCode, write.body).toBe(409);
+    expect(write.json().code).toBe('project-purging');
+    expect((await app.inject({ method: 'GET', url: `/api/w/${s.ws}/projects/${slug}`, headers: { cookie: s.cookie } })).statusCode).toBe(200);
+    const turn = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-late', kind: 'single', brief: 'Late' });
+    expect(turn.statusCode).toBe(409);
+    resumePurge();
+    expect((await del).statusCode).toBe(200);
+    expect((await app.inject({ method: 'PUT', url: `/api/w/${s.ws}/projects/${slug}`, headers: { cookie: s.cookie }, payload: { description: 'x' } })).statusCode).not.toBe(409);
+  });
+
+  it('a creative purge removes its agent sessions; a project purge removes the trash that came from it', async () => {
+    const s = await setup();
+    const { A, projectId, creativeId, projectDir } = await makeAll(s, 'one');
+    const cdir = join(projectDir, 'creatives', internalOf(creativeId));
+    const ids = (JSON.parse(readFileSync(join(cdir, 'versions.json'), 'utf8')).versions as Array<{ sessionId: string | null }>).map((v) => v.sessionId).filter((x): x is string => !!x);
+    expect(ids.length).toBeGreaterThan(0);
+    const mine = fakeSession('acc-1', 'some-folder', ids[0]!, '/sandbox/project');
+    const other = fakeSession('acc-1', 'some-folder', '22222222-aaaa-4bbb-8ccc-000000000009', '/sandbox/project');
+    expect((await A('DELETE', `/creatives/${creativeId}`)).statusCode).toBe(200);
+    expect(existsSync(mine)).toBe(false);
+    expect(existsSync(other)).toBe(true);
+    // Something of the project went to the trash earlier (a removed file): the project's purge takes it.
+    writeFileSync(join(projectDir, 'brand', 'old.txt'), 'old');
+    const trashed = await serverTrashMove(dir, s.ws, join(projectDir, 'brand', 'old.txt'));
+    const foreign = join(dir, 'trash', s.ws, '2026-12-01-89abcdef');
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, 'keep.txt'), 'other');
+    expect((await A('DELETE', `/projects/${projectId}`)).statusCode).toBe(200);
+    expect(existsSync(trashed)).toBe(false);
+    expect(existsSync(foreign)).toBe(true);
+    expect(existsSync(other)).toBe(true);
     expect(errors).toEqual([]);
   });
 });

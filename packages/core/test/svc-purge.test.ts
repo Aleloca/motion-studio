@@ -41,6 +41,7 @@ function depsFor(dir: string, git: Git, over: Partial<PurgeDeps> = {}): PurgeDep
   const calls: string[] = [];
   return {
     calls, projectDir: dir, journalDir: join(root, 'journals'), git, downloads: new DownloadArea(join(root, 'downloads')), storage: null,
+    trashDir: join(root, 'trash'), purgeProjectTrash: async () => 0, sessionRoots: async () => [join(root, 'claude', 'projects')], keepDuplicate: () => false,
     cancelJobs: async (t) => { calls.push(`cancel:${t.kind}`); },
     forgetRecords: async (t) => { calls.push(`records:${t.kind}`); },
     onPurged: async (t) => { calls.push(`purged:${t.kind}`); },
@@ -64,7 +65,9 @@ describe('purge (core)', () => {
     // Never claimed done: no purged mark, the journal keeps the failure (tried again later).
     expect(deps.calls).not.toContain('purged:asset');
     const [journal] = await pendingPurges(deps.journalDir);
-    expect(journal).toMatchObject({ target, error: { code: 'purge-incomplete' } });
+    expect(journal).toMatchObject({ target: { kind: 'asset', projectSlug: slug }, error: { code: 'purge-incomplete' } });
+    // The file's name left the journal once the file was removed.
+    expect(JSON.stringify(journal)).not.toContain('patient');
     expect(journal!.done).not.toContain('git-check');
     expect(hasObject(dir, oidOf(PNG))).toBe(true);
   });
@@ -79,7 +82,8 @@ describe('purge (core)', () => {
     const out = await purge(deps, { kind: 'asset', projectSlug: slug, id: 'patient.png' });
     expect(out.removedFiles).toBe(1);
     expect(hasObject(dir, oidOf(PNG))).toBe(false);
-    expect(deps.calls).toEqual(['cancel:asset', 'records:asset', 'purged:asset']);
+    // Cancelled first, and again right before the bucket.
+    expect(deps.calls).toEqual(['cancel:asset', 'cancel:asset', 'records:asset', 'purged:asset']);
     expect(await pendingPurges(deps.journalDir)).toEqual([]);
     expect(await new LibraryStore(dir, NoMediaTools).listAssets()).toEqual([]);
   });
@@ -94,7 +98,7 @@ describe('purge (core)', () => {
     const deps = depsFor(dir, git, {
       afterStep: async (s) => { seen.push(s); if (s === 'remove-copies' && crash) { crash = false; throw new Error('crash'); } },
     });
-    await expect(purge(deps, { kind: 'asset', projectSlug: slug, id: 'patient.png' })).rejects.toThrow('crash');
+    await expect(purge(deps, { kind: 'asset', projectSlug: slug, id: 'patient.png' })).rejects.toThrow('purge step remove-copies failed');
     expect(existsSync(join(dir, 'brand', 'copies', 'x.png'))).toBe(false);
     const [journal] = await pendingPurges(deps.journalDir);
     expect(journal!.done).toEqual(['cancel-jobs', 'hash', 'remove-asset', 'remove-copies']);
@@ -110,8 +114,8 @@ describe('purge (core)', () => {
   it('refuses names that would leave the project', async () => {
     const git = new Git();
     const { slug, dir } = await project(git);
-    await expect(purge(depsFor(dir, git), { kind: 'asset', projectSlug: slug, id: '../project.json' })).rejects.toThrow(/not an asset file/);
-    await expect(purge(depsFor(dir, git), { kind: 'creative', projectSlug: slug, id: '../../x' })).rejects.toThrow(/not a creative/);
+    await expect(purge(depsFor(dir, git), { kind: 'asset', projectSlug: slug, id: '../project.json' })).rejects.toThrow('purge step hash failed');
+    await expect(purge(depsFor(dir, git), { kind: 'creative', projectSlug: slug, id: '../../x' })).rejects.toThrow('purge step collect failed');
     await expect(purge(depsFor(dir, git), { kind: 'asset', projectSlug: 'other', id: 'patient.png' })).rejects.toThrow(/not this project/);
     expect(existsSync(join(dir, 'project.json'))).toBe(true);
   });

@@ -157,6 +157,8 @@ export class WorkspaceHost {
   /** Monthly budgets: every core's paid gate and usage sink go through this one instance (its reservations are in memory). */
   readonly budgets: Budgets;
   private readonly instances = new Map<string, Instance>();
+  /** Projects held by a purge (`holdProject`), with how many holds each. */
+  private readonly held = new Map<string, number>();
   /** Each built core's job queue (Service API: a purge or a revoke cancels jobs in it). */
   private readonly queues = new Map<string, JobQueue>();
   private readonly sockets = new Map<string, Set<LiveSocket>>();
@@ -337,6 +339,24 @@ export class WorkspaceHost {
     const root = join(this.opts.dataDir, 'workspaces', ws, 'projects');
     await this.cancelAndWait(queue, queue.list().filter((j) => jobTouches(j, root, slug, creative)).map((j) => j.id), timeoutMs);
   }
+
+  /**
+   * Service API (true deletion): holds project `slug` of the workspace for a purge's whole length: every change to it through
+   * the core's routes is refused (409 `project-purging`) until the returned release is called. Holds nest.
+   */
+  holdProject(ws: string, slug: string): () => void {
+    const key = `${ws}\0${slug}`;
+    this.held.set(key, (this.held.get(key) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const n = (this.held.get(key) ?? 1) - 1;
+      if (n > 0) this.held.set(key, n); else this.held.delete(key);
+    };
+  }
+
+  private isHeld(ws: string, slug: string): boolean { return this.held.has(`${ws}\0${slug}`); }
 
   /** Service API (a revoked client): cancels these jobs of the workspace (the ones still queued or running) and waits. */
   async cancelJobs(ws: string, jobIds: readonly string[], timeoutMs = 120_000): Promise<void> {
@@ -538,6 +558,11 @@ export class WorkspaceHost {
     if (need === undefined) return refuse(403, 'route-unclassified', t().platform.routeUnclassified);
     if (!allows(this.policyRoles.get(raw) ?? actor.role, need)) {
       return refuse(403, 'role', need === 'blocked' ? t().platform.notOnServer : t().platform.roleTooLow);
+    }
+    // Service API (spec §7): while a project is purged nothing writes into it, whoever asks (people, the MCP, clients).
+    const slugParam = (req.params as Record<string, string> | undefined)?.slug;
+    if (req.method !== 'GET' && req.method !== 'HEAD' && slugParam !== undefined && this.isHeld(workspaceId, slugParam)) {
+      return refuse(409, 'project-purging', t().platform.projectPurging);
     }
     // Task 8 (spec §11): a change to a creative, or to the brand kit, locked by someone else is refused; a free one is taken
     // by this change. The creative lock and the project lock never block each other. Bridge calls never get here: the agent

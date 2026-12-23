@@ -132,14 +132,16 @@ describe('projects', () => {
     const { A, projectDir } = await setup();
     const id = (await A('POST', '/projects', { externalRef: 'g', name: 'Git test' })).json().projectId as string;
     const root = projectDir(id);
-    for (const f of ['assets/a.png', 'creatives/x/work/b.JPG', 'brand/c.pdf', 'assets/d.Mp4', 'brand/e.woff2', 'assets/notes.txt']) {
+    for (const f of ['assets/a.png', 'creatives/x/work/b.JPG', 'brand/c.pdf', 'assets/d.Mp4', 'brand/e.woff2', 'assets/notes.txt', 'brand/notes.txt']) {
       mkdirSync(dirname(join(root, f)), { recursive: true });
       writeFileSync(join(root, f), 'x');
     }
     execFileSync('git', ['add', '-A'], { cwd: root });
     const tracked = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n');
     expect(tracked).toContain('project.json');
-    expect(tracked).toContain('assets/notes.txt');
+    expect(tracked).toContain('brand/notes.txt');
+    // The library is never versioned in an automatic project, not even its text.
+    expect(tracked).not.toContain('assets/notes.txt');
     for (const f of ['assets/a.png', 'creatives/x/work/b.JPG', 'brand/c.pdf', 'assets/d.Mp4', 'brand/e.woff2']) expect(tracked, f).not.toContain(f);
   });
 });

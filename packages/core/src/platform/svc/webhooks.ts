@@ -33,6 +33,8 @@ export interface SvcEvent {
   projectId?: string;
   assetId?: string;
   externalRef?: string;
+  /** A purged asset's duplicates kept because they are other live assets of the client (their bytes are the same). */
+  keptDuplicates?: number;
   versionId?: string;
   costUsd?: number;
   estimatedUsd?: number;
