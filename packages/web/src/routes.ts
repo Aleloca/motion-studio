@@ -28,6 +28,7 @@ export type Route =
   /** Server phase 2: the workspace's budget and codebases. */
   | { name: 'budget' }
   | { name: 'codebases' }
+  | { name: 'platforms' }
   | { name: 'admin'; section: AdminSection }
   | { name: 'admin-audit' }
   /** Phase 7: the consent screen a local Claude Code opens (`#/connect?redirect_uri=…`); `query` is what follows the `?`. */
@@ -70,6 +71,7 @@ export function parseRoute(hash: string): Route {
   if (hash === '#/settings/audit') return { name: 'audit' };
   if (hash === '#/settings/budget') return { name: 'budget' };
   if (hash === '#/settings/codebases') return { name: 'codebases' };
+  if (hash === '#/settings/platforms') return { name: 'platforms' };
   if (hash === '#/admin/audit') return { name: 'admin-audit' };
   const admin = /^#\/admin(?:\/([a-z]+))?$/.exec(hash);
   if (admin) return { name: 'admin', section: ADMIN_SECTIONS.find((x) => x === admin[1]) ?? 'users' };
@@ -115,6 +117,7 @@ export const href = {
   audit: () => '#/settings/audit',
   budget: () => '#/settings/budget',
   codebases: () => '#/settings/codebases',
+  platforms: () => '#/settings/platforms',
   admin: () => '#/admin',
   adminAudit: () => '#/admin/audit',
   settings: (section: SettingsSection = 'general') => `#/settings/${section}`,
@@ -131,7 +134,7 @@ export function depthOf(r: Route): number {
   switch (r.name) {
     case 'welcome': case 'connect': return 0;
     case 'projects': return 1;
-    case 'settings': case 'project': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'admin': case 'admin-audit': return 2;
+    case 'settings': case 'project': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'platforms': case 'admin': case 'admin-audit': return 2;
     case 'new-creative': case 'creative': return 3;
     case 'format': case 'subtitles': return 4;
   }
@@ -140,7 +143,7 @@ export function depthOf(r: Route): number {
 /** Page identity for the page host: tabs of a project and sections of the settings stay on the same page. */
 export function routeKey(r: Route): string {
   switch (r.name) {
-    case 'welcome': case 'connect': case 'projects': case 'settings': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'admin': case 'admin-audit': return r.name;
+    case 'welcome': case 'connect': case 'projects': case 'settings': case 'account': case 'members': case 'audit': case 'budget': case 'codebases': case 'platforms': case 'admin': case 'admin-audit': return r.name;
     case 'project': return `project:${r.slug}`;
     case 'new-creative': return `new:${r.slug}`;
     case 'creative': return `creative:${r.slug}/${r.creative}`;

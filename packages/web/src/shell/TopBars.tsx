@@ -126,6 +126,7 @@ function AccountMenu() {
             <NavItem data-row="" icon="user" onClick={() => pick(href.account())}>{t.web.platform.menu.account}</NavItem>
             <NavItem data-row="" icon="chart" onClick={() => pick(href.budget())}>{t.web.platform.menu.budget}</NavItem>
             <NavItem data-row="" icon="code" onClick={() => pick(href.codebases())}>{t.web.platform.menu.codebases}</NavItem>
+            {canManage ? <NavItem data-row="" icon="link" onClick={() => pick(href.platforms())}>{t.web.platform.menu.platforms}</NavItem> : null}
             {canManage ? <NavItem data-row="" icon="user" onClick={() => pick(href.members())}>{t.web.platform.menu.members}</NavItem> : null}
             {canManage ? <NavItem data-row="" icon="shield" onClick={() => pick(href.audit())}>{t.web.platform.menu.audit}</NavItem> : null}
             {/* The administration lives outside any workspace (`/admin`), where a fresh server's first admin also lands. */}
