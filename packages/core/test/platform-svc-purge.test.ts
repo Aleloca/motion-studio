@@ -645,6 +645,85 @@ describe('true deletion', () => {
     expect(errors).toEqual([]);
   });
 
+  it('an asset purge follows the versions derived from an affected render (its inputs only), and leaves a version sharing only a passthrough', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, creativeId, projectDir } = await makeAll(s, 'one', { export: true });
+    const prefix = `workspaces/${s.ws}/projects/${slugOf(projectId)}/`;
+    const firstRender = (cdir: string) => readFileSync(join(cdir, 'outputs', 'v1', readdirSync(join(cdir, 'outputs', 'v1')).find((f) => f.endsWith('.png'))!));
+    const aDir = join(projectDir, 'creatives', internalOf(creativeId));
+    const R1 = firstRender(aDir);
+    // The affected v1 also passes the brand logo SVG through verbatim (an identity output).
+    const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="6" height="6" fill="#abcdef"/></svg>');
+    writeFileSync(join(projectDir, 'brand', 'logo.svg'), SVG);
+    const aFormat = readdirSync(join(aDir, 'outputs', 'v1', 'compositions'))[0]!;
+    writeFileSync(join(aDir, 'outputs', 'v1', 'compositions', aFormat, 'assets', 'logo.svg'), SVG);
+    mkdirSync(join(aDir, 'outputs', 'v1', aFormat), { recursive: true });
+    writeFileSync(join(aDir, 'outputs', 'v1', aFormat, 'logo.svg'), SVG);
+    // Creative B's v1 embeds R1 in its composition: its render R2 re-composites the purged pixels.
+    withPicture = false;
+    compositionInputs = { 'r1.png': R1 };
+    const b = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-b', kind: 'single', brief: 'Derived' });
+    finishWithCopies(await runner.next(runner.runs.length));
+    expect(await settled(A, b.json().jobId as string)).toMatchObject({ status: 'done' });
+    const bId = b.json().creativeId as string;
+    const bExport = await A('POST', `/creatives/${bId}/export`, { versionId: `${bId}.v1` });
+    expect(await settled(A, bExport.json().jobId as string)).toMatchObject({ status: 'done' });
+    const bDir = join(projectDir, 'creatives', internalOf(bId));
+    const R2 = firstRender(bDir);
+    mkdirSync(join(bDir, 'outputs', 'review', 'round-1'), { recursive: true });
+    writeFileSync(join(bDir, 'outputs', 'review', 'round-1', 'post.png'), R2);
+    expect(filesWith(join(dir, 'downloads'), sha(R2)).length).toBeGreaterThan(0);
+    // Creative C shares only the logo SVG (an input, passed through verbatim): unrelated.
+    compositionInputs = { 'logo.svg': SVG };
+    const c = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-c', kind: 'single', brief: 'Logo' });
+    finishWithCopies(await runner.next(runner.runs.length));
+    expect(await settled(A, c.json().jobId as string)).toMatchObject({ status: 'done' });
+    const cDir = join(projectDir, 'creatives', internalOf(c.json().creativeId as string));
+    const cFormat = readdirSync(join(cDir, 'outputs', 'v1', 'compositions'))[0]!;
+    mkdirSync(join(cDir, 'outputs', 'v1', cFormat), { recursive: true });
+    writeFileSync(join(cDir, 'outputs', 'v1', cFormat, 'logo.svg'), SVG);
+    await storage.syncWorkspace(s.ws);
+    expect(blobKeys(prefix)).toContain(`${prefix}blobs/${sha(R2)}`);
+
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(200);
+    expect(filesWith(projectDir, sha(R1))).toEqual([]);
+    expect(filesWith(projectDir, sha(R2))).toEqual([]);
+    expect(filesWith(join(dir, 'downloads'), sha(R2))).toEqual([]);
+    expect(blobKeys(prefix).filter((k) => k.endsWith(sha(R2)))).toEqual([]);
+    expect(existsSync(join(bDir, 'outputs', 'v1'))).toBe(false);
+    expect(JSON.parse(readFileSync(join(bDir, 'versions.json'), 'utf8')).versions[0]).toMatchObject({ n: 1, assetRemoved: true });
+    // C is untouched: its outputs, its passthrough and the brand logo stay; it is not marked.
+    expect(existsSync(join(cDir, 'outputs', 'v1', cFormat, 'logo.svg'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(cDir, 'versions.json'), 'utf8')).versions[0].assetRemoved).toBeUndefined();
+    expect(existsSync(join(projectDir, 'brand', 'logo.svg'))).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it('a live asset of the client that was a copy of a hunted render is purged with the target, with its own event', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, creativeId, projectDir } = await makeAll(s, 'one', { export: true });
+    const cdir = join(projectDir, 'creatives', internalOf(creativeId));
+    const R1 = readFileSync(join(cdir, 'outputs', 'v1', readdirSync(join(cdir, 'outputs', 'v1')).find((f) => f.endsWith('.png'))!));
+    // The client uploaded the export of the affected version back as an asset.
+    const up = multipart({ externalRef: 'a-export' }, { name: 'export.png', type: 'image/png', bytes: R1 });
+    const added = await app.inject({ method: 'POST', url: `/api/svc/v1/projects/${projectId}/assets`, headers: { authorization: `Bearer ${s.key}`, ...up.headers }, payload: up.payload });
+    expect(added.statusCode, added.body).toBe(201);
+    const ghostId = added.json().assetId as string;
+
+    expect((await A('DELETE', `/assets/${assetId}`)).statusCode).toBe(200);
+    expect(filesWith(projectDir, sha(R1))).toEqual([]);
+    expect((await A('GET', `/projects/${projectId}/assets`)).json().assets).toEqual([]);
+    expect((await A('DELETE', `/assets/${ghostId}`)).statusCode).toBe(410);
+    const events = outboxOf(s.clientId).filter((e) => e.type === 'asset.purged');
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ assetId, projectId, externalRef: 'a-one' }),
+      expect.objectContaining({ assetId: ghostId, projectId, externalRef: 'a-export' }),
+    ]));
+    expect(events).toHaveLength(2);
+    expect(JSON.stringify(p.db.prepare('SELECT * FROM service_objects WHERE public_id = ?').get(ghostId))).not.toContain('export.png');
+    expect(errors).toEqual([]);
+  });
+
   it('an asset purge keeps a render that passes one of its own version\'s inputs through verbatim (an identity logo SVG)', async () => {
     const s = await setup();
     const { A, projectId, assetId, creativeId, projectDir } = await makeAll(s, 'one');

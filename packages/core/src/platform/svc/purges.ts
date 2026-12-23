@@ -181,6 +181,11 @@ export class SvcPurges {
       sessionRoots: () => this.sessionRoots(),
       // A duplicate of the purged bytes that is another live asset of the same client stays (the event says how many).
       keepDuplicate: (file) => objects.liveOfProject(ws, slug).some((o) => o.kind === 'asset' && o.internalId === file && o.publicId !== owner.objectId && o.clientId === objects.byPublicId(owner.objectId)?.clientId),
+      // A copy of the purged content removed from the library that was a live asset of a client: purged with the target.
+      assetObjectOf: (file) => {
+        const o = objects.byInternal('asset', ws, slug, file);
+        return o && o.publicId !== owner.objectId ? o.publicId : null;
+      },
       // Every job of the project, a creative's purge too: another creative's agent could be copying its files.
       cancelJobs: () => host.cancelProjectJobs(ws, slug),
       sessionIdsOf: async (target) => {
@@ -226,7 +231,20 @@ export class SvcPurges {
           ? [object.publicId, ...objects.liveOfProject(ws, slug).map((o) => o.publicId)]
           : [object.publicId, ...jobsOf(target).map((o) => o.publicId)];
         const idField = target.kind === 'asset' ? 'assetId' : target.kind === 'creative' ? 'creativeId' : null;
+        // The live asset objects whose file went as a copy of the purged content: each gets its own `asset.purged`.
+        const removed = info.removedAssets.map((id) => objects.byPublicId(id)).filter((o): o is SvcObject => o !== null && o.kind === 'asset' && o.purgedAt === null);
+        ids.push(...removed.map((o) => o.publicId));
         objects.markPurgedThen(ids, () => {
+          for (const o of removed) {
+            const own = project && project.clientId === o.clientId ? project : null;
+            this.deps.outbox.enqueue(o.clientId, EVENT.asset, {
+              ...(own ? { projectId: own.publicId } : {}), assetId: o.publicId, ...(o.externalRef !== null ? { externalRef: o.externalRef } : {}),
+            });
+            this.deps.audit.append({
+              ...owner.actor, workspaceId: ws, action: EVENT.asset, target: o.publicId,
+              details: { clientId: o.clientId, jobId: owner.jobId, copyOf: object.publicId, ...(own ? { projectId: own.publicId } : {}) },
+            });
+          }
           this.deps.outbox.enqueue(object.clientId, EVENT[target.kind], {
             ...(project ? { projectId: project.publicId } : {}), ...(idField ? { [idField]: object.publicId } : {}),
             ...(object.externalRef !== null ? { externalRef: object.externalRef } : {}),

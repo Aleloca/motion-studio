@@ -57,6 +57,11 @@ export interface PurgeDeps {
   sessionIdsOf(target: PurgeTarget): Promise<string[]>;
   /** Whether `assets/<file>`, a duplicate of the purged asset, is another live asset of the client: then it is kept. */
   keepDuplicate(file: string): boolean;
+  /**
+   * The live service asset object behind `assets/<file>` (an opaque id, never a file name), or null: a copy of the purged
+   * content the purge removes from the library is that object's file, and the object is purged with the target.
+   */
+  assetObjectOf?(file: string): string | null;
   /** The bucket mirror of the project's unit; null when storage is off. */
   storage: {
     /** Snapshots the folder's unit, then deletes its blobs no manifest names (with their old versions); how many. */
@@ -69,7 +74,7 @@ export interface PurgeDeps {
   /** The records kept beside the files (job outcomes, locks, integrity...). Idempotent. */
   forgetRecords(target: PurgeTarget): Promise<void>;
   /** The target is gone for good: its ownership rows are marked purged and its event is written. Idempotent. */
-  onPurged(target: PurgeTarget, info: { keptDuplicates: number }): Promise<void>;
+  onPurged(target: PurgeTarget, info: { keptDuplicates: number; removedAssets: string[] }): Promise<void>;
   /** Test seam: after each step is recorded done. */
   afterStep?(step: PurgeStep): Promise<void>;
 }
@@ -115,6 +120,8 @@ export interface PurgeJournal {
   sessions?: string[];
   /** Duplicates in `assets/` kept because they are other live assets of the client. */
   keptFiles?: string[];
+  /** The service asset objects (`assetObjectOf`) whose library file the purge removed as a copy: purged with the target. */
+  removedAssets?: string[];
   removedFiles: number;
   removedBlobs: number;
   /** Who asked, in the caller's own terms (the platform: the purged object's public id, the purge job's, the actor). */
@@ -359,6 +366,12 @@ async function removeCopies(deps: PurgeDeps, j: PurgeJournal): Promise<void> {
     const libraryFile = rel.startsWith('assets/') && !rel.startsWith('assets/.') ? rel.slice('assets/'.length) : null;
     if (libraryFile !== null && libraryFile !== j.target.id && s === j.sha256 && deps.keepDuplicate(libraryFile)) { kept.add(libraryFile); continue; }
     if (libraryFile !== null && !kept.has(libraryFile)) {
+      // Recorded before the file goes: a restart in between still purges its object.
+      const object = libraryFile !== j.target.id ? deps.assetObjectOf?.(libraryFile) ?? null : null;
+      if (object !== null && !(j.removedAssets ?? []).includes(object)) {
+        j.removedAssets = [...(j.removedAssets ?? []), object];
+        await saveJournal(deps.journalDir, j);
+      }
       await new LibraryStore(dir, NoMediaTools).removeAsset(libraryFile).catch((err: unknown) => { if (!(err instanceof WorkspaceError && err.status === 404)) throw err; });
       await removeSidecar(dir, rel).catch(() => false);
     }
@@ -401,24 +414,46 @@ async function cwdsOf(dir: string): Promise<string[]> {
 /**
  * Finds the versions whose outputs hold a copy of the asset (again, at the bucket step: a render made meanwhile) and adds
  * their rendered outputs' shas to the hunt (`huntedRenders`: all but a verbatim passthrough of the same version's inputs).
+ * Then, until nothing new turns up, the versions derived from those: a version whose composition inputs (never its renders)
+ * hold a hunted content (a render of an affected version the agent reused) is affected too, and its renders are hunted.
  * The hunt only grows: a sha once hunted stays hunted.
+ *
+ * The limit of a content hash: only exact copies are followed. A re-encoded, cropped, scaled or transcoded copy of the
+ * purged content (made outside a version's renders) has other bytes and cannot be found this way.
  */
 async function detectVersions(deps: PurgeDeps, j: PurgeJournal): Promise<void> {
   if (!j.sha256) return;
   const dir = deps.projectDir;
   const known = new Map((j.versions ?? []).map((v) => [`${v.creative}/${v.n}`, v]));
   const removed = new Set((j.removedVersions ?? []).map((v) => `${v.creative}/${v.n}`));
+  // Every file of every version's outputs, hashed once: whose version, and whether it is a composition input.
+  const files: Array<{ key: string; v: { creative: string; n: number }; input: boolean; sha: string }> = [];
   for (const rel of await filesUnder(dir, (r) => r === '.git' || r === 'assets' || r === '.studio/cache')) {
-    const m = /^creatives\/([^/]+)\/outputs\/v([1-9][0-9]*)\//.exec(rel);
+    const m = /^creatives\/([^/]+)\/outputs\/v([1-9][0-9]*)\/(.*)$/.exec(rel);
     if (!m || !isCreativeFolderShape(m[1]!)) continue;
     const key = `${m[1]}/${m[2]}`;
     if (known.has(key) && !removed.has(key)) continue;
-    if (await shaOrNull(join(dir, rel)) === j.sha256) known.set(key, { creative: m[1]!, n: Number(m[2]) });
+    const x = await shaOrNull(join(dir, rel));
+    if (x) files.push({ key, v: { creative: m[1]!, n: Number(m[2]) }, input: /(^|\/)compositions\//.test(m[3]!), sha: x });
+  }
+  const added = new Set<string>();
+  for (const f of files) if (f.sha === j.sha256 && !added.has(f.key)) { added.add(f.key); known.set(f.key, f.v); }
+  const shas = new Set(j.shas ?? []);
+  const versionDir = (v: { creative: string; n: number }) => join(creativeDir(dir, v.creative), 'outputs', `v${v.n}`);
+  for (const v of known.values()) for (const x of await huntedRenders(versionDir(v))) shas.add(x);
+  shas.add(j.sha256);
+  // The derived versions, matched on their inputs only, until a fixed point.
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const f of files) {
+      if (!f.input || added.has(f.key) || !shas.has(f.sha)) continue;
+      added.add(f.key);
+      known.set(f.key, f.v);
+      for (const x of await huntedRenders(versionDir(f.v))) shas.add(x);
+      grew = true;
+    }
   }
   j.versions = [...known.values()];
-  const shas = new Set(j.shas ?? []);
-  for (const v of j.versions) for (const x of await huntedRenders(join(creativeDir(dir, v.creative), 'outputs', `v${v.n}`))) shas.add(x);
-  shas.add(j.sha256);
   j.shas = [...shas];
 }
 
@@ -624,7 +659,7 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
       return;
 
     case 'purged':
-      await deps.onPurged(target, { keptDuplicates: j.keptFiles?.length ?? 0 });
+      await deps.onPurged(target, { keptDuplicates: j.keptFiles?.length ?? 0, removedAssets: j.removedAssets ?? [] });
       return;
   }
 }
