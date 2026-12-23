@@ -20,12 +20,16 @@ export const SVC_KIND_FORMATS: Record<SvcCreativeKind, readonly string[]> = {
 };
 
 /**
- * Carousels and single graphics are still images: the client's Instagram post names map to the catalog's still presets
- * (`instagram-image-*`; the creative's formats are instances of those), and the brief asks for stills (duration 0), which
- * export as png. The other formats keep their preset: Facebook feed, story and reel presets are video formats, and the core
- * refuses a still (duration 0) composition on a video format.
+ * Carousels, single graphics and stories are still images (a reel is the only video). The client's Instagram post and
+ * Facebook feed names map to the catalog's still presets of the same pixel size (`instagram-image-*`), and its story names
+ * to `instagram-story-image-9x16`; the creative's formats are instances of those, and the brief asks for stills (duration 0),
+ * which export as png. The creative keeps reporting the client's own format name.
  */
-const STILL_PRESETS: Record<string, string> = { 'instagram-post-4x5': 'instagram-image-4x5', 'instagram-post-1x1': 'instagram-image-1x1' };
+const STILL_PRESETS: Record<string, string> = {
+  'instagram-post-4x5': 'instagram-image-4x5', 'instagram-post-1x1': 'instagram-image-1x1',
+  'facebook-feed-4x5': 'instagram-image-4x5', 'facebook-feed-1x1': 'instagram-image-1x1',
+};
+const STORY_STILL_PRESET = 'instagram-story-image-9x16';
 const STILL_NOTE = 'Every format of this creative is a still image: each composition has "duration": 0, no scenes and no animation.';
 
 const id = z.string().min(1).max(100);
@@ -98,7 +102,7 @@ export function svcCreativeBody(input: SvcCreativeInput, assetFiles: ReadonlyMap
   };
   use(input.assetIds);
 
-  const preset = STILL_PRESETS[format] ?? format;
+  const preset = input.kind === 'story' ? STORY_STILL_PRESET : STILL_PRESETS[format] ?? format;
   const still = preset !== format;
   const formats = input.kind === 'carousel' ? slides.map((_, i) => instanceIdOf(preset, i + 1)) : [preset];
   const formatLabels = input.kind === 'carousel' ? Object.fromEntries(formats.map((f, i) => [f, `Slide ${i + 1}`])) : undefined;
@@ -115,8 +119,10 @@ export function svcCreativeBody(input: SvcCreativeInput, assetFiles: ReadonlyMap
     });
   } else if (input.kind === 'single') {
     parts.push('A single image post.');
+  } else if (input.kind === 'story') {
+    parts.push('A story: a single still image.');
   } else {
-    parts.push(`A ${input.kind}: a video composition.`);
+    parts.push('A reel: a video composition.');
   }
   if (still) parts.push(STILL_NOTE);
   if (input.scenes) {

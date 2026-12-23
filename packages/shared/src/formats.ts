@@ -124,6 +124,7 @@ export const DEFAULT_FORMATS: FormatPreset[] = [
   v('instagram-reel-9x16', 'Instagram', 'Story/Reel 9:16', 1080, 1920, { maxDurationSec: 90, safeZone: REELS_SAFE }),
   i('instagram-image-1x1', 'Instagram', 'Image 1:1', 1080, 1080),
   i('instagram-image-4x5', 'Instagram', 'Image 4:5', 1080, 1350),
+  i('instagram-story-image-9x16', 'Instagram', 'Story image 9:16', 1080, 1920, { safeZone: REELS_SAFE }),
   v('tiktok-9x16', 'TikTok', 'Video 9:16', 1080, 1920, { maxDurationSec: 180, safeZone: REELS_SAFE }),
   v('youtube-16x9', 'YouTube', 'Video 16:9', 1920, 1080),
   v('youtube-4k-16x9', 'YouTube', 'Video 4K 16:9', 3840, 2160),

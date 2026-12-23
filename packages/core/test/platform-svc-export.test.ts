@@ -207,6 +207,26 @@ describe('export', () => {
     expect(sha(bytes)).toBe(view.files[0].sha256);
   });
 
+  it('a story exports one png (slide null); a facebook-feed-4x5 carousel exports pngs', async () => {
+    const { A } = await setup();
+    const story = await made(A, 'story-1', { kind: 'story' });
+    const sj = await A('POST', `/creatives/${story.creativeId}/export`, { versionId: story.versionId });
+    expect(sj.statusCode, sj.body).toBe(202);
+    const sv = await settled(A, sj.json().jobId);
+    expect(sv.status, JSON.stringify(sv)).toBe('done');
+    expect(sv.files).toHaveLength(1);
+    expect(sv.files[0]).toMatchObject({ slide: null, format: 'instagram-story-image-9x16' });
+    expect(new URL(sv.files[0].url).pathname.endsWith('.png')).toBe(true);
+    expect(sha(await download(sv.files[0].url))).toBe(sv.files[0].sha256);
+    const fb = await made(A, 'fb-1', { kind: 'carousel', format: 'facebook-feed-4x5', slides: [{ title: 'a' }, { title: 'b' }] });
+    const fj = await A('POST', `/creatives/${fb.creativeId}/export`, { versionId: fb.versionId });
+    expect(fj.statusCode, fj.body).toBe(202);
+    const fv = await settled(A, fj.json().jobId);
+    expect(fv.status, JSON.stringify(fv)).toBe('done');
+    expect(fv.files.map((f: { slide: number; format: string; url: string }) => [f.slide, f.format, new URL(f.url).pathname.endsWith('.png')])).toEqual([[1, 'instagram-image-4x5', true], [2, 'instagram-image-4x5@2', true]]);
+    expect((await A('GET', `/creatives/${fb.creativeId}`)).json()).toMatchObject({ format: 'facebook-feed-4x5', slides: 2 });
+  });
+
   it('a carousel version without its middle slide reports slides 1 and 3', async () => {
     const { A } = await setup();
     const { creativeId, versionId } = await made(A, 'post-gap', { kind: 'carousel', slides: [{ title: 'a' }, { title: 'b' }, { title: 'c' }] });

@@ -1243,6 +1243,7 @@ export const it: Messages = {
     'instagram-reel-9x16': 'Story/Reel 9:16',
     'instagram-image-1x1': 'Immagine 1:1',
     'instagram-image-4x5': 'Immagine 4:5',
+    'instagram-story-image-9x16': 'Immagine storia 9:16',
     'tiktok-9x16': 'Video 9:16',
     'youtube-16x9': 'Video 16:9',
     'youtube-4k-16x9': 'Video 4K 16:9',
