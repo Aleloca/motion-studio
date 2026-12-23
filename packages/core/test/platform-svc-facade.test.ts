@@ -58,6 +58,16 @@ registerSvcRoute({
     return { status: 200, body: { projectId: o.publicId, externalRef: o.externalRef } };
   },
 });
+let busy = 0;
+registerSvcRoute({
+  method: 'POST', path: '/_test/busy', openapi: { summary: 'test: busy, then free' },
+  handler: async () => {
+    busy++;
+    if (busy === 1) throw new SvcError(409, 'conflict', 'busy');
+    if (busy === 2) throw new SvcError(409, 'budget-exceeded', 'over');
+    return { status: 200, body: { busy } };
+  },
+});
 registerSvcRoute({
   method: 'POST', path: '/_test/flaky', openapi: { summary: 'test: fails once' },
   handler: async () => {
@@ -93,6 +103,7 @@ beforeEach(() => {
   clock = Date.UTC(2026, 11, 23, 12);
   runs = 0;
   flaky = 0;
+  busy = 0;
   gate = Promise.resolve();
 });
 afterEach(async () => {
@@ -293,6 +304,17 @@ describe('idempotency', () => {
     const retried = await A('POST', '/_test/flaky', {}, h);
     expect(retried.statusCode).toBe(200);
     expect(retried.json()).toEqual({ flaky: 2 });
+  });
+
+  it('a conflict and a budget-exceeded answer are not stored: the retry runs again', async () => {
+    const { A } = await setup();
+    const h = { 'idempotency-key': 'k-busy' };
+    expect((await A('POST', '/_test/busy', {}, h)).json().error.code).toBe('conflict');
+    expect((await A('POST', '/_test/busy', {}, h)).json().error.code).toBe('budget-exceeded');
+    const third = await A('POST', '/_test/busy', {}, h);
+    expect(third.statusCode).toBe(200);
+    expect((await A('POST', '/_test/busy', {}, h)).json()).toEqual({ busy: 3 });
+    expect(busy).toBe(3);
   });
 
   it('a malformed key is refused; the sweep removes keys older than 24 h', async () => {

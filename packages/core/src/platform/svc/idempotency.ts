@@ -20,11 +20,18 @@ declare module 'fastify' {
   }
 }
 
+/** Answers that say "not now" rather than "no": a retry with the same key runs again. */
+const NOT_STORED = new Set(['conflict', 'budget-exceeded']);
+const errorCodeOf = (body: unknown): string => {
+  const code = (body as { error?: { code?: unknown } } | null | undefined)?.error?.code;
+  return typeof code === 'string' ? code : '';
+};
+
 type Begun = { kind: 'run' } | { kind: 'replay'; status: number; body: string | null };
 
 /**
  * The `Idempotency-Key` store (`svc_idempotency`), per client and route (method and path). A key is first written
- * `pending`; the answer replaces it when it is a 2xx or a 4xx (a 5xx, or a 429, is deleted: the retry runs again). All
+ * `pending`; the answer replaces it when it is a 2xx or a 4xx (a 5xx, a 429, a `conflict` or a `budget-exceeded` is deleted: the retry runs again). All
  * calls are synchronous on the one database, so the check and the claim cannot interleave with another request's.
  */
 export class SvcIdempotency {
@@ -48,7 +55,7 @@ export class SvcIdempotency {
   }
 
   finish(clientId: string, route: string, key: string, status: number, body: unknown): void {
-    if (status >= 500 || status === 429) { this.abort(clientId, route, key); return; }
+    if (status >= 500 || status === 429 || NOT_STORED.has(errorCodeOf(body))) { this.abort(clientId, route, key); return; }
     this.db.prepare(
       `UPDATE svc_idempotency SET status = 'done', response_status = ?, response_body = ? WHERE client_id = ? AND route = ? AND key = ?`,
     ).run(status, body === undefined ? null : JSON.stringify(body), clientId, route, key);
