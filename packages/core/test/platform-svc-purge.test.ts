@@ -567,8 +567,8 @@ describe('true deletion', () => {
       key: `render:${turnKey.slice('creative:'.length)}:v1`, kind: 'render', lane: 'render', label: 'late',
       run: async () => { ran = true; mkdirSync(join(cdir, 'outputs', 'v1'), { recursive: true }); writeFileSync(join(cdir, 'outputs', 'v1', 'late.png'), PNG); },
     });
-    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === late.id)?.state).toBe('failed'));
-    expect(coreQueue!.list().find((j) => j.id === late.id)?.error).toBe('project-purging');
+    // A job with no failure hook ends cancelled, cleaning up as before its start (an automatic turn's would fail, saying why).
+    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === late.id)?.state).toBe('cancelled'));
     const redirect = await app.inject({ method: 'POST', url: `/api/w/${s.ws}/jobs/${late.id}/redirect`, headers: { cookie: s.cookie }, payload: { clientId: 'c', text: 'x' } });
     expect(redirect.statusCode, redirect.body).toBe(409);
     resumePurge();
@@ -579,5 +579,51 @@ describe('true deletion', () => {
     // Released: the project's jobs start again.
     const after = coreQueue!.enqueue({ key: `${turnKey}:after`, kind: 'render', lane: 'render', label: 'after', run: async () => {} });
     await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === after.id)?.state).toBe('succeeded'));
+  });
+  it('an identity creative\'s vector output (a verbatim copy of the brand logo) is never hunted: the logo stays everywhere', async () => {
+    const s = await setup();
+    const { A, projectId, creativeId, projectDir } = await makeAll(s, 'one');
+    const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="#123456"/></svg>');
+    writeFileSync(join(projectDir, 'brand', 'logo.svg'), SVG);
+    // The identity render writes the composition's input SVG verbatim into outputs/v1/<format>/ (render-jobs, identity-set).
+    const cdir = join(projectDir, 'creatives', internalOf(creativeId));
+    const format = readdirSync(join(cdir, 'outputs', 'v1', 'compositions'))[0]!;
+    writeFileSync(join(cdir, 'outputs', 'v1', 'compositions', format, 'assets', 'logo.svg'), SVG);
+    mkdirSync(join(cdir, 'outputs', 'v1', format), { recursive: true });
+    writeFileSync(join(cdir, 'outputs', 'v1', format, 'logo.svg'), SVG);
+    // The same SVG as a library asset of the client, and in another project's download.
+    const up = multipart({ externalRef: 'a-logo' }, { name: 'logo.svg', type: 'image/svg+xml', bytes: SVG });
+    const logo = await app.inject({ method: 'POST', url: `/api/svc/v1/projects/${projectId}/assets`, headers: { authorization: `Bearer ${s.key}`, ...up.headers }, payload: up.payload });
+    expect(logo.statusCode, logo.body).toBe(201);
+    const other = join(dir, 'downloads', s.ws, 'fedcba9876543210');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'meta.json'), JSON.stringify({ project: 'elsewhere', createdAt: Date.now() }));
+    writeFileSync(join(other, 'logo.svg'), SVG);
+
+    expect((await A('DELETE', `/creatives/${creativeId}`)).statusCode).toBe(200);
+    expect(existsSync(cdir)).toBe(false);
+    expect(existsSync(join(projectDir, 'brand', 'logo.svg'))).toBe(true);
+    expect(existsSync(join(projectDir, 'assets', internalOf(logo.json().assetId as string)))).toBe(true);
+    expect((await A('GET', `/projects/${projectId}/assets`)).json().assets.map((a: { assetId: string }) => a.assetId)).toContain(logo.json().assetId);
+    expect(existsSync(join(other, 'logo.svg'))).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it('a project purge leaves another project\'s trashed copies of a shared font and of a library file', async () => {
+    const s = await setup();
+    const FONT = randomBytes(300);
+    compositionInputs = { 'font.woff2': FONT };
+    const { A, projectId, projectDir } = await makeAll(s, 'one');
+    writeFileSync(join(projectDir, 'assets', 'stock.jpg'), Buffer.concat([PNG, Buffer.from('stock')]));
+    const trashed = join(dir, 'trash', s.ws, '2026-12-02-0123abcd');
+    mkdirSync(trashed, { recursive: true });
+    writeFileSync(join(trashed, '.from-project.json'), JSON.stringify({ project: 'other-project' }));
+    writeFileSync(join(trashed, 'font.woff2'), FONT);
+    writeFileSync(join(trashed, 'stock.jpg'), Buffer.concat([PNG, Buffer.from('stock')]));
+    expect((await A('DELETE', `/projects/${projectId}`)).statusCode).toBe(200);
+    expect(existsSync(projectDir)).toBe(false);
+    expect(existsSync(join(trashed, 'font.woff2'))).toBe(true);
+    expect(existsSync(join(trashed, 'stock.jpg'))).toBe(true);
+    expect(errors).toEqual([]);
   });
 });

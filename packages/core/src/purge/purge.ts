@@ -105,8 +105,11 @@ export interface PurgeJournal {
    * rounds and exports copy), a creative's or a project's media.
    */
   shas?: string[];
-  /** A project's library files: hunted in the trash only (never in downloads, which hold renders). */
-  libraryShas?: string[];
+  /**
+   * Contents never hunted (`protectedShas`): the project's library and brand files and every composition input, as found
+   * when the purge started (the bucket step adds what it finds then).
+   */
+  protectedShas?: string[];
   /** The project folder as the agents saw it (their sessions' `cwd`), and a creative's session ids. */
   cwds?: string[];
   sessions?: string[];
@@ -205,6 +208,27 @@ async function mediaShas(dir: string, skip?: (rel: string) => boolean): Promise<
 async function renderShas(outputsDir: string): Promise<string[]> {
   return mediaShas(outputsDir, (rel) => rel === 'compositions' || /(^|\/)compositions$/.test(rel));
 }
+
+/**
+ * The contents a purge never hunts beyond the target's own folders (by construction, whatever a render copies verbatim,
+ * an identity format's vector file for one): every file under `brand/`, `references/` and `assets/` (but `exceptAsset`, the
+ * purged asset's file), and every file of every composition's input tree (`…/compositions/…`) of every creative, drafts
+ * included. The caller takes the purged asset's own sha out of it: that one is always hunted.
+ */
+async function protectedShas(dir: string, exceptAsset?: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const rel of await filesUnder(dir, (r) => r === '.git' || r === '.studio/cache')) {
+    const library = /^(?:brand|references|assets)\//.test(rel) && rel !== `assets/${exceptAsset ?? ''}`;
+    const input = /^(?:creatives\/[^/]+\/outputs|\.studio\/drafts)\/(?:.*\/)?compositions\//.test(rel);
+    if (!library && !input) continue;
+    const x = await shaOrNull(join(dir, rel));
+    if (x) out.add(x);
+  }
+  return out;
+}
+
+/** `shas` minus the protected contents. */
+const unprotected = (shas: Iterable<string>, prot: ReadonlySet<string>): string[] => [...shas].filter((x) => !prot.has(x));
 
 /** `assets/<file>` inside the project, or a refusal for a name that would leave it. */
 function assetPath(projectDir: string, file: string): string {
@@ -333,16 +357,15 @@ async function removeCopies(deps: PurgeDeps, j: PurgeJournal): Promise<void> {
 
 /**
  * Removes, outside the project, every copy of `shas` (the purged asset and rendered outputs): files in the workspace's
- * trash, and whole downloads holding one. `trashOnly`: contents hunted in the trash alone (a purged project's library).
+ * trash, and whole downloads holding one. `shas` are already free of the protected contents.
  */
-async function sweepElsewhere(deps: PurgeDeps, shas: ReadonlySet<string>, trashOnly: ReadonlySet<string>): Promise<void> {
-  if (shas.size === 0 && trashOnly.size === 0) return;
+async function sweepElsewhere(deps: PurgeDeps, shas: ReadonlySet<string>): Promise<void> {
+  if (shas.size === 0) return;
   for (const rel of await filesUnder(deps.trashDir)) {
     const abs = join(deps.trashDir, rel);
     const s = await shaOrNull(abs);
-    if (s && (shas.has(s) || trashOnly.has(s))) await rm(abs, { force: true });
+    if (s && shas.has(s)) await rm(abs, { force: true });
   }
-  if (shas.size === 0) return;
   for (const id of await readdir(deps.downloads.root).catch(() => [] as string[])) {
     const folder = join(deps.downloads.root, id);
     for (const rel of await filesUnder(folder)) {
@@ -362,7 +385,7 @@ async function cwdsOf(dir: string): Promise<string[]> {
  * Finds the versions whose outputs hold a copy of the asset (again, at the bucket step: a render made meanwhile) and adds
  * their rendered outputs' shas to the hunt.
  */
-async function detectVersions(deps: PurgeDeps, j: PurgeJournal): Promise<void> {
+async function detectVersions(deps: PurgeDeps, j: PurgeJournal, fresh = false): Promise<void> {
   if (!j.sha256) return;
   const dir = deps.projectDir;
   const known = new Map((j.versions ?? []).map((v) => [`${v.creative}/${v.n}`, v]));
@@ -375,9 +398,13 @@ async function detectVersions(deps: PurgeDeps, j: PurgeJournal): Promise<void> {
     if (await shaOrNull(join(dir, rel)) === j.sha256) known.set(key, { creative: m[1]!, n: Number(m[2]) });
   }
   j.versions = [...known.values()];
+  const prot = new Set([...(j.protectedShas ?? []), ...(fresh ? await protectedShas(dir) : [])]);
+  prot.delete(j.sha256);
   const shas = new Set(j.shas ?? []);
-  for (const v of j.versions) for (const x of await renderShas(join(creativeDir(dir, v.creative), 'outputs', `v${v.n}`))) shas.add(x);
-  j.shas = [...shas];
+  for (const v of j.versions) for (const x of unprotected(await renderShas(join(creativeDir(dir, v.creative), 'outputs', `v${v.n}`)), prot)) shas.add(x);
+  shas.add(j.sha256);
+  j.shas = [...shas].filter((x) => x === j.sha256 || !prot.has(x));
+  j.protectedShas = [...prot];
 }
 
 /** Removes the outputs of the versions that used the asset, marks them, then every other copy of their renders. */
@@ -436,6 +463,9 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
       j.gitOid = (await hasGit()) ? await deps.git.blobIdOf(dir, abs) : null;
       j.versions = [];
       j.shas = [j.sha256];
+      const prot = await protectedShas(dir, target.id);
+      prot.delete(j.sha256);
+      j.protectedShas = [...prot];
       await detectVersions(deps, j);
       return;
     }
@@ -444,8 +474,11 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
       j.cwds = await cwdsOf(dir);
       if (target.kind === 'creative') {
         const cdir = creativeDir(dir, target.id!);
-        // Its rendered outputs only (and their review copies): copies of them anywhere go too.
-        j.shas = await renderShas(join(cdir, 'outputs'));
+        // Its rendered outputs only (and their review copies), never a content the project keeps elsewhere (its library,
+        // its brand, any composition's inputs, its own included): copies of those renders anywhere go too.
+        const prot = await protectedShas(dir);
+        j.protectedShas = [...prot];
+        j.shas = unprotected(await renderShas(join(cdir, 'outputs')), prot);
         // The agent sessions of the creative's turns: in its versions and its conversation.
         const ids = new Set<string>();
         const text = [await readFile(join(cdir, 'versions.json'), 'utf8').catch(() => ''), await readFile(join(cdir, 'conversation.jsonl'), 'utf8').catch(() => ''), await readFile(join(cdir, 'creative.json'), 'utf8').catch(() => '')].join('\n');
@@ -453,13 +486,15 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
         for (const id of await deps.sessionIdsOf(target)) ids.add(id);
         j.sessions = [...ids];
       } else {
-        // The rendered outputs of every creative, for the trash and the downloads; the library's files for the trash only.
+        // The rendered outputs of every creative (never its library, brand or composition inputs, which other projects may
+        // share), for the trash and the downloads; its own marked trash entries go whole.
+        const prot = await protectedShas(dir);
         const shas = new Set<string>();
         for (const c of await readdir(join(dir, 'creatives')).catch(() => [] as string[])) {
           if (isCreativeFolderShape(c)) for (const x of await renderShas(join(dir, 'creatives', c, 'outputs'))) shas.add(x);
         }
-        j.shas = [...shas];
-        j.libraryShas = await mediaShas(join(dir, 'assets'));
+        j.protectedShas = [...prot];
+        j.shas = unprotected(shas, prot);
         j.sessions = await deps.sessionIdsOf(target);
       }
       return;
@@ -506,7 +541,7 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
 
     case 'sweep-elsewhere':
       if (target.kind === 'project') await deps.purgeProjectTrash();
-      await sweepElsewhere(deps, new Set(j.shas ?? []), new Set(j.libraryShas ?? []));
+      await sweepElsewhere(deps, new Set(j.shas ?? []));
       return;
 
     case 'remove-sessions':
@@ -543,12 +578,15 @@ async function runStep(deps: PurgeDeps, j: PurgeJournal, step: PurgeStep): Promi
       // a restart): the jobs, the versions that used the asset, the copies, the sessions.
       await deps.cancelJobs(target);
       if (target.kind === 'asset') {
-        await detectVersions(deps, j);
+        await detectVersions(deps, j, true);
         await removeOutputs(deps, j);
-        await sweepElsewhere(deps, new Set(j.shas ?? []), new Set());
+        await sweepElsewhere(deps, new Set(j.shas ?? []));
       }
       if (target.kind === 'creative') {
         await rm(creativeDir(dir, target.id!), { recursive: true, force: true });
+        const prot = new Set([...(j.protectedShas ?? []), ...await protectedShas(dir)]);
+        j.protectedShas = [...prot];
+        j.shas = unprotected(j.shas ?? [], prot);
         await removeCopies(deps, j);
       }
       await sweepSessions(deps, j);

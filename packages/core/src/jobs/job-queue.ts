@@ -172,9 +172,15 @@ export class JobQueue {
     this.trim();
     this.update(entry);
     // Service API (true deletion): a job of a project being purged never starts, whoever enqueues it (a settle hook, an
-    // auto-run, an analysis): it ends at once as failed, its `onFailedBeforeStart` cleaning up.
+    // auto-run, a person's queued request, an analysis). It ends at once and cleans up as it would before its start: failed
+    // with `onFailedBeforeStart` when it has one (an automatic turn records why), else cancelled with
+    // `onCancelledBeforeStart` (a person's turn gets its status back and a note; a group turn's marker is cleared).
     const refused = this.guard?.(spec) ?? null;
-    if (refused !== null) { this.failQueued(id, refused); return { ...entry.summary }; }
+    if (refused !== null) {
+      if (spec.onFailedBeforeStart) this.failQueued(id, refused);
+      else this.cancel(id);
+      return { ...entry.summary };
+    }
     this.pump();
     return { ...entry.summary };
   }
