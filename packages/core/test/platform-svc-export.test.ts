@@ -63,12 +63,8 @@ const fakeEngine = {
   },
 } as unknown as RenderEngine;
 
-beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'ms-svc-export-'));
-  key = randomBytes(32);
-  runner = new ControlledRunner();
-  renderCalls = [];
-  renderQualities = [];
+/** Builds the server on `dir` (again after a close: a restart on the same data). */
+async function boot(): Promise<void> {
   p = openPlatformDb(dir);
   host = new WorkspaceHost({
     dataDir: dir, store: p, secretKey: key, jobGate: new ServerJobGate({ store: p }),
@@ -81,6 +77,15 @@ beforeEach(async () => {
   });
   app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: (e) => { console.error(e); } });
   await app.listen({ port: 0, host: '127.0.0.1' });
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'ms-svc-export-'));
+  key = randomBytes(32);
+  runner = new ControlledRunner();
+  renderCalls = [];
+  renderQualities = [];
+  await boot();
 });
 afterEach(async () => {
   for (const r of runner.runs) r.end();
@@ -205,6 +210,34 @@ describe('export', () => {
     const bytes = await download(view.files[0].url);
     expect(bytes.toString()).toContain('PNG of instagram-image-1x1');
     expect(sha(bytes)).toBe(view.files[0].sha256);
+  });
+
+  it('I3: a done export still reads done with its files after a restart, and its event (sent again by the sweep) is job.done', async () => {
+    const { A } = await setup();
+    const { creativeId, versionId } = await made(A, 'restart-1', { kind: 'single', format: 'instagram-post-1x1' });
+    const started = await A('POST', `/creatives/${creativeId}/export`, { versionId });
+    expect(started.statusCode, started.body).toBe(202);
+    const jobId = started.json().jobId as string;
+    const before = await settled(A, jobId);
+    expect(before.status).toBe('done');
+    const jobEvents = () => (p.db.prepare("SELECT type, body FROM svc_outbox WHERE type LIKE 'job.%'").all() as Array<{ type: string; body: string }>)
+      .map((r) => ({ type: r.type, ...JSON.parse(r.body) as Record<string, any> })).filter((e) => e.jobId === jobId);
+    await vi.waitFor(() => expect(jobEvents().map((e) => e.type)).toEqual(['job.done']), { timeout: 15_000 });
+    // As if the server had stopped before the event was written: the sweep after the restart writes it.
+    p.db.prepare("DELETE FROM svc_outbox WHERE type LIKE 'job.%'").run();
+    p.db.prepare('UPDATE service_objects SET event_at = NULL, settled_seen_at = NULL WHERE public_id = ?').run(jobId);
+    for (const r of runner.runs) r.end();
+    await app.close();
+    p.close();
+    runner = new ControlledRunner();
+    await boot();
+    const after = await A('GET', `/jobs/${jobId}`);
+    expect(after.statusCode, after.body).toBe(200);
+    expect(after.json()).toMatchObject({ status: 'done', files: [{ slide: null, format: 'instagram-image-1x1' }] });
+    expect(after.json().files[0].sha256).toBe(before.files[0].sha256);
+    expect(sha(await download(after.json().files[0].url))).toBe(before.files[0].sha256);
+    await vi.waitFor(() => expect(jobEvents().map((e) => e.type)).toEqual(['job.done']), { timeout: 15_000 });
+    expect(jobEvents()[0]!.files).toHaveLength(1);
   });
 
   it('a story exports one png (slide null); a facebook-feed-4x5 carousel exports pngs', async () => {

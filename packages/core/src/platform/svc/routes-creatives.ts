@@ -6,7 +6,7 @@ import { KeyedMutex } from '../../keyed-mutex.ts';
 import { McpToolError } from '../mcp/tools/registry.ts';
 import { SVC_KIND_FORMATS, svcCreativeBody, svcCreativeInput, type SvcCreativeInput } from './brief.ts';
 import { purgedError, refPurgedError, SVC_MESSAGES, SvcError } from './errors.ts';
-import { svcExportFiles, type SvcFile } from './export-files.ts';
+import { recordedExportJob, svcExportFiles, type SvcFile } from './export-files.ts';
 import { registerSvcRoute, type SvcContext } from './facade.ts';
 import type { SvcKind, SvcObject } from './objects.ts';
 
@@ -129,8 +129,10 @@ export async function readSvcJob(ctx: SvcContext, job: SvcObject): Promise<{ bod
   }
   const creative = creativeOfJob(ctx, job);
   const r = await ctx.call<CoreJobRead>('GET', `${creativePath(creative)}/jobs/${enc(job.internalId)}`);
-  const view = svcJobView(r.job, r.outcome, { costUsd: r.costUsd }, job);
-  const download = r.job?.export?.download;
+  // Final review I3: an export the core's queue forgot (evicted, or a restart) reads as it was recorded when it settled.
+  const core = r.job ?? (job.meta?.export ? recordedExportJob(job) : null);
+  const view = svcJobView(core, r.outcome, { costUsd: r.costUsd }, job);
+  const download = core?.export?.download;
   const files: SvcFile[] | undefined = job.meta?.export && view.status === 'done' && download ? await svcExportFiles(ctx, job, creative, download) : undefined;
   return { body: files ? { ...view, files } : view, final: r.final };
 }

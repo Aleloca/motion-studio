@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { slugToken, type ExportDownload } from '@motion-studio/shared';
+import { slugToken, type ExportDownload, type JobSummary } from '@motion-studio/shared';
 import { downloadLink } from '../mcp/links.ts';
 import type { SvcContext } from './facade.ts';
-import type { SvcObject } from './objects.ts';
+import type { ServiceObjects, SvcObject } from './objects.ts';
 
 /** One exported file, as the service API answers it (spec §4, export). */
 export interface SvcFile { slide: number | null; format: string; url: string; expiresAt: string; sha256: string; bytes: number }
@@ -62,4 +62,34 @@ export async function svcExportFiles(ctx: SvcContext, job: SvcObject, creative: 
     });
   }
   return files;
+}
+
+/** How a client's export job ended, kept in its job object (`meta.exportOutcome`): read once the core's queue forgot it. */
+export interface SvcExportOutcome { state: 'succeeded' | 'failed' | 'cancelled'; download: ExportDownload | null; finishedAt: string; error?: string }
+
+/**
+ * Final review I3: records how a client's export job ended in its job object, as it settles (the core's queue keeps 100 jobs
+ * and none across a restart): `GET /jobs/:j` and its webhook still answer `done` with the files afterwards. A job that is not
+ * a client's export, or not settled, is left alone.
+ */
+export function recordSvcExportOutcome(objects: Pick<ServiceObjects, 'jobByInternal' | 'mergeMeta'>, workspaceId: string, job: JobSummary | null): void {
+  if (!job || job.kind !== 'export' || (job.state !== 'succeeded' && job.state !== 'failed' && job.state !== 'cancelled')) return;
+  const obj = objects.jobByInternal(workspaceId, job.id);
+  if (!obj?.meta?.export) return;
+  const outcome: SvcExportOutcome = {
+    state: job.state, download: job.export?.download ?? null, finishedAt: job.finishedAt ?? new Date().toISOString(),
+    ...(job.state === 'failed' && job.error ? { error: job.error.slice(0, 500) } : {}),
+  };
+  objects.mergeMeta(obj.publicId, { exportOutcome: outcome });
+}
+
+/** The job as the core last told it, from the recorded outcome (the queue forgot it); null when none was recorded. */
+export function recordedExportJob(obj: SvcObject): JobSummary | null {
+  const o = obj.meta?.exportOutcome as SvcExportOutcome | undefined;
+  if (!o || (o.state !== 'succeeded' && o.state !== 'failed' && o.state !== 'cancelled')) return null;
+  return {
+    id: obj.internalId, key: '', kind: 'export', label: '', state: o.state, createdAt: obj.createdAt, finishedAt: o.finishedAt,
+    ...(o.error ? { error: o.error } : {}),
+    ...(o.download ? { export: { stage: 'done' as const, pct: 100, download: o.download } } : {}),
+  };
 }

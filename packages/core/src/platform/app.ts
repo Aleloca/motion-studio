@@ -36,6 +36,7 @@ import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes 
 import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts';
 import { registerServiceClientRoutes } from './svc/client-routes.ts';
 import { createSvcCaller, SVC_INTERNAL_HEADER, svcInternalSignIn } from './svc/caller.ts';
+import { recordSvcExportOutcome } from './svc/export-files.ts';
 import { clientActor, ServiceClients, type ServiceClientRow } from './svc/clients.ts';
 import { registerSvcFacade, SVC_PREFIX } from './svc/facade.ts';
 import { SvcIdempotency } from './svc/idempotency.ts';
@@ -465,6 +466,10 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
         call: createSvcCaller(app, { secret: svcSecret, clientId: client.id, ip: '127.0.0.1', host: undefined }),
       }),
     });
+    // Final review I3: an export's outcome is kept in its job object first (the queue forgets jobs), then its event follows.
+    const unrecord = host.onServiceJobSettled((ws, jobId) => {
+      try { recordSvcExportOutcome(serviceObjects, ws, host.jobSummary(ws, jobId)); } catch (err) { logError(err); }
+    });
     const unsubscribe = host.onServiceJobSettled(jobEvents.settled);
     // The jobs still without their event (settled while the server was down, cut by a shutdown, left by an error): once the
     // app is ready (its in-process calls need it), then every `sweepMs`.
@@ -475,7 +480,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       sweepTimer = setInterval(sweep, deps.webhooks?.sweepMs ?? 30_000);
       sweepTimer.unref();
     });
-    app.addHook('preClose', async () => { unsubscribe(); if (sweepTimer) clearInterval(sweepTimer); });
+    app.addHook('preClose', async () => { unrecord(); unsubscribe(); if (sweepTimer) clearInterval(sweepTimer); });
   }
   // Spec §7: the purges a restart cut (or that failed) run again from where they stopped, once the app is ready.
   if (host) app.addHook('onReady', async () => { setImmediate(() => { svcPurges.resume().catch(logError); }); });

@@ -96,6 +96,14 @@ export class ServiceObjects {
     ).all(clientId, kind) as unknown as Raw[]).map(toObject);
   }
 
+  /** Adds `patch` to a live object's meta (its keys replace the same keys); false when the object is not live. */
+  mergeMeta(publicId: string, patch: Record<string, unknown>): boolean {
+    const r = this.db.prepare('SELECT meta FROM service_objects WHERE public_id = ? AND purged_at IS NULL').get(publicId) as { meta: string | null } | undefined;
+    if (!r) return false;
+    const meta = { ...(metaOf(r.meta) ?? {}), ...patch };
+    return Number(this.db.prepare('UPDATE service_objects SET meta = ? WHERE public_id = ? AND purged_at IS NULL').run(JSON.stringify(meta), publicId).changes) > 0;
+  }
+
   markPurged(publicId: string): void {
     this.db.prepare('UPDATE service_objects SET purged_at = ? WHERE public_id = ? AND purged_at IS NULL').run(this.now(), publicId);
   }

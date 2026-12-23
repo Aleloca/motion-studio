@@ -6,7 +6,7 @@ import { ServiceObjects } from './svc/objects.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { PROJECT_LOCK_SCOPE, jobRootTag, lockScopeOf, type AgentServerStatus, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, jobRootTag, lockScopeOf, type AgentServerStatus, type JobSummary, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
 import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
@@ -403,6 +403,11 @@ export class WorkspaceHost {
       const r = await Promise.race([Promise.all(ids.map((id) => queue.whenSettled(id))), late]);
       if (r === 'late') throw new Error(`${ids.length} job(s) did not end within ${Math.round(timeoutMs / 1000)} s of their cancel`);
     } finally { clearTimeout(timer); }
+  }
+
+  /** The core's summary of a job of the workspace while its queue knows it (null: not built, unknown or forgotten). */
+  jobSummary(ws: string, jobId: string): JobSummary | null {
+    return this.queues.get(ws)?.list().find((j) => j.id === jobId) ?? null;
   }
 
   /** Hears the workspace's platform events (lock changes); returns the unsubscribe. */
