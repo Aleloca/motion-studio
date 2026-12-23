@@ -1425,7 +1425,7 @@ export const it: Messages = {
       imageRequired: 'Da immagine a video serve una foto degli Assets',
       invalidImage: 'La foto deve essere un file jpeg, png, webp o gif dentro gli Assets',
       invalidUploadUrl: 'Indirizzo di caricamento non valido da Higgsfield',
-      invalidEstimate: 'Higgsfield non ha restituito una stima del prezzo valida',
+      invalidEstimate: (p: { fields: string }) => `Higgsfield non ha restituito una stima del prezzo valida (campi ricevuti: ${p.fields})`,
       imageTooLarge: 'La foto supera i 20 MB: scegline una più piccola',
       imageUnreadable: (p) => `La foto ${p.file} non si può leggere dagli Assets`,
       imageMissing: (p) => `La foto ${p.file} non è negli Assets`,

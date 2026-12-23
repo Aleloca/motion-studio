@@ -1442,7 +1442,7 @@ export const en = {
       imageRequired: 'Image to video needs a picture from the Assets',
       invalidImage: 'The picture must be a jpeg, png, webp or gif file inside the Assets',
       invalidUploadUrl: 'Invalid upload address from Higgsfield',
-      invalidEstimate: 'Higgsfield returned no valid price estimate',
+      invalidEstimate: (p: { fields: string }) => `Higgsfield returned no valid price estimate (fields received: ${p.fields})`,
       imageTooLarge: 'The picture is larger than 20 MB: choose a smaller one',
       imageUnreadable: (p: { file: string }) => `The picture ${p.file} cannot be read from the Assets`,
       imageMissing: (p: { file: string }) => `The picture ${p.file} is not in the Assets`,

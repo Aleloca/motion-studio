@@ -136,10 +136,25 @@ const jsonInit = (d: HfDeps, method: string, body?: unknown, extra: Record<strin
 });
 
 /** The price Higgsfield quotes for a call, in USD. */
+/** The top-level field names of an answer with their JSON types (`usd:number, credits:object`), or what it is when not an object. */
+export function answerFields(v: unknown): string {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v;
+  const entries = Object.entries(v as Record<string, unknown>).slice(0, 12);
+  if (!entries.length) return 'none';
+  return entries.map(([k, x]) => `${k.slice(0, 40)}:${x === null ? 'null' : Array.isArray(x) ? 'array' : typeof x}`).join(', ');
+}
+const safeJson = (v: unknown): string => { try { return JSON.stringify(v) ?? String(v); } catch { return String(v); } };
+
 export async function hfEstimate(d: HfDeps, endpoint: string, body: Record<string, unknown>): Promise<number> {
   const r = await call<{ usd?: unknown }>(d, `${BASE}/estimate/${endpoint}`, jsonInit(d, 'POST', body));
   const n = typeof r.usd === 'string' && r.usd.trim() !== '' ? Number(r.usd) : r.usd;
-  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) throw new ProviderError(502, t().providers.video.invalidEstimate);
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) {
+    // The documented answer is `{ "usd": "0.094" }`. Anything else: its field names and types go in the message, and the
+    // answer itself (redacted, cut short) in the server log, so the real format can be read without the key.
+    const fields = answerFields(r);
+    console.warn(`Motion Studio: unexpected Higgsfield estimate answer for ${endpoint}: ${redact(safeJson(r), secretsOf(d)).slice(0, 500)}`);
+    throw new ProviderError(502, t().providers.video.invalidEstimate({ fields }));
+  }
   return n;
 }
 

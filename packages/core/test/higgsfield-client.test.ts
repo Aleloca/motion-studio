@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { checkVideo, hfCancel, hfDelete, hfDownload, hfEstimate, hfStatus, hfSubmit, hfUpload, videoBody, type HfDeps, type VideoRequest } from '../src/providers/higgsfield.ts';
 import { ProviderError } from '../src/providers/http.ts';
 import { fetchTransport, type LookupFn } from '../src/providers/safe-fetch.ts';
@@ -86,6 +86,17 @@ describe('client calls', () => {
     expect(s.calls[0]!.url).toBe('https://api.higgsfield.ai/estimate/a/b');
     expect(s.calls[0]!.headers.authorization).toBe(`Key ${KEY}`);
     await expect(hfEstimate(setup([json({ usd: 'abc' })]).d, 'a/b', {})).rejects.toBeInstanceOf(ProviderError);
+  });
+  it('an unreadable estimate names the fields received, and logs the answer without the key', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const err = await hfEstimate(setup([json({ price: { amount: 0.25, currency: 'USD' }, credits: 12, note: `key ${KEY}` })]).d, 'a/b', {}).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect((err as Error).message).toContain('price:object, credits:number, note:string');
+      const logged = warn.mock.calls.map((c) => String(c[0])).join('\n');
+      expect(logged).toContain('"credits":12');
+      expect(logged).not.toContain(KEY);
+    } finally { warn.mockRestore(); }
   });
   it('submits with an idempotency key and retries 429 and 503', async () => {
     const ac = new AbortController();
