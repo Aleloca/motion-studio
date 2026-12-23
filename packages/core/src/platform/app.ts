@@ -39,9 +39,11 @@ import { SVC_INTERNAL_HEADER, svcInternalSignIn } from './svc/caller.ts';
 import { clientActor, ServiceClients, type ServiceClientRow } from './svc/clients.ts';
 import { registerSvcFacade, SVC_PREFIX } from './svc/facade.ts';
 import { SvcIdempotency } from './svc/idempotency.ts';
+import { DownloadArea } from '../creatives/download-area.ts';
 import { ServiceObjects } from './svc/objects.ts';
 import './svc/routes-projects.ts'; // registers the service API's project routes (before the façade is built)
 import './svc/routes-creatives.ts'; // and its creatives, turns, jobs and usage routes
+import './svc/routes-export.ts'; // and its export route
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
@@ -415,7 +417,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // The service API (`/api/svc/v1`): the other platforms' entry, with their own keys.
   await registerSvcFacade(app, {
     clients: serviceClients, objects: new ServiceObjects(store.db, now), idempotency: new SvcIdempotency(store.db, now),
-    secret: svcSecret, workspaceExists, now, version, logError,
+    secret: svcSecret, origin: deps.origin, downloads: (id) => new DownloadArea(join(deps.dataDir, 'downloads', id), now), workspaceExists, now, version, logError,
   });
   // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
   registerPreviewLinks(app, { origin: deps.origin, preview });

@@ -6,6 +6,7 @@ import { KeyedMutex } from '../../keyed-mutex.ts';
 import { McpToolError } from '../mcp/tools/registry.ts';
 import { SVC_KIND_FORMATS, svcCreativeBody, svcCreativeInput, type SvcCreativeInput } from './brief.ts';
 import { SvcError } from './errors.ts';
+import { svcExportFiles, type SvcFile } from './export-files.ts';
 import { registerSvcRoute, type SvcContext } from './facade.ts';
 import type { SvcKind, SvcObject } from './objects.ts';
 
@@ -81,14 +82,14 @@ const notFound = () => new SvcError(404, 'not-found', 'Not found.');
 const conflict = (message: string) => new SvcError(409, 'conflict', message);
 
 /** The client's own live object of that kind in its workspace (404 for anything else). */
-function own(ctx: SvcContext, kind: SvcKind, publicId: string): SvcObject {
+export function own(ctx: SvcContext, kind: SvcKind, publicId: string): SvcObject {
   const o = ctx.objects.get(ctx.client.id, kind, publicId);
   if (!o || o.workspaceId !== ctx.client.workspaceId) throw notFound();
   return o;
 }
-const param = (req: FastifyRequest, name: string): string => (req.params as Record<string, string>)[name] ?? '';
-const projectPath = (o: SvcObject) => `/api/w/${enc(o.workspaceId)}/projects/${enc(o.projectSlug)}`;
-const creativePath = (c: SvcObject) => `${projectPath(c)}/creatives/${enc(c.internalId)}`;
+export const param = (req: FastifyRequest, name: string): string => (req.params as Record<string, string>)[name] ?? '';
+export const projectPath = (o: SvcObject) => `/api/w/${enc(o.workspaceId)}/projects/${enc(o.projectSlug)}`;
+export const creativePath = (c: SvcObject) => `${projectPath(c)}/creatives/${enc(c.internalId)}`;
 
 /** The creative a job of the client belongs to (404 when it is gone). */
 function creativeOfJob(ctx: SvcContext, job: SvcObject): SvcObject {
@@ -158,6 +159,7 @@ const jobOut = z.object({
   jobId: z.string(), status: z.enum(['queued', 'running', 'done', 'failed', 'needs_confirmation', 'cancelled']), creativeId: z.string().optional(),
   versionId: z.string().optional(), costUsd: z.number(), estimatedUsd: z.number().optional(),
   error: z.object({ code: z.string(), message: z.string(), retryAfter: z.string().optional() }).optional(), note: z.literal('no-change').optional(),
+  files: z.array(z.object({ slide: z.number().nullable(), format: z.string(), url: z.string(), expiresAt: z.string(), sha256: z.string(), bytes: z.number() })).optional(),
 });
 const usageOut = z.object({ totalUsd: z.number(), byJob: z.array(z.object({ jobId: z.string(), creativeId: z.string().optional(), costUsd: z.number(), at: z.string() })) });
 
@@ -272,14 +274,17 @@ registerSvcRoute({
   method: 'GET', path: '/jobs/:j',
   openapi: {
     summary: 'Read a job',
-    description: 'status is queued, running, done, failed, needs_confirmation or cancelled. costUsd is the job\'s cost so far (the agent\'s Claude estimate and the paid services, its children included). needs_confirmation carries estimatedUsd: start a new turn with a higher maxUsd. failed carries error { code, message, retryAfter? }.',
+    description: 'status is queued, running, done, failed, needs_confirmation or cancelled. An export job that is done carries files: [{ slide, format, url, expiresAt, sha256, bytes }] (slide is the 1-based position of a carousel\'s slide, else null; the links last 24 hours; sha256 is that of the bytes the link serves). costUsd is the job\'s cost so far (the agent\'s Claude estimate and the paid services, its children included). needs_confirmation carries estimatedUsd: start a new turn with a higher maxUsd. failed carries error { code, message, retryAfter? }.',
     responses: { 200: { description: 'The job', schema: jobOut } },
   },
   handler: async (ctx, req) => {
     const job = own(ctx, 'job', param(req, 'j'));
     const creative = creativeOfJob(ctx, job);
     const r = await ctx.call<CoreJobRead>('GET', `${creativePath(creative)}/jobs/${enc(job.internalId)}`);
-    return { status: 200, body: svcJobView(r.job, r.outcome, { costUsd: r.costUsd }, job) };
+    const view = svcJobView(r.job, r.outcome, { costUsd: r.costUsd }, job);
+    const download = r.job?.export?.download;
+    const files: SvcFile[] | undefined = job.meta?.export && view.status === 'done' && download ? await svcExportFiles(ctx, job, creative, download) : undefined;
+    return { status: 200, body: files ? { ...view, files } : view };
   },
 });
 

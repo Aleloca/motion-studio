@@ -1,6 +1,7 @@
 import fastifyMultipart from '@fastify/multipart';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, type ZodType } from 'zod';
+import type { DownloadArea } from '../../creatives/download-area.ts';
 import { createRateLimit, readBearer } from '../guards.ts';
 import type { McpCaller } from '../mcp/tools/registry.ts';
 import { createSvcCaller } from './caller.ts';
@@ -32,6 +33,10 @@ export interface SvcContext {
   client: ServiceClientRow;
   call: McpCaller;
   objects: ServiceObjects;
+  /** The platform's origin (`PLATFORM_ORIGIN`, else the request's own): the signed download links are made on it. */
+  origin: string;
+  /** The export downloads of a workspace (the folder the signed links serve from). */
+  downloads: (workspaceId: string) => DownloadArea;
 }
 
 export interface SvcRouteDef {
@@ -119,6 +124,9 @@ export interface SvcFacadeDeps {
   idempotency: SvcIdempotency;
   /** The boot secret of the inner calls (caller.ts). */
   secret: string;
+  /** `PLATFORM_ORIGIN`; unset, each request's own origin. */
+  origin?: string | undefined;
+  downloads: (workspaceId: string) => DownloadArea;
   workspaceExists: (id: string) => boolean;
   now: () => number;
   version: string;
@@ -163,7 +171,8 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
         handler: async (req: FastifyRequest, reply: FastifyReply) => {
           const client = req.svc!.client;
           const ctx: SvcContext = {
-            client, objects: deps.objects,
+            client, objects: deps.objects, downloads: deps.downloads,
+            origin: deps.origin ? new URL(deps.origin).origin : `${req.protocol}://${req.host}`,
             call: createSvcCaller(app, { secret: deps.secret, clientId: client.id, ip: req.ip, host: req.headers.host }),
           };
           const run = async () => {

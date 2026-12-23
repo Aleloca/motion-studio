@@ -1,0 +1,63 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { slugToken, type ExportDownload } from '@motion-studio/shared';
+import { downloadLink } from '../mcp/links.ts';
+import type { SvcContext } from './facade.ts';
+import type { SvcObject } from './objects.ts';
+
+/** One exported file, as the service API answers it (spec §4, export). */
+export interface SvcFile { slide: number | null; format: string; url: string; expiresAt: string; sha256: string; bytes: number }
+
+/**
+ * The name every service export gives its files: the format instance's id, slugged (`instagram-post-4x5-2` for
+ * `instagram-post-4x5@2`). The files of a job are matched to their format by it, never by guessing from the extension.
+ */
+export const SVC_EXPORT_PATTERN = '{format}';
+
+/** The stem a format's file has in the download (before its extension). */
+export const exportStemOf = (format: string): string => slugToken(format);
+
+const sums = new Map<string, Promise<string>>();
+const SUMS_MAX = 2000;
+
+/** The sha256 of a download's file, read once from the very file the link serves (a download's files never change). */
+function sha256Of(key: string, path: string): Promise<string> {
+  const known = sums.get(key);
+  if (known) return known;
+  const sum = new Promise<string>((resolve, reject) => {
+    const h = createHash('sha256');
+    createReadStream(path).on('data', (c) => h.update(c)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+  });
+  sum.catch(() => sums.delete(key));
+  if (sums.size >= SUMS_MAX) sums.delete(sums.keys().next().value!);
+  sums.set(key, sum);
+  return sum;
+}
+
+/**
+ * The files of a finished export job of the client: the download's files in the order of the creative's formats, each with
+ * its slide (the 1-based position of its instance for a carousel, else null), a signed link valid as long as the download
+ * (24 h), its sha256 and its size. An expired or unknown download has no files. `job.meta.export.formats` are the formats
+ * the job exported, in the creative's order.
+ */
+export async function svcExportFiles(ctx: SvcContext, job: SvcObject, creative: SvcObject, download: ExportDownload): Promise<SvcFile[]> {
+  const formats = (job.meta?.export as { formats?: unknown } | undefined)?.formats;
+  if (!Array.isArray(formats)) return [];
+  const area = ctx.downloads(job.workspaceId);
+  const view = area.list(download.id);
+  if (!view) return [];
+  const carousel = creative.meta?.kind === 'carousel';
+  const expiresAt = new Date(view.expiresAt).toISOString();
+  const files: SvcFile[] = [];
+  for (const [i, format] of (formats as string[]).entries()) {
+    const stem = exportStemOf(format);
+    const file = view.files.find((f) => f.name.slice(0, f.name.lastIndexOf('.')) === stem);
+    const path = file ? area.file(download.id, file.name)?.path : undefined;
+    if (!file || !path) continue;
+    files.push({
+      slide: carousel ? i + 1 : null, format, url: downloadLink(ctx.origin, job.workspaceId, job.projectSlug, download.id, file.name, view.expiresAt),
+      expiresAt, sha256: await sha256Of(`${download.id}/${file.name}`, path), bytes: file.size,
+    });
+  }
+  return files;
+}
