@@ -123,8 +123,11 @@ export interface PlatformDeps {
   fetchClientMetadata?: (url: string) => Promise<unknown>;
   /** More remote MCP tool modules, beside the platform's own (tests). */
   mcpExtraTools?: Array<(add: AddMcpTool) => void>;
-  /** Service API webhooks (spec §8): the safe fetch's seams and the worker's interval (tests; default the real network, 5 s). */
-  webhooks?: { fetch?: SafeFetchDeps; intervalMs?: number };
+  /**
+   * Service API webhooks (spec §8): the safe fetch's seams, the worker's interval and the pending jobs' sweep interval (tests;
+   * default the real network, 5 s and 30 s).
+   */
+  webhooks?: { fetch?: SafeFetchDeps; intervalMs?: number; sweepMs?: number };
 }
 
 /** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
@@ -335,8 +338,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       } finally { storage.close(); }
     });
   }
-  // Service API webhooks: before the cores close (a job they cancel on the way out is no client's cancel: no event), the
-  // events still waiting for their final cost are dropped and the deliveries in flight given up (still due after a restart).
+  // Service API webhooks: before the cores close, the jobs still waiting for their final cost stop waiting (they stay pending:
+  // the next start's sweep writes their events; a job the cores cut on the way out reads interrupted) and the deliveries in
+  // flight are given up (still due after a restart).
   const webhooksClosing = new AbortController();
   const webhookWorker = startWebhookWorker({ outbox: svcOutbox, clients: serviceClients, fetch: deps.webhooks?.fetch ?? {}, now, ...(deps.webhooks?.intervalMs ? { intervalMs: deps.webhooks.intervalMs } : {}) });
   app.addHook('preClose', async () => { webhooksClosing.abort(); await webhookWorker.stop(); });
@@ -439,14 +443,24 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       const a = app.server.address();
       return a && typeof a === 'object' ? `http://${a.family === 'IPv6' ? `[${a.address}]` : a.address}:${a.port}` : 'http://localhost';
     };
-    const unsubscribe = host.onServiceJobSettled(jobEventProducer({
-      outbox: svcOutbox, objects: serviceObjects, clients: serviceClients, signal: webhooksClosing.signal, logError,
+    const jobEvents = jobEventProducer({
+      outbox: svcOutbox, objects: serviceObjects, clients: serviceClients, signal: webhooksClosing.signal, now, logError,
       contextFor: (client) => ({
         client, objects: serviceObjects, origin: eventOrigin(), downloads: (id) => new DownloadArea(join(deps.dataDir, 'downloads', id), now),
         call: createSvcCaller(app, { secret: svcSecret, clientId: client.id, ip: '127.0.0.1', host: undefined }),
       }),
-    }));
-    app.addHook('preClose', async () => unsubscribe());
+    });
+    const unsubscribe = host.onServiceJobSettled(jobEvents.settled);
+    // The jobs still without their event (settled while the server was down, cut by a shutdown, left by an error): once the
+    // app is ready (its in-process calls need it), then every `sweepMs`.
+    const sweep = () => { if (!webhooksClosing.signal.aborted) jobEvents.sweep().catch(logError); };
+    let sweepTimer: NodeJS.Timeout | null = null;
+    app.addHook('onReady', async () => {
+      setImmediate(sweep);
+      sweepTimer = setInterval(sweep, deps.webhooks?.sweepMs ?? 30_000);
+      sweepTimer.unref();
+    });
+    app.addHook('preClose', async () => { unsubscribe(); if (sweepTimer) clearInterval(sweepTimer); });
   }
   // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
   registerPreviewLinks(app, { origin: deps.origin, preview });

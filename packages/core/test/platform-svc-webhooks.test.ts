@@ -20,8 +20,11 @@ import { Accounts } from '../src/platform/accounts.ts';
 import { buildPlatformApp } from '../src/platform/app.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { ServerJobGate } from '../src/platform/server-job-gate.ts';
+import { McpToolError } from '../src/platform/mcp/tools/registry.ts';
 import { ServiceClients } from '../src/platform/svc/clients.ts';
-import { signWebhook, startWebhookWorker, SvcOutbox, WEBHOOK_GIVE_UP_MS } from '../src/platform/svc/webhooks.ts';
+import type { SvcContext } from '../src/platform/svc/facade.ts';
+import { ServiceObjects } from '../src/platform/svc/objects.ts';
+import { jobEventProducer, signWebhook, startWebhookWorker, SvcOutbox, WEBHOOK_GIVE_UP_MS } from '../src/platform/svc/webhooks.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { fetchTransport, type SafeFetchDeps, type Transport } from '../src/providers/safe-fetch.ts';
@@ -40,6 +43,7 @@ interface Hit { headers: IncomingHttpHeaders; body: string }
 class Receiver {
   hits: Hit[] = [];
   status: () => number = () => 200;
+  headers: Record<string, string> = {};
   private server!: Server;
   port = 0;
   async start(): Promise<void> {
@@ -48,7 +52,7 @@ class Receiver {
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
         this.hits.push({ headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
-        res.writeHead(this.status()).end('ok');
+        res.writeHead(this.status(), this.headers).end('ok');
       });
     });
     await new Promise<void>((ok) => this.server.listen(0, '127.0.0.1', ok));
@@ -140,6 +144,7 @@ describe('outbox and worker', () => {
     expect(failed.map((r) => r.eventId)).toEqual([event.eventId]);
     expect(clock - created).toBe(WEBHOOK_GIVE_UP_MS);
     expect(failed[0]!.failedAt).toBe(clock);
+    expect(failed[0]!.lastError).toBe('http-500');
     // Every attempt sent the very same bytes.
     expect(new Set(receiver.hits.map((h) => h.body)).size).toBe(1);
     expect(outbox.due(clock + 10 * HOUR)).toHaveLength(0);
@@ -163,8 +168,8 @@ describe('outbox and worker', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(calls).toBe(1);
     await vi.advanceTimersByTimeAsync(10_500);
-    const row = p.db.prepare('SELECT attempts, delivered_at, next_at FROM svc_outbox WHERE event_id = ?').get(event.eventId) as { attempts: number; delivered_at: number | null; next_at: number };
-    expect(row).toEqual({ attempts: 1, delivered_at: null, next_at: clock + 10_000 });
+    const row = p.db.prepare('SELECT attempts, delivered_at, next_at, last_error FROM svc_outbox WHERE event_id = ?').get(event.eventId) as { attempts: number; delivered_at: number | null; next_at: number };
+    expect(row).toEqual({ attempts: 1, delivered_at: null, next_at: clock + 10_000, last_error: 'timeout' });
   });
 
   it('a webhook URL resolving to a private address is never called', async () => {
@@ -175,8 +180,8 @@ describe('outbox and worker', () => {
     stop = startWebhookWorker({ outbox, clients, fetch: toReceiver(receiver), now, intervalMs: 10 }).stop;
     await vi.waitFor(() => {
       for (const e of events) {
-        const row = p.db.prepare('SELECT attempts, delivered_at FROM svc_outbox WHERE event_id = ?').get(e.eventId) as { attempts: number; delivered_at: number | null };
-        expect(row).toEqual({ attempts: 1, delivered_at: null });
+        const row = p.db.prepare('SELECT attempts, delivered_at, last_error FROM svc_outbox WHERE event_id = ?').get(e.eventId) as { attempts: number; delivered_at: number | null };
+        expect(row).toEqual({ attempts: 1, delivered_at: null, last_error: 'blocked-address' });
       }
     }, { timeout: 5000, interval: 10 });
     expect(receiver.hits).toHaveLength(0);
@@ -185,11 +190,108 @@ describe('outbox and worker', () => {
   it('a redirect is not a delivery (no hop is followed)', async () => {
     const { clients, outbox, client } = setup();
     receiver.status = () => 307;
+    receiver.headers = { location: 'https://hooks.trion.test/elsewhere' };
     const event = outbox.enqueue(client.id, 'job.done', { jobId: 'j_r', costUsd: 0 });
     stop = startWebhookWorker({ outbox, clients, fetch: toReceiver(receiver), now, intervalMs: 10 }).stop;
-    await vi.waitFor(() => expect((p.db.prepare('SELECT attempts FROM svc_outbox WHERE event_id = ?').get(event.eventId) as { attempts: number }).attempts).toBe(1), { timeout: 5000, interval: 10 });
+    await vi.waitFor(() => expect(p.db.prepare('SELECT attempts, last_error FROM svc_outbox WHERE event_id = ?').get(event.eventId)).toEqual({ attempts: 1, last_error: 'redirect' }), { timeout: 5000, interval: 10 });
     expect(receiver.hits).toHaveLength(1);
     expect(outbox.due(clock + 10_000)).toHaveLength(1);
+  });
+});
+
+describe('job events (durable)', () => {
+  let dir: string;
+  let p: PlatformDb;
+  let clock: number;
+  const now = () => clock;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ms-svc-hooks-jobs-'));
+    p = openPlatformDb(dir);
+    p.db.prepare(`INSERT INTO users (id, email, name, password_hash, is_admin, disabled, created_at) VALUES ('u1','u1@x.test','N','h',0,0,1)`).run();
+    clock = Date.UTC(2026, 11, 23, 12);
+  });
+  afterEach(() => { p.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  /** A client with a creative and a settled job; `core` answers the core's job read (the test changes it). */
+  const setup = () => {
+    const ws = new Workspaces(p, dir, now).create('A', 'u1').id;
+    const clients = new ServiceClients(p.db, randomBytes(32), now);
+    const client = clients.create(ws, 'Trion', 'u1', HOOK).client;
+    const objects = new ServiceObjects(p.db, now);
+    const outbox = new SvcOutbox(p.db, now);
+    const base = { clientId: client.id, workspaceId: ws, projectSlug: 'acme' };
+    objects.add({ ...base, kind: 'project', externalRef: 'p-1', internalId: 'acme' });
+    const creative = objects.add({ ...base, kind: 'creative', externalRef: 'c-1', internalId: 'spring', meta: { kind: 'single' } });
+    const job = objects.add({ ...base, kind: 'job', externalRef: null, internalId: '11111111-1111-4111-8111-111111111111', meta: { creativeId: creative.publicId } });
+    const state = { reads: 0, core: async (): Promise<unknown> => ({ job: null, outcome: { state: 'succeeded', savedVersion: 1, stopped: false, outcome: 'done' }, costUsd: 0.25, final: true }) };
+    const ctx = (): SvcContext => ({
+      client, objects, origin: 'https://ms.test', downloads: () => { throw new Error('not used'); },
+      call: (async () => { state.reads++; return state.core(); }) as SvcContext['call'],
+    });
+    let closing = new AbortController();
+    const errors: unknown[] = [];
+    const producer = () => jobEventProducer({ outbox, objects, clients, contextFor: ctx, signal: closing.signal, now, logError: (e) => errors.push(e), pollMs: 5 });
+    const rows = () => p.db.prepare('SELECT type, body FROM svc_outbox').all() as Array<{ type: string; body: string }>;
+    const restart = () => { closing.abort(); closing = new AbortController(); };
+    return { ws, job, creative, state, producer, rows, restart, errors };
+  };
+
+  it('a transient error reading the job is retried by the next sweep and delivered once', async () => {
+    const { ws, job, state, producer, rows, errors } = setup();
+    state.core = async () => { throw new McpToolError(500, 'internal', 'boom'); };
+    const jobs = producer();
+    jobs.settled(ws, job.internalId);
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    expect(rows()).toHaveLength(0);
+    state.core = async () => ({ job: null, outcome: { state: 'succeeded', savedVersion: 1, stopped: false, outcome: 'done' }, costUsd: 0.25, final: true });
+    await jobs.sweep();
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    // Settled again, swept again: still one event.
+    jobs.settled(ws, job.internalId);
+    await jobs.sweep();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(rows()).toHaveLength(1);
+    expect(JSON.parse(rows()[0]!.body)).toMatchObject({ type: 'job.done', jobId: job.publicId, versionId: `${job.meta!.creativeId}.v1`, costUsd: 0.25, projectId: expect.stringMatching(/^p_/) });
+  });
+
+  it('a restart during the wait for the final cost: the sweep after it writes the event, the wait counted from the first sighting', async () => {
+    const { ws, job, state, producer, rows, restart } = setup();
+    state.core = async () => ({ job: null, outcome: { state: 'succeeded', savedVersion: 1, stopped: false, outcome: 'done' }, costUsd: 0.1, final: false });
+    producer().settled(ws, job.internalId);
+    await vi.waitFor(() => expect(state.reads).toBeGreaterThan(2));
+    expect(rows()).toHaveLength(0);
+    restart();
+    // After the restart, 9 minutes after the first sighting: still waiting.
+    clock += 9 * 60_000;
+    const again = producer();
+    await again.sweep();
+    const before = state.reads;
+    await vi.waitFor(() => expect(state.reads).toBeGreaterThan(before + 2));
+    expect(rows()).toHaveLength(0);
+    // 10 minutes after it: sent with the cost so far.
+    clock += 60_000;
+    await vi.waitFor(() => expect(rows()).toHaveLength(1));
+    expect(JSON.parse(rows()[0]!.body)).toMatchObject({ type: 'job.done', costUsd: 0.1 });
+    restart();
+    await producer().sweep();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('a job still queued or running is left pending; a job whose creative is gone is no longer pending', async () => {
+    const { ws, job, state, producer, rows } = setup();
+    state.core = async () => ({ job: { id: job.internalId, kind: 'creative', state: 'running' }, outcome: null, costUsd: 0, final: false });
+    const jobs = producer();
+    jobs.settled(ws, job.internalId);
+    await vi.waitFor(() => expect(state.reads).toBe(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(rows()).toHaveLength(0);
+    expect(new SvcOutbox(p.db, now).pendingJobs().map((j) => j.publicId)).toEqual([job.publicId]);
+    state.core = async () => { throw new McpToolError(404, 'not-found', 'Not found.'); };
+    await jobs.sweep();
+    await vi.waitFor(() => expect(new SvcOutbox(p.db, now).pendingJobs()).toHaveLength(0));
+    expect(rows()).toHaveLength(0);
   });
 });
 
@@ -231,7 +333,7 @@ describe('job events through the platform', () => {
     });
     app = await buildPlatformApp({
       dataDir: dir, secretKey: key, insecureCookies: true, workspaceHost: host, logError: (e) => { console.error(e); },
-      now: () => Date.now() + shift, webhooks: { fetch: toReceiver(receiver), intervalMs: 50 },
+      now: () => Date.now() + shift, webhooks: { fetch: toReceiver(receiver), intervalMs: 50, sweepMs: 200 },
     });
     await app.listen({ port: 0, host: '127.0.0.1' });
     return app;
@@ -354,6 +456,53 @@ describe('job events through the platform', () => {
     expect(receiver.hits).toHaveLength(3);
   });
 
+  it('a job cut by a shutdown gets job.failed (interrupted) after the restart, once', async () => {
+    const { call, secret } = await setup();
+    const project = (await call('POST', '/projects', { externalRef: 'p-cut', name: 'Cut' })).json().projectId as string;
+    const r = await call('POST', `/projects/${project}/creatives`, { externalRef: 'cut', brief: 'Spring sale', kind: 'single' });
+    expect(r.statusCode, r.body).toBe(201);
+    const { jobId } = r.json() as { jobId: string };
+    await runner.next(runner.runs.length); // the turn runs; the server stops before it ends
+    await app!.close();
+    app = null;
+    expect(receiver.hits).toHaveLength(0);
+    await boot();
+    await vi.waitFor(() => expect(receiver.hits).toHaveLength(1), { timeout: 20_000, interval: 50 });
+    expect(verify(secret, receiver.hits[0]!)).toBe(true);
+    expect(JSON.parse(receiver.hits[0]!.body)).toMatchObject({ type: 'job.failed', jobId, status: 'failed', error: { code: 'interrupted' } });
+    expect((await call('GET', `/jobs/${jobId}`)).json()).toMatchObject({ status: 'failed', error: { code: 'interrupted' } });
+    await new Promise((res) => setTimeout(res, 800)); // several sweeps
+    expect(receiver.hits).toHaveLength(1);
+  });
+
+  it('a restart while the event waits for the final cost: the event is still delivered after it', async () => {
+    const { call } = await setup();
+    const project = (await call('POST', '/projects', { externalRef: 'p-wait', name: 'Wait' })).json().projectId as string;
+    const r = await call('POST', `/projects/${project}/creatives`, { externalRef: 'wait', brief: 'Spring sale', kind: 'single' });
+    const { jobId, creativeId } = r.json() as { jobId: string; creativeId: string };
+    const run = await runner.next(runner.runs.length);
+    // Only a live estimate, no final usage: the ledger line has no known cost, the job's cost is not final, the event waits.
+    run.emit({ kind: 'usage', live: true, tokens: { input: 10, output: 100, cacheRead: 0, cacheWrite: 0 }, costUsd: null });
+    const block = parseStudioBlock(run.req.prompt)!;
+    for (const f of block.formats) {
+      const d = join(run.req.cwd, f.compositionDir!);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'composition.json'), JSON.stringify({ $schema: 'motion-studio/composition@1', width: f.width, height: f.height, fps: 30, duration: 0, background: '#112233', fonts: [], scenes: [], tracks: [] }));
+    }
+    run.finish({ write: false });
+    await vi.waitFor(async () => expect((await call('GET', `/jobs/${jobId}`)).json().status).toBe('done'), { timeout: 20_000, interval: 200 });
+    await new Promise((res) => setTimeout(res, 500));
+    expect(receiver.hits).toHaveLength(0);
+    await app!.close();
+    app = null;
+    shift += 11 * 60_000; // past the 10 minutes' wait
+    await boot();
+    await vi.waitFor(() => expect(receiver.hits).toHaveLength(1), { timeout: 20_000, interval: 50 });
+    expect(JSON.parse(receiver.hits[0]!.body)).toMatchObject({ type: 'job.done', jobId, versionId: `${creativeId}.v1` });
+    await new Promise((res) => setTimeout(res, 800));
+    expect(receiver.hits).toHaveLength(1);
+  });
+
   it('after 24 h a failed event is listed for the workspace admins', async () => {
     const { ws, admin, clientId } = await setup();
     receiver.status = () => 500;
@@ -367,7 +516,7 @@ describe('job events through the platform', () => {
       listed = r.json().events;
       expect(listed).toHaveLength(1);
     }, { timeout: 5000, interval: 50 });
-    expect(listed[0]).toMatchObject({ eventId: event.eventId, type: 'job.failed', attempts: 1, event: { eventId: event.eventId, jobId: 'j_a' } });
+    expect(listed[0]).toMatchObject({ eventId: event.eventId, type: 'job.failed', attempts: 1, lastError: 'http-500', event: { eventId: event.eventId, jobId: 'j_a' } });
     expect((await admin(`/api/w/${ws}/service-clients/nope/failed-events`)).statusCode).toBe(404);
   });
 });

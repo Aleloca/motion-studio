@@ -127,8 +127,12 @@ describe('platform db', () => {
     expect(again.db.prepare('SELECT COUNT(*) AS n FROM users').get()).toEqual({ n: 1 });
     again.db.prepare(`INSERT INTO service_clients (id, workspace_id, name, key_prefix, key_hash, created_by, created_at) VALUES ('c1','w1','Trion','mss_abcdefgh','h','u1',1)`).run();
     expect(() => again.db.prepare(`INSERT INTO service_objects (public_id, client_id, kind, external_ref, workspace_id, internal_id, created_at) VALUES ('p','c1','video','x','w1','i',1)`).run()).toThrow();
+    // A job's webhook marks and the outbox's last failure reason (Task 7).
+    again.db.prepare(`INSERT INTO service_objects (public_id, client_id, kind, external_ref, workspace_id, internal_id, created_at, event_at, settled_seen_at) VALUES ('j','c1','job',NULL,'w1','i',1,NULL,2)`).run();
+    again.db.prepare(`INSERT INTO svc_outbox (event_id, client_id, type, body, created_at, next_at, last_error) VALUES ('e','c1','job.done','{}',1,1,'http-500')`).run();
     again.db.prepare(`DELETE FROM workspaces WHERE id = 'w1'`).run();
     expect(again.db.prepare('SELECT COUNT(*) AS n FROM service_clients').get()).toEqual({ n: 0 });
+    expect(again.db.prepare('SELECT COUNT(*) AS n FROM svc_outbox').get()).toEqual({ n: 0 });
     again.close();
   });
 

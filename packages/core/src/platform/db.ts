@@ -443,9 +443,14 @@ const MIGRATIONS: Record<number, string> = {
       created_at INTEGER NOT NULL,
       purged_at INTEGER,
       meta TEXT,
+      -- A job's webhook event (spec §8): when it was written (or given up: its creative is gone), and when the platform first
+      -- saw the job settled (the start of its wait for the final cost). Null: not yet.
+      event_at INTEGER,
+      settled_seen_at INTEGER,
       UNIQUE (client_id, kind, external_ref)
     );
     CREATE INDEX IF NOT EXISTS service_objects_client_kind ON service_objects (client_id, kind, created_at);
+    CREATE INDEX IF NOT EXISTS service_objects_job_event ON service_objects (workspace_id) WHERE kind = 'job' AND event_at IS NULL AND purged_at IS NULL;
     CREATE TABLE IF NOT EXISTS svc_idempotency (
       client_id TEXT NOT NULL REFERENCES service_clients(id) ON DELETE CASCADE,
       route TEXT NOT NULL,
@@ -466,7 +471,9 @@ const MIGRATIONS: Record<number, string> = {
       attempts INTEGER NOT NULL DEFAULT 0,
       next_at INTEGER NOT NULL,
       delivered_at INTEGER,
-      failed_at INTEGER
+      failed_at INTEGER,
+      -- Why the last attempt failed (http-500, timeout, blocked-address, redirect, network, no-url, revoked).
+      last_error TEXT
     );
     CREATE INDEX IF NOT EXISTS svc_outbox_due ON svc_outbox (next_at) WHERE delivered_at IS NULL AND failed_at IS NULL;
   `,

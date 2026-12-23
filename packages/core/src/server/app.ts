@@ -655,7 +655,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const turnOutcomes = new TurnOutcomeStore(configDir);
   turns.onTurnSettled(async (ref, jobId, outcome) => {
     if (!(await automaticProject(ref))) return;
-    await turnOutcomes.record(ref, jobId, outcome);
+    // A turn the core's own close cancelled is no one's cancel: interrupted, as a job lost to a restart reads.
+    const ended = shutdown.signal.aborted && outcome.outcome === 'cancelled' ? { ...outcome, outcome: 'failed' as const, errorCode: 'interrupted' } : outcome;
+    await turnOutcomes.record(ref, jobId, ended);
     serviceJobSettled(jobId);
   });
   const svcJobs = {

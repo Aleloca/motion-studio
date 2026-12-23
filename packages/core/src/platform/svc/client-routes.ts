@@ -7,12 +7,15 @@ import { PlatformError, requireTotpIfNeeded } from '../guards.ts';
 import type { ServiceClients } from './clients.ts';
 import type { SvcOutbox } from './webhooks.ts';
 
-/** A webhook goes to a public https address only (the core's own safe-URL check for private hosts). */
+/**
+ * A webhook goes to a public https address only (the core's own safe-URL check for private hosts), on the default port
+ * (the safe fetch that sends it allows no other: `:443` is normalized away, any other port is refused here).
+ */
 function checkWebhookUrl(raw: string | null | undefined): string | null {
   if (raw === null || raw === undefined || raw === '') return null;
   let u: URL | undefined;
   try { u = new URL(raw); } catch { /* invalid */ }
-  if (!u || u.protocol !== 'https:' || u.username !== '' || u.password !== '' || isPrivateHost(u.hostname)) {
+  if (!u || u.protocol !== 'https:' || u.username !== '' || u.password !== '' || u.port !== '' || isPrivateHost(u.hostname)) {
     throw new PlatformError(400, 'webhook-url', t().platform.serviceWebhookUrlInvalid);
   }
   return u.href;
@@ -89,7 +92,7 @@ export function registerServiceClientRoutes(scope: FastifyInstance, ctx: Platfor
     return {
       events: outbox.failed(c.id).map((r) => ({
         eventId: r.eventId, type: r.type, createdAt: new Date(r.createdAt).toISOString(), attempts: r.attempts,
-        failedAt: new Date(r.failedAt!).toISOString(), event: JSON.parse(r.body) as unknown,
+        failedAt: new Date(r.failedAt!).toISOString(), lastError: r.lastError, event: JSON.parse(r.body) as unknown,
       })),
     };
   });

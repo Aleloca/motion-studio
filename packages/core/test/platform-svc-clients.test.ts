@@ -165,4 +165,19 @@ describe('service client routes', () => {
     const ok = await call('POST', base, { name: 'X' });
     expect((await call('PATCH', `${base}/${ok.json().client.id}`, { webhookUrl: 'http://x.example' })).statusCode).toBe(400);
   });
+
+  it('a webhook URL on another port than 443 is refused 400 (the safe fetch would never reach it); :443 is the default', async () => {
+    const { ws, admin, as } = await setup();
+    const call = await as(admin.email);
+    const base = `/api/w/${ws}/service-clients`;
+    for (const url of ['https://trion.example:8443/hook', 'https://trion.example:80/hook', 'https://trion.example:1/hook']) {
+      const res = await call('POST', base, { name: 'X', webhookUrl: url });
+      expect(res.statusCode, url).toBe(400);
+      expect(res.json().code, url).toBe('webhook-url');
+    }
+    const ok = await call('POST', base, { name: 'X', webhookUrl: 'https://trion.example:443/hook' });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json().client.webhookUrl).toBe('https://trion.example/hook');
+    expect((await call('PATCH', `${base}/${ok.json().client.id}`, { webhookUrl: 'https://trion.example:8443/hook' })).statusCode).toBe(400);
+  });
 });
