@@ -87,6 +87,20 @@ describe('client calls', () => {
     expect(s.calls[0]!.headers.authorization).toBe(`Key ${KEY}`);
     await expect(hfEstimate(setup([json({ usd: 'abc' })]).d, 'a/b', {})).rejects.toBeInstanceOf(ProviderError);
   });
+  it('a description answer (Kling, Seedance, as seen live) is priced from its per-second rates', async () => {
+    const kling = { type: 'description', pricing_description: 'Rates in USD per video second: 480p draft: $0.049; 1080p: $0.197. Total price = selected rate × output duration in seconds.\n\nA draft and its finalization are billed separately: the 480p draft at $0.049 per second, then Finalize Draft at $0.197 per second of the draft. Generating at 1080p directly costs $0.197 per second with no draft charge.' };
+    const seedance = { type: 'description', pricing_description: 'Standard self-serve rates in USD per video second: 480p: $0.1177; 720p: $0.2647; 1080p: $0.6518, 4K: $1.1052. Total price = selected rate × output duration in seconds.' };
+    expect(await hfEstimate(setup([json(kling)]).d, 'kling-video/v4.5-preview/text-to-video', { prompt: 'x', duration: 5, resolution: '480p', draft: true })).toBeCloseTo(0.245, 6);
+    expect(await hfEstimate(setup([json(kling)]).d, 'kling-video/v4.5-preview/image-to-video', { duration: 10, resolution: '1080p' })).toBeCloseTo(1.97, 6);
+    expect(await hfEstimate(setup([json(seedance)]).d, 'bytedance/seedance-2.5/text-to-video', { prompt: 'x', duration: 5, resolution: '720p' })).toBeCloseTo(1.3235, 6);
+    // A text that cannot be read: the rates copied from those answers.
+    expect(await hfEstimate(setup([json({ type: 'description', pricing_description: 'see the console' })]).d, 'bytedance/seedance-2.5/text-to-video', { duration: 4, resolution: '1080p' })).toBeCloseTo(2.6072, 6);
+    // Neither: no price, refused.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(hfEstimate(setup([json({ type: 'description', pricing_description: 'n/a' })]).d, 'minimax/h3/text-to-video', { duration: 5, resolution: '2K' })).rejects.toBeInstanceOf(ProviderError);
+    } finally { warn.mockRestore(); }
+  });
   it('an unreadable estimate names the fields received, and logs the answer without the key', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {

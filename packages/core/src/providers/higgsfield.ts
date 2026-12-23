@@ -135,7 +135,6 @@ const jsonInit = (d: HfDeps, method: string, body?: unknown, extra: Record<strin
   ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...(signal ? { signal } : {}),
 });
 
-/** The price Higgsfield quotes for a call, in USD. */
 /** The top-level field names of an answer with their JSON types (`usd:number, credits:object`), or what it is when not an object. */
 export function answerFields(v: unknown): string {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v;
@@ -145,9 +144,42 @@ export function answerFields(v: unknown): string {
 }
 const safeJson = (v: unknown): string => { try { return JSON.stringify(v) ?? String(v); } catch { return String(v); } };
 
+/**
+ * Seen live on 2026-12-23: for some models (Kling 4.5, Seedance 2.5) `/estimate` answers no figure but
+ * `{ "type": "description", "pricing_description": "Rates in USD per video second: 480p draft: $0.049; 1080p: $0.197. ..." }`.
+ * The rates are read from that text; when it cannot be read, from these, copied from those answers.
+ */
+export const HF_RATES_USD_PER_SEC: Record<string, Record<string, number>> = {
+  'kling-video/v4.5-preview': { '480p draft': 0.049, '1080p': 0.197 },
+  'bytedance/seedance-2.5': { '480p': 0.1177, '720p': 0.2647, '1080p': 0.6518 },
+};
+
+/** The rate key of a body: its resolution, with ` draft` for a draft (`480p draft`). */
+const rateKey = (body: Record<string, unknown>): string | null =>
+  typeof body.resolution === 'string' ? `${body.resolution}${body.draft === true ? ' draft' : ''}`.toLowerCase() : null;
+
+/** The per-second rate for `key` in a pricing description (`480p draft: $0.049; 1080p: $0.197`), or null. */
+export function rateFromDescription(text: string, key: string): number | null {
+  for (const m of text.matchAll(/(\d+p|\dk)(\s+draft)?\s*:\s*\$\s*(\d+(?:\.\d+)?)/gi)) {
+    if (`${m[1]}${m[2] ? ' draft' : ''}`.toLowerCase() === key) return Number(m[3]);
+  }
+  return null;
+}
+
+/** The price of a body from a description answer: the rate for its resolution × its duration; null when unknown. */
+function priceFromDescription(endpoint: string, body: Record<string, unknown>, description: unknown): number | null {
+  const key = rateKey(body);
+  const seconds = typeof body.duration === 'number' ? body.duration : null;
+  if (!key || seconds === null) return null;
+  const family = endpoint.split('/').slice(0, -1).join('/');
+  const rate = (typeof description === 'string' ? rateFromDescription(description, key) : null) ?? HF_RATES_USD_PER_SEC[family]?.[key] ?? null;
+  return rate === null ? null : Math.round(rate * seconds * 1e6) / 1e6;
+}
+
 export async function hfEstimate(d: HfDeps, endpoint: string, body: Record<string, unknown>): Promise<number> {
-  const r = await call<{ usd?: unknown }>(d, `${BASE}/estimate/${endpoint}`, jsonInit(d, 'POST', body));
-  const n = typeof r.usd === 'string' && r.usd.trim() !== '' ? Number(r.usd) : r.usd;
+  const r = await call<{ usd?: unknown; type?: unknown; pricing_description?: unknown }>(d, `${BASE}/estimate/${endpoint}`, jsonInit(d, 'POST', body));
+  const quoted = typeof r.usd === 'string' && r.usd.trim() !== '' ? Number(r.usd) : r.usd;
+  const n = quoted === undefined && r.type === 'description' ? priceFromDescription(endpoint, body, r.pricing_description) : quoted;
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) {
     // The documented answer is `{ "usd": "0.094" }`. Anything else: its field names and types go in the message, and the
     // answer itself (redacted, cut short) in the server log, so the real format can be read without the key.
