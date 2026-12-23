@@ -41,7 +41,9 @@ function sha256Of(key: string, path: string): Promise<string> {
  * the job exported, in the creative's order.
  */
 export async function svcExportFiles(ctx: SvcContext, job: SvcObject, creative: SvcObject, download: ExportDownload): Promise<SvcFile[]> {
-  const formats = (job.meta?.export as { formats?: unknown } | undefined)?.formats;
+  const recorded = job.meta?.export as { formats?: unknown; slides?: unknown } | undefined;
+  const formats = recorded?.formats;
+  const slides = Array.isArray(recorded?.slides) ? recorded.slides as number[] : [];
   if (!Array.isArray(formats)) return [];
   const area = ctx.downloads(job.workspaceId);
   const view = area.list(download.id);
@@ -55,7 +57,7 @@ export async function svcExportFiles(ctx: SvcContext, job: SvcObject, creative: 
     const path = file ? area.file(download.id, file.name)?.path : undefined;
     if (!file || !path) continue;
     files.push({
-      slide: carousel ? i + 1 : null, format, url: downloadLink(ctx.origin, job.workspaceId, job.projectSlug, download.id, file.name, view.expiresAt),
+      slide: carousel ? slides[i] ?? i + 1 : null, format, url: downloadLink(ctx.origin, job.workspaceId, job.projectSlug, download.id, file.name, view.expiresAt),
       expiresAt, sha256: await sha256Of(`${download.id}/${file.name}`, path), bytes: file.size,
     });
   }

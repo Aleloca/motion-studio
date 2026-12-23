@@ -204,7 +204,7 @@ describe('creatives and jobs', () => {
     const run1 = await runner.next(1);
     // The automatic turn was told it is one, and the slides are its formats.
     expect(run1.req.prompt).toContain('This is an automatic project');
-    expect(writeCompositions(run1)).toEqual(['instagram-post-4x5', 'instagram-post-4x5@2', 'instagram-post-4x5@3']);
+    expect(writeCompositions(run1)).toEqual(['instagram-image-4x5', 'instagram-image-4x5@2', 'instagram-image-4x5@3']);
     await s.coreState(jobId, 'running');
     expect((await s.A('GET', `/jobs/${jobId}`)).json()).toMatchObject({ status: 'running' });
     finishRun(run1, 0.03);

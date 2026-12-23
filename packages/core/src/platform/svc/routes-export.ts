@@ -8,8 +8,8 @@ import { creativePath, own, param, parseVersionId, SVC_JOB_LIMIT, withJobSlot } 
 /**
  * Service API (spec §4, export): a version of the client's creative exported as a job. The job is the core's own export job
  * (rendering first what is not rendered yet, then staging the files in a download that lasts 24 h); its files come back in
- * `GET /jobs/:j` (routes-creatives.ts, `svcExportFiles`). `job.meta.export.formats` are the formats exported, in the
- * creative's order: they give each file its slide and format.
+ * `GET /jobs/:j` (routes-creatives.ts, `svcExportFiles`). `job.meta.export` has the formats exported (in the creative's order) and each one's slide: its
+ * 1-based position in the creative's full list of formats, whichever of them the version lacks.
  */
 
 const exportBody = z.object({
@@ -53,7 +53,7 @@ registerSvcRoute({
       if (!started) throw new SvcError(500, 'internal', 'Something went wrong on the server.');
       const job = ctx.objects.add({
         clientId: ctx.client.id, kind: 'job', externalRef: null, workspaceId: creative.workspaceId, projectSlug: creative.projectSlug, internalId: started.id,
-        meta: { creativeId: creative.publicId, export: { versionId: b.versionId, formats: wanted } },
+        meta: { creativeId: creative.publicId, export: { versionId: b.versionId, formats: wanted, slides: wanted.map((f) => brief.formats.indexOf(f) + 1) } },
       });
       return { job, creative, result: { status: 202, body: { jobId: job.publicId } } };
     });

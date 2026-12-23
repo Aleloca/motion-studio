@@ -5,7 +5,7 @@
  * creatives; a fake render engine writes the renders; the links are fetched through the platform like any client would.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -13,6 +13,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { scaledSize } from '@motion-studio/shared';
 import { noteCoreTemp } from '../src/core-temps.ts';
+import { CreativeStore } from '../src/creatives/creative-store.ts';
 import { parseStudioBlock } from '../src/creatives/prompt.ts';
 import { Git } from '../src/git.ts';
 import { NoMediaTools } from '../src/media/media-tools.ts';
@@ -102,13 +103,13 @@ async function setup() {
 }
 type Who = Awaited<ReturnType<typeof setup>>['A'];
 
-/** A composition for each format the run's prompt asks for (the post presets are video formats: a duration); the run ends. */
-const finishRun = (run: ControlledRun) => {
+/** A composition for each format the run's prompt asks for (a still has no duration); the run ends. */
+const finishRun = (run: ControlledRun, still: boolean) => {
   const block = parseStudioBlock(run.req.prompt)!;
   for (const f of block.formats) {
     const d = join(run.req.cwd, f.compositionDir!);
     mkdirSync(d, { recursive: true });
-    writeFileSync(join(d, 'composition.json'), JSON.stringify({ $schema: 'motion-studio/composition@1', width: f.width, height: f.height, fps: 30, duration: block.durationSec ?? 6, background: '#112233', fonts: [], scenes: [], tracks: [] }));
+    writeFileSync(join(d, 'composition.json'), JSON.stringify({ $schema: 'motion-studio/composition@1', width: f.width, height: f.height, fps: 30, duration: still ? 0 : (block.durationSec ?? 6), background: '#112233', fonts: [], scenes: [], tracks: [] }));
   }
   run.emit({ kind: 'usage', live: false, tokens: { input: 10, output: 100, cacheRead: 0, cacheWrite: 0 }, costUsd: 0.01 });
   run.finish({ write: false });
@@ -132,7 +133,8 @@ async function made(who: Who, ref: string, body: Record<string, unknown>) {
   const r = await who('POST', `/projects/${project}/creatives`, { externalRef: ref, brief: 'Spring sale', ...body });
   expect(r.statusCode, r.body).toBe(201);
   const { creativeId, jobId } = r.json() as { creativeId: string; jobId: string };
-  finishRun(await runner.next(runner.runs.length));
+  const still = body.kind !== 'reel';
+  finishRun(await runner.next(runner.runs.length), still);
   expect(await settled(who, jobId)).toMatchObject({ status: 'done', versionId: `${creativeId}.v1` });
   return { creativeId, versionId: `${creativeId}.v1` };
 }
@@ -158,13 +160,15 @@ describe('export', () => {
     const view = await settled(A, jobId);
     expect(view).toMatchObject({ jobId, status: 'done', creativeId });
     const files = view.files as Array<{ slide: number; format: string; url: string; expiresAt: string; sha256: string; bytes: number }>;
-    expect(files.map((f) => [f.slide, f.format])).toEqual([[1, 'instagram-post-4x5'], [2, 'instagram-post-4x5@2'], [3, 'instagram-post-4x5@3']]);
+    // The client's post names are the image presets (stills): png files.
+    expect(files.map((f) => [f.slide, f.format])).toEqual([[1, 'instagram-image-4x5'], [2, 'instagram-image-4x5@2'], [3, 'instagram-image-4x5@3']]);
+    for (const f of files) expect(new URL(f.url).pathname.endsWith('.png')).toBe(true);
     expect(new Set(files.map((f) => f.sha256)).size).toBe(3);
     for (const f of files) {
       const bytes = await download(f.url);
       expect(sha(bytes)).toBe(f.sha256);
       expect(bytes.length).toBe(f.bytes);
-      expect(bytes.toString()).toContain(`MP4 of ${f.format}`);
+      expect(bytes.toString()).toContain(`PNG of ${f.format}`);
       expect(Date.parse(f.expiresAt) - start).toBeGreaterThan(DAY - 60_000);
       expect(Date.parse(f.expiresAt) - Date.now()).toBeLessThanOrEqual(DAY);
     }
@@ -188,6 +192,40 @@ describe('export', () => {
     expect((await A('POST', `/creatives/${one.creativeId}/export`, { versionId: one.versionId, quality: 'ultra' })).statusCode).toBe(400);
   });
 
+  it('a single image exports one png, slide null', async () => {
+    const { A } = await setup();
+    const { creativeId, versionId } = await made(A, 'single-1', { kind: 'single', format: 'instagram-post-1x1' });
+    const started = await A('POST', `/creatives/${creativeId}/export`, { versionId });
+    expect(started.statusCode, started.body).toBe(202);
+    const view = await settled(A, started.json().jobId);
+    expect(view.status, JSON.stringify(view)).toBe('done');
+    expect(view.files).toHaveLength(1);
+    expect(view.files[0]).toMatchObject({ slide: null, format: 'instagram-image-1x1' });
+    expect(new URL(view.files[0].url).pathname.endsWith('.png')).toBe(true);
+    const bytes = await download(view.files[0].url);
+    expect(bytes.toString()).toContain('PNG of instagram-image-1x1');
+    expect(sha(bytes)).toBe(view.files[0].sha256);
+  });
+
+  it('a carousel version without its middle slide reports slides 1 and 3', async () => {
+    const { A } = await setup();
+    const { creativeId, versionId } = await made(A, 'post-gap', { kind: 'carousel', slides: [{ title: 'a' }, { title: 'b' }, { title: 'c' }] });
+    // The version lacks its middle slide (as a creative whose slide 2 was removed would).
+    const o = p.db.prepare('SELECT workspace_id, project_slug, internal_id FROM service_objects WHERE public_id = ?').get(creativeId) as { workspace_id: string; project_slug: string; internal_id: string };
+    const store = new CreativeStore(join(dir, 'workspaces', o.workspace_id, 'projects', o.project_slug));
+    const middle = 'instagram-image-4x5@2';
+    const manifest = join(store.outputsDir(o.internal_id, 1), 'manifest.json');
+    const m = JSON.parse(readFileSync(manifest, 'utf8')) as { compositions: Array<{ format: string }>; renders: Array<{ format: string }> };
+    writeFileSync(manifest, JSON.stringify({ ...m, compositions: m.compositions.filter((c) => c.format !== middle), renders: m.renders.filter((c) => c.format !== middle) }));
+    rmSync(join(store.outputsDir(o.internal_id, 1), 'compositions', middle), { recursive: true, force: true });
+    await store.updateVersion(o.internal_id, 1, (v) => ({ ...v, compositions: v.compositions!.filter((c) => c.format !== middle), outputs: v.outputs.filter((x) => x.format !== middle) }));
+    const started = await A('POST', `/creatives/${creativeId}/export`, { versionId });
+    expect(started.statusCode, started.body).toBe(202);
+    const view = await settled(A, started.json().jobId);
+    expect(view.status, JSON.stringify(view)).toBe('done');
+    expect(view.files.map((f: { slide: number; format: string }) => [f.slide, f.format])).toEqual([[1, 'instagram-image-4x5'], [3, 'instagram-image-4x5@3']]);
+  });
+
   it('a reel: one mp4 with slide null, at the quality asked for', async () => {
     const { A } = await setup();
     const { creativeId, versionId } = await made(A, 'reel-1', { kind: 'reel', scenes: [{ title: 'Open' }] });
@@ -200,6 +238,7 @@ describe('export', () => {
     expect(view.files[0]).toMatchObject({ slide: null, format: 'instagram-reel-9x16' });
     const bytes = await download(view.files[0].url);
     expect(bytes.toString()).toContain('MP4 of instagram-reel-9x16');
+    expect(new URL(view.files[0].url).pathname.endsWith('.mp4')).toBe(true);
     expect(sha(bytes)).toBe(view.files[0].sha256);
   });
 });

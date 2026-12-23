@@ -22,15 +22,15 @@ describe('svcCreativeBody', () => {
       slides: [{ title: 'Spring', text: 'Ride more', assetIds: ['a_photo'] }, { title: 'Sale' }, { title: 'Shop now', text: 'Link in bio' }],
       caption: 'Our spring sale is on',
     }), assets);
-    expect(body.brief.formats).toEqual(['instagram-post-4x5', 'instagram-post-4x5@2', 'instagram-post-4x5@3']);
-    expect(body.brief.formatLabels).toEqual({ 'instagram-post-4x5': 'Slide 1', 'instagram-post-4x5@2': 'Slide 2', 'instagram-post-4x5@3': 'Slide 3' });
+    expect(body.brief.formats).toEqual(['instagram-image-4x5', 'instagram-image-4x5@2', 'instagram-image-4x5@3']);
+    expect(body.brief.formatLabels).toEqual({ 'instagram-image-4x5': 'Slide 1', 'instagram-image-4x5@2': 'Slide 2', 'instagram-image-4x5@3': 'Slide 3' });
     expect(body.brief.assets).toEqual(['assets/logo.png', 'assets/photos/shop.jpg']);
     expect(body.brief.goal).toBe('Spring sale: 20% off every bike');
     expect(body.generate).toBe(true);
     // Slide i is told as format i, one series with a shared look; the caption is not drawn.
     const notes = body.brief.notes;
-    expect(notes).toContain('Slide 1 (format instagram-post-4x5)');
-    expect(notes).toContain('Slide 3 (format instagram-post-4x5@3)');
+    expect(notes).toContain('Slide 1 (format instagram-image-4x5)');
+    expect(notes).toContain('Slide 3 (format instagram-image-4x5@3)');
     expect(notes).toMatch(/one series with a shared look/);
     expect(notes).toContain('Assets: assets/photos/shop.jpg');
     expect(notes).toContain('Our spring sale is on');
@@ -40,8 +40,8 @@ describe('svcCreativeBody', () => {
   });
 
   it('formats default by kind: instagram-post-4x5 for single and carousel, instagram-reel-9x16 for story and reel', () => {
-    expect(svcCreativeBody(input({ kind: 'single' }), assets).brief.formats).toEqual(['instagram-post-4x5']);
-    expect(svcCreativeBody(input({ kind: 'carousel', slides: [{ title: 'a' }, { title: 'b' }] }), assets).brief.formats).toEqual(['instagram-post-4x5', 'instagram-post-4x5@2']);
+    expect(svcCreativeBody(input({ kind: 'single' }), assets).brief.formats).toEqual(['instagram-image-4x5']);
+    expect(svcCreativeBody(input({ kind: 'carousel', slides: [{ title: 'a' }, { title: 'b' }] }), assets).brief.formats).toEqual(['instagram-image-4x5', 'instagram-image-4x5@2']);
     expect(svcCreativeBody(input({ kind: 'story' }), assets).brief.formats).toEqual(['instagram-reel-9x16']);
     const reel = svcCreativeBody(input({ kind: 'reel', format: 'facebook-story-9x16', scenes: [{ title: 'Open', text: 'A bike', note: 'slow zoom' }, { title: 'Close' }] }), assets);
     expect(reel.brief.formats).toEqual(['facebook-story-9x16']);
@@ -85,5 +85,19 @@ describe('versionId', () => {
     expect(versionIdOf('c_abc', 3)).toBe('c_abc.v3');
     expect(parseVersionId('c_abc', 'c_abc.v3')).toBe(3);
     for (const bad of ['c_abc.v0', 'c_abc.v', 'c_abc.3', 'c_other.v3', 'c_abc.v3x', 'c_abc.v03', '', 'c_abc.v-1']) expect(parseVersionId('c_abc', bad), bad).toBeNull();
+  });
+
+  it('stills: the instagram post names become the image presets and ask for duration 0; facebook feed, story and reel keep their video preset', () => {
+    const post = svcCreativeBody(input({ kind: 'single', format: 'instagram-post-1x1' }), assets);
+    expect(post.brief.formats).toEqual(['instagram-image-1x1']);
+    expect(post.brief.notes).toContain('"duration": 0');
+    const feed = svcCreativeBody(input({ kind: 'single', format: 'facebook-feed-1x1' }), assets);
+    expect(feed.brief.formats).toEqual(['facebook-feed-1x1']);
+    expect(feed.brief.notes).not.toContain('"duration": 0');
+    for (const kind of ['story', 'reel'] as const) {
+      const b = svcCreativeBody(input({ kind }), assets);
+      expect(b.brief.formats).toEqual(['instagram-reel-9x16']);
+      expect(b.brief.notes).not.toContain('"duration": 0');
+    }
   });
 });

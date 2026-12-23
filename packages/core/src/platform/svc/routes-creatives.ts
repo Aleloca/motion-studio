@@ -198,7 +198,7 @@ registerSvcRoute({
         if (!made.job) throw new SvcError(500, 'internal', 'Something went wrong on the server.');
         const creative = ctx.objects.add({
           clientId: ctx.client.id, kind: 'creative', externalRef: b.externalRef, workspaceId: project.workspaceId, projectSlug: project.projectSlug, internalId: made.slug,
-          meta: { kind: b.kind, format: body.brief.formats[0]!, slides: b.kind === 'carousel' ? body.brief.formats.length : null },
+          meta: { kind: b.kind, format: b.format ?? SVC_KIND_FORMATS[b.kind][0]!, slides: b.kind === 'carousel' ? body.brief.formats.length : null },
         });
         const job = ctx.objects.add({
           clientId: ctx.client.id, kind: 'job', externalRef: null, workspaceId: project.workspaceId, projectSlug: project.projectSlug, internalId: made.job.id,
