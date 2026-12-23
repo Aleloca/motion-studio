@@ -23,7 +23,6 @@ function Clients() {
   const confirm = useConfirm();
   const base = `${apiBase()}/service-clients`;
   const [list, setList] = useState<ServiceClientView[] | null>(null);
-  const [failed, setFailed] = useState<Record<string, FailedEvent[]>>({});
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [secrets, setSecrets] = useState<Secrets | null>(null);
@@ -32,11 +31,6 @@ function Clients() {
   const load = useCallback(() => {
     call<ServiceClientView[]>('GET', base).then((l) => {
       setList(l);
-      for (const c of l) {
-        call<{ events: FailedEvent[] }>('GET', `${base}/${encodeURIComponent(c.id)}/failed-events`)
-          .then((r) => setFailed((f) => ({ ...f, [c.id]: r.events })))
-          .catch(() => undefined);
-      }
     }).catch((err) => setError(errorText(err, own)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base]);
@@ -59,8 +53,8 @@ function Clients() {
   const revoke = (c: ServiceClientView) => act(async () => { await call('DELETE', url(c)); });
   const purge = (c: ServiceClientView) => act(async () => {
     const r = await call<PurgeAnswer>('POST', url(c, '/purge-projects'));
-    const done = r.projects.filter((x) => x.status === 'purged').length;
-    setNote(p.purged({ done, running: r.projects.length - done }));
+    const count = (s: string) => r.projects.filter((x) => x.status === s).length;
+    setNote(p.purged({ done: count('purged'), running: count('pending'), failed: count('incomplete') + count('failed') }));
   });
 
   return (
@@ -73,15 +67,15 @@ function Clients() {
         {secrets ? <SecretsPanel secrets={secrets} onClose={() => setSecrets(null)} /> : null}
         {list === null ? (error ? null : <Spinner size={16} />) : list.length === 0 ? <p className="ms-platform-note">{p.empty}</p> : (
           <table className="ms-pf-table">
-            <thead><tr><th>{p.name}</th><th>{p.keyPrefix}</th><th>{p.webhook}</th><th>{p.lastUse}</th><th>{p.failed}</th><th>{p.actions}</th></tr></thead>
+            <thead><tr><th>{p.name}</th><th>{p.keyPrefix}</th><th>{p.webhook}</th><th>{p.lastUse}</th><th>{p.thisMonth}</th><th>{p.failed}</th><th>{p.actions}</th></tr></thead>
             <tbody>
               {list.map((c) => (
-                <ClientRow key={c.id} client={c} events={failed[c.id]}
+                <ClientRow key={c.id} client={c} eventsUrl={`${base}/${encodeURIComponent(c.id)}/failed-events`}
                   onRotateKey={() => confirm.ask(p.confirmRotateKey({ name: c.name }), () => void rotateKey(c))}
                   onRotateSecret={() => confirm.ask(p.confirmRotateSecret({ name: c.name }), () => void rotateSecret(c))}
                   onEdit={() => setEditing(c)}
                   onRevoke={() => confirm.ask(p.confirmRevoke({ name: c.name }), () => void revoke(c))}
-                  onPurge={() => confirm.ask(p.confirmPurge({ name: c.name }), () => void purge(c))} />
+                  onPurge={() => confirm.ask(p.confirmPurge({ name: c.name, count: c.projectCount }), () => void purge(c))} />
               ))}
             </tbody>
           </table>
@@ -97,14 +91,19 @@ function Clients() {
   );
 }
 
-function ClientRow({ client: c, events, onRotateKey, onRotateSecret, onEdit, onRevoke, onPurge }: {
-  client: ServiceClientView; events: FailedEvent[] | undefined;
+function ClientRow({ client: c, eventsUrl, onRotateKey, onRotateSecret, onEdit, onRevoke, onPurge }: {
+  client: ServiceClientView; eventsUrl: string;
   onRotateKey(): void; onRotateSecret(): void; onEdit(): void; onRevoke(): void; onPurge(): void;
 }) {
   const t = useT();
   const p = t.web.platform.platforms;
   const locale = useLocale();
   const [open, setOpen] = useState(false);
+  const [events, setEvents] = useState<FailedEvent[] | null>(null);
+  const toggle = () => {
+    setOpen(!open);
+    if (!open) call<{ events: FailedEvent[] }>('GET', eventsUrl).then((r) => setEvents(r.events)).catch(() => setEvents([]));
+  };
   const when = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(iso));
   const live = c.revokedAt === null;
   return (
@@ -114,10 +113,11 @@ function ClientRow({ client: c, events, onRotateKey, onRotateSecret, onEdit, onR
         <td><code>{c.keyPrefix}</code></td>
         <td>{c.webhookUrl ?? p.noWebhook}</td>
         <td>{c.lastUsedAt ? when(c.lastUsedAt) : p.never}</td>
+        <td>{new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' }).format(c.monthUsd)}</td>
         <td>
-          {events === undefined ? null : events.length === 0 ? p.failedCount({ count: 0 }) : (
-            <Button variant="ghost" aria-expanded={open} aria-label={open ? p.failedHide({ name: c.name }) : p.failedShow({ name: c.name })} onClick={() => setOpen(!open)}>
-              {p.failedCount({ count: events.length })}
+          {c.failedEvents === 0 ? p.failedCount({ count: 0 }) : (
+            <Button variant="ghost" aria-expanded={open} aria-label={open ? p.failedHide({ name: c.name }) : p.failedShow({ name: c.name })} onClick={toggle}>
+              {p.failedCount({ count: c.failedEvents })}
             </Button>
           )}
         </td>
@@ -131,15 +131,15 @@ function ClientRow({ client: c, events, onRotateKey, onRotateSecret, onEdit, onR
                 <Button variant="ghost" aria-label={p.revoke({ name: c.name })} onClick={onRevoke}>{p.revokeShort}</Button>
               </>
             ) : null}
-            <Button variant="ghost" aria-label={p.purge({ name: c.name })} onClick={onPurge}>{p.purgeShort}</Button>
+            <Button variant="ghost" disabled={c.projectCount === 0} aria-label={p.purge({ name: c.name })} onClick={onPurge}>{p.purgeShort}</Button>
           </div>
         </td>
       </tr>
       {open && events ? (
-        <tr><td colSpan={6}>
-          <ul className="ms-pf-list">
+        <tr><td colSpan={7}>
+          {events.length === 0 ? <p className="ms-platform-note">{p.failedEmpty}</p> : <ul className="ms-pf-list">
             {events.map((e) => <li key={e.eventId}>{p.failedLine({ type: e.type, time: when(e.failedAt), error: e.lastError ?? p.noError })}</li>)}
-          </ul>
+          </ul>}
         </td></tr>
       ) : null}
     </>

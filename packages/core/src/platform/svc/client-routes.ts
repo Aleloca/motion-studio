@@ -15,6 +15,8 @@ export interface ServiceClientRouteDeps {
   objects: ServiceObjects;
   purges: SvcPurges;
   /** Cancels these jobs of the workspace (the queued or running ones) as a person's cancel, and waits until they ended. */
+  /** What the client cost its workspace this UTC month, in USD. */
+  monthUsd: (c: { id: string; workspaceId: string }) => number;
   cancelJobs: (workspaceId: string, jobIds: string[]) => Promise<void>;
 }
 
@@ -55,7 +57,12 @@ export function registerServiceClientRoutes(scope: FastifyInstance, ctx: Platfor
   const record = (req: FastifyRequest, s: ReturnType<typeof requireAdmin>, ws: string, action: string, target: string, name: string) => {
     ctx.audit.append({ ...userActor(s.user, req), action, workspaceId: ws, target, details: { name } });
   };
-  const view = (c: ReturnType<typeof clientOf>): ServiceClientView => c;
+  const view = (c: ReturnType<typeof clientOf>): ServiceClientView => ({
+    ...c,
+    monthUsd: svc.monthUsd(c),
+    projectCount: svc.objects.listForClient(c.id, 'project').filter((o) => o.workspaceId === c.workspaceId).length,
+    failedEvents: outbox.failedCount(c.id),
+  });
 
   scope.get<{ Params: { id: string } }>('/:id/service-clients', async (req): Promise<ServiceClientView[]> => {
     requireAdmin(req, req.params.id);

@@ -580,6 +580,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerClaudeAccountWorkspaceRoutes(scope, ctx, claudeAccounts);
     registerServiceClientRoutes(scope, ctx, serviceClients, svcOutbox, {
       objects: serviceObjects, purges: svcPurges,
+      monthUsd: (c) => budgets.costOfActor(c.workspaceId, `client:${c.id}`),
       // A revoked client's running jobs are cancelled as a person's cancel (spec §1).
       cancelJobs: async (ws, jobIds) => { await host?.cancelJobs(ws, jobIds); },
     });

@@ -12,7 +12,7 @@ const reply = (status: number, body: unknown) => new Response(JSON.stringify(bod
 class FakeWebSocket { onmessage: unknown; onclose: unknown; onerror: unknown; close() {} }
 const settings = { schemaVersion: 1, maxConcurrentJobs: 2, expertMode: false, theme: 'system', model: null, sandboxMode: 'auto', extraAllowedDomains: [], confirmPaidProviders: true, autoApproveSandboxed: true, exportNamePattern: '{title}-{format}-v{v}', agentLiveInput: false, agentInterrupt: false };
 const SC = `/api/w/${WS1}/service-clients`;
-const client = { id: 'c1', workspaceId: WS1, name: 'Trion', keyPrefix: 'msk_ab12', webhookUrl: 'https://trion.example/hook', createdBy: 'u1', createdAt: '2026-12-01T00:00:00.000Z', lastUsedAt: null, revokedAt: null };
+const client = { id: 'c1', workspaceId: WS1, name: 'Trion', keyPrefix: 'msk_ab12', webhookUrl: 'https://trion.example/hook', createdBy: 'u1', createdAt: '2026-12-01T00:00:00.000Z', lastUsedAt: null, revokedAt: null, monthUsd: 1.5, projectCount: 3, failedEvents: 0 };
 
 interface Req { method: string; url: string; body: unknown }
 function server(routes: Record<string, (req: Req) => Response>) {
@@ -30,9 +30,9 @@ function server(routes: Record<string, (req: Req) => Response>) {
   return seen;
 }
 const open = () => history.replaceState(null, '', `/w/${WS1}/#/settings/platforms`);
-const base = (role: string, events: unknown[] = []) => ({
+const base = (role: string, events: unknown[] = [], over: Record<string, unknown> = {}) => ({
   'GET /api/auth/me': () => reply(200, meOf(role)),
-  [`GET ${SC}`]: () => reply(200, [client]),
+  [`GET ${SC}`]: () => reply(200, [{ ...client, failedEvents: events.length, ...over }]),
   [`GET ${SC}/c1/failed-events`]: () => reply(200, { events }),
 });
 const failedEvent = { eventId: 'e1', type: 'job.done', createdAt: '2026-12-02T00:00:00.000Z', attempts: 9, failedAt: '2026-12-03T00:00:00.000Z', lastError: 'http-500', event: {} };
@@ -47,6 +47,7 @@ describe('platforms screen', () => {
     render(<App />);
     expect(await screen.findByText('Trion')).toBeTruthy();
     expect(screen.getByText('msk_ab12')).toBeTruthy();
+    expect(screen.getByText('$1.50')).toBeTruthy();
     cleanup(); resetSessionForTests();
     const seen = server(base('member'));
     render(<App />);
@@ -95,5 +96,26 @@ describe('platforms screen', () => {
     expect(toggle.textContent).toBe('1');
     await userEvent.click(toggle);
     expect(await screen.findByText(/job\.done at .*: http-500/)).toBeTruthy();
+  });
+
+  it('purge names the project count and reports done, running and failed apart; it is off at 0', async () => {
+    open();
+    const seen = server({
+      ...base('admin'),
+      [`POST ${SC}/c1/purge-projects`]: () => reply(200, { projects: [
+        { projectId: 'a', status: 'purged' }, { projectId: 'b', status: 'pending', jobId: 'j' },
+        { projectId: 'c', status: 'failed' }, { projectId: 'd', status: 'incomplete' },
+      ] }),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete the projects of Trion' }));
+    expect(await screen.findByText('Delete the 3 projects of Trion? This cannot be undone.')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(await screen.findByText('1 deleted, 1 still running, 2 failed.')).toBeTruthy();
+    expect(seen.some((r) => r.method === 'POST' && r.url === `${SC}/c1/purge-projects`)).toBe(true);
+    cleanup(); resetSessionForTests();
+    server(base('admin', [], { projectCount: 0 }));
+    render(<App />);
+    expect((await screen.findByRole('button', { name: 'Delete the projects of Trion' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -11,6 +11,8 @@ import { buildPlatformApp } from '../src/platform/app.ts';
 import { AuditLog } from '../src/platform/audit.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { clientActor, ServiceClients } from '../src/platform/svc/clients.ts';
+import { ServiceObjects } from '../src/platform/svc/objects.ts';
+import { SvcOutbox } from '../src/platform/svc/webhooks.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 
 const PW = 'correct horse battery';
@@ -151,6 +153,32 @@ describe('service client routes', () => {
     const created1 = new AuditLog(p).query({ action: 'service_client.created' }).entries[0]!;
     expect(created1.actorLabel).toBe(admin.email);
     expect(JSON.stringify(new AuditLog(p).query({ workspaceId: ws }).entries)).not.toContain(body.key);
+  });
+
+  it('the list carries the month cost, the live project count and the failed events of each client', async () => {
+    const { ws, admin, as } = await setup();
+    const call = await as(admin.email);
+    const base = `/api/w/${ws}/service-clients`;
+    const id = (await call('POST', base, { name: 'Trion' })).json().client.id as string;
+    const other = (await call('POST', base, { name: 'Other' })).json().client.id as string;
+    expect((await call('GET', base)).json()[0]).toMatchObject({ monthUsd: 0, projectCount: 0, failedEvents: 0 });
+    const month = new Date().toISOString().slice(0, 7);
+    const usage = p.db.prepare(`INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, actor_id, at) VALUES (?, ?, ?, ?, 'x', ?, 1)`);
+    usage.run(ws, month, 'openai', 1.25, `client:${id}`);
+    usage.run(ws, month, 'claude', 0.5, `client:${id}`);
+    usage.run(ws, '2020-01', 'openai', 9, `client:${id}`);
+    usage.run(ws, month, 'openai', 4, `client:${other}`);
+    const objects = new ServiceObjects(p.db);
+    const add = (ref: string) => objects.add({ clientId: id, kind: 'project', externalRef: ref, workspaceId: ws, projectSlug: ref, internalId: ref });
+    add('a'); const gone = add('b'); add('c');
+    objects.markPurged(gone.publicId);
+    const outbox = new SvcOutbox(p.db);
+    const ev = outbox.enqueue(id, 'job.failed', { jobId: 'j' });
+    outbox.enqueue(id, 'job.failed', { jobId: 'k' });
+    p.db.prepare('UPDATE svc_outbox SET failed_at = 1 WHERE event_id = ?').run(ev.eventId);
+    const row = (await call('GET', base)).json().find((c: { id: string }) => c.id === id);
+    expect(row).toMatchObject({ monthUsd: 1.75, projectCount: 2, failedEvents: 1 });
+    expect((await call('GET', base)).json().find((c: { id: string }) => c.id === other)).toMatchObject({ monthUsd: 4, projectCount: 0, failedEvents: 0 });
   });
 
   it('a webhook URL that is not https or is a private address is refused 400', async () => {

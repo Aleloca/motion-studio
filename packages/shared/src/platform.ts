@@ -29,6 +29,10 @@ export const serviceClientSchema = z.object({
   createdAt: z.string(),
   lastUsedAt: z.string().nullable(),
   revokedAt: z.string().nullable(),
+  /** What the client cost this UTC month (USD), its live projects, and its events given up. */
+  monthUsd: z.number(),
+  projectCount: z.number().int(),
+  failedEvents: z.number().int(),
 });
 export type ServiceClientView = z.infer<typeof serviceClientSchema>;
 

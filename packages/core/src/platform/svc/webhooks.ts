@@ -171,6 +171,11 @@ export class SvcOutbox {
     else this.db.prepare('UPDATE svc_outbox SET attempts = ?, next_at = ?, last_error = ? WHERE event_id = ?').run(attempts, next, reason, eventId);
   }
 
+  /** How many events of the client were given up. */
+  failedCount(clientId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM svc_outbox WHERE client_id = ? AND failed_at IS NOT NULL').get(clientId) as { n: number }).n;
+  }
+
   /** The client's given-up events, the latest first (at most 200). */
   failed(clientId: string): OutboxRow[] {
     return (this.db.prepare('SELECT * FROM svc_outbox WHERE client_id = ? AND failed_at IS NOT NULL ORDER BY failed_at DESC, event_id LIMIT ?')
