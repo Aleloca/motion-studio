@@ -5,7 +5,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -164,6 +164,64 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
     expect(tracked(root)).not.toContain('assets/a.png');
     expect((await person('POST', `/projects/${slug}/archive`)).statusCode).toBe(409);
     expect((await person('DELETE', `/projects/${slug}`)).statusCode).toBe(409);
+  });
+
+  const staged = (root: string) => execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const vet = (git: Git, root: string) => (git as unknown as { unstageDisallowed(d: string): Promise<Set<string>> }).unstageDisallowed(root);
+
+  it('decides from the staged blob: a file renamed or removed after `add` (atomic writes) is still refused', async () => {
+    const { git, root } = await autoProject();
+    put(root, 'assets/x.png.tmp-1a2b', BIN);
+    put(root, 'assets/y.png', BIN);
+    execFileSync('git', ['add', '-A', '-f'], { cwd: root });
+    expect(staged(root)).toEqual(expect.arrayContaining(['assets/x.png.tmp-1a2b', 'assets/y.png']));
+    renameSync(join(root, 'assets/x.png.tmp-1a2b'), join(root, 'assets/x.png'));
+    unlinkSync(join(root, 'assets/y.png'));
+    await vet(git, root);
+    expect(staged(root).filter((f) => f.startsWith('assets/'))).toEqual([]);
+  });
+
+  it('a nested .gitattributes cannot make PNG bytes named a.json pass; a blob truncated after staging and a data: URI are refused', async () => {
+    const { git, root } = await autoProject();
+    put(root, 'assets/.gitattributes', '*.json diff\n');
+    put(root, 'assets/a.json', BIN);
+    put(root, 'assets/big.json', `{"x":"${'a b '.repeat(600_000)}"}`);
+    put(root, 'assets/img.json', `{"logo":"data:image/png;base64,iVBORw0KGgo="}`);
+    put(root, 'assets/run.json', `{"x":"${'QUJD'.repeat(400)}"}`);
+    put(root, 'assets/fine.json', '{"ok":1}');
+    execFileSync('git', ['add', '-A', '-f'], { cwd: root });
+    writeFileSync(join(root, 'assets/big.json'), '{}'); // the working file no longer says what was staged
+    await vet(git, root);
+    const left = staged(root).filter((f) => f.startsWith('assets/'));
+    expect(left).toContain('assets/fine.json');
+    for (const f of ['assets/a.json', 'assets/big.json', 'assets/img.json', 'assets/run.json']) expect(left, f).not.toContain(f);
+  });
+
+  it('project.json says automatic but the platform has no record: the policy is still on', async () => {
+    const { git, root } = await autoProject();
+    p.db.prepare('DELETE FROM service_objects').run();
+    put(root, 'assets/a.png', BIN);
+    await git.commitAll(root, 'x');
+    expect(tracked(root)).not.toContain('assets/a.png');
+  });
+
+  it('a real git failure of commitPaths surfaces instead of committing fewer paths', async () => {
+    const { git, root } = await autoProject();
+    put(root, 'notes/a.md', 'a');
+    writeFileSync(join(root, '.git', 'index.lock'), '');
+    await expect(git.commitPaths(root, ['notes/a.md'], 'm')).rejects.toThrow();
+    unlinkSync(join(root, '.git', 'index.lock'));
+    expect(await git.commitPaths(root, ['notes/a.md'], 'm')).not.toBeNull();
+  });
+
+  it('commitPaths leaves staged leftovers outside its paths out of the commit', async () => {
+    const { git, root } = await autoProject();
+    put(root, 'other/left.md', 'leftover');
+    execFileSync('git', ['add', 'other/left.md'], { cwd: root });
+    put(root, 'notes/a.md', 'a');
+    await git.commitPaths(root, ['notes/a.md'], 'm');
+    expect(tracked(root)).toContain('notes/a.md');
+    expect(tracked(root)).not.toContain('other/left.md');
   });
 
   it('an ordinary project is unaffected: its media is still committed', async () => {

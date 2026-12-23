@@ -84,30 +84,50 @@ export class Git {
     this.automaticOf = isAutomatic;
   }
 
+  /** What is staged: `[path, mode, blob sha, status]` from the index itself (`diff --cached --raw`), never the working tree. */
+  private async stagedEntries(dir: string): Promise<Array<{ path: string; mode: string; sha: string; status: string }>> {
+    const out = await this.must(dir, ['diff', '--cached', '--raw', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-abbrev']);
+    const tokens = out.split('\0');
+    const entries: Array<{ path: string; mode: string; sha: string; status: string }> = [];
+    for (let i = 0; i + 1 < tokens.length; i += 2) {
+      const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/.exec(tokens[i]!);
+      if (!m) throw new Error(t().errors.gitFailed({ command: 'diff', detail: 'unreadable index listing' }));
+      entries.push({ path: tokens[i + 1]!, mode: m[2]!, sha: m[4]!, status: m[5]! });
+    }
+    return entries;
+  }
+
+  /** Whether a staged blob may be committed in an automatic project: text of at most 1 MB, with no embedded media. */
+  private async blobAllowed(dir: string, e: { path: string; mode: string; sha: string }): Promise<boolean> {
+    if ((e.mode !== '100644' && e.mode !== '100755') || !allowedName(e.path)) return false;
+    const size = Number((await this.must(dir, ['cat-file', '-s', e.sha])).trim());
+    if (!Number.isFinite(size) || size > AUTOMATIC_MAX_BYTES) return false;
+    const text = await this.must(dir, ['cat-file', 'blob', e.sha]);
+    return !text.includes('\0') && !/data:(?:image|video|audio)\//i.test(text) && !/[A-Za-z0-9+/=_-]{1000,}/.test(text);
+  }
+
   /**
-   * Unstages everything of the index an automatic project may not commit; returns those paths. A deletion is always kept
-   * (it removes, never adds).
+   * Unstages everything of the index an automatic project may not commit; returns those paths. Decided on the staged
+   * blobs themselves (the working tree may change after `add`): a deletion (`D`) is always kept; anything else must be a
+   * regular file, an allowed text name, at most 1 MB, with no NUL byte and no embedded media (a `data:` URI of an
+   * image, video or audio, or a base64-looking run of 1000+ characters).
    */
   private async unstageDisallowed(dir: string): Promise<Set<string>> {
-    const out = await this.must(dir, ['diff', '--cached', '--numstat', '-z', '--no-renames', '--no-ext-diff', '--no-textconv']);
     const drop = new Set<string>();
-    for (const rec of out.split('\0')) {
-      if (!rec) continue;
-      const m = /^(\S+)\t(\S+)\t([\s\S]+)$/.exec(rec);
-      if (!m) continue;
-      const [, added, , rel] = m as unknown as [string, string, string, string];
-      const st = await lstat(join(dir, rel)).catch(() => null);
-      if (!st) continue; // gone from the tree: a staged deletion
-      if (added === '-' || !allowedName(rel) || !st.isFile() || st.size > AUTOMATIC_MAX_BYTES) drop.add(rel);
+    for (const e of await this.stagedEntries(dir)) {
+      if (e.status !== 'D' && !(await this.blobAllowed(dir, e))) drop.add(e.path);
     }
-    if (drop.size === 0) return drop;
+    await this.unstagePaths(dir, [...drop]);
+    return drop;
+  }
+
+  private async unstagePaths(dir: string, paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
     const hasHead = (await this.head(dir)) !== null;
-    const all = [...drop];
-    for (let i = 0; i < all.length; i += 100) {
-      const specs = all.slice(i, i + 100).map((p) => `:(literal)${p}`);
+    for (let i = 0; i < paths.length; i += 100) {
+      const specs = paths.slice(i, i + 100).map((p) => `:(literal)${p}`);
       await this.must(dir, hasHead ? ['reset', '-q', '--', ...specs] : ['rm', '--cached', '-q', '-f', '--ignore-unmatch', '--', ...specs]);
     }
-    return drop;
   }
 
   /**
@@ -204,12 +224,20 @@ export class Git {
   private async commitPathsAutomatic(dir: string, relPaths: string[], message: string, opts: { headWhenClean?: boolean }): Promise<string | null> {
     for (const rel of relPaths) {
       const st = await lstat(join(dir, rel)).catch(() => null);
-      if (st?.isFile() && !allowedName(rel)) continue;
+      if (st?.isFile() && !allowedName(rel)) continue; // refused by name: never added
       const r = await this.exec('git', [...HARDENED, 'add', '--', `:(literal)${rel}`], { cwd: dir, env: hardenedGitEnv(dir) });
       if (r.notFound) throw new Error(t().errors.gitNotFound);
+      // Only a path git itself refuses as ignored (or that is nowhere) is skipped; any other failure (index.lock...) surfaces.
+      if (r.code !== 0 && !/ignored by one of your \.gitignore|did not match any files/.test(r.stderr)) {
+        throw new Error(t().errors.gitFailed({ command: 'add', detail: r.stderr.trim() }));
+      }
     }
+    // Leftovers of an earlier failed operation, outside the requested paths, are unstaged: they are not this commit's.
+    const inScope = (p: string) => relPaths.some((r) => p === r || p.startsWith(`${r.replace(/\/+$/, '')}/`));
+    await this.unstagePaths(dir, (await this.stagedEntries(dir)).map((e) => e.path).filter((p) => !inScope(p)));
     await this.unstageDisallowed(dir);
     if (await this.nothingStaged(dir, [])) return opts.headWhenClean ? this.head(dir) : null;
+    // The index is committed as vetted (`--only` would take the working tree's content again, after the check).
     await this.must(dir, [...IDENTITY, 'commit', '-q', '-m', message]);
     return (await this.must(dir, ['rev-parse', 'HEAD'])).trim();
   }

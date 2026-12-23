@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { readFileSync, realpathSync } from 'node:fs';
 import { mkdir, stat } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { ServiceObjects } from './svc/objects.ts';
@@ -215,12 +216,14 @@ export class WorkspaceHost {
     this.jobGate = opts.jobGate ?? null;
     this.reviews = new ReviewStore(opts.store, opts.secretKey, opts.now);
     this.objects = new ServiceObjects(opts.store.db);
-    // An automatic project (the platform's record) commits no media, whatever its own files say.
-    const workspaces = join(opts.dataDir, 'workspaces');
+    // An automatic project commits no media, whatever its own files say: the platform's record (service_objects) OR the
+    // project's own `automatic` mark turns the policy on (fail closed: a record that failed to be written never leaves it off).
+    const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
     opts.baseDeps.git?.setAutomaticPolicy((dir) => {
-      const parts = relative(workspaces, resolve(dir)).split(sep);
+      const parts = relative(real(join(opts.dataDir, 'workspaces')), real(dir)).split(sep);
       if (parts.length !== 3 || parts[1] !== 'projects' || parts[0] === '..' || parts[0] === '') return false;
-      return this.objects.byInternal('project', parts[0]!, parts[2]!, parts[2]!) !== null;
+      if (this.objects.byInternal('project', parts[0]!, parts[2]!, parts[2]!) !== null) return true;
+      try { return (JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8')) as { automatic?: unknown }).automatic !== undefined; } catch { return false; }
     });
     this.projectTrash = new ProjectTrash({
       db: opts.store, dataDir: opts.dataDir, storage: opts.storage ?? null, git: opts.baseDeps.git, integrity: this.integrity,
