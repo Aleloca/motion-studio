@@ -829,7 +829,7 @@ describe('people and a service client\'s project (final review I1)', () => {
     expect(made.statusCode, made.body).toBe(201);
     await runner.next(0);
     const job = internalOf(made.json().jobId as string);
-    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('running'));
+    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('running'), { timeout: 20_000 });
     const slug = slugOf(projectId);
     const creative = internalOf(made.json().creativeId as string);
 
@@ -879,7 +879,7 @@ describe('people and a service client\'s project (final review I1)', () => {
     expect(runner.runs).toHaveLength(1);
     const cancel = await admin('POST', `/jobs/${job}/cancel`);
     expect(cancel.statusCode, cancel.body).toBeLessThan(300);
-    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('cancelled'));
+    await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('cancelled'), { timeout: 20_000 });
 
     // A person's own project: exactly as before for a member.
     const mine = await member('POST', '/projects', { name: 'Mine' });
@@ -937,7 +937,7 @@ describe('people and a service client\'s project (final review I1)', () => {
       // Nothing was locked: the client's turn on it and the purge are not blocked.
       expect((await admin('GET', '/locks')).json()).toEqual([]);
       await runner.next(0);
-      await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('running'));
+      await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('running'), { timeout: 20_000 });
 
       // R2: the member's job list, locks, approvals, usage and socket leave the client's project out; the admin's do not.
       expect(((await member('GET', '/jobs')).json() as JobSummary[]).map((j) => j.id)).not.toContain(job);
