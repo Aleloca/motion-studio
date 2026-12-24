@@ -603,9 +603,9 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.
     if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
     // The creative and project locks (Task 8) live with the cores' route policy, which enforces them.
-    if (host) registerLockRoutes(scope, ctx, host.locks, (ws, project) => host.assertProject(ws, project));
+    if (host) registerLockRoutes(scope, ctx, host.locks, (ws, project) => host.assertProject(ws, project), (ws, project) => host.isClientProject(ws, project));
     // Remote MCP (spec §5.7): the upload links the person's Claude asks for.
-    if (host) registerUploadLinkRoutes(scope, ctx, { uploads, assertProject: (ws, project) => host.assertProject(ws, project) });
+    if (host) registerUploadLinkRoutes(scope, ctx, { uploads, assertProject: (ws, project) => host.assertProject(ws, project), clientProject: (ws, project) => host.isClientProject(ws, project) });
     // Phase 5: the team's side of the client review links (the platform's review store; the cores only publish).
     if (host) registerReviewRoutes(scope, ctx, { host, dataDir: deps.dataDir, origin: deps.origin, logError, onChanged: backupSoon });
     await deps.routes?.workspace?.(scope, ctx);

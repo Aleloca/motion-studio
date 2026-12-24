@@ -221,10 +221,25 @@ describe('the Git policy of an automatic project (the platform\'s record, not th
     expect(tracked(root)).toContain('ok.json');
   });
 
+  it('R4: 1200 characters of unpunctuated words are committed; base64 wrapped at 76 columns is not', async () => {
+    const { git, root } = await autoProject();
+    const words = ['lorem', 'ipsum', 'dolor', 'sit', 'amet', 'clinic', 'smile', 'bright'];
+    let prose = '';
+    for (let i = 0; prose.length < 1200; i++) prose += `${words[i % words.length]} `;
+    put(root, 'creatives/c/brief.md', prose);
+    put(root, 'creatives/c/wrapped.md', ('QUJD'.repeat(19) + '\n').repeat(20));
+    await git.commitAll(root, 'r4');
+    expect(tracked(root)).toContain('creatives/c/brief.md');
+    expect(tracked(root)).not.toContain('creatives/c/wrapped.md');
+  });
+
   it('M3: the encoded-run check is one linear scan that ignores whitespace and keeps the 1000 threshold', () => {
     expect(hasLongEncodedRun('A'.repeat(999))).toBe(false);
     expect(hasLongEncodedRun('A'.repeat(1000))).toBe(true);
-    expect(hasLongEncodedRun(`${'ab'.repeat(300)} \n\t ${'cd'.repeat(200)}`)).toBe(true);
+    expect(hasLongEncodedRun(`${'ab'.repeat(300)}\r\n${'cd'.repeat(200)}`)).toBe(true);
+    // R4: a space or a tab ends a run: unpunctuated prose is no payload.
+    expect(hasLongEncodedRun(`${'ab'.repeat(300)} ${'cd'.repeat(200)}`)).toBe(false);
+    expect(hasLongEncodedRun(`${'ab'.repeat(300)}\t${'cd'.repeat(200)}`)).toBe(false);
     expect(hasLongEncodedRun('0123456789abcdef'.repeat(63))).toBe(true); // hex is in the alphabet
     expect(hasLongEncodedRun(`${'A'.repeat(999)}"${'A'.repeat(999)}`)).toBe(false); // a quote breaks the run
     // A pathological input (runs of 999 broken by one character) is decided in linear time.

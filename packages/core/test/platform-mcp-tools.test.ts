@@ -197,7 +197,11 @@ describe('the project tools through the MCP', { timeout: 120_000 }, () => {
     expect(text(write)).toMatch(/platform|piattaforma/i);
     const update = await call(m, 'update_project', { ...at, description: 'changed' });
     expect(update.isError).toBe(true);
+    // Final review R1: no upload link into it either (admin refused, member as if it did not exist).
+    const link = await call(m, 'upload_link', at);
+    expect(link.isError, text(link)).toBe(true);
     const b = await connect(s.bob.token);
+    expect((await call(b, 'upload_link', at)).isError).toBe(true);
     const hidden = await call(b, 'get_project', at);
     expect(hidden.isError).toBe(true);
     expect(text(hidden)).not.toContain('Client');

@@ -15,7 +15,7 @@ export type PlatformErrorCode =
   | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'invalid-client' | 'totp-required' | 'bad-totp'
   | 'plugin-retired'
   | 'workspace-gone' | 'name-mismatch' | 'trash-busy' | 'connector-not-allowed' | 'mcp-not-allowed'
-  | 'webhook-url' | 'service-client-revoked';
+  | 'webhook-url' | 'service-client-revoked' | 'client-project';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {

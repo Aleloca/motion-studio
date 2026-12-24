@@ -17,7 +17,7 @@ import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { isLocale, workspaceSettingsSchema, type ExportDownload, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
+import { isLocale, workspaceSettingsSchema, type ExportDownload, type JobSummary, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
 import { BrandService } from '../brand/brand-analysis.ts';
 import { UPLOAD_LIMITS } from '../library/upload.ts';
 import { CreativeTurnService, type CreativeRef } from '../creatives/creative-turns.ts';
@@ -74,7 +74,7 @@ import { EventHub } from './event-hub.ts';
 import { registerLibraryRoutes } from './library-routes.ts';
 import { registerStockRoutes } from './stock-routes.ts';
 import { registerCompositionsZipRoute } from './compositions-zip-route.ts';
-import type { ProjectRemovalHook } from '../project-removal.ts';
+import { projectOfJobKey, type ProjectRemovalHook } from '../project-removal.ts';
 import { registerProjectRoutes } from './project-routes.ts';
 import { registerUsageRoutes } from './usage-routes.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
@@ -215,6 +215,8 @@ export interface ServerDeps {
   trustedFront: {
     publicApiBase: string;
     actor: (req: FastifyRequest) => PlatformActor | null;
+    /** The role the route policy checks for the request (absent: the actor's own). */
+    policyRole?: (req: FastifyRequest) => PlatformActor['role'] | null;
     authorize: (req: FastifyRequest, reply: FastifyReply) => FastifyReply | void | Promise<FastifyReply | void>;
   };
   /**
@@ -473,9 +475,36 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
    */
   const clientProjectHidden = (req: FastifyRequest): ((slug: string) => boolean) => {
     const a = front.actor(req);
-    if (!a || a.via === 'service' || a.role === 'admin' || a.role === 'server-admin' || !deps.automaticClientOf) return () => false;
+    // Final review R3: the route policy's role, as `authorize` reads it.
+    const role = front.policyRole?.(req) ?? a?.role;
+    if (!a || a.via === 'service' || role === 'admin' || role === 'server-admin' || !deps.automaticClientOf) return () => false;
     const of = deps.automaticClientOf;
     return (slug) => of(slug) !== null;
+  };
+  /**
+   * Final review R2: what a person who may not see the clients' projects is told of the workspace's jobs and events: nothing
+   * about those projects (their jobs, approvals and project events are left out). Null: the message is not theirs.
+   */
+  const jobHidden = (hidden: (slug: string) => boolean) => (key: string): boolean => {
+    const ws = workspace;
+    const slug = ws ? projectOfJobKey(key, ws.root) : null;
+    return slug !== null && hidden(slug);
+  };
+  const visibleMessage = (hidden: (slug: string) => boolean, msg: ServerMessage): ServerMessage | null => {
+    const jobOf = jobHidden(hidden);
+    const m = msg as ServerMessage & { job?: { key?: unknown }; jobId?: unknown; project?: unknown; approval?: { projectSlug?: unknown }; jobs?: JobSummary[]; approvals?: Array<{ projectSlug?: unknown }> };
+    if (m.type === 'snapshot') {
+      return { ...m, jobs: (m.jobs ?? []).filter((j) => !jobOf(j.key)), approvals: (m.approvals ?? []).filter((r) => typeof r.projectSlug !== 'string' || !hidden(r.projectSlug)) } as ServerMessage;
+    }
+    if (typeof m.job?.key === 'string' && jobOf(m.job.key)) return null;
+    if (typeof m.project === 'string' && hidden(m.project)) return null;
+    if (typeof m.approval?.projectSlug === 'string' && hidden(m.approval.projectSlug)) return null;
+    // An agent's live events (and a format's readiness) name only their job: its key says the project.
+    if (typeof m.jobId === 'string') {
+      const key = queue.list().find((j) => j.id === m.jobId)?.key;
+      if (key !== undefined && jobOf(key)) return null;
+    }
+    return msg;
   };
   const { configDir } = deps;
   const rulesProtectedDir = deps.rulesProtectedDir ?? configDir;
@@ -1076,7 +1105,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   );
 
-  app.get('/api/jobs', async () => queue.list());
+  app.get('/api/jobs', async (req) => { const hidden = jobHidden(clientProjectHidden(req)); return queue.list().filter((j) => !hidden(j.key)); });
   app.post<{ Params: { id: string } }>('/api/jobs/:id/cancel', async (req) => {
     jobOwner(req, req.params.id);
     return { cancelled: queue.cancel(req.params.id) };
@@ -1114,9 +1143,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return consoleMessage(job.id, body);
   });
 
-  app.get('/api/events', { websocket: true }, (socket) => {
-    hub.add(socket);
-    hub.send(socket, { type: 'snapshot', jobs: queue.list(), approvals: approvals.pending(), ...languageState(), ready: turns.readyFormats() });
+  app.get('/api/events', { websocket: true }, (socket, req) => {
+    // Final review R2: a person who may not see the clients' projects hears nothing of them.
+    const hidden = clientProjectHidden(req);
+    const filter = (m: ServerMessage) => visibleMessage(hidden, m);
+    hub.add(socket, filter);
+    const snapshot = filter({ type: 'snapshot', jobs: queue.list(), approvals: approvals.pending(), ...languageState(), ready: turns.readyFormats() });
+    if (snapshot) hub.send(socket, snapshot);
   });
 
   // The live preview's composition server origin (Task 8 frames it; started on first use).
@@ -1281,7 +1314,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return rest;
     } } : {}),
   });
-  registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch }, mayAnswer: mayActOnJob });
+  registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch }, mayAnswer: mayActOnJob, hidden: clientProjectHidden });
   registerRenderEngineRoutes(app, {
     engine: deps.render,
     installer: deps.chromeInstaller !== undefined ? deps.chromeInstaller : deps.render ? defaultChromeInstaller(configDir) : null,
@@ -1298,7 +1331,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
     return billingCache.value;
   };
-  registerUsageRoutes(app, { workspace: () => workspace, ledger: usageLedger, billing });
+  registerUsageRoutes(app, { workspace: () => workspace, ledger: usageLedger, billing, hidden: clientProjectHidden });
 
   // Registered for reply.sendFile (the creative file routes); it serves no folder: the platform serves the UI.
   await app.register(fastifyStatic, { root: tmpdir(), serve: false });

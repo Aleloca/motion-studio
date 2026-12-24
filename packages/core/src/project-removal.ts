@@ -32,6 +32,17 @@ export function projectBusy(jobs: readonly JobSummary[], root: string, slug: str
 }
 
 /**
+ * The project a job key of workspace `root` names (`projectBusy`'s reading of keys: the root's tag followed by the slug, or
+ * an asset generation's last part), or null.
+ */
+export function projectOfJobKey(key: string, root: string): string | null {
+  const parts = key.split(':');
+  if (parts[0] === 'generate') return parts.at(-1) ?? null;
+  const i = parts.indexOf(jobRootTag(root));
+  return i >= 0 && i + 1 < parts.length ? parts[i + 1]! : null;
+}
+
+/**
  * Service API (true deletion): whether a queued or running job may write into project `slug` of workspace `root` (any of
  * its jobs, as `projectBusy` reads them) or, with `creative`, into that creative (its key names the creative right after the
  * project: turns, renders, exports, subtitles...).

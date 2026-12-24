@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
+import type { ServerMessage } from '@motion-studio/shared';
 import { scaledSize, type JobSummary } from '@motion-studio/shared';
 import { noteCoreTemp } from '../src/core-temps.ts';
 import { parseStudioBlock } from '../src/creatives/prompt.ts';
@@ -887,6 +889,88 @@ describe('people and a service client\'s project (final review I1)', () => {
     const own = await member('POST', `/projects/${mineSlug}/creatives`, { title: 'Mine', generate: false, brief: { goal: 'Launch', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' } });
     expect(own.statusCode, own.body).toBeLessThan(300);
     expect(((await viewer('GET', '/projects')).json() as Array<{ slug: string }>).map((x) => x.slug)).toContain(mineSlug);
+    expect(errors).toEqual([]);
+  });
+
+  it('R1–R3: people never lock a client\'s project, and hear nothing of it (jobs, events, locks, approvals, usage)', async () => {
+    const s = await setup();
+    const A = svcOf(s.key);
+    const projectId = (await A('POST', '/projects', { externalRef: 'p-r1', name: 'R1 Clinic Zeta' })).json().projectId as string;
+    const made = await A('POST', `/projects/${projectId}/creatives`, { externalRef: 'c-r1', kind: 'single', brief: 'A poster' });
+    expect(made.statusCode, made.body).toBe(201);
+    const slug = slugOf(projectId);
+    const creative = internalOf(made.json().creativeId as string);
+    const job = internalOf(made.json().jobId as string);
+    const acc = new Accounts(p, key);
+    const wss = new Workspaces(p, dir);
+    const person = async (role: 'member' | 'viewer') => {
+      const email = `${role}${++n}@x.test`;
+      const { token } = acc.createInvite({ email, isAdmin: false, createdBy: null });
+      const user = (await acc.acceptInvite(token, { name: role, password: PW })).user;
+      wss.setMember(s.ws, user.id, role, { isServerAdmin: true });
+      const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: `10.9.1.${n}` });
+      return String(login.headers['set-cookie']).split(';')[0]!;
+    };
+    const as = (cookie: string) => (method: 'GET' | 'POST' | 'DELETE', url: string, payload?: object) =>
+      app.inject({ method, url: `/api/w/${s.ws}${url}`, headers: { cookie }, ...(payload ? { payload } : {}) });
+    const memberCookie = await person('member');
+    const member = as(memberCookie);
+    const admin = as(s.cookie);
+    const address = app.server.address() as { port: number };
+    const messages: ServerMessage[] = [];
+    const sock = new WebSocket(`ws://127.0.0.1:${address.port}/api/w/${s.ws}/events`, { headers: { cookie: memberCookie } });
+    sock.on('message', (d) => messages.push(JSON.parse(String(d)) as ServerMessage));
+    await new Promise<void>((resolve, reject) => { sock.once('open', () => resolve()); sock.once('error', reject); });
+    try {
+      // R1: a member's lock, heartbeat, takeover, release on the client's creative or brand: 404; an admin's: 403.
+      const target = { project: slug, scope: creative };
+      for (const [method, url, body] of [
+        ['POST', '/locks', target], ['POST', '/locks', { project: slug, scope: '@project' }], ['POST', '/locks/heartbeat', { ...target, active: true }],
+        ['POST', '/locks/takeover', target], ['DELETE', '/locks', target],
+      ] as const) {
+        const r = await member(method, url, body);
+        expect(r.statusCode, `${method} ${url}: ${r.body}`).toBe(404);
+        const a = await admin(method, url, body);
+        expect(a.statusCode, `admin ${method} ${url}: ${a.body}`).toBe(403);
+        expect(a.json().code).toBe('client-project');
+      }
+      // Nothing was locked: the client's turn on it and the purge are not blocked.
+      expect((await admin('GET', '/locks')).json()).toEqual([]);
+      await runner.next(0);
+      await vi.waitFor(() => expect(coreQueue!.list().find((j) => j.id === job)?.state).toBe('running'));
+
+      // R2: the member's job list, locks, approvals, usage and socket leave the client's project out; the admin's do not.
+      expect(((await member('GET', '/jobs')).json() as JobSummary[]).map((j) => j.id)).not.toContain(job);
+      expect(((await admin('GET', '/jobs')).json() as JobSummary[]).map((j) => j.id)).toContain(job);
+      expect((await member('GET', '/approvals')).statusCode).toBe(200);
+      expect((await member('GET', `/usage?project=${slug}`)).statusCode).toBe(404);
+      const usage = await member('GET', '/usage');
+      expect(usage.statusCode).toBe(200);
+      expect(usage.body).not.toContain(slug);
+      const seen = JSON.stringify(messages);
+      expect(seen).not.toContain(job);
+      expect(seen).not.toContain(`"project":"${slug}"`);
+      expect(messages.some((m) => m.type === 'snapshot')).toBe(true);
+
+      // R3: a server admin who is a plain member of the workspace keeps the server admin's reach (the policy role).
+      const email = `sa${++n}@x.test`;
+      const { token } = acc.createInvite({ email, isAdmin: true, createdBy: null });
+      const sa = (await acc.acceptInvite(token, { name: 'SA', password: PW })).user;
+      wss.setMember(s.ws, sa.id, 'member', { isServerAdmin: true });
+      const saLogin = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: PW }, remoteAddress: `10.9.2.${n}` });
+      const serverAdmin = as(String(saLogin.headers['set-cookie']).split(';')[0]!);
+      expect(((await serverAdmin('GET', '/projects')).json() as Array<{ slug: string }>).map((x) => x.slug)).toContain(slug);
+      expect(((await serverAdmin('GET', '/jobs')).json() as JobSummary[]).map((j) => j.id)).toContain(job);
+
+      // People's own project: a member locks it, and hears of it, as before.
+      const mine = (await member('POST', '/projects', { name: 'Mine' })).json().slug as string;
+      const own = await member('POST', `/projects/${mine}/creatives`, { title: 'Mine', generate: false, brief: { goal: 'Launch', message: '', formats: ['instagram-post-1x1'], durationSec: 10, assets: [], notes: '' } });
+      expect(own.statusCode, own.body).toBeLessThan(300);
+      const ownSlug = own.json().creative?.slug ?? own.json().slug;
+      expect((await member('POST', '/locks', { project: mine, scope: ownSlug })).statusCode).toBe(200);
+      await vi.waitFor(() => expect(messages.some((m) => m.type === 'lock' && m.project === mine)).toBe(true));
+      expect(((await member('GET', '/locks')).json() as Array<{ project: string }>).map((l) => l.project)).toEqual([mine]);
+    } finally { sock.close(); }
     expect(errors).toEqual([]);
   });
 });

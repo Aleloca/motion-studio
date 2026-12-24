@@ -6,7 +6,7 @@ import { ServiceObjects } from './svc/objects.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { PROJECT_LOCK_SCOPE, jobRootTag, lockScopeOf, type AgentServerStatus, type JobSummary, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, lockScopeOf, type AgentServerStatus, type JobSummary, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
 import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
@@ -14,7 +14,7 @@ import type { Git } from '../git.ts';
 import { LanguageController, t } from '../i18n.ts';
 import type { JobQueue } from '../jobs/job-queue.ts';
 import { IntegrityStore } from '../project-integrity.ts';
-import { jobTouches, keyInProject } from '../project-removal.ts';
+import { jobTouches, keyInProject, projectOfJobKey } from '../project-removal.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
 import type { DraftPlatform } from '../creatives/local-sync.ts';
@@ -366,15 +366,11 @@ export class WorkspaceHost {
   private isHeld(ws: string, slug: string): boolean { return this.held.has(`${ws}\0${slug}`); }
 
   /** Whether project `slug` of the workspace is a service client's (the platform's record). */
-  private isClientProject(ws: string, slug: string): boolean { return this.objects.byInternal('project', ws, slug, slug) !== null; }
+  isClientProject(ws: string, slug: string): boolean { return this.objects.byInternal('project', ws, slug, slug) !== null; }
 
   /** The project a job key of the workspace names (`projectBusy`'s reading of keys), or null. */
   private slugOfKey(ws: string, key: string): string | null {
-    const parts = key.split(':');
-    if (parts[0] === 'generate') return parts.at(-1) ?? null;
-    const tag = jobRootTag(join(this.opts.dataDir, 'workspaces', ws, 'projects'));
-    const i = parts.indexOf(tag);
-    return i >= 0 && i + 1 < parts.length ? parts[i + 1]! : null;
+    return projectOfJobKey(key, join(this.opts.dataDir, 'workspaces', ws, 'projects'));
   }
 
   /** The held project a job key of the workspace belongs to, or null. */
@@ -547,6 +543,8 @@ export class WorkspaceHost {
       trustedFront: {
         publicApiBase: `/api/w/${id}`,
         actor: (req) => this.actorOf(req.raw),
+        // Final review R3: the role the route policy checks (a server admin who is also a member keeps the server admin's).
+        policyRole: (req) => { const a = this.actors.get(req.raw); return a ? this.policyRoles.get(req.raw) ?? a.role : null; },
         authorize: (req, reply) => this.authorize(id, req, reply),
       },
       // Remote MCP: a person's draft becomes a version (the draft routes).

@@ -67,14 +67,15 @@ const AUTOMATIC_MAX_BYTES = 1024 * 1024;
 const AUTOMATIC_MAX_ENCODED_RUN = 1000;
 
 /**
- * Whether `text` holds a run of at least 1000 base64/base64url characters (hex is a part of that alphabet), whitespace
- * ignored: a payload wrapped over lines or broken by spaces still counts as one run. One linear scan, never a regex.
+ * Whether `text` holds a run of at least 1000 base64/base64url characters (hex is a part of that alphabet), line breaks
+ * ignored: a payload wrapped over lines (MIME's 76 columns) still counts as one run, while a space or a tab ends it (prose).
+ * One linear scan, never a regex.
  */
 export function hasLongEncodedRun(text: string): boolean {
   let run = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
-    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) continue; // whitespace: neither counts nor breaks
+    if (c === 10 || c === 13) continue; // a line break: neither counts nor breaks (final review R4)
     const inAlphabet = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 43 || c === 47 || c === 61 || c === 95 || c === 45;
     if (!inAlphabet) { run = 0; continue; }
     if (++run >= AUTOMATIC_MAX_ENCODED_RUN) return true;
