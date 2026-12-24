@@ -3,9 +3,11 @@ import { ASK_USER_QUESTION_TOOL, EMPTY_BRAND_KIT, askUserQuestionInputSchema, br
 import { MCP_SERVER, MCP_TOOLS } from '../agent/launcher.ts';
 import { BRAND_CODEBASE_DENIED_TOOLS } from '../agent/runner.ts';
 import type { ApprovalBroker } from '../approvals/broker.ts';
+import { automaticJob, JobNeedsConfirmation, type JobParty } from '../approvals/confirm-paid.ts';
+import { AUTOMATIC_QUESTION_ANSWER, AUTOMATIC_TOOL_DENIED, type AutomaticProjectOf } from '../automatic-project.ts';
 import { readConfinedFile } from '../brand/agent-guard.ts';
 import { ProviderError } from '../providers/http.ts';
-import { WorkspaceError } from '../workspace-store.ts';
+import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import type { AgentBridge, BridgeContext } from './bridge.ts';
 import { cleanProgress } from '../display-text.ts';
 import { defaultClaudeTmpRoot, isInsideClaudeTmp } from './claude-tmp.ts';
@@ -30,7 +32,25 @@ export interface BridgeRoutesContext {
   inJob?: <T>(jobId: string, fn: () => Promise<T>) => Promise<T>;
   /** Final review A-M4: where an unexpected tool error goes before the 500 (the core's `logError`). Default: console.error. */
   logError?: (err: unknown) => void;
+  /**
+   * Service API (spec §5): whether a job's project is automatic (nobody answers a card there). A job whose context says so
+   * (`BridgeContext.automatic`) is automatic whatever this answers. Absent: only those jobs.
+   */
+  automaticProject?: AutomaticProjectOf;
+  /** Who each job acts for (`automaticJob`: a person's job is never automatic). Absent: nobody (the desktop app). */
+  jobParty?: (jobId: string) => JobParty;
+  /**
+   * Service API: a paid call of job `jobId` was refused in a way that ends an automatic job (over its cap, JobNeedsConfirmation;
+   * over the workspace budget, `budget-exceeded`). True when the job ends for it (it is an automatic turn): the agent is told.
+   */
+  endAutomaticJob?: (jobId: string, err: JobNeedsConfirmation | CodedError) => boolean;
 }
+
+/**
+ * Whether nobody can answer for the job (`automaticJob`): an automatic turn, or a job not a person's in an automatic project;
+ * an unreadable project counts as automatic only for a client's job (M1).
+ */
+const isAutomatic = (ctx: BridgeRoutesContext, c: BridgeContext): Promise<boolean> => automaticJob(ctx, c);
 
 /** The analysis phases the agent reports; `queued` and `done` are the core's own markers. */
 export const AGENT_PHASES: readonly BrandPhase[] = ['reading', 'fonts', 'colors', 'logos', 'tone', 'writing'];
@@ -102,6 +122,8 @@ async function askUser(ctx: BridgeRoutesContext, c: BridgeContext, input: Record
   const parsed = askUserQuestionInputSchema.safeParse(input);
   if (!parsed.success) return { behavior: 'deny', message: t().approvals.invalidRequest };
   if (c.signal.aborted) return { behavior: 'deny', message: denyMessage('cancelled') };
+  // Service API (spec §5): nobody watches an automatic project: the question is answered at once, without a card.
+  if (await isAutomatic(ctx, c)) return { behavior: 'deny', message: AUTOMATIC_QUESTION_ANSWER };
   const { questions } = parsed.data;
   const { decision, answers } = await ctx.approvals.request({ jobId: c.jobId, projectSlug: c.projectSlug, projectDir: c.projectDir, creativeSlug: c.creativeSlug, kind: 'question', toolName: ASK_USER_QUESTION_TOOL, input, questions, ...linked });
   const answered = decision === 'once' && answers !== undefined;
@@ -192,6 +214,12 @@ export function registerBridgeRoutes(app: FastifyInstance, ctx: BridgeRoutesCont
           return { behavior: 'allow', updatedInput: input };
         }
       }
+      // Service API (spec §5): nobody can answer a card in an automatic project: what was not approved above is refused, and
+      // the agent goes on without that tool.
+      if (await isAutomatic(ctx, c)) {
+        try { c.emit({ kind: 'approval_decided', toolName, decision: 'deny', ...linked }); } catch { /* a faulty listener must not change the answer */ }
+        return { behavior: 'deny', message: AUTOMATIC_TOOL_DENIED };
+      }
       const { decision } = await ctx.approvals.request({ jobId: c.jobId, projectSlug: c.projectSlug, projectDir: c.projectDir, creativeSlug: c.creativeSlug, kind: 'tool', toolName, input, ...linked });
       // In the job's log: a finished turn tells the commands you approved or denied from those that ran without asking.
       try { c.emit({ kind: 'approval_decided', toolName, decision, ...linked }); } catch { /* a faulty listener must not change the answer */ }
@@ -273,6 +301,13 @@ export function registerBridgeRoutes(app: FastifyInstance, ctx: BridgeRoutesCont
       const args = (req.body ?? {}) as Record<string, unknown>;
       return await (ctx.inJob ? ctx.inJob(c.jobId, () => handler(call, args)) : handler(call, args));
     } catch (err) {
+      // Service API: a paid refusal that ends an automatic job (its cap, the workspace budget): the agent is told to stop.
+      if (err instanceof JobNeedsConfirmation || (err instanceof CodedError && err.apiCode === 'budget-exceeded')) {
+        let ended = false;
+        try { ended = ctx.endAutomaticJob?.(c.jobId, err) ?? false; } catch { /* the answer still goes out */ }
+        if (ended) return reply.status(409).send({ error: `${err.message} This automatic job ends now: stop working.` });
+        if (err instanceof JobNeedsConfirmation) return reply.status(409).send({ error: err.message });
+      }
       if (err instanceof WorkspaceError || err instanceof ProviderError) return reply.status(err.status).send({ error: err.message });
       // Not one of ours (a database or a file error): logged, then the agent gets the plain internal error.
       try { (ctx.logError ?? console.error)(err); } catch { /* the answer still goes out */ }

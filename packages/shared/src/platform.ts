@@ -12,11 +12,37 @@ export const platformActorSchema = z.object({
    * `mcp`: the request came from a person's own Claude through the remote MCP (a connector's connection). `plugin`: the
    * local plugin of 0.2.0 and earlier, retired at 0.3.0 (no request carries it any more; kept so older records still read).
    */
-  via: z.enum(['plugin', 'mcp']).optional(),
+  via: z.enum(['plugin', 'mcp', 'service']).optional(),
   /** With `via`: the connector's client (or the old plugin token's name) the request signed in with (the audit names it). */
   tokenName: z.string().optional(),
 });
 export type PlatformActor = z.infer<typeof platformActorSchema>;
+
+/** A service client as the workspace's administrators see it: never the key (only its prefix) and never the webhook secret. */
+export const serviceClientSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  name: z.string(),
+  keyPrefix: z.string(),
+  webhookUrl: z.string().nullable(),
+  createdBy: z.string(),
+  createdAt: z.string(),
+  lastUsedAt: z.string().nullable(),
+  revokedAt: z.string().nullable(),
+  /** What the client cost this UTC month (USD), its live projects, and its events given up. */
+  monthUsd: z.number(),
+  projectCount: z.number().int(),
+  failedEvents: z.number().int(),
+});
+export type ServiceClientView = z.infer<typeof serviceClientSchema>;
+
+export const serviceClientCreateSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  webhookUrl: z.string().trim().max(2048).nullable().optional(),
+});
+export const serviceClientUpdateSchema = z.object({
+  webhookUrl: z.string().trim().max(2048).nullable(),
+});
 
 export const userSchema = z.object({
   id: z.string(),

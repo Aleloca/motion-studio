@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { cp, mkdir, readdir, rename, rm } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, join, relative, sep } from 'node:path';
 import type { TrashFn } from '../trash.ts';
 
 /** A trashed folder is purged once its dated folder is older than this (judged from the folder's name, not its mtime). */
@@ -14,8 +14,8 @@ const dayOf = (d: Date) => d.toISOString().slice(0, 10);
  * (its own dated folder each time, so a name is never overwritten). Outside `workspaces/`, so it is in no mirrored unit.
  * `rename`; on `EXDEV` a recursive copy, then the removal.
  */
-export interface TrashOps { rename: typeof rename; cp: typeof cp }
-export const TRASH_OPS: TrashOps = { rename, cp };
+export interface TrashOps { rename: typeof rename; cp: typeof cp; /** Test seam: writes the project marker. */ writeFile?: typeof writeFile }
+export const TRASH_OPS: TrashOps = { rename, cp, writeFile };
 const REAL_OPS = TRASH_OPS;
 
 /**
@@ -26,8 +26,13 @@ export async function serverTrashMove(dataDir: string, workspaceId: string, absP
   const name = basename(absPath);
   if (name === '' || name === '.' || name === '..') throw new Error(`Cannot trash ${JSON.stringify(absPath)}`);
   const folder = join(dataDir, 'trash', workspaceId, `${dayOf(now())}-${randomBytes(4).toString('hex')}`);
+  // Service API (true deletion): which project it came from, so purging that project takes its trash with it. Written
+  // before the move, inside the same dated folder: an entry is never there unmarked (a failed write moves nothing).
+  const project = projectOf(dataDir, workspaceId, absPath);
+  if (project !== null && name === FROM) throw new Error(`Cannot trash ${JSON.stringify(absPath)}`);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   try {
+    if (project !== null) await (ops.writeFile ?? writeFile)(join(folder, FROM), JSON.stringify({ project }), { mode: 0o600 });
     await moveFolder(absPath, join(folder, name), ops);
   } catch (err) {
     // No empty or half-copied dated folder is left; the source is untouched.
@@ -37,6 +42,33 @@ export async function serverTrashMove(dataDir: string, workspaceId: string, absP
   // After a copy the source is still there (a rename moved it): removed only once the copy succeeded.
   await rm(absPath, { recursive: true, force: true });
   return folder;
+}
+
+/** The marker of a dated trash folder: the project its entry came from. */
+const FROM = '.from-project.json';
+
+/** The project slug of a path inside `<dataDir>/workspaces/<ws>/projects/<slug>/…`, or null. */
+function projectOf(dataDir: string, ws: string, absPath: string): string | null {
+  const parts = relative(join(dataDir, 'workspaces', ws, 'projects'), absPath).split(sep);
+  return parts.length >= 1 && parts[0] !== '' && parts[0] !== '..' ? parts[0]! : null;
+}
+
+/**
+ * Service API (true deletion): removes every dated trash folder of the workspace whose entry came from project `slug`.
+ * Returns how many it removed.
+ */
+export async function purgeTrashOf(dataDir: string, ws: string, slug: string): Promise<number> {
+  const root = join(dataDir, 'trash', ws);
+  let removed = 0;
+  for (const entry of await readdir(root).catch(() => [] as string[])) {
+    if (!DATED.test(entry)) continue;
+    let from: unknown;
+    try { from = (JSON.parse(await readFile(join(root, entry, FROM), 'utf8')) as { project?: unknown }).project; } catch { continue; }
+    if (from !== slug) continue;
+    await rm(join(root, entry), { recursive: true, force: true });
+    removed++;
+  }
+  return removed;
 }
 
 export function serverTrash(dataDir: string, workspaceId: string, now: () => Date = () => new Date(), ops: TrashOps = REAL_OPS): TrashFn {

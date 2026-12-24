@@ -91,6 +91,8 @@ Dalla 0.3.0 il plugin non accede più da solo: serve il connettore qui sopra. Gl
 
 Il pacchetto npm `@motion-studio/cli` non avvia più Motion Studio: dice solo che Motion Studio ora funziona su un server.
 
+Altre piattaforme (Trion, ...) possono far fare a Motion Studio grafiche e video con un'API stabile, una chiave propria, webhook firmati e cancellazione vera: vedi [API di servizio](docs/service-api.md) (in inglese).
+
 ## Lingua
 
 Motion Studio è disponibile in inglese e italiano. La lingua è un'unica impostazione per tutto il server: un amministratore la cambia in **Impostazioni → Generali → Lingua**. Per aggiungere un'altra lingua vedi [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language) (in inglese).

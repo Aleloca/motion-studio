@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { VIDEO_MODELS, type KeyCapability, type PlatformActor, type ServerMessage } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { ApprovalBroker } from '../approvals/broker.ts';
-import { confirmPaid, passPaidGate, type CorePaidGate, type PaidCost } from '../approvals/confirm-paid.ts';
+import { confirmPaid, passPaidGate, type CorePaidGate, type JobParty, type PaidCost } from '../approvals/confirm-paid.ts';
 import { jobHttp, type AgentVideoJobs, type VideoJobOutcome } from '../bridge/provider-tools.ts';
 import { JobConflictError, JobFailedError, type JobQueue } from '../jobs/job-queue.ts';
 import { LibraryStore } from '../library/library-store.ts';
@@ -26,6 +26,7 @@ import { imageBill, musicBill, recordPaidUsage, sfxBill, voiceBill, type PaidBil
 import type { UsageLedger } from '../usage/usage-ledger.ts';
 import { CodedError, WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
+import type { AutomaticProjectOf } from '../automatic-project.ts';
 
 export interface GenerateRoutesContext {
   requireWorkspace: () => WorkspaceStore; vault: SecretsVault; approvals: ApprovalBroker; media: MediaTools; queue: JobQueue;
@@ -34,6 +35,10 @@ export interface GenerateRoutesContext {
   ledger: UsageLedger;
   /** Server phase 2: the platform's paid gate (budgets), asked at the POST and again before the confirmation. Absent: none. */
   paidGate?: CorePaidGate;
+  /** Service API: whether a project is automatic (its generations never raise a card). Absent: none is. */
+  automaticProject?: AutomaticProjectOf;
+  /** Who each job acts for (a person's generation always asks, M1). Absent: nobody (the desktop app). */
+  jobParty?: (jobId: string) => JobParty;
   /** Server phase 7: the generated file is committed once registered (the project's history has it). */
   git: Pick<Git, 'commitAll'>;
   /** The Higgsfield runner's dependencies (its `http` is never bound to a job's signal: see `VideoRunDeps`). */
@@ -155,7 +160,8 @@ export function videoJobs(ctx: Pick<GenerateRoutesContext, 'queue' | 'videoDeps'
           onCancelledBeforeStart: () => { r.release(); settle({ cancelled: true }); },
           run: async (signal, jobId) => {
             try {
-              const out = await runConfirmedVideo(ctx, { ...r, actor }, signal, jobId);
+              const parentJobId = ctx.queue.parentOf(jobId);
+              const out = await runConfirmedVideo(ctx, { ...r, actor, ...(parentJobId ? { parentJobId } : {}) }, signal, jobId);
               settle(out === 'cancelled' || out === 'cancelled-unsent' ? { cancelled: true } : isStopped(out) ? { stopped: true } : { file: out.file });
               return out === 'cancelled' || out === 'cancelled-unsent' || isStopped(out) ? 'cancelled' : undefined;
             } catch (e) {
@@ -186,7 +192,7 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
   if (ctx.videoDeps.shutdown?.aborted) return;
   await resumePendingVideos(ctx.videoDeps, projects, (p: PendingVideo, projectSlug, projectDir) => {
     try {
-      ctx.queue.runAs(p.actor, () => ctx.queue.enqueue({
+      const job = ctx.queue.runAs(p.actor, () => ctx.queue.enqueue({
         key: videoJobKey(p.requestId, projectSlug), kind: 'asset-generation', label: videoLabel(), lane: 'video',
         run: async (signal, jobId) => {
           const note = (text: string) => ctx.queue.patch(jobId, { notes: [text] });
@@ -195,6 +201,7 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
           const out = await runVideo(ctx.videoDeps, {
             projectSlug, projectDir, jobId, checked: p.checked, confirmedUsd: p.confirmedUsd, ...(p.confirmedBy ? { confirmedBy: p.confirmedBy } : {}),
             actor: p.actor, creativeSlug: p.creativeSlug, release: () => {}, resume: p, progress: (phase) => note(t().jobs.videoPhase[phase]),
+            ...(p.parentJobId ? { parentJobId: p.parentJobId } : {}),
           }, signal);
           if (isStopped(out)) { note(stoppedNote(out)); return 'cancelled'; }
           if (out === 'cancelled-unsent') { note(t().providers.video.cancelUnsent); return 'cancelled'; }
@@ -203,6 +210,8 @@ export async function resumeVideoJobs(ctx: Pick<GenerateRoutesContext, 'queue' |
           ctx.queue.patch(jobId, { notes: out.lateCancel ? [t().providers.higgsfieldLateCancel] : undefined });
         },
       }));
+      // Final review I4: the clip's first job and its resumed one are the parent's children again (its cost, its final event).
+      if (p.parentJobId) { ctx.queue.addChild(p.parentJobId, p.jobId); ctx.queue.addChild(p.parentJobId, job.id); }
     } catch (e) {
       if (!(e instanceof JobConflictError)) throw e;
     }
@@ -302,7 +311,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
       }
       const preConfirmed = v.confirmed !== undefined ? v.confirmer : null;
       const card = videoCard(c);
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate },
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate, automaticProject: ctx.automaticProject, ...(ctx.jobParty ? { jobParty: ctx.jobParty } : {}) },
         { jobId, projectSlug: v.projectSlug, projectDir: v.projectDir, creativeSlug: null, signal }, VIDEO_RULE, card.title, card.detail, undefined,
         { provider: 'higgsfield', estimatedUsd }, { preConfirmed: preConfirmed !== null });
       if (signal.aborted) return 'cancelled';
@@ -383,7 +392,7 @@ export function registerGenerateRoutes(app: FastifyInstance, ctx: GenerateRoutes
     let release = () => {};
     const card = cardOf(b, checked);
     const paid = async () => {
-      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed !== null });
+      release = await confirmPaid({ approvals: ctx.approvals, settings: () => ctx.requireWorkspace().readSettings(), paidGate: ctx.paidGate, automaticProject: ctx.automaticProject, ...(ctx.jobParty ? { jobParty: ctx.jobParty } : {}) }, { jobId: r.jobId, projectSlug, projectDir, creativeSlug: null, signal }, card.rule, card.title, card.detail, undefined, cost, { preConfirmed: r.preConfirmed !== null });
     };
     const http = { ...jobHttp(ctx.http, { signal }), ...(ctx.http.timeoutMs ? { timeoutMs: ctx.http.timeoutMs } : {}), apiKey };
     /** A 401/403 from the provider means the key lacks this capability: remembered in memory, then the error goes on. */

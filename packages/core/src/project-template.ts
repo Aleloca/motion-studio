@@ -114,6 +114,22 @@ assets/.describe/
 .studio/cache/
 `;
 
+const MEDIA_EXTENSIONS = [
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'heic', 'tif', 'tiff', 'bmp', 'mp4', 'mov', 'webm', 'mkv', 'm4v',
+  'mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'pdf', 'otf', 'ttf', 'woff', 'woff2', 'svg',
+];
+/** `png` -> `[pP][nN][gG]`: the pattern matches whatever the case of the extension. */
+const anyCase = (ext: string): string => [...ext].map((c) => (c >= 'a' && c <= 'z' ? `[${c}${c.toUpperCase()}]` : c)).join('');
+/**
+ * An automatic project's extra `.gitignore` lines (service API): no media is ever committed, so deleting the project for
+ * good never needs a history rewrite. Bracket patterns: git's own matching is case-sensitive unless `core.ignorecase`.
+ */
+export const AUTOMATIC_MEDIA_IGNORE = `# Automatic project: media never enters git, nor the library (its files, metadata and analyses)
+/assets/
+/references/
+${MEDIA_EXTENSIONS.map((e) => `*.${anyCase(e)}`).join('\n')}
+`;
+
 /** The usage ledger stays versioned; a merge of two histories keeps both sides' lines (append-only JSONL). */
 export const GITATTRIBUTES = `.studio/usage.jsonl merge=union
 `;

@@ -34,4 +34,25 @@ export interface ObjectStore {
   list(prefix: string): AsyncIterable<ObjectInfo & { key: string }>;
   /** Deleting a missing object is not an error. */
   delete(key: string): Promise<void>;
+  /**
+   * Every stored version of the objects under `prefix`, delete markers included (a bucket with object versioning keeps the
+   * old bytes of a deleted or overwritten key). Absent: the store cannot list versions (the self-hoster must then keep
+   * versioning off on the bucket, or the purge of a client's pictures leaves their old versions there).
+   */
+  versions?(prefix: string): AsyncIterable<{ key: string; versionId: string }>;
+  /** Deletes one version of `key` for good (a missing one is not an error). */
+  deleteVersion?(key: string, versionId: string): Promise<void>;
+}
+
+/**
+ * Deletes `key` and, when the store can list versions, every stored version of it (true deletion: no old bytes left in a
+ * versioned bucket). `exact`: only that key; otherwise every key under it as a prefix.
+ */
+export async function deleteForGood(store: ObjectStore, key: string, exact = true): Promise<void> {
+  if (exact) await store.delete(key);
+  else for await (const o of store.list(key)) await store.delete(o.key);
+  if (!store.versions || !store.deleteVersion) return;
+  const doomed: Array<{ key: string; versionId: string }> = [];
+  for await (const v of store.versions(key)) if (!exact || v.key === key) doomed.push(v);
+  for (const v of doomed) await store.deleteVersion(v.key, v.versionId);
 }

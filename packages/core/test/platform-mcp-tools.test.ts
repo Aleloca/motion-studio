@@ -27,6 +27,7 @@ import { totpCode } from '../src/platform/crypto.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { MCP_ROUTES, mcpMayReach, routeKey } from '../src/platform/mcp/allow-list.ts';
 import { McpConnections } from '../src/platform/mcp/connections.ts';
+import { ServiceClients } from '../src/platform/svc/clients.ts';
 import { builtInMcpTools, MCP_TOOL_CALLS } from '../src/platform/mcp/endpoint.ts';
 import { GUIDE_TOPICS, guideText, MCP_INSTRUCTIONS } from '../src/platform/mcp/instructions.ts';
 import { JOB_WAIT_MS, jobWait } from '../src/platform/mcp/tools/jobs.ts';
@@ -180,6 +181,32 @@ async function renderedCreative(s: Awaited<ReturnType<typeof setup>>, m: Client)
 }
 
 describe('the project tools through the MCP', { timeout: 120_000 }, () => {
+  it('final review I1: a service client\'s project is read-only for an admin\'s Claude and invisible to a member\'s', async () => {
+    const s = await setup();
+    wss.setMember(s.ws.id, s.mia.user.id, 'admin', { isServerAdmin: true });
+    const svc = new ServiceClients(p.db, key).create(s.ws.id, 'Trion', s.mia.user.id, null);
+    const made = await app.inject({ method: 'POST', url: '/api/svc/v1/projects', headers: { authorization: `Bearer ${svc.key}` }, payload: { externalRef: 'x', name: 'Client' } });
+    expect(made.statusCode, made.body).toBe(201);
+    const slug = (p.db.prepare('SELECT project_slug AS s FROM service_objects LIMIT 1').get() as { s: string }).s;
+    const at = { workspace: s.ws.id, project: slug };
+    const m = await connect(s.mia.token);
+    const read = await call(m, 'get_project', at);
+    expect(read.isError, text(read)).toBeFalsy();
+    const write = await call(m, 'create_creative', { ...at, title: 'Promo', goal: 'Launch', formats: [FORMAT], duration_sec: 10 });
+    expect(write.isError).toBe(true);
+    expect(text(write)).toMatch(/platform|piattaforma/i);
+    const update = await call(m, 'update_project', { ...at, description: 'changed' });
+    expect(update.isError).toBe(true);
+    // Final review R1: no upload link into it either (admin refused, member as if it did not exist).
+    const link = await call(m, 'upload_link', at);
+    expect(link.isError, text(link)).toBe(true);
+    const b = await connect(s.bob.token);
+    expect((await call(b, 'upload_link', at)).isError).toBe(true);
+    const hidden = await call(b, 'get_project', at);
+    expect(hidden.isError).toBe(true);
+    expect(text(hidden)).not.toContain('Client');
+  });
+
   it('create_creative then get_creative shows the brief and primary formats; no server agent job starts', async () => {
     const s = await setup();
     const m = await connect(s.mia.token);

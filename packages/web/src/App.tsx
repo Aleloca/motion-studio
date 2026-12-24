@@ -35,6 +35,7 @@ import { AnalysisQuestionHost } from './components/AnalysisQuestionHost.tsx';
 import { AccountScreen } from './platform/AccountScreen.tsx';
 import { ServerAdminScreen, ServerAuditScreen } from './platform/ServerAdminScreen.tsx';
 import { BudgetScreen } from './platform/BudgetScreen.tsx';
+import { ServiceClientsScreen } from './screens/settings/ServiceClients.tsx';
 import { CodebasesScreen } from './platform/CodebasesScreen.tsx';
 import { MembersScreen, WorkspaceAuditScreen } from './platform/WorkspaceAdminScreen.tsx';
 import { PlatformApp, ServerNotReady, Unreachable } from './platform/PlatformApp.tsx';
@@ -294,6 +295,7 @@ function AppShell({ route, live, settings, checks, activity, setActivity, langua
       case 'audit': return <WorkspaceAuditScreen />;
       case 'budget': return <BudgetScreen />;
       case 'codebases': return <CodebasesScreen />;
+      case 'platforms': return <ServiceClientsScreen />;
       case 'admin': return <ServerAdminScreen section={r.section} />;
       case 'admin-audit': return <ServerAuditScreen />;
       // The consent screen is shown by the platform's front door (it needs no workspace).

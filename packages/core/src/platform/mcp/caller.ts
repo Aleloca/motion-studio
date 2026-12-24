@@ -14,7 +14,7 @@ import { McpToolError, type McpCaller, type McpCallOptions, type McpRawResponse 
  */
 export const MCP_INTERNAL_HEADER = 'x-ms-mcp';
 
-function safeEqual(a: string, b: string): boolean {
+export function safeEqual(a: string, b: string): boolean {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
@@ -24,7 +24,7 @@ function safeEqual(a: string, b: string): boolean {
  * Whether the request was made by `app.inject` (light-my-request marks its fake request): one from the network never is,
  * whatever its headers. A second fence beside the secret.
  */
-const injected = (req: FastifyRequest): boolean => Object.prototype.hasOwnProperty.call(req.raw, '_lightMyRequest');
+export const injected = (req: FastifyRequest): boolean => Object.prototype.hasOwnProperty.call(req.raw, '_lightMyRequest');
 
 /**
  * The person an internal MCP call acts for: the secret must match (compared in constant time) and the request must come
@@ -52,8 +52,18 @@ const METHODS_WITH_BODY = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export function createMcpCaller(
   app: FastifyInstance, opts: { secret: string; connectionId: string; ip: string; host: string | undefined },
 ): McpCaller {
+  return createInternalCaller(app, { header: MCP_INTERNAL_HEADER, value: `${opts.secret}.${opts.connectionId}`, ip: opts.ip, host: opts.host });
+}
+
+/**
+ * An in-process caller that signs each request with one internal header (`x-ms-mcp`, `x-ms-svc`): the request goes through
+ * `app.inject` and meets every hook and policy a network request would. A non-2xx answer throws `McpToolError`.
+ */
+export function createInternalCaller(
+  app: FastifyInstance, opts: { header: string; value: string; ip: string; host: string | undefined },
+): McpCaller {
   return async <T>(method: string, path: string, body?: unknown, callOpts: McpCallOptions = {}): Promise<T> => {
-    const headers: Record<string, string> = { [MCP_INTERNAL_HEADER]: `${opts.secret}.${opts.connectionId}` };
+    const headers: Record<string, string> = { [opts.header]: opts.value };
     if (opts.host) headers.host = opts.host;
     let payload: Buffer | string | NodeJS.ReadableStream | undefined;
     if (callOpts.stream) {

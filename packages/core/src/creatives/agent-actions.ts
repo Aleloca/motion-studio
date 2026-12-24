@@ -1,4 +1,5 @@
 import { BRIEF_TEXT_MAX, INSTANCE_ID_RE, SUPPORTED_LOCALES, briefSchema, variantIdSchema, formatDisplayName, issuesText, agentNameLabel, presetOf, withAgentNames, type AgentNameRefusal, type Brief, type BriefServices, type FormatPreset, type VariantId } from '@motion-studio/shared';
+import type { AutomaticProjectOf } from '../automatic-project.ts';
 import { z } from 'zod';
 import type { AppScope, BridgeContext } from '../bridge/bridge.ts';
 import type { BridgeHandler } from '../bridge/bridge-routes.ts';
@@ -43,7 +44,12 @@ export interface AgentActionDeps {
   localize: LocalizeService;
   variantRuns: VariantFanout;
   presets: () => Promise<FormatPreset[]>;
+  /** Service API (spec §5): whether a project is automatic: its turns add no variant (no group, no paid-services card). */
+  automaticProject?: AutomaticProjectOf;
 }
+
+/** Service API: the refusal of `add_variant` in an automatic project (agent-facing, English). */
+export const AUTOMATIC_NO_VARIANTS = 'Variants are not available in an automatic project: keep working on this creative alone.';
 
 /** What waits for the end of the turn, in the order it runs (`ORDER`). `what`: the chat's short name of it (already translated). */
 type Deferred =
@@ -138,7 +144,11 @@ export class AgentActionService {
       duplicate_format: on((s, a) => this.duplicateFormat(s, parse(inputs.duplicate_format, a))),
       name_formats: on((s, a) => this.nameFormats(s, parse(inputs.name_formats, a))),
       add_language: on((s, a) => this.addLanguage(s, parse(inputs.add_language, a))),
-      add_variant: on((s, a) => this.addVariant(s, parse(inputs.add_variant, a))),
+      add_variant: async (c, a) => {
+        // Service API: an automatic project never makes a variant group (its paid-services card would wait for nobody).
+        if (c.automatic !== undefined || await (this.deps.automaticProject?.(c) ?? Promise.resolve(false)).catch(() => true)) throw new CodedError(403, AUTOMATIC_NO_VARIANTS, 'automatic-no-variants');
+        return on((s, args) => this.addVariant(s, parse(inputs.add_variant, args)))(c, a);
+      },
       discard_variant: on((s, a) => this.discardOrRestore(s, parse(inputs.variant, a).variant, 'discard')),
       restore_variant: on((s, a) => this.discardOrRestore(s, parse(inputs.variant, a).variant, 'restore')),
       set_pick: on((s, a) => this.setPick(s, parse(inputs.set_pick, a))),

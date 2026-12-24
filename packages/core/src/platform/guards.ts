@@ -4,6 +4,7 @@ import { t } from '../i18n.ts';
 import { WorkspaceError } from '../workspace-store.ts';
 import { auditActorOf, clientOf, type PluginVia } from './audit.ts';
 import type { PlatformDb } from './db.ts';
+import type { ServiceClientRow } from './svc/clients.ts';
 import type { Workspaces } from './workspaces.ts';
 
 export type PlatformErrorCode =
@@ -13,7 +14,8 @@ export type PlatformErrorCode =
   | 'review-not-found' | 'review-link-exists' | 'review-read-only' | 'review-round-closed' | 'review-not-yours'
   | 'review-too-many-notes' | 'review-no-link' | 'review-media-expired' | 'invalid-redirect' | 'invalid-client' | 'totp-required' | 'bad-totp'
   | 'plugin-retired'
-  | 'workspace-gone' | 'name-mismatch' | 'trash-busy' | 'connector-not-allowed' | 'mcp-not-allowed';
+  | 'workspace-gone' | 'name-mismatch' | 'trash-busy' | 'connector-not-allowed' | 'mcp-not-allowed'
+  | 'webhook-url' | 'service-client-revoked' | 'client-project';
 
 /** A refusal of the platform itself (guards, validation), sent as `{ code, error }`. */
 export class PlatformError extends WorkspaceError {
@@ -48,6 +50,11 @@ export interface PlatformRequestState {
   totpRequired: boolean;
   /** Set when the request is a remote MCP tool's in-process call (its `session` is the connection's user, `sessionId` null). */
   plugin: PluginSignIn | null;
+  /**
+   * Set when the request is a service API route's in-process call (svc/caller.ts): the client it acts for. Its `session` is
+   * null, so every route that needs a person refuses it; only its own workspace's core is open to it (app.ts).
+   */
+  service?: ServiceClientRow | null;
 }
 
 declare module 'fastify' {

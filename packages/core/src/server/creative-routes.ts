@@ -3,7 +3,7 @@ import { recoverRenameJournal } from '../library/rename-recovery.ts';
 import { lstat, readdir, rm } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, exportDate, type ExportDownload, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey } from '@motion-studio/shared';
+import { DEFAULT_EXPORT_QUALITY, EXPORT_FPS, EXPORT_QUALITIES, isDefaultProfile, EXPORT_RESOLUTIONS, type ExportFps, type ExportQuality, type RenderProfile, type VersionEntry, messages, type JobSummary, INSTANCE_FOLDER_RE, INSTANCE_ID_RE, briefSchema, briefWriteSchema, presetOf, storePackFormats, storePackSchema, type PinFramesView, type PlatformActor, checkLink, defaultLinks, effectiveLinks, formatDisplayName, exportDate, type ExportDownload, isExportDate, issuesText, renderProblems, linkedCodebaseSchema, pinSchema, type Brief, type Composition, type CreativeDetail, type OutputIssue, type FormatPreset, type RecentCreative, type ServerMessage, type LocalizationRow, activeMembers, hostOf, isVariantId, letterOfSlug, MAX_NEW_VARIANTS, variantIdSchema, type VariantDetail, type VariantId, type SubtitleSet, type LocaleTag, briefSessionRefSchema, singleAgentOn, subtitleHashesOf, videoAnalysisJobKey, exportJobPrefixOf } from '@motion-studio/shared';
 import { z } from 'zod';
 import { brandJobKey } from '../brand/brand-analysis.ts';
 import type { BriefClaim, BriefSessionService } from '../brief/brief-session.ts';
@@ -36,7 +36,7 @@ import { withLazyHashes } from '../creatives/output-hashes.ts';
 import { claimCreativeReferences, sweepCreativeReferences } from '../library/creative-references.ts';
 import { CreativeRemoval } from '../creatives/creative-removal.ts';
 import type { TrashFn } from '../trash.ts';
-import { creativeJobKey, PICK_RETRY_AFTER_SEC, type CreativeRef, type CreativeTurnService } from '../creatives/creative-turns.ts';
+import { creativeJobKey, PICK_RETRY_AFTER_SEC, type CreativeRef, type CreativeTurnService, type TurnOutcome } from '../creatives/creative-turns.ts';
 import type { RenderJobService } from '../creatives/render-jobs.ts';
 import { tmpdir } from 'node:os';
 import { reconcileRenders, renderFileMatches } from '../creatives/render-stamps.ts';
@@ -104,7 +104,26 @@ export interface CreativeRoutesContext {
   briefAssets?: (projectDir: string) => Promise<string[]>;
   /** Server phase 5: publishing for client review (behind the platform only), and who a request acts for. Absent: no route. */
   review?: { service: ReviewPublishService; actor: (req: FastifyRequest) => PlatformActor | null };
+  /** Who a request acts for, behind the platform (absent: the desktop app). A turn's `maxUsd` is read only from a service client's. */
+  actor?: (req: FastifyRequest) => PlatformActor | null;
+  /** Final review I1: the service clients' projects the request may not see (left out of the recent creatives). Absent: none. */
+  clientProjectHidden?: (req: FastifyRequest) => (slug: string) => boolean;
+  /**
+   * Service API (spec §4, §6): how an automatic project's turn ended (kept after the queue forgets the job), and what jobs
+   * cost (their own ledger lines and their children's). Absent: the job and job-costs routes answer 404.
+   */
+  svcJobs?: {
+    outcome: (ref: Pick<CreativeRef, 'projectSlug' | 'creativeSlug'>, jobId: string) => Promise<TurnOutcome | null>;
+    costs: (projectDir: string, jobIds: readonly string[]) => Promise<Map<string, { costUsd: number; final: boolean }>>;
+  };
 }
+
+/** Service API: a job's spending cap on paid services (`maxUsd`), read from a service client's request only. */
+const maxUsdSchema = z.number().positive().max(10_000).optional();
+/** A job id as the queue makes them. */
+const JOB_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The most jobs one `job-costs` request names. */
+const JOB_COSTS_MAX = 200;
 
 /** `formats`: the formats the request applies to (spec §2.5); absent or empty: all of them. */
 /**
@@ -113,10 +132,10 @@ export interface CreativeRoutesContext {
  */
 export const turnBodySchema = z.object({ text: z.string().max(10_000).optional(), pins: z.array(pinSchema).max(50).optional(), formats: z.array(z.string().min(1).max(200)).max(100).optional(), direct: z.literal(true).optional() });
 /** Report 79: a message of the chat may carry files of the project library (`attachments`, project paths). */
-const creativeTurnBody = turnBodySchema.extend({ attachments: attachmentsSchema.optional() });
+const creativeTurnBody = turnBodySchema.extend({ attachments: attachmentsSchema.optional(), maxUsd: maxUsdSchema });
 /** `briefSession` (decision 1423): the brief session this creative is made from; `group` when the brief asks for variants. */
 const createBody = z.object({ title: z.string(), brief: briefWriteSchema, generate: z.boolean().optional(), linkedCodebases: z.array(linkedCodebaseSchema).max(20).optional(),
-  briefSession: briefSessionRefSchema.optional() });
+  briefSession: briefSessionRefSchema.optional(), maxUsd: maxUsdSchema });
 // `services` alone changes only that field of the stored brief (the composer's Services chip); `brief` replaces the brief.
 // `formatLabels` / `formats` alone merge into the stored brief the same way (Phase 12: inline labels, reorder, removal).
 // `formatLabels` merges per key (an omitted key is kept; `''` or `null` clears that key), so a stale tab cannot drop a newer label.
@@ -435,6 +454,9 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     await store.assertOpenable(creativeSlug);
     return { root: ws.root, projectSlug: slug, projectDir, creativeSlug, store };
   };
+  /** Service API: `maxUsd` only from a service client's request (anyone else's is ignored). */
+  const serviceMaxUsd = (req: FastifyRequest, maxUsd: number | undefined): number | undefined =>
+    (maxUsd !== undefined && ctx.actor?.(req)?.via === 'service' ? maxUsd : undefined);
   /** Report 41: version `n` of a running turn, standing for `format` alone once the agent's check passed on it; else undefined. */
   const inProgress = (ref: CreativeRef, n: number, format: string) => {
     const hash = Number.isInteger(n) && n > 0 ? ctx.turns.readyFormat(ref, n, format) : null;
@@ -478,8 +500,9 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     const limit = Number.isFinite(raw) ? Math.min(12, Math.max(1, raw)) : 3;
     const ws = ctx.requireWorkspace();
     const all: RecentCreative[] = [];
+    const hidden = ctx.clientProjectHidden?.(req) ?? (() => false);
     for (const p of await ws.listProjects()) {
-      if (!p.ok) continue;
+      if (!p.ok || hidden(p.slug)) continue;
       const items = await new CreativeStore(ws.projectDir(p.slug)).list().catch(() => []);
       for (const i of items) {
         if (!i.ok || i.archivedAt) continue;
@@ -584,7 +607,8 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
         return reply.status(201).send({ slug, creative: await store.get(slug), job: null, ...(variantRun ? { variantRun } : {}), ...(startError ? { startError } : {}), ...withBriefError() });
       }
       await handOff(slug);
-      const job = body.generate ? await ctx.turns.start(ref) : null;
+      const maxUsd = serviceMaxUsd(req, body.maxUsd);
+      const job = body.generate ? await ctx.turns.start(ref, undefined, maxUsd !== undefined ? { maxUsd } : {}) : null;
       return reply.status(201).send({ slug, creative: job ? await store.get(slug) : creative, job, ...withBriefError() });
     } finally {
       if (claim && !handed) ctx.briefs!.release(claim);
@@ -779,8 +803,35 @@ export function registerCreativeRoutes(app: FastifyInstance, ctx: CreativeRoutes
     if ((text || pins.length || attachments.length) && !body.formats?.length && !body.direct && ctx.groups && await ctx.groups.enabled(plainRef(ref))) {
       return reply.status(202).send(await ctx.groups.start(plainRef(ref), { text, pins, ...files }));
     }
-    const job = await ctx.turns.start(ref, text || pins.length || attachments.length ? { text, pins, ...files } : undefined, body.formats ? { formats: body.formats } : {});
+    const maxUsd = serviceMaxUsd(req, body.maxUsd);
+    const job = await ctx.turns.start(ref, text || pins.length || attachments.length ? { text, pins, ...files } : undefined, { ...(body.formats ? { formats: body.formats } : {}), ...(maxUsd !== undefined ? { maxUsd } : {}) });
     return reply.status(202).send(job);
+  });
+
+  // Service API (spec §4, "Job status"; §6): one turn of the creative as the façade reads it: the job while the queue knows
+  // it, how it ended (`outcome`, kept for automatic projects), and its cost so far. Another creative's job is 404.
+  app.get<{ Params: { slug: string; c: string; id: string } }>('/api/projects/:slug/creatives/:c/jobs/:id', async (req) => {
+    if (!ctx.svcJobs || !JOB_ID_RE.test(req.params.id)) throw new WorkspaceError(404, t().errors.notFound);
+    const ref = await refOf(req.params.slug, req.params.c);
+    await ref.store.get(ref.creativeSlug); // 404 for unknown creatives
+    const job = ctx.jobs().find((j) => j.id === req.params.id) ?? null;
+    // The creative's turns and its exports (decision 974: one key per export, under the creative's prefix).
+    const key = creativeJobKey(ref.root, ref.projectSlug, ref.creativeSlug);
+    if (job && job.key !== key && !job.key.startsWith(exportJobPrefixOf(key)!)) throw new WorkspaceError(404, t().errors.notFound);
+    const outcome = await ctx.svcJobs.outcome(ref, req.params.id);
+    const cost = (await ctx.svcJobs.costs(ref.projectDir, [req.params.id])).get(req.params.id)!;
+    return { job, outcome, costUsd: cost.costUsd, final: cost.final };
+  });
+
+  // Service API (spec §6, `GET /usage`): what each of these jobs of the project cost (`?ids=` comma-separated, at most 200).
+  app.get<{ Params: { slug: string }; Querystring: { ids?: string } }>('/api/projects/:slug/job-costs', async (req) => {
+    if (!ctx.svcJobs) throw new WorkspaceError(404, t().errors.notFound);
+    const ws = ctx.requireWorkspace();
+    await ws.getProject(req.params.slug);
+    const ids = (req.query.ids ?? '').split(',').filter((id) => id !== '');
+    if (ids.length > JOB_COSTS_MAX || ids.some((id) => !JOB_ID_RE.test(id))) throw new CodedError(400, t().errors.invalidRequest, 'invalid-job-ids');
+    const costs = await ctx.svcJobs.costs(ws.projectDir(req.params.slug), ids);
+    return { costs: Object.fromEntries(costs) };
   });
 
   // Phase 13 (spec §2): messages while the agent works, and the request queue (Rulings S and T).

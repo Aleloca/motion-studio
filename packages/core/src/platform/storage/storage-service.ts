@@ -18,9 +18,9 @@ import { sanitizeProjectFolder } from '../project-sanitize.ts';
 import {
   forgetRemoteState, hydrateMissing, hydrateUnit, MirrorError, projectExclude, remoteManifestSha, rootExclude, snapshotUnit, type MirrorUnit,
 } from './folder-mirror.ts';
-import { gcBlobs } from './blob-gc.ts';
+import { gcBlobs, purgeUnreferencedBlobs } from './blob-gc.ts';
 import { StorageMarkerError, type DbBackups } from './db-backups.ts';
-import { StorageError, type ObjectStore } from './object-store.ts';
+import { deleteForGood, StorageError, type ObjectStore } from './object-store.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BACKOFF_BASE_MS = 5_000;
@@ -239,6 +239,42 @@ export class StorageService {
       this.forgotten.delete(u.key);
       throw err;
     }
+  }
+
+  /**
+   * Service API (true deletion), after files were purged from the folder `dir`: its unit is snapshotted now (the manifest
+   * no longer names what was removed), then every blob of the unit the new manifest does not name is deleted at once, with
+   * its stored versions in a versioned bucket (blob-gc `purgeUnreferencedBlobs`). Blobs are per unit, so another project's
+   * copy of the same bytes is never touched. Throws when the snapshot fails or writes are held: the purge retries. Returns
+   * how many blob keys were deleted; 0 with storage off.
+   */
+  async purgeBlobs(dir: string): Promise<number> {
+    const store = this.store;
+    if (!store) return 0;
+    if (this.hold) throw new StorageUnavailableError('storage-held');
+    const u = this.unitOf(dir);
+    if (!u) return 0;
+    await this.run(u);
+    if (this.hold) throw new StorageUnavailableError('storage-held');
+    if (u.error !== null) throw new Error(`the folder could not be synced to the bucket: ${u.error}`);
+    return this.withTurn(u, () => purgeUnreferencedBlobs(store, u.unit.prefix));
+  }
+
+  /**
+   * Service API (true deletion) of a whole project: the bucket forgets it (`forgetProject`: no snapshot of it from now on),
+   * then every object of its unit goes, with every stored version in a versioned bucket. The project stays forgotten until
+   * `releaseProject` (once its folder is gone). Returns how many objects were deleted; 0 with storage off.
+   */
+  async purgeUnit(ws: string, slug: string): Promise<number> {
+    const store = this.store;
+    if (!store) return 0;
+    await this.forgetProject(ws, slug);
+    const prefix = `workspaces/${ws}/projects/${slug}/`;
+    let n = 0;
+    for await (const _o of store.list(prefix)) n++;
+    await deleteForGood(store, prefix, false);
+    forgetRemoteState(prefix.slice(0, -1));
+    return n;
   }
 
   /** The forgotten project's folder is gone (moved to the trash): a new project of the same slug is mirrored like any other. */

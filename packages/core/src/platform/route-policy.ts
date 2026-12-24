@@ -167,6 +167,9 @@ export const ROUTE_POLICY: Record<string, Need> = {
   [`POST ${C}/variants/run`]: 'member',
   [`GET ${C}/conversation`]: 'viewer',
   [`POST ${C}/turns`]: 'member',
+  // Service API (spec §4, §6): one turn's job, outcome and cost; the costs of jobs of the project.
+  [`GET ${C}/jobs/:id`]: 'viewer',
+  [`GET ${P}/job-costs`]: 'viewer',
   [`POST ${C}/messages`]: 'member',
   [`DELETE ${C}/queue/:clientId`]: 'member',
   [`PUT ${C}/queue/:clientId`]: 'member',

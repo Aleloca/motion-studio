@@ -122,11 +122,13 @@ export function pinnedResolver(lookup: LookupFn = defaultLookup, isBlocked: (ip:
  * validated (no second DNS resolution, hence no rebinding window). TLS SNI and certificate checks use the hostname.
  */
 export const nodeTransport: Transport = (url, init, resolve) => new Promise<Response>((ok, fail) => {
-  // GET/HEAD only: a body would need its own streaming and size rules, and is never sent to outside URLs.
-  if (init.body != null) { fail(new Error('nodeTransport: requests with a body are not supported')); return; }
+  // A string body only (the service API's webhooks, a small JSON); a stream would need its own streaming and size rules.
+  if (init.body != null && typeof init.body !== 'string') { fail(new Error('nodeTransport: only string request bodies are supported')); return; }
+  const body = init.body ?? null;
   const headers: Record<string, string> = {};
   new Headers(init.headers).forEach((v, k) => { headers[k] = v; });
   headers['user-agent'] ??= 'MotionStudio';
+  if (body !== null) headers['content-length'] = String(Buffer.byteLength(body));
   const lookup = ((hostname: string, opts: { all?: boolean }, cb: (...a: unknown[]) => void) => {
     resolve(hostname).then(
       (addrs) => (opts.all ? cb(null, addrs) : cb(null, addrs[0]!.address, addrs[0]!.family)),
@@ -147,7 +149,7 @@ export const nodeTransport: Transport = (url, init, resolve) => new Promise<Resp
     catch (e) { res.destroy(); fail(e); }
   });
   req.on('error', fail);
-  req.end();
+  if (body !== null) req.end(body); else req.end();
 });
 
 /** Transport over a fetch implementation (tests): the host is checked through `resolve` before the request. */

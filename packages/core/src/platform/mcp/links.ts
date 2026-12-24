@@ -251,7 +251,7 @@ export interface TransferLinksDeps {
   /** An in-process caller as a connection's person (the MCP's, see caller.ts): `ip` and `host` the request's. */
   callerFor: (connectionId: string, req: FastifyRequest) => McpCaller;
   /** The workspace cores (the download route) and whether a workspace exists. */
-  host: Pick<WorkspaceHost, 'forward' | 'actors' | 'policyRoles' | 'matched'>;
+  host: Pick<WorkspaceHost, 'forward' | 'actors' | 'policyRoles' | 'matched' | 'linkRequests'>;
   workspaceExists: (id: string) => boolean;
   audit: AuditLog;
   logError: (err: unknown) => void;
@@ -363,6 +363,7 @@ export async function registerTransferLinks(app: FastifyInstance, deps: Transfer
     raw.url = name === 'zip' ? `${base}/zip` : `${base}/files/${encodeURIComponent(name)}`;
     deps.host.actors.set(raw, DOWNLOAD_ACTOR);
     deps.host.policyRoles.set(raw, DOWNLOAD_ACTOR.role as 'member');
+    deps.host.linkRequests.add(raw);
     if (req.method === 'GET') auditDownload(req, reply, target, name);
     reply.hijack();
     // The link is in this URL: never sent on as a referrer by whatever opens the file.
@@ -492,7 +493,7 @@ const uploadLinkBody = z.object({ scope: z.enum(['library', 'reference']).defaul
  */
 export function registerUploadLinkRoutes(
   scope: FastifyInstance, ctx: Pick<PlatformContext, 'workspaces'>,
-  deps: { uploads: UploadLinks; assertProject: (ws: string, project: string) => Promise<void> },
+  deps: { uploads: UploadLinks; assertProject: (ws: string, project: string) => Promise<void>; clientProject?: (ws: string, project: string) => boolean },
 ): void {
   const notFound = () => new PlatformError(404, 'not-found', t().errors.notFound);
   /** The connector's person in the workspace, with their role there (404 from anywhere but the MCP, or for a stranger). */
@@ -503,7 +504,7 @@ export function registerUploadLinkRoutes(
     const role = ctx.workspaces.roleOf(s.user, id);
     if (role === null) throw notFound();
     try { ctx.workspaces.get(id); } catch { throw notFound(); }
-    return { user: s.user, connectionId: plugin.tokenId, role: pluginRole(role) };
+    return { user: s.user, connectionId: plugin.tokenId, role: pluginRole(role), workspaceRole: role };
   };
   type Req = { Params: { id: string; slug: string } };
 
@@ -513,6 +514,11 @@ export function registerUploadLinkRoutes(
     if (me.role === 'viewer') throw new PlatformError(403, 'role', t().platform.roleTooLow);
     const body = parseBody(uploadLinkBody, req.body);
     if (!SLUG_RE.test(slug)) throw notFound();
+    // Final review R1: nothing is uploaded by a person into a service client's project (admins 403, others 404).
+    if (deps.clientProject?.(id, slug)) {
+      if (me.workspaceRole === 'admin' || me.workspaceRole === 'server-admin' || me.user.isAdmin) throw new PlatformError(403, 'client-project', t().platform.clientProjectReadOnly);
+      throw notFound();
+    }
     await deps.assertProject(id, slug);
     return deps.uploads.create({ userId: me.user.id, connectionId: me.connectionId, workspaceId: id, project: slug, scope: body.scope });
   });

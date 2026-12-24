@@ -58,6 +58,8 @@ export interface VideoRunInput {
   progress?: (phase: 'uploading' | 'queued' | 'generating' | 'downloading') => void;
   /** A request already sent (found in the pending file at open): no picture, no new submit (unless its answer was never written). */
   resume?: PendingVideo;
+  /** The job this one is a child of (kept in the pending entry: the resume links the resumed job to it again). */
+  parentJobId?: string;
 }
 /**
  * 'cancelled-unsent': the person stopped the job while its submit was uncertain and Higgsfield never answered: the placeholder
@@ -173,6 +175,7 @@ async function run(d: VideoRunDeps, r: VideoRunInput, signal: AbortSignal, relea
       placeholder = {
         requestId: `${UNSUBMITTED}${r.jobId}`, jobId: r.jobId, checked, confirmedUsd: r.confirmedUsd, ...(r.confirmedBy ? { confirmedBy: r.confirmedBy } : {}),
         cancelUrl: null, imageUrl, actor: r.actor, creativeSlug: r.creativeSlug, createdAt: new Date(now()).toISOString(), billed: false,
+        ...(r.parentJobId ? { parentJobId: r.parentJobId } : {}),
       };
       follow(placeholder.requestId);
       await store.add(placeholder);

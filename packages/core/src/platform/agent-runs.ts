@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isSessionId, lockScopeOf, type AgentEvent, type PlatformActor } from '@motion-studio/shared';
-import { NoClaudeAccountError, PROJECT_SCOPE, runLockScope, type AgentRunHooks, type RunLease, type RunLeaseRequest } from '../agent/run-hooks.ts';
+import { ClaudeUnavailableError, NoClaudeAccountError, PROJECT_SCOPE, runLockScope, type AgentRunHooks, type RunLease, type RunLeaseRequest } from '../agent/run-hooks.ts';
 import type { AgentRunResult } from '../agent/runner.ts';
 import { redact } from '../secrets/vault.ts';
 import { auditActorOf, type AuditLog } from './audit.ts';
@@ -213,6 +213,8 @@ export class PlatformAgentRuns {
       // Every account is in error: nothing to wait for, an admin must fix one.
       if (limited.length === 0) throw new NoClaudeAccountError();
       const until = Math.min(...limited);
+      // Service API: an automatic job waits only for a reset within its ceiling; a later one fails it now, saying when.
+      if (req.deadlineAt !== undefined && until > req.deadlineAt) throw new ClaudeUnavailableError(until);
       if (told !== until) { told = until; try { req.onWaiting(until); } catch { /* a faulty listener must not stop the wait */ } }
       if (req.signal.aborted) throw req.signal.reason ?? new Error('aborted');
       if (!waiting) { waiting = true; onWait?.(); }

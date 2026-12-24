@@ -30,3 +30,33 @@ export function projectBusy(jobs: readonly JobSummary[], root: string, slug: str
     return parts.some((p, i) => p === tag && parts[i + 1] === slug);
   });
 }
+
+/**
+ * The project a job key of workspace `root` names (`projectBusy`'s reading of keys: the root's tag followed by the slug, or
+ * an asset generation's last part), or null.
+ */
+export function projectOfJobKey(key: string, root: string): string | null {
+  const parts = key.split(':');
+  if (parts[0] === 'generate') return parts.at(-1) ?? null;
+  const i = parts.indexOf(jobRootTag(root));
+  return i >= 0 && i + 1 < parts.length ? parts[i + 1]! : null;
+}
+
+/**
+ * Service API (true deletion): whether a queued or running job may write into project `slug` of workspace `root` (any of
+ * its jobs, as `projectBusy` reads them) or, with `creative`, into that creative (its key names the creative right after the
+ * project: turns, renders, exports, subtitles...).
+ */
+export function jobTouches(j: JobSummary, root: string, slug: string, creative?: string): boolean {
+  if (j.state !== 'queued' && j.state !== 'running') return false;
+  if (!projectBusy([j], root, slug)) return false;
+  if (creative === undefined) return true;
+  const tag = jobRootTag(root);
+  const parts = j.key.split(':');
+  return parts.some((p, i) => p === tag && parts[i + 1] === slug && parts[i + 2] === creative);
+}
+
+/** Whether a job key (any state) belongs to project `slug` of workspace `root`, by `projectBusy`'s rule. */
+export function keyInProject(key: string, root: string, slug: string): boolean {
+  return projectBusy([{ key, state: 'queued' } as JobSummary], root, slug);
+}

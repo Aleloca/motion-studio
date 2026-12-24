@@ -72,6 +72,11 @@ export const usageRecordSchema = z.object({
    * confirmed in their Claude through the connector.
    */
   confirmedBy: z.enum(['plugin', 'mcp']).optional(),
+  /**
+   * Service API: the job this record's job is a child of (a clip its agent started, an analysis its turn waited for), kept on
+   * the line so the parent's cost still counts it after a restart (the queue's links live in memory).
+   */
+  parentJobId: z.string().max(100).optional(),
 });
 export type UsageRecord = z.infer<typeof usageRecordSchema>;
 

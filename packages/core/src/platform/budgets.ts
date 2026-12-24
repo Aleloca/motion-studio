@@ -77,6 +77,13 @@ export class Budgets {
     return { total: round(openai + elevenlabs + higgsfield), openai, elevenlabs, higgsfield };
   }
 
+  /** What one actor (e.g. `client:<id>`) cost in `month`, Claude's reported cost included. */
+  costOfActor(ws: string, actorId: string, month: string = currentUtcMonth(this.now)): number {
+    const r = this.db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM workspace_usage WHERE workspace_id = ? AND month = ? AND actor_id = ?')
+      .get(ws, month, actorId) as { usd: number };
+    return round(r.usd);
+  }
+
   /** Claude's runs of `month` and the cost Claude Code reported: shown apart, never capped. */
   claudeUsage(ws: string, month: string = currentUtcMonth(this.now)): { runs: number; costUsd: number } {
     const r = this.db.prepare(

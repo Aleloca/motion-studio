@@ -14,6 +14,8 @@ export interface SettingsRoutesContext {
   keyChecks: KeyCheckCache; keyCheckHttp: HttpDeps;
   /** Server phase 4, Task 9: who may answer an approval of `jobId` (behind the platform); absent: anyone (single-user). */
   mayAnswer?: ApprovalOwnerCheck;
+  /** Final review R2: the projects the request may not see (their approvals are left out of the list). Absent: none. */
+  hidden?: (req: FastifyRequest) => (slug: string) => boolean;
 }
 
 /** Server phase 4, Task 9 (spec §10): true when the request's person may answer an approval of the job `jobId`. */
@@ -27,7 +29,7 @@ const providerOf = (p: string): ProviderId => {
 };
 
 /** The pending approvals, their decisions and (user note 8) the answer to the agent's question. */
-export function registerApprovalRoutes(app: FastifyInstance, approvals: ApprovalBroker, mayAnswer?: ApprovalOwnerCheck) {
+export function registerApprovalRoutes(app: FastifyInstance, approvals: ApprovalBroker, mayAnswer?: ApprovalOwnerCheck, hidden?: (req: FastifyRequest) => (slug: string) => boolean) {
   /**
    * Server phase 4, Task 9 (spec §10): behind the platform an approval is answered by the person who started its job or by
    * an admin; anyone else gets 403 `approval-not-yours` and the request keeps waiting. An unknown approval stays a 404.
@@ -37,7 +39,7 @@ export function registerApprovalRoutes(app: FastifyInstance, approvals: Approval
     const request = approvals.pending().find((r) => r.id === id);
     if (request && !mayAnswer(req, request.jobId)) throw new CodedError(403, t().platform.approvalNotYours, 'approval-not-yours');
   };
-  app.get('/api/approvals', async () => approvals.pending());
+  app.get('/api/approvals', async (req) => { const h = hidden?.(req) ?? (() => false); return approvals.pending().filter((r) => !h(r.projectSlug)); });
   app.post<{ Params: { id: string }; Body: { decision?: unknown } }>('/api/approvals/:id', async (req) => {
     owner(req, req.params.id);
     const d = req.body?.decision;
@@ -91,7 +93,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: SettingsRoutes
     ctx.keyChecks.clear(p);
     return statusOf(p);
   });
-  registerApprovalRoutes(app, ctx.approvals, ctx.mayAnswer);
+  registerApprovalRoutes(app, ctx.approvals, ctx.mayAnswer, ctx.hidden);
   app.get<{ Params: { slug: string } }>('/api/projects/:slug/permissions', async (req) => {
     const ws = ctx.requireWorkspace();
     await ws.getProject(req.params.slug);

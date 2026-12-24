@@ -145,6 +145,21 @@ export class DownloadArea {
     return removed;
   }
 
+  /**
+   * Service API (true deletion): removes every download made from project `project` (from one of `creatives` when given),
+   * the expired ones too (their files stay on disk until the sweep). Returns how many folders it removed.
+   */
+  async discardFrom(project: string, creatives: readonly string[] | null = null): Promise<number> {
+    let removed = 0;
+    for (const name of await readdir(this.root).catch(() => [] as string[])) {
+      const m = this.rawMeta(name);
+      if (!m || m.project !== project || (creatives !== null && (m.creative === undefined || !creatives.includes(m.creative)))) continue;
+      await rm(join(this.root, name), { recursive: true, force: true });
+      removed++;
+    }
+    return removed;
+  }
+
   private rawMeta(id: string): Meta | null {
     if (!ID_RE.test(id)) return null;
     try {

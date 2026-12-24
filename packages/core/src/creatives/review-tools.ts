@@ -1,6 +1,7 @@
 import { formatDisplayName, issuesText, messages, type FormatPreset, type PlatformActor, type ReviewNoteView, type ReviewRoundView, type VersionEntry } from '@motion-studio/shared';
 import { z } from 'zod';
 import type { ApprovalBroker } from '../approvals/broker.ts';
+import type { AutomaticProjectOf } from '../automatic-project.ts';
 import type { BridgeContext } from '../bridge/bridge.ts';
 import type { BridgeHandler } from '../bridge/bridge-routes.ts';
 import { currentLocale, t } from '../i18n.ts';
@@ -35,6 +36,8 @@ function parse<T>(schema: z.ZodType<T>, args: unknown): T {
 
 /** What the agent is told when the person refuses the card (or lets it expire): agent-facing, in English like the prompt. */
 const DECLINED = 'The person declined; do not publish. Do not ask again in this turn unless they tell you to.';
+/** Service API: what the agent is told in an automatic project (agent-facing, English). */
+export const AUTOMATIC_NO_PUBLISH = 'Nobody can approve a publication in an automatic project: do not publish.';
 const LANGUAGE: Record<'it' | 'en', string> = { it: 'Italian', en: 'English' };
 
 /** `mm:ss.s` of `t` seconds. */
@@ -122,6 +125,8 @@ export function reviewTools(deps: {
   /** Who started the job (the queue's actor of the run): the publication and the replies are theirs. */
   actorOf(jobId: string): PlatformActor | null;
   presets(): Promise<FormatPreset[]>;
+  /** Service API (spec §5): whether a project is automatic (nobody answers its publish card). Absent: none is. */
+  automaticProject?: AutomaticProjectOf;
 }): Record<'check_feedback' | 'share_with_client' | 'reply', BridgeHandler> {
   const { review } = deps;
   /** The publications asked in a turn for when it settles, by job id. */
@@ -173,6 +178,8 @@ export function reviewTools(deps: {
 
   const share: BridgeHandler = async (c, args) => {
     const { ref, version: turnVersion } = scopeOf(c);
+    // Service API: nobody can approve a publication in an automatic project: refused at once, without a card.
+    if (c.automatic !== undefined || await (deps.automaticProject?.(c) ?? Promise.resolve(false)).catch(() => true)) return { ok: false, note: AUTOMATIC_NO_PUBLISH };
     const b = parse(shareInput, args);
     const actor = starterOf(c);
     if (!review.hasLink(ref.projectSlug, ref.creativeSlug)) throw noLink();

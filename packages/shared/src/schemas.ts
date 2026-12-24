@@ -134,5 +134,10 @@ export const projectFileSchema = z.object({
   icon: projectIconSchema.optional().catch(undefined),
   /** When the project was archived: it leaves the lists but nothing is lost. Absent: not archived. */
   archivedAt: z.iso.datetime().optional(),
+  /**
+   * Service API: a project a service client made. No media ever enters its git history (so deleting it for good needs no
+   * history rewrite), and it is never trashed. Set once, at creation, from a `via: 'service'` request.
+   */
+  automatic: z.object({ clientId: z.string().min(1) }).optional(),
 });
 export type ProjectFile = z.infer<typeof projectFileSchema>;

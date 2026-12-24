@@ -128,9 +128,23 @@ describe('nodeTransport (real sockets, pinned DNS)', () => {
     return { seen, port: (server.address() as AddressInfo).port };
   };
 
-  it('is a GET-only transport: a body is refused', async () => {
+  it('sends a string body (the webhooks), with its length; any other body is refused', async () => {
     const resolve = pinnedResolver(table({ 'public.example': ['8.8.8.8'] }));
-    await expect(nodeTransport(new URL('http://public.example/x'), { method: 'POST', body: 'x' }, resolve)).rejects.toThrow();
+    await expect(nodeTransport(new URL('http://public.example/x'), { method: 'POST', body: new Uint8Array([1]) }, resolve)).rejects.toThrow();
+    const bodies: string[] = [];
+    const server = createServer((req, res) => {
+      let b = '';
+      req.on('data', (c: Buffer) => { b += c.toString('utf8'); });
+      req.on('end', () => { bodies.push(`${req.method} ${req.headers['content-length']} ${b}`); res.end('ok'); });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    close = () => new Promise((r) => server.close(() => r()));
+    const port = (server.address() as AddressInfo).port;
+    const loopback = pinnedResolver(async () => [{ address: '127.0.0.1', family: 4 }], (ip) => ip !== '127.0.0.1');
+    const res = await nodeTransport(new URL(`http://public.example:${port}/hook`), { method: 'POST', body: '{"è":1}', headers: { 'content-type': 'application/json' } }, loopback);
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(bodies).toEqual(['POST 8 {"è":1}']);
   });
   it('refuses before connecting when the public-looking hostname resolves to loopback', async () => {
     const { seen, port } = await serve();

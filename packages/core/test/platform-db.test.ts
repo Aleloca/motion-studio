@@ -29,6 +29,15 @@ describe('platform db', () => {
     p.close();
   });
 
+  it('M5: the service objects are looked up by their internal id through an index', () => {
+    const p = openPlatformDb(dir);
+    const plan = (sql: string) => (p.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((r) => r.detail).join(' ');
+    expect(plan(`SELECT * FROM service_objects WHERE kind = 'project' AND workspace_id = 'w' AND project_slug = 's' AND internal_id = 's' AND purged_at IS NULL`))
+      .toContain('service_objects_internal');
+    expect(plan(`SELECT * FROM service_objects WHERE kind = 'job' AND workspace_id = 'w' AND internal_id = 'j' AND purged_at IS NULL`)).toMatch(/USING INDEX service_objects_/);
+    p.close();
+  });
+
   it('migrating twice is a no-op', () => {
     openPlatformDb(dir).close();
     const p = openPlatformDb(dir);
@@ -112,6 +121,28 @@ describe('platform db', () => {
     p.db.prepare(`DELETE FROM mcp_connections WHERE id = 'c1'`).run();
     expect(p.db.prepare('SELECT COUNT(*) AS n FROM upload_links').get()).toEqual({ n: 0 });
     p.close();
+  });
+
+  it('v17: the service tables exist and a v16 database upgrades with its rows kept', () => {
+    const p = openPlatformDb(dir);
+    addUser(p.db, 'u1');
+    p.db.prepare(`INSERT INTO workspaces (id, name, created_at, created_by) VALUES ('w1','W',1,'u1')`).run();
+    p.db.exec(`DROP TABLE svc_outbox; DROP TABLE svc_idempotency; DROP TABLE service_objects; DROP TABLE service_clients; DELETE FROM schema_version WHERE version >= 17;`);
+    p.close();
+    const again = openPlatformDb(dir);
+    const names = (again.db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as { name: string }[]).map((r) => r.name);
+    for (const t of ['service_clients', 'service_objects', 'svc_idempotency', 'svc_outbox']) expect(names).toContain(t);
+    expect(again.db.prepare('SELECT id, name FROM workspaces').all()).toEqual([{ id: 'w1', name: 'W' }]);
+    expect(again.db.prepare('SELECT COUNT(*) AS n FROM users').get()).toEqual({ n: 1 });
+    again.db.prepare(`INSERT INTO service_clients (id, workspace_id, name, key_prefix, key_hash, created_by, created_at) VALUES ('c1','w1','Trion','mss_abcdefgh','h','u1',1)`).run();
+    expect(() => again.db.prepare(`INSERT INTO service_objects (public_id, client_id, kind, external_ref, workspace_id, internal_id, created_at) VALUES ('p','c1','video','x','w1','i',1)`).run()).toThrow();
+    // A job's webhook marks and the outbox's last failure reason (Task 7).
+    again.db.prepare(`INSERT INTO service_objects (public_id, client_id, kind, external_ref, workspace_id, internal_id, created_at, event_at, settled_seen_at) VALUES ('j','c1','job',NULL,'w1','i',1,NULL,2)`).run();
+    again.db.prepare(`INSERT INTO svc_outbox (event_id, client_id, type, body, created_at, next_at, last_error) VALUES ('e','c1','job.done','{}',1,1,'http-500')`).run();
+    again.db.prepare(`DELETE FROM workspaces WHERE id = 'w1'`).run();
+    expect(again.db.prepare('SELECT COUNT(*) AS n FROM service_clients').get()).toEqual({ n: 0 });
+    expect(again.db.prepare('SELECT COUNT(*) AS n FROM svc_outbox').get()).toEqual({ n: 0 });
+    again.close();
   });
 
   it('deleting a user cascades to sessions and memberships', () => {

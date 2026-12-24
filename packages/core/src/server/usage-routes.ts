@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { UsageBilling, UsageReport } from '@motion-studio/shared';
 import { WorkspaceError, type WorkspaceStore } from '../workspace-store.ts';
 import type { UsageLedger } from '../usage/usage-ledger.ts';
@@ -18,6 +18,8 @@ export interface UsageRouteDeps {
   ledger: UsageLedger;
   /** Cached by the caller (it runs `claude auth status`). */
   billing: () => Promise<UsageBilling>;
+  /** Final review R2: the projects the request may not see (the clients' projects for a person not an admin). Absent: none. */
+  hidden?: (req: FastifyRequest) => (slug: string) => boolean;
 }
 
 function parseDate(raw: unknown): Date | null | undefined {
@@ -49,8 +51,10 @@ export function registerUsageRoutes(app: FastifyInstance, deps: UsageRouteDeps) 
     // `claude auth status` after them.
     const billing = deps.billing().catch(() => 'unknown' as const);
     const ws = deps.workspace();
+    const hidden = deps.hidden?.(req) ?? (() => false);
     let projects: UsageProject[] = [];
     if (ws && typeof q.project === 'string' && q.project !== '') {
+      if (hidden(q.project)) throw new WorkspaceError(404, t().errors.notFound);
       const project = await ws.getProject(q.project); // 400 for a bad slug, 404 when missing
       projects = [{ slug: q.project, name: project.name, dir: ws.projectDir(q.project) }];
       // Phase 15 (decisions log 821, 833): a sister's records when it is a real or orphan sister; a hand-made `x~b` is refused.
@@ -58,7 +62,7 @@ export function registerUsageRoutes(app: FastifyInstance, deps: UsageRouteDeps) 
     } else if (ws) {
       const list = await ws.listProjects().catch(() => []);
       // A project with an unreadable project.json still has its ledger: it is listed under its folder name.
-      projects = list.map((p) => ({ slug: p.slug, name: p.ok ? p.project.name : p.slug, dir: ws.projectDir(p.slug) }));
+      projects = list.filter((p) => !hidden(p.slug)).map((p) => ({ slug: p.slug, name: p.ok ? p.project.name : p.slug, dir: ws.projectDir(p.slug) }));
     }
     return buildUsageReport({ ledger: deps.ledger, projects, billing, ...range, ...(allTime ? { from: null } : {}), ...(creative !== undefined ? { creative } : {}) });
   });

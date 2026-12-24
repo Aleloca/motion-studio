@@ -1,16 +1,20 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { readFileSync, realpathSync } from 'node:fs';
 import { mkdir, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { ServiceObjects } from './svc/objects.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { PROJECT_LOCK_SCOPE, lockScopeOf, type AgentServerStatus, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
+import { PROJECT_LOCK_SCOPE, lockScopeOf, type AgentServerStatus, type JobSummary, type LockView, type PlatformActor, type ServerMessage, type WorkspaceRole } from '@motion-studio/shared';
 import { cachedSandboxDetection, type SandboxSupport } from '../agent/sandbox.ts';
 import { AppConfigStore } from '../app-config.ts';
 import { AgentBridge } from '../bridge/bridge.ts';
 import type { Git } from '../git.ts';
 import { LanguageController, t } from '../i18n.ts';
+import type { JobQueue } from '../jobs/job-queue.ts';
 import { IntegrityStore } from '../project-integrity.ts';
+import { jobTouches, keyInProject, projectOfJobKey } from '../project-removal.ts';
 import { buildServer, type ServerDeps } from '../server/app.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
 import type { DraftPlatform } from '../creatives/local-sync.ts';
@@ -56,6 +60,8 @@ const LOCK_EXEMPT = new Set([
   // Remote MCP (spec §5.6): previewing one's own draft only looks at it, like a version's live preview.
   'POST /api/projects/:slug/creatives/:c/draft/preview-session',
 ]);
+/** Final review I1: the only changes a workspace admin may make to a service client's project: stopping its jobs. */
+const CLIENT_JOB_STOP = new Set(['POST /api/jobs/:id/cancel', 'POST /api/jobs/:id/stop']);
 /** Remote MCP (spec §5.5): a person's draft routes; their reads through the MCP count as the lock's heartbeat. */
 const DRAFT_ROUTE = /\/(?:creatives\/:c|brand)\/draft(?:\/|$)/;
 
@@ -70,7 +76,7 @@ export interface MatchedRoute { method: string; pattern: string; params: Record<
  * the live preview's included (server phase 6): `uiOrigins` (PLATFORM_ORIGIN or the listen origin, plus MS_DEV_UI_ORIGIN)
  * and `compositionServer`, the platform's one composition server that every core mints its preview sessions on.
  */
-export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'draftPlatform' | 'projectRemoval'>;
+export type WorkspaceBaseDeps = Omit<ServerDeps, 'appConfig' | 'trustedFront' | 'configDir' | 'vault' | 'bridge' | 'integrity' | 'onRoute' | 'codebaseRoots' | 'agentSecurityServerAdminOnly' | 'userSettingsOnly' | 'runHooks' | 'requireSandbox' | 'rulesProtectedDir' | 'isolation' | 'whisperModelsDir' | 'serverOnlyTranscription' | 'usageSink' | 'paidGate' | 'jobGate' | 'externalEvents' | 'review' | 'downloads' | 'onExportDone' | 'draftPlatform' | 'projectRemoval' | 'automaticClientOf' | 'onServiceJobSettled'>;
 
 export interface WorkspaceHostOptions {
   dataDir: string;
@@ -142,6 +148,11 @@ export class WorkspaceHost {
   readonly policyRoles = new WeakMap<IncomingMessage, WorkspaceRole | 'server-admin'>();
   /** The route each forwarded request matched in its core (read by the platform's request audit once it is answered). */
   readonly matched = new WeakMap<IncomingMessage, MatchedRoute>();
+  /**
+   * Requests a signed link opened (a download's or a video analysis's: the verified signature is the capability, for one
+   * file): the rule of the service clients' projects (people only, final review I1) is not theirs.
+   */
+  readonly linkRequests = new WeakSet<IncomingMessage>();
   /** Requests that came through the loopback bridge path: they may reach the bridge route and nothing else. */
   private readonly bridgeCalls = new WeakSet<IncomingMessage>();
   /**
@@ -153,6 +164,10 @@ export class WorkspaceHost {
   /** Monthly budgets: every core's paid gate and usage sink go through this one instance (its reservations are in memory). */
   readonly budgets: Budgets;
   private readonly instances = new Map<string, Instance>();
+  /** Projects held by a purge (`holdProject`), with how many holds each. */
+  private readonly held = new Map<string, number>();
+  /** Each built core's job queue (Service API: a purge or a revoke cancels jobs in it). */
+  private readonly queues = new Map<string, JobQueue>();
   private readonly sockets = new Map<string, Set<LiveSocket>>();
   private readonly build: typeof buildServer;
   /**
@@ -171,6 +186,8 @@ export class WorkspaceHost {
   readonly reviews: ReviewStore;
   /** Who hears each workspace's platform events (its core's hub, through `externalEvents`). */
   private readonly listeners = new Map<string, Set<(m: ServerMessage) => void>>();
+  /** Service API (webhooks): told each job of a core that may be a service client's once it settled. */
+  private readonly jobSettledListeners = new Set<(workspaceId: string, jobId: string) => void>();
   private readonly sweepTimer: NodeJS.Timeout;
   /**
    * The projects' Cestino: every core's project deletion and the server admin's Cestino routes go through this one
@@ -182,6 +199,8 @@ export class WorkspaceHost {
   /** One sandbox detection for every core and the admin's agents card (Task 6). */
   private readonly sandbox: () => Promise<SandboxSupport>;
   private versionCache: { at: number; value: Promise<string | null> } | null = null;
+
+  private readonly objects: ServiceObjects;
 
   constructor(private readonly opts: WorkspaceHostOptions) {
     this.build = opts.build ?? buildServer;
@@ -211,6 +230,16 @@ export class WorkspaceHost {
     this.sandbox = opts.baseDeps.sandbox ?? cachedSandboxDetection();
     this.jobGate = opts.jobGate ?? null;
     this.reviews = new ReviewStore(opts.store, opts.secretKey, opts.now);
+    this.objects = new ServiceObjects(opts.store.db);
+    // An automatic project commits no media, whatever its own files say: the platform's record (service_objects) OR the
+    // project's own `automatic` mark turns the policy on (fail closed: a record that failed to be written never leaves it off).
+    const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
+    opts.baseDeps.git?.setAutomaticPolicy((dir) => {
+      const parts = relative(real(join(opts.dataDir, 'workspaces')), real(dir)).split(sep);
+      if (parts.length !== 3 || parts[1] !== 'projects' || parts[0] === '..' || parts[0] === '') return false;
+      if (this.objects.byInternal('project', parts[0]!, parts[2]!, parts[2]!) !== null) return true;
+      try { return (JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8')) as { automatic?: unknown }).automatic !== undefined; } catch { return false; }
+    });
     this.projectTrash = new ProjectTrash({
       db: opts.store, dataDir: opts.dataDir, storage: opts.storage ?? null, git: opts.baseDeps.git, integrity: this.integrity,
     });
@@ -306,6 +335,77 @@ export class WorkspaceHost {
     if (!(await stat(join(dir, 'project.json')).catch(() => null))?.isFile()) throw new PlatformError(404, 'not-found', t().errors.notFound);
   }
 
+  /**
+   * Service API (true deletion): cancels every queued or running job of the workspace that may write into project `slug`
+   * (into its creative `creative` when given), as a person's cancel, and waits until they all ended. A core not built has no
+   * job. Throws when a job is still running after `timeoutMs` (the purge is tried again).
+   */
+  async cancelProjectJobs(ws: string, slug: string, creative?: string, timeoutMs = 120_000): Promise<void> {
+    const queue = this.queues.get(ws);
+    if (!queue) return;
+    const root = join(this.opts.dataDir, 'workspaces', ws, 'projects');
+    await this.cancelAndWait(queue, queue.list().filter((j) => jobTouches(j, root, slug, creative)).map((j) => j.id), timeoutMs);
+  }
+
+  /**
+   * Service API (true deletion): holds project `slug` of the workspace for a purge's whole length: every change to it through
+   * the core's routes is refused (409 `project-purging`) until the returned release is called. Holds nest.
+   */
+  holdProject(ws: string, slug: string): () => void {
+    const key = `${ws}\0${slug}`;
+    this.held.set(key, (this.held.get(key) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const n = (this.held.get(key) ?? 1) - 1;
+      if (n > 0) this.held.set(key, n); else this.held.delete(key);
+    };
+  }
+
+  private isHeld(ws: string, slug: string): boolean { return this.held.has(`${ws}\0${slug}`); }
+
+  /** Whether project `slug` of the workspace is a service client's (the platform's record). */
+  isClientProject(ws: string, slug: string): boolean { return this.objects.byInternal('project', ws, slug, slug) !== null; }
+
+  /** The project a job key of the workspace names (`projectBusy`'s reading of keys), or null. */
+  private slugOfKey(ws: string, key: string): string | null {
+    return projectOfJobKey(key, join(this.opts.dataDir, 'workspaces', ws, 'projects'));
+  }
+
+  /** The held project a job key of the workspace belongs to, or null. */
+  private heldSlugOf(ws: string, key: string): string | null {
+    const root = join(this.opts.dataDir, 'workspaces', ws, 'projects');
+    for (const k of this.held.keys()) {
+      const [w, slug] = k.split('\0') as [string, string];
+      if (w === ws && keyInProject(key, root, slug)) return slug;
+    }
+    return null;
+  }
+
+  /** Service API (a revoked client): cancels these jobs of the workspace (the ones still queued or running) and waits. */
+  async cancelJobs(ws: string, jobIds: readonly string[], timeoutMs = 120_000): Promise<void> {
+    const queue = this.queues.get(ws);
+    if (!queue) return;
+    const ids = new Set(jobIds);
+    await this.cancelAndWait(queue, queue.list().filter((j) => ids.has(j.id) && (j.state === 'queued' || j.state === 'running')).map((j) => j.id), timeoutMs);
+  }
+
+  private async cancelAndWait(queue: JobQueue, ids: string[], timeoutMs: number): Promise<void> {
+    for (const id of ids) queue.cancel(id);
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<'late'>((ok) => { timer = setTimeout(() => ok('late'), timeoutMs); timer.unref(); });
+    try {
+      const r = await Promise.race([Promise.all(ids.map((id) => queue.whenSettled(id))), late]);
+      if (r === 'late') throw new Error(`${ids.length} job(s) did not end within ${Math.round(timeoutMs / 1000)} s of their cancel`);
+    } finally { clearTimeout(timer); }
+  }
+
+  /** The core's summary of a job of the workspace while its queue knows it (null: not built, unknown or forgotten). */
+  jobSummary(ws: string, jobId: string): JobSummary | null {
+    return this.queues.get(ws)?.list().find((j) => j.id === jobId) ?? null;
+  }
+
   /** Hears the workspace's platform events (lock changes); returns the unsubscribe. */
   subscribe(workspaceId: string, fn: (m: ServerMessage) => void): () => void {
     const set = this.listeners.get(workspaceId) ?? new Set();
@@ -315,6 +415,15 @@ export class WorkspaceHost {
       set.delete(fn);
       if (set.size === 0 && this.listeners.get(workspaceId) === set) this.listeners.delete(workspaceId);
     };
+  }
+
+  /**
+   * Service API (webhooks): hears every core's settled jobs that may be a service client's (`ServerDeps.onServiceJobSettled`),
+   * the cores built later included. Returns the unsubscribe.
+   */
+  onServiceJobSettled(fn: (workspaceId: string, jobId: string) => void): () => void {
+    this.jobSettledListeners.add(fn);
+    return () => { this.jobSettledListeners.delete(fn); };
   }
 
   /** Sends a platform event to the workspace's sockets (through its core's hub, when it is running). */
@@ -373,6 +482,18 @@ export class WorkspaceHost {
         });
       },
       // Deleting a project: its folder goes to the Cestino (recorded with who deleted it), `project.deleted` is audited.
+      automaticClientOf: (slug) => this.objects.byInternal('project', id, slug, slug)?.clientId ?? null,
+      onQueue: (queue) => {
+        this.queues.set(id, queue);
+        // No job of a project held by a purge starts (settle hooks, auto-runs, queued requests, analyses...).
+        queue.setGuard((spec) => (this.heldSlugOf(id, spec.key) !== null ? 'project-purging' : null));
+        this.opts.baseDeps.onQueue?.(queue);
+      },
+      onServiceJobSettled: (jobId) => {
+        for (const fn of [...this.jobSettledListeners]) {
+          try { fn(id, jobId); } catch { /* a listener never stops the others */ }
+        }
+      },
       projectRemoval: {
         remove: async ({ slug, name, projectDir, actor, underLock }) => {
           const recordId = await this.projectTrash.remove(id, slug, name, projectDir, actor?.label ?? null, underLock);
@@ -422,6 +543,8 @@ export class WorkspaceHost {
       trustedFront: {
         publicApiBase: `/api/w/${id}`,
         actor: (req) => this.actorOf(req.raw),
+        // Final review R3: the role the route policy checks (a server admin who is also a member keeps the server admin's).
+        policyRole: (req) => { const a = this.actors.get(req.raw); return a ? this.policyRoles.get(req.raw) ?? a.role : null; },
         authorize: (req, reply) => this.authorize(id, req, reply),
       },
       // Remote MCP: a person's draft becomes a version (the draft routes).
@@ -473,6 +596,29 @@ export class WorkspaceHost {
     if (!allows(this.policyRoles.get(raw) ?? actor.role, need)) {
       return refuse(403, 'role', need === 'blocked' ? t().platform.notOnServer : t().platform.roleTooLow);
     }
+    const routeParams = (req.params as Record<string, string> | undefined) ?? {};
+    // The job a route speaks to (redirect, a console message, stop...), and its key while the queue knows it.
+    const jobId = pattern.startsWith('/api/jobs/') ? routeParams.id : pattern.startsWith('/api/console/') ? routeParams.job : undefined;
+    const jobKey = jobId !== undefined ? this.queues.get(workspaceId)?.list().find((j) => j.id === jobId)?.key : undefined;
+    // Final review I1 (spec §1, "admins can read"): a service client's project is the client's alone. People never change it
+    // (nor its jobs: they would run as nobody's in automatic mode); its workspace admins may read it and stop its jobs;
+    // anyone else is answered as if it did not exist. Service clients' own calls are the façade's (it checks the ownership).
+    let clientReadOnly = false;
+    if (actor.via !== 'service' && !this.linkRequests.has(raw)) {
+      const slug = routeParams.slug ?? (jobKey !== undefined ? this.slugOfKey(workspaceId, jobKey) : null);
+      if (slug != null && this.isClientProject(workspaceId, slug)) {
+        const role = this.policyRoles.get(raw) ?? actor.role;
+        if (role !== 'admin' && role !== 'server-admin') return notFound();
+        clientReadOnly = req.method !== 'GET' && req.method !== 'HEAD' && !CLIENT_JOB_STOP.has(`${req.method} ${pattern}`);
+      }
+    }
+    // Service API (spec §7): while a project is purged nothing writes into it, whoever asks (people, the MCP, clients).
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      if (routeParams.slug !== undefined && this.isHeld(workspaceId, routeParams.slug)) return refuse(409, 'project-purging', t().platform.projectPurging);
+      // Words to a running job: refused when the job is a held project's.
+      if (jobKey !== undefined && this.heldSlugOf(workspaceId, jobKey) !== null && !/\/(cancel|stop)$/.test(pattern)) return refuse(409, 'project-purging', t().platform.projectPurging);
+    }
+    if (clientReadOnly) return refuse(403, 'client-project', t().platform.clientProjectReadOnly);
     // Task 8 (spec §11): a change to a creative, or to the brand kit, locked by someone else is refused; a free one is taken
     // by this change. The creative lock and the project lock never block each other. Bridge calls never get here: the agent
     // works under its starter's lock.
@@ -579,6 +725,7 @@ export class WorkspaceHost {
     clearInterval(this.sweepTimer);
     const all = [...this.instances.values()];
     this.instances.clear();
+    this.queues.clear();
     await Promise.allSettled(all.map(async (i) => (await i.ready).close()));
   }
 }

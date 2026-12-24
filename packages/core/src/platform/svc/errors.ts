@@ -1,0 +1,83 @@
+import { WorkspaceError, CodedError } from '../../workspace-store.ts';
+import { AccountError } from '../accounts.ts';
+import { PlatformError } from '../guards.ts';
+import { McpToolError } from '../mcp/tools/registry.ts';
+import { WorkspaceAccessError } from '../workspaces.ts';
+
+/**
+ * A refusal of the service API, answered as `{ error: { code, message, ...extra } }`. The codes are the API's stable ones
+ * (spec §2): `unauthorized`, `not-found`, `invalid-request`, `forbidden`, `conflict`, `budget-exceeded`,
+ * `idempotency-conflict`, `idempotency-in-progress`, `rate-limited`, `provider-error`, `purged`, `internal`.
+ * The messages are English: the API is a developer interface, whatever the server's language.
+ */
+export class SvcError extends Error {
+  constructor(
+    public readonly status: number, public readonly code: string, message: string,
+    public readonly extra?: Record<string, unknown>, public readonly retryAfterSec?: number,
+  ) {
+    super(message);
+    this.name = 'SvcError';
+  }
+}
+
+/** The body of a service API refusal. */
+export function svcErrorBody(e: SvcError): { error: Record<string, unknown> } {
+  return { error: { code: e.code, message: e.message, ...e.extra } };
+}
+
+export const SVC_MESSAGES = {
+  unauthorized: 'A valid service key is required (Authorization: Bearer mss_...).',
+  notFound: 'Not found.',
+  forbidden: 'This is not allowed.',
+  invalidRequest: 'The request is not valid.',
+  rateLimited: 'Too many requests: retry later.',
+  internal: 'Something went wrong on the server.',
+  idempotencyConflict: 'This Idempotency-Key was already used with another body.',
+  idempotencyInProgress: 'A request with this Idempotency-Key is still in progress.',
+  idempotencyKeyInvalid: 'The Idempotency-Key must be 1 to 255 visible ASCII characters.',
+  purged: 'This object was purged: it is gone for good.',
+  purging: 'A purge of this project is running: retry once it ends.',
+} as const;
+
+/** 410 `purged`: the object was purged (spec §7); its id and its externalRef stay taken. */
+export const purgedError = (): SvcError => new SvcError(410, 'purged', SVC_MESSAGES.purged);
+
+/** 409 `conflict`: a new object with the externalRef of a purged one (refs are never reused). */
+export const refPurgedError = (): SvcError => new SvcError(409, 'conflict', 'This externalRef belonged to an object that was purged: refs of purged objects are never reused.');
+
+/** The status, code, message and Retry-After of whatever was thrown: an inner call's refusal or a core/platform error. */
+function partsOf(err: unknown): { status: number; code: string; message: string; retryAfterSec?: number } | null {
+  if (err instanceof McpToolError) return { status: err.status, code: err.code, message: err.message };
+  if (err instanceof PlatformError) return { status: err.status, code: err.platformCode, message: err.message, ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}) };
+  if (err instanceof CodedError) return { status: err.status, code: err.apiCode, message: err.message, ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}) };
+  if (err instanceof AccountError) return { status: err.status, code: err.accountCode, message: err.message };
+  if (err instanceof WorkspaceAccessError) return { status: err.status, code: err.accessCode, message: err.message };
+  if (err instanceof WorkspaceError) return { status: err.status, code: err.code ?? 'error', message: err.message };
+  // Fastify's own refusals (a body that does not parse, an unsupported media type...).
+  const status = (err as { statusCode?: unknown } | null)?.statusCode;
+  if (typeof status === 'number' && status >= 400 && status < 500) return { status, code: 'invalid-request', message: SVC_MESSAGES.invalidRequest };
+  return null;
+}
+
+/**
+ * Maps anything thrown inside a service route to the API's answer. Inner refusals keep their status; not-found and
+ * forbidden get a fixed message (an inner one may name a slug or a path). A core 503 is a provider's failure (the core
+ * answers a provider's refusal that way) → 502 `provider-error`. Anything else is a 500 `internal`, without its message.
+ */
+export function toSvcError(err: unknown): SvcError {
+  if (err instanceof SvcError) return err;
+  const p = partsOf(err);
+  if (!p) return new SvcError(500, 'internal', SVC_MESSAGES.internal);
+  const { status, code, message, retryAfterSec } = p;
+  if (status === 401) return new SvcError(401, 'unauthorized', SVC_MESSAGES.unauthorized);
+  if (status === 404) return new SvcError(404, 'not-found', SVC_MESSAGES.notFound);
+  if (status === 403) return new SvcError(403, 'forbidden', SVC_MESSAGES.forbidden);
+  if (status === 409 && code === 'budget-exceeded') return new SvcError(409, 'budget-exceeded', message);
+  if (status === 409 || status === 423) return new SvcError(status, 'conflict', message);
+  if (status === 429) {
+    return new SvcError(429, 'rate-limited', message || SVC_MESSAGES.rateLimited, retryAfterSec !== undefined ? { retryAfter: retryAfterSec } : undefined, retryAfterSec);
+  }
+  if (status >= 400 && status < 500) return new SvcError(status, 'invalid-request', message || SVC_MESSAGES.invalidRequest);
+  if (status === 503) return new SvcError(502, 'provider-error', message);
+  return new SvcError(500, 'internal', SVC_MESSAGES.internal);
+}

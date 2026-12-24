@@ -14,6 +14,11 @@ export interface RunLeaseRequest {
   creativeSlug: string | null; resumeSessionId?: string; actor: PlatformActor | null; signal: AbortSignal;
   /** Every account of the workspace is at its limit until `until` (ms): the run waits; the core says so in the run's chat. */
   onWaiting(until: number): void;
+  /**
+   * Service API (spec §5): an automatic project's run, whose job must be over by then (ms). Nobody can fix an account for it:
+   * no account fails at once (`no-claude-account`), and a reset later than this fails at once (`claude-unavailable`).
+   */
+  deadlineAt?: number;
 }
 
 export interface RunLease {
@@ -79,6 +84,19 @@ export class NoClaudeAccountError extends CodedError {
   constructor() {
     super(409, t().platform.noClaudeAccount, 'no-claude-account');
     this.name = 'NoClaudeAccountError';
+  }
+}
+
+/**
+ * Service API (spec §5): every Claude account of the workspace is limited until after the automatic job's ceiling: 409
+ * `claude-unavailable`, with `retryAfter` (ISO time) the first reset.
+ */
+export class ClaudeUnavailableError extends CodedError {
+  readonly retryAfter: string;
+  constructor(until: number) {
+    super(409, t().platform.claudeUnavailable({ time: new Date(until).toISOString() }), 'claude-unavailable');
+    this.name = 'ClaudeUnavailableError';
+    this.retryAfter = new Date(until).toISOString();
   }
 }
 

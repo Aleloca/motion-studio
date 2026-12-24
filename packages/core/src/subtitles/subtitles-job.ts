@@ -12,6 +12,7 @@ import { copyConfinedFile } from '../brand/agent-guard.ts';
 import { precheckLimitMs, untilAborted, type Transcriber } from '../analysis/video-analysis.ts';
 import { realDirChain, writeThroughTemp } from '../creatives/core-files.ts';
 import { CreativeStore } from '../creatives/creative-store.ts';
+import type { AutomaticProjectOf } from '../automatic-project.ts';
 import type { CreativeRef, CreativeTurnService } from '../creatives/creative-turns.ts';
 import { groupJobKey } from '../creatives/group-turn.ts';
 import { execCommand, type CommandExec } from '../exec.ts';
@@ -55,6 +56,11 @@ export interface SubtitlesDeps {
   ffExec?: CommandExec;
   /** The base time limit of the check before the choice (default PLAN_MAX_MS). Test seam. */
   planMaxMs?: number;
+  /**
+   * Service API (spec §5): whether a project is automatic. Its subtitle jobs never hold for a person's choice: the saved
+   * method runs, or the job fails as with the transcription switched off. Absent: none is.
+   */
+  automaticProject?: AutomaticProjectOf;
 }
 
 /**
@@ -469,6 +475,8 @@ export class SubtitlesService {
     try {
       const signal = AbortSignal.any([own.signal, AbortSignal.timeout(precheckLimitMs(this.deps.planMaxMs ?? PLAN_MAX_MS, entry.audioSec))]);
       plan = await untilAborted(tr.plan(entry.audioSec), signal);
+      // Service API: nobody answers an automatic project's choice: no saved method that runs is none (fail closed).
+      if ('ask' in plan && await untilAborted((this.deps.automaticProject?.(entry.ref) ?? Promise.resolve(false)).catch(() => true), signal)) plan = { skip: true };
       if ('ask' in plan) speech = await untilAborted(this.hasSpeech(entry.ref, entry.timing, signal), signal);
     } catch { timedOut = true; }
     if (own.signal.aborted || entry.planning !== own || this.active.get(keyOf(entry.ref)) !== entry) return;

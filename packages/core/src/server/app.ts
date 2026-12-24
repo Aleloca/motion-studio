@@ -17,7 +17,7 @@ import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { isLocale, workspaceSettingsSchema, type ExportDownload, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
+import { isLocale, workspaceSettingsSchema, type ExportDownload, type JobSummary, type PaidProvider, type PlatformActor, type UsageRecord, type DoctorCheck, type UsageBilling, type ProjectDetail, type ServerMessage, type WorkspaceInfo, type WhisperFound, type WorkspaceProblem, type WorkspaceSettings } from '@motion-studio/shared';
 import { BrandService } from '../brand/brand-analysis.ts';
 import { UPLOAD_LIMITS } from '../library/upload.ts';
 import { CreativeTurnService, type CreativeRef } from '../creatives/creative-turns.ts';
@@ -74,11 +74,14 @@ import { EventHub } from './event-hub.ts';
 import { registerLibraryRoutes } from './library-routes.ts';
 import { registerStockRoutes } from './stock-routes.ts';
 import { registerCompositionsZipRoute } from './compositions-zip-route.ts';
-import type { ProjectRemovalHook } from '../project-removal.ts';
+import { projectOfJobKey, type ProjectRemovalHook } from '../project-removal.ts';
 import { registerProjectRoutes } from './project-routes.ts';
 import { registerUsageRoutes } from './usage-routes.ts';
 import { UsageLedger } from '../usage/usage-ledger.ts';
-import type { CorePaidGate } from '../approvals/confirm-paid.ts';
+import { jobCostsUsd, jobCostUsd } from '../usage/job-cost.ts';
+import { TurnOutcomeStore } from '../creatives/turn-outcomes.ts';
+import { automaticProjectOf } from '../automatic-project.ts';
+import type { CorePaidGate, JobParty } from '../approvals/confirm-paid.ts';
 import { KeyedMutex } from '../keyed-mutex.ts';
 import { chatReplyInstruction, currentLocale, LanguageController, t } from '../i18n.ts';
 import { addCustomFormat } from '../formats/custom-formats.ts';
@@ -110,6 +113,14 @@ import { jobRootTag, LIVE_LIMITS, pinSchema, renderJobKey, SESSION_ID_RE, type R
 export interface ServerDeps {
   /** Deleting a whole project: the platform's hook moves its folder to the server's Trash. Absent: the route answers 409 `trash-unavailable`. */
   projectRemoval?: ProjectRemovalHook;
+  /** Service API: the client that made the project `slug` (the platform's own record), or null. An automatic project is never archived or trashed, whatever its project.json says. */
+  automaticClientOf?: (slug: string) => string | null;
+  /**
+   * Service API (webhooks, spec §8): a job that may be a service client's has settled: a turn of an automatic project once
+   * its outcome is recorded, or an export job (succeeded, failed or cancelled; possibly told more than once). Its errors are
+   * ignored. Set by the platform's WorkspaceHost. Absent: nothing.
+   */
+  onServiceJobSettled?: (jobId: string) => void;
   appConfig: AppConfigStore;
   git: Git;
   runner: AgentRunner;
@@ -204,6 +215,8 @@ export interface ServerDeps {
   trustedFront: {
     publicApiBase: string;
     actor: (req: FastifyRequest) => PlatformActor | null;
+    /** The role the route policy checks for the request (absent: the actor's own). */
+    policyRole?: (req: FastifyRequest) => PlatformActor['role'] | null;
     authorize: (req: FastifyRequest, reply: FastifyReply) => FastifyReply | void | Promise<FastifyReply | void>;
   };
   /**
@@ -335,6 +348,8 @@ export interface ServerDeps {
   analysisFfExec?: CommandExec;
   /** The base time limit of the video analyses' audio check (default 60 s). Test seam. */
   analysisPrecheckMaxMs?: number;
+  /** Test seam: told the core's job queue once it exists. */
+  onQueue?: (queue: JobQueue) => void;
   /** Test seam: told the video analysis service once it exists. */
   onVideoAnalyses?: (s: VideoAnalysisService) => void;
   /** Test seam: told the subtitles service once it exists (and the creative turns, for its style turn). */
@@ -454,6 +469,43 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // (`trustedFront.actor`), so a job queued by the handler keeps that actor (JobQueue) and the jobs run inside their own;
   // the bridge route runs inside its job's (below).
   const front = deps.trustedFront;
+  /**
+   * Final review I1 (spec §1): the service clients' projects a request may not see: every one for a person who is not an
+   * admin of the workspace (the route policy answers 404 for them too). The desktop app and admins see them all.
+   */
+  const clientProjectHidden = (req: FastifyRequest): ((slug: string) => boolean) => {
+    const a = front.actor(req);
+    // Final review R3: the route policy's role, as `authorize` reads it.
+    const role = front.policyRole?.(req) ?? a?.role;
+    if (!a || a.via === 'service' || role === 'admin' || role === 'server-admin' || !deps.automaticClientOf) return () => false;
+    const of = deps.automaticClientOf;
+    return (slug) => of(slug) !== null;
+  };
+  /**
+   * Final review R2: what a person who may not see the clients' projects is told of the workspace's jobs and events: nothing
+   * about those projects (their jobs, approvals and project events are left out). Null: the message is not theirs.
+   */
+  const jobHidden = (hidden: (slug: string) => boolean) => (key: string): boolean => {
+    const ws = workspace;
+    const slug = ws ? projectOfJobKey(key, ws.root) : null;
+    return slug !== null && hidden(slug);
+  };
+  const visibleMessage = (hidden: (slug: string) => boolean, msg: ServerMessage): ServerMessage | null => {
+    const jobOf = jobHidden(hidden);
+    const m = msg as ServerMessage & { job?: { key?: unknown }; jobId?: unknown; project?: unknown; approval?: { projectSlug?: unknown }; jobs?: JobSummary[]; approvals?: Array<{ projectSlug?: unknown }> };
+    if (m.type === 'snapshot') {
+      return { ...m, jobs: (m.jobs ?? []).filter((j) => !jobOf(j.key)), approvals: (m.approvals ?? []).filter((r) => typeof r.projectSlug !== 'string' || !hidden(r.projectSlug)) } as ServerMessage;
+    }
+    if (typeof m.job?.key === 'string' && jobOf(m.job.key)) return null;
+    if (typeof m.project === 'string' && hidden(m.project)) return null;
+    if (typeof m.approval?.projectSlug === 'string' && hidden(m.approval.projectSlug)) return null;
+    // An agent's live events (and a format's readiness) name only their job: its key says the project.
+    if (typeof m.jobId === 'string') {
+      const key = queue.list().find((j) => j.id === m.jobId)?.key;
+      if (key !== undefined && jobOf(key)) return null;
+    }
+    return msg;
+  };
   const { configDir } = deps;
   const rulesProtectedDir = deps.rulesProtectedDir ?? configDir;
   // Default true: only a test passes false (see ServerDeps.requireSandbox).
@@ -478,6 +530,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   let afterOtherJob: ((key: string, state: string) => void) | null = null;
   /** Aborted when the core closes, before its jobs are cancelled (the Higgsfield runner tells it from a person's cancel). */
   const shutdown = new AbortController();
+  const serviceJobSettled = (jobId: string) => { try { deps.onServiceJobSettled?.(jobId); } catch { /* the platform's listener never stops the core */ } };
   const queue = new JobQueue({
     // `export` (decision 974): an export waits for its renders without taking an agent turn's slot or the render lane.
     // `coordinator` (phase 3 of the single agent): a group turn waits for its helpers without taking the main slots they need;
@@ -491,8 +544,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     onUpdate: (job) => {
       hub.broadcast({ type: 'job', job });
       if (job.kind === 'localize' && job.state !== 'queued' && job.state !== 'running') afterOtherJob?.(job.key, job.state);
+      if (job.kind === 'export' && job.state !== 'queued' && job.state !== 'running') serviceJobSettled(job.id);
     },
   });
+  deps.onQueue?.(queue);
   /**
    * Server phase 4, Task 9 (spec §10, §11; ruling T8-E): behind the platform, a job is acted on (its approvals answered, it
    * stopped, cancelled, redirected or written to) only by the person who started it, a workspace admin or a server admin.
@@ -588,7 +643,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const actorOfJob = (jobId: string): PlatformActor | null => queue.actorOf(jobId) ?? null;
   const { paidGate, onAppend } = platformHooks(queue, deps);
   // One ledger for the launcher (writes) and the usage report (cached reads); every record reaches the sink when there is one.
-  const usageLedger = new UsageLedger({ ...(onAppend ? { onAppend } : {}), ...(deps.logError ? { logError: deps.logError } : {}) });
+  // Service API (final review I4): each line of a child job names its parent, so a parent's cost survives a restart.
+  const usageLedger = new UsageLedger({ ...(onAppend ? { onAppend } : {}), ...(deps.logError ? { logError: deps.logError } : {}), parentOf: (id) => queue.parentOf(id) });
+  // Service API (spec §5): the automatic projects (the platform's record or the project's own mark), whose jobs never wait
+  // for a person; what an automatic job has spent so far on paid services, its children included (its cap, spec §6).
+  const automaticProject = automaticProjectOf(deps.automaticClientOf);
+  // Final review I1/M1: who each job acts for; a person's job is never automatic, a failed lookup is automatic only for a client's.
+  const jobParty = (jobId: string): JobParty => {
+    const a = queue.actorOf(jobId);
+    return a?.via === 'service' ? 'client' : a ? 'person' : 'none';
+  };
+  const jobSpentUsd = async (c: { projectDir: string; jobId: string }) => (await jobCostUsd(usageLedger, c.projectDir, c.jobId, (id) => queue.childrenOf(id), { paidOnly: true })).costUsd;
   const launcher = new AgentLauncher({
     runner: deps.runner, bridge, approvals, sandbox, usageLedger,
     settings: currentSettings,
@@ -623,7 +688,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     queue, launcher, git: deps.git, media, vault, keyChecks, previews,
     // Phase 13: a redirect cancels the job's open approvals first; the queue and remembered sessions live in the config
     // folder, out of the agent's reach (final review I1).
-    cancelApprovals: (jobId) => approvals.cancelJob(jobId), paidOff: (jobId) => approvals.paidOff(jobId), sideState,
+    cancelApprovals: (jobId) => approvals.cancelJob(jobId), paidOff: (jobId) => approvals.paidOff(jobId), sideState, automaticProject,
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
     model: async () => (await requireWorkspace().readSettings()).model,
     broadcast: (msg) => hub.broadcast(msg),
@@ -631,6 +696,19 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     ...(deps.agentContract ? { agentContract: deps.agentContract } : {}),
     ...(deps.previewFramesPerTurn !== undefined ? { previewFramesPerTurn: deps.previewFramesPerTurn } : {}),
   });
+  // Service API (spec §4): how each turn of an automatic project ended, for `GET /jobs/:j` after the queue forgets the job.
+  const turnOutcomes = new TurnOutcomeStore(configDir);
+  turns.onTurnSettled(async (ref, jobId, outcome) => {
+    if (!(await automaticProject(ref))) return;
+    // A turn the core's own close cancelled is no one's cancel: interrupted, as a job lost to a restart reads.
+    const ended = shutdown.signal.aborted && outcome.outcome === 'cancelled' ? { ...outcome, outcome: 'failed' as const, errorCode: 'interrupted' } : outcome;
+    await turnOutcomes.record(ref, jobId, ended);
+    serviceJobSettled(jobId);
+  });
+  const svcJobs = {
+    outcome: (ref: Pick<CreativeRef, 'projectSlug' | 'creativeSlug'>, jobId: string) => turnOutcomes.get(ref, jobId),
+    costs: (projectDir: string, jobIds: readonly string[]) => jobCostsUsd(usageLedger, projectDir, jobIds, (id) => queue.childrenOf(id), { active: (id) => queue.list().some((j) => j.id === id && (j.state === 'queued' || j.state === 'running')) }),
+  };
 
   // Decisions 1421–1422: the brief sessions, in the config folder (in memory without an explicit one, like the side state).
   const briefs = new BriefSessionService({
@@ -657,7 +735,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   transcription.startDetection();
   // Decision 1468: the analyses of the videos that enter a brief.
   const analyses = new VideoAnalysisService({
-    queue, launcher, media, git: deps.git, broadcast: (msg) => hub.broadcast(msg), transcriber: transcription,
+    queue, launcher, media, git: deps.git, broadcast: (msg) => hub.broadcast(msg), transcriber: transcription, automaticProject,
     model: async () => (await requireWorkspace().readSettings()).model,
     ...(deps.analysisFfExec ? { ffExec: deps.analysisFfExec } : {}),
     ...(deps.analysisPrecheckMaxMs !== undefined ? { precheckMaxMs: deps.analysisPrecheckMaxMs } : {}),
@@ -669,7 +747,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // with every other commit) and the job that makes them from a creative's audio mix.
   const subtitleCommits = new SubtitleCommits({ git: deps.git });
   const subtitles = new SubtitlesService({
-    queue, transcriber: transcription, ffmpeg: () => findFfmpeg(), media, turns, commits: subtitleCommits,
+    queue, transcriber: transcription, ffmpeg: () => findFfmpeg(), media, turns, commits: subtitleCommits, automaticProject,
     broadcast: (msg) => hub.broadcast(msg),
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
   });
@@ -842,15 +920,26 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   // Report 44: each project with the icon the UI shows (a path under its assets, or null for the initials).
-  app.get('/api/projects', async () => {
+  app.get('/api/projects', async (req) => {
     const ws = requireWorkspace();
-    return Promise.all((await ws.listProjects()).map(async (p) => (p.ok ? { ...p, icon: await resolveProjectIcon(ws.projectDir(p.slug), p.project) } : p)));
+    const hidden = clientProjectHidden(req);
+    return Promise.all((await ws.listProjects()).filter((p) => !hidden(p.slug)).map(async (p) => (p.ok ? { ...p, icon: await resolveProjectIcon(ws.projectDir(p.slug), p.project) } : p)));
   });
 
-  app.post<{ Body: { name?: unknown; description?: unknown } }>('/api/projects', async (req, reply) => {
+  app.post<{ Body: { name?: unknown; description?: unknown; automatic?: unknown } }>('/api/projects', async (req, reply) => {
     const name = typeof req.body?.name === 'string' ? req.body.name : '';
     const description = typeof req.body?.description === 'string' ? req.body.description : undefined;
-    const created = await requireWorkspace().createProject({ name, description });
+    // Service API: only a service client's own request makes an automatic project (never a person, never another client's id).
+    let automatic: { clientId: string } | undefined;
+    if (req.body?.automatic !== undefined) {
+      const actor = front.actor(req);
+      const clientId = (req.body.automatic as { clientId?: unknown } | null)?.clientId;
+      if (actor?.via !== 'service' || typeof clientId !== 'string' || actor.userId !== `client:${clientId}`) {
+        throw new WorkspaceError(400, t().errors.automaticNotAllowed);
+      }
+      automatic = { clientId };
+    }
+    const created = await requireWorkspace().createProject({ name, description, ...(automatic ? { automatic } : {}) });
     return reply.status(201).send(created);
   });
 
@@ -1016,7 +1105,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   );
 
-  app.get('/api/jobs', async () => queue.list());
+  app.get('/api/jobs', async (req) => { const hidden = jobHidden(clientProjectHidden(req)); return queue.list().filter((j) => !hidden(j.key)); });
   app.post<{ Params: { id: string } }>('/api/jobs/:id/cancel', async (req) => {
     jobOwner(req, req.params.id);
     return { cancelled: queue.cancel(req.params.id) };
@@ -1054,9 +1143,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return consoleMessage(job.id, body);
   });
 
-  app.get('/api/events', { websocket: true }, (socket) => {
-    hub.add(socket);
-    hub.send(socket, { type: 'snapshot', jobs: queue.list(), approvals: approvals.pending(), ...languageState(), ready: turns.readyFormats() });
+  app.get('/api/events', { websocket: true }, (socket, req) => {
+    // Final review R2: a person who may not see the clients' projects hears nothing of them.
+    const hidden = clientProjectHidden(req);
+    const filter = (m: ServerMessage) => visibleMessage(hidden, m);
+    hub.add(socket, filter);
+    const snapshot = filter({ type: 'snapshot', jobs: queue.list(), approvals: approvals.pending(), ...languageState(), ready: turns.readyFormats() });
+    if (snapshot) hub.send(socket, snapshot);
   });
 
   // The live preview's composition server origin (Task 8 frames it; started on first use).
@@ -1095,7 +1188,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   };
   const exportDoneOfRequest = (ref: CreativeRef, outcome: ExportOutcome, req: FastifyRequest) => exportDone(ref, outcome, front.actor(req) ?? null);
   const exportJobs = new ExportJobService({ queue, onDone: (ref, outcome, jobId) => exportDone(ref, outcome, actorOfJob(jobId)) });
-  registerCreativeRoutes(app, { ...review, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
+  registerCreativeRoutes(app, { ...review, actor: (req) => front.actor(req) ?? null, clientProjectHidden, svcJobs, apiBase, requireWorkspace, turns, edits, renders, exports: exportJobs, downloads: deps.downloads, exportDone: exportDoneOfRequest, previews, signer: new UrlSigner(deps.signedUrlTtlMs), media, isJobActive, broadcast: (m) => hub.broadcast(m), git: deps.git, variantRuns, groups, jobs: () => queue.list(), trash: deps.trash ?? noTrash, briefAssets: briefAssetsOf, briefs, configDir });
   registerStorePackRoutes(app, { requireWorkspace, turns, renders, media, downloads: deps.downloads, exportDone: exportDoneOfRequest });
   registerDownloadRoutes(app, { downloads: deps.downloads });
 
@@ -1129,7 +1222,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     http: { ...generateHttp, ...(!generateHttp.transport && deps.generateHttp?.fetch ? { transport: fetchTransport(deps.generateHttp.fetch) } : {}) },
     vault, ledger: usageLedger, media, git: deps.git, broadcast: (m) => hub.broadcast(m), ...deps.videoRun,
   };
-  const generateCtx = { requireWorkspace, vault, approvals, media, queue, keyChecks, http: generateHttp, broadcast: (m: ServerMessage) => hub.broadcast(m), ledger: usageLedger, git: deps.git, videoDeps, ...(paidGate ? { paidGate } : {}) };
+  const generateCtx = { requireWorkspace, vault, approvals, media, queue, keyChecks, http: generateHttp, broadcast: (m: ServerMessage) => hub.broadcast(m), ledger: usageLedger, git: deps.git, videoDeps, automaticProject, jobParty, ...(paidGate ? { paidGate } : {}) };
   registerGenerateRoutes(app, generateCtx);
   // Spec §5: the clips sent to Higgsfield before a stop resume once the workspace is open (after `recoverWorkspace`, above,
   // and once the runner's dependencies exist), each under the person who asked for it. A core lives long (the platform keeps
@@ -1158,13 +1251,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // Behind the platform a viewer is shown the linked folders by name, never the server's absolute paths.
     namesOnly: (req) => front.actor(req)?.role === 'viewer',
     actor: (req) => front.actor(req) ?? null,
+    ...(deps.automaticClientOf ? { automaticClientOf: deps.automaticClientOf } : {}),
     removal: { hook: deps.projectRemoval, jobs: () => queue.list(), git: deps.git,
       isSyncing: (dir) => localSync?.isSyncing(dir) ?? false, forgetCreative: (dir, slug) => turns.side.forget(dir, slug) },
   });
 
   // Decision 917: the agent's actions on the app (creative turns only), through the same services as the routes above.
   const agentActions = new AgentActionService({
-    turns, edits, renders, localize, variantRuns,
+    turns, edits, renders, localize, variantRuns, automaticProject,
     presets: async () => (await new FormatCatalog(requireWorkspace().root).load()).presets,
   });
   agentActions.setGroupPlan((jobId) => groups.planOf(jobId), (jobId, v) => groups.pointedIn(jobId, v));
@@ -1172,14 +1266,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     bridge, approvals,
     ...(deps.logError ? { logError: deps.logError } : {}),
     // Server phase 2: a bridge call runs as its job's actor (the run's starter): its paid calls and the jobs it queues keep it.
-    inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), fn),
+    // Service API: and inside its job's scope: a job it queues (a Higgsfield clip) is that job's child (its cost counts it).
+    inJob: <T>(jobId: string, fn: () => Promise<T>) => actorScope.run(actorOfJob(jobId), () => queue.inJob(jobId, fn)),
+    // Service API (spec §5): nobody answers for an automatic project's jobs; a paid refusal ends an automatic turn.
+    automaticProject, jobParty,
+    endAutomaticJob: (jobId, err) => turns.endAutomatic(jobId, err),
     // The config folder holds the bridge tokens: no permission prompt may open it. Final review A-I2: on
     // the server `/proc` neither (another process's environment); each run's denied server data comes with its context.
     protectedRoots: [configDir, ...(requireSandbox ? [PROC_DIR] : [])],
     // Read on every permission prompt: a setting changed mid-job applies to the next one.
     settings: () => requireWorkspace().readSettings(),
     extraTools: {
-      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}), video: videoJobs(generateCtx) }),
+      ...providerTools({ vault, approvals, media, keyChecks, ledger: usageLedger, settings: () => requireWorkspace().readSettings(), broadcast: (m) => hub.broadcast(m), ...deps.providerHttp, ...(paidGate ? { paidGate } : {}), automaticProject, jobParty, jobSpentUsd, video: videoJobs(generateCtx) }),
       download_file: downloadTool({ media, broadcast: (m) => hub.broadcast(m) }),
       import_codebase_file: importCodebaseTool({ media, broadcast: (m) => hub.broadcast(m) }),
       ...agentActions.tools(),
@@ -1188,7 +1286,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       ...subtitleTranslateTools(),
       ...subtitlesTools({ subtitles, translate: subtitleTranslate, turns, commits: subtitleCommits, broadcast: (m) => hub.broadcast(m) }),
       // Server phase 5: the review loop (check_feedback, share_with_client, reply), only with the platform's review seam.
-      ...(deps.review && reviewPublish ? reviewTools({ review: deps.review, publish: reviewPublish, approvals, turns, actorOf: actorOfJob, presets: presetsNow }) : {}),
+      ...(deps.review && reviewPublish ? reviewTools({ review: deps.review, publish: reviewPublish, approvals, turns, actorOf: actorOfJob, presets: presetsNow, automaticProject }) : {}),
     },
   });
   registerBriefRoutes(app, { requireWorkspace, briefs, configDir });
@@ -1216,7 +1314,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return rest;
     } } : {}),
   });
-  registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch }, mayAnswer: mayActOnJob });
+  registerSettingsRoutes(app, { vault, approvals, requireWorkspace, keyChecks, keyCheckHttp: deps.keyCheckHttp ?? { fetch: globalThis.fetch }, mayAnswer: mayActOnJob, hidden: clientProjectHidden });
   registerRenderEngineRoutes(app, {
     engine: deps.render,
     installer: deps.chromeInstaller !== undefined ? deps.chromeInstaller : deps.render ? defaultChromeInstaller(configDir) : null,
@@ -1233,7 +1331,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
     return billingCache.value;
   };
-  registerUsageRoutes(app, { workspace: () => workspace, ledger: usageLedger, billing });
+  registerUsageRoutes(app, { workspace: () => workspace, ledger: usageLedger, billing, hidden: clientProjectHidden });
 
   // Registered for reply.sendFile (the creative file routes); it serves no folder: the platform serves the UI.
   await app.register(fastifyStatic, { root: tmpdir(), serve: false });

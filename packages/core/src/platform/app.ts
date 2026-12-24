@@ -11,7 +11,7 @@ import { t } from '../i18n.ts';
 import { CodedError, WorkspaceError } from '../workspace-store.ts';
 import { AccountError, Accounts } from './accounts.ts';
 import { registerAdminRoutes, registerWorkspaceAdminRoutes } from './admin-routes.ts';
-import { AuditLog } from './audit.ts';
+import { AuditLog, auditActorOf } from './audit.ts';
 import { registerAuthRoutes, type PlatformContext } from './auth-routes.ts';
 import { mcpMayReach } from './mcp/allow-list.ts';
 import { createMcpCaller, MCP_INTERNAL_HEADER, mcpInternalSignIn } from './mcp/caller.ts';
@@ -34,6 +34,21 @@ import { registerPreviewForward } from './preview-forward.ts';
 import type { ServerJobGate } from './server-job-gate.ts';
 import { registerClaudeAccountAdminRoutes, registerClaudeAccountWorkspaceRoutes } from './claude-account-routes.ts';
 import { ClaudeAccounts, type ClaudeAccountsOptions } from './claude-accounts.ts';
+import { registerServiceClientRoutes } from './svc/client-routes.ts';
+import { createSvcCaller, SVC_INTERNAL_HEADER, svcInternalSignIn } from './svc/caller.ts';
+import { recordSvcExportOutcome } from './svc/export-files.ts';
+import { clientActor, ServiceClients, type ServiceClientRow } from './svc/clients.ts';
+import { registerSvcFacade, SVC_PREFIX } from './svc/facade.ts';
+import { SvcIdempotency } from './svc/idempotency.ts';
+import { DownloadArea } from '../creatives/download-area.ts';
+import { ServiceObjects } from './svc/objects.ts';
+import { SvcPurges } from './svc/purges.ts';
+import type { PurgeStep } from '../purge/purge.ts';
+import { jobEventProducer, startWebhookWorker, SvcOutbox } from './svc/webhooks.ts';
+import './svc/routes-projects.ts'; // registers the service API's project routes (before the façade is built)
+import './svc/routes-creatives.ts'; // and its creatives, turns, jobs and usage routes
+import './svc/routes-export.ts'; // and its export route
+import './svc/routes-purge.ts'; // and its true deletion routes
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
@@ -46,6 +61,7 @@ import {
 } from './guards.ts';
 import type { StorageService } from './storage/storage-service.ts';
 import { registerTrashRoutes } from './trash-routes.ts';
+import type { SafeFetchDeps } from '../providers/safe-fetch.ts';
 import type { WorkspaceHost } from './workspace-host.ts';
 import { DOWNLOAD_ROUTES } from '../server/download-routes.ts';
 import { WorkspaceAccessError, Workspaces } from './workspaces.ts';
@@ -111,6 +127,17 @@ export interface PlatformDeps {
   fetchClientMetadata?: (url: string) => Promise<unknown>;
   /** More remote MCP tool modules, beside the platform's own (tests). */
   mcpExtraTools?: Array<(add: AddMcpTool) => void>;
+  /**
+   * Service API webhooks (spec §8): the safe fetch's seams, the worker's interval and the pending jobs' sweep interval (tests;
+   * default the real network, 5 s and 30 s).
+   */
+  webhooks?: { fetch?: SafeFetchDeps; intervalMs?: number; sweepMs?: number };
+  /** Service API, test seam: after each step of each purge (a test makes one throw, as a crash would). */
+  purgeAfterStep?: (step: PurgeStep) => Promise<void>;
+  /** Service API, test seam: the wait before a purge answers 202 (default 30 s). */
+  purgeWaitMs?: number;
+  /** Service API, test seam: the first backoff before the sweep retries a failed purge (default 30 s). */
+  purgeRetryBaseMs?: number;
 }
 
 /** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
@@ -127,9 +154,15 @@ let serverVersion: string | null = null;
 /** How long closing waits for the bucket (the dev entry point cuts a close that hangs after 60 s). */
 const FLUSH_TIMEOUT_MS = 50_000;
 
+/** The routes of the `/api/w` scope that forward to a workspace's core (the only ones a service client's call may reach). */
+const FORWARDING_ROUTES = new Set(['/api/w/:id', '/api/w/:id/*']);
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const pathOf = (url: string) => url.split('?', 1)[0]!;
+
+/** The service API's paths: their own key check, no cookie and no Origin check (svc/facade.ts). */
+const isSvcPath = (url: string) => { const p = pathOf(url); return p === SVC_PREFIX || p.startsWith(`${SVC_PREFIX}/`); };
 
 /** The paths only the guarded scopes may serve (see the `onRoute` tripwire). */
 const GUARDED_PATH = /^\/api\/(?:w|admin)(?:\/|$)/;
@@ -272,12 +305,27 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       now, ...claudeOpts, audit: ctx.audit, onChanged: () => { claudeOpts?.onChanged?.(); backupSoon(); },
     });
 
+  // The platforms that call the service API with their own key (keys and webhook secrets live only in the database).
+  const serviceClients = new ServiceClients(store.db, deps.secretKey, now, backupSoon);
+  const serviceObjects = new ServiceObjects(store.db, now);
+  // Service API (spec §8): the events waiting for the clients' webhooks.
+  const svcOutbox = new SvcOutbox(store.db, now);
+  const workspaceExists = (id: string) => { try { ctx.workspaces.get(id); return true; } catch { return false; } };
+  const downloadsOf = (id: string) => new DownloadArea(join(deps.dataDir, 'downloads', id), now);
+
   // The queue limits (spec §17): the gate the cores wait at, the one the routes change. Final review B1-M4: only a gate the
   // cores really wait at (the deps' or the host's); without one the limit routes are not registered (no limits that
   // nothing enforces).
   const jobGate: ServerJobGate | null = deps.jobGate ?? host?.jobGate ?? null;
 
   const logError = deps.logError ?? ((err: unknown) => console.error(err));
+  // Service API (spec §7): true deletion of the clients' assets, creatives and projects (recoverable jobs).
+  const svcPurges = new SvcPurges({
+    dataDir: deps.dataDir, objects: serviceObjects, outbox: svcOutbox, db: store.db, audit: ctx.audit, host: host ?? null,
+    storage: deps.storage ?? null, downloads: downloadsOf, logError, ...(deps.purgeAfterStep ? { afterStep: deps.purgeAfterStep } : {}),
+    ...(deps.purgeWaitMs !== undefined ? { waitMs: deps.purgeWaitMs } : {}),
+    ...(deps.purgeRetryBaseMs !== undefined ? { retryBaseMs: deps.purgeRetryBaseMs } : {}),
+  });
   const onError = platformErrorReply(logError);
   // `frameworkErrors`: a URL that does not decode is answered by the router itself (before any hook); it gets the same
   // `{ code, error }` shape, except on the preview host, which the platform never answers with its own: a bare 400 there.
@@ -308,6 +356,12 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       } finally { storage.close(); }
     });
   }
+  // Service API webhooks: before the cores close, the jobs still waiting for their final cost stop waiting (they stay pending:
+  // the next start's sweep writes their events; a job the cores cut on the way out reads interrupted) and the deliveries in
+  // flight are given up (still due after a restart).
+  const webhooksClosing = new AbortController();
+  const webhookWorker = startWebhookWorker({ outbox: svcOutbox, clients: serviceClients, fetch: deps.webhooks?.fetch ?? {}, now, ...(deps.webhooks?.intervalMs ? { intervalMs: deps.webhooks.intervalMs } : {}) });
+  app.addHook('preClose', async () => { webhooksClosing.abort(); await webhookWorker.stop(); });
   // The cores first (they cancel their jobs and close their sockets), so the platform's server is not held open by them.
   if (host) app.addHook('preClose', async () => host.close());
   // After the cores (their queues have let go of it): the reset timer stops.
@@ -330,20 +384,38 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   const preview = deps.preview;
   const previewHost = preview ? () => new URL(preview.origin()).host : null;
   if (preview && previewHost) registerPreviewForward(app, { previewHost, server: preview.server });
-  app.addHook('onRequest', originCheck(deps.origin));
+  // The service API is called by servers with a key, never by a browser with a cookie: no Origin check there.
+  const checkOrigin = originCheck(deps.origin);
+  app.addHook('onRequest', async (req, reply) => { if (!isSvcPath(req.url)) await checkOrigin(req, reply); });
   // Remote MCP: the secret of the tools' in-process calls (caller.ts), made here and never logged nor sent anywhere.
   const mcpSecret = randomToken();
+  // Service API: the same for the façade's in-process calls (svc/caller.ts).
+  const svcSecret = randomToken();
+  const liveClient = (id: string): ServiceClientRow | null => {
+    const c = serviceClients.get(id);
+    return c && c.revokedAt === null && workspaceExists(c.workspaceId) ? c : null;
+  };
   app.addHook('onRequest', async (req) => {
-    req.platform = { session: null, sessionId: null, totpRequired: false, plugin: null };
+    req.platform = { session: null, sessionId: null, totpRequired: false, plugin: null, service: null };
+    const internal = req.headers[MCP_INTERNAL_HEADER];
+    const svcInternal = req.headers[SVC_INTERNAL_HEADER];
+    if (internal !== undefined && svcInternal !== undefined) throw new PlatformError(401, 'signed-out', t().platform.signedOut);
+    // A service API route's in-process call: signed in as the client (re-checked live), with no session. The `/api/w` scope
+    // lets it reach its own workspace's core and nothing else; every other route needs a person and refuses it.
+    if (svcInternal !== undefined) {
+      req.platform.service = svcInternalSignIn(req, svcInternal, svcSecret, liveClient);
+      return;
+    }
+    // The service API checks its own key (Bearer mss_...): no cookie session there, ever.
+    if (isSvcPath(req.url)) return;
     // A remote MCP tool's in-process call: signed in as the connection's person (re-checked live), and only where the
     // allow-list lets the tools go, for admins too. The header from anywhere else is refused (401).
-    const internal = req.headers[MCP_INTERNAL_HEADER];
     if (internal !== undefined) {
       const { user, connectionId, clientName } = mcpInternalSignIn(req, internal, mcpSecret, ctx.mcpConnections);
       if (!mcpMayReach(req.method, pathOf(req.url))) throw new PlatformError(403, 'mcp-not-allowed', t().platform.mcpNotAllowed);
       req.platform = {
         session: { userId: user.id, user, totpVerified: true, expiresAt: now() + 60_000 }, sessionId: null,
-        totpRequired: isTotpRequired(store), plugin: { tokenId: connectionId, tokenName: clientName, via: 'mcp' },
+        totpRequired: isTotpRequired(store), plugin: { tokenId: connectionId, tokenName: clientName, via: 'mcp' }, service: null,
       };
       return;
     }
@@ -360,7 +432,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     }
     const raw = readSessionCookie(req.headers.cookie);
     const session = raw ? ctx.accounts.session(raw) : null;
-    req.platform = { session, sessionId: session ? raw : null, totpRequired: session ? isTotpRequired(store) : false, plugin: null };
+    req.platform = { session, sessionId: session ? raw : null, totpRequired: session ? isTotpRequired(store) : false, plugin: null, service: null };
   });
 
   // Public, no session and no rate limit: what the desktop shell and the settings read before anyone signs in.
@@ -376,13 +448,55 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   registerMcpEndpoint(app, {
     conns: ctx.mcpConnections, origin: deps.origin, secret: mcpSecret, version, logError, extraTools: deps.mcpExtraTools, rateLimit: ctx.rateLimit,
   });
+  // The service API (`/api/svc/v1`): the other platforms' entry, with their own keys.
+  await registerSvcFacade(app, {
+    clients: serviceClients, objects: serviceObjects, idempotency: new SvcIdempotency(store.db, now),
+    secret: svcSecret, origin: deps.origin, downloads: downloadsOf, purges: svcPurges, ...(host ? { locks: host.locks } : {}), workspaceExists, now, version, logError,
+    dataDir: deps.dataDir,
+  });
+  // Spec §8: each settled job of a client becomes its event (with the body `GET /jobs/:j` answers), from every core.
+  if (host) {
+    /** The signed download links of an export's event: on `PLATFORM_ORIGIN`, else the address the platform listens on. */
+    const eventOrigin = () => {
+      if (deps.origin) return new URL(deps.origin).origin;
+      const a = app.server.address();
+      return a && typeof a === 'object' ? `http://${a.family === 'IPv6' ? `[${a.address}]` : a.address}:${a.port}` : 'http://localhost';
+    };
+    const jobEvents = jobEventProducer({
+      outbox: svcOutbox, objects: serviceObjects, clients: serviceClients, signal: webhooksClosing.signal, now, logError,
+      contextFor: (client) => ({
+        client, objects: serviceObjects, origin: eventOrigin(), downloads: downloadsOf, purges: svcPurges,
+        call: createSvcCaller(app, { secret: svcSecret, clientId: client.id, ip: '127.0.0.1', host: undefined }),
+      }),
+    });
+    // Final review I3: an export's outcome is kept in its job object first (the queue forgets jobs), then its event follows.
+    const unrecord = host.onServiceJobSettled((ws, jobId) => {
+      try { recordSvcExportOutcome(serviceObjects, ws, host.jobSummary(ws, jobId)); } catch (err) { logError(err); }
+    });
+    const unsubscribe = host.onServiceJobSettled(jobEvents.settled);
+    // The jobs still without their event (settled while the server was down, cut by a shutdown, left by an error): once the
+    // app is ready (its in-process calls need it), then every `sweepMs`.
+    const sweep = () => { if (!webhooksClosing.signal.aborted) jobEvents.sweep().catch(logError); };
+    let sweepTimer: NodeJS.Timeout | null = null;
+    app.addHook('onReady', async () => {
+      setImmediate(sweep);
+      // M4: and the purges that failed are tried again (each after its backoff; one running is never started twice).
+      sweepTimer = setInterval(() => {
+        sweep();
+        if (!webhooksClosing.signal.aborted) svcPurges.resume().catch(logError);
+      }, deps.webhooks?.sweepMs ?? 30_000);
+      sweepTimer.unref();
+    });
+    app.addHook('preClose', async () => { unrecord(); unsubscribe(); if (sweepTimer) clearInterval(sweepTimer); });
+  }
+  // Spec §7: the purges a restart cut (or that failed) run again from where they stopped, once the app is ready.
+  if (host) app.addHook('onReady', async () => { setImmediate(() => { svcPurges.resume().catch(logError); }); });
   // Spec §5.6: the preview links' page (no session: the token is the capability; it never sets a cookie).
   registerPreviewLinks(app, { origin: deps.origin, preview });
   // Spec §5.7, §5.8: the upload and signed download links (no session either), through the cores' own routes.
   setDownloadKey(deps.secretKey);
   setVideoLinkKey(deps.secretKey);
   const uploads = new UploadLinks(store, now);
-  const workspaceExists = (id: string) => { try { ctx.workspaces.get(id); return true; } catch { return false; } };
   if (host) {
     await registerTransferLinks(app, {
       origin: deps.origin, now, uploads, host, audit: ctx.audit, logError,
@@ -395,12 +509,19 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // Phase 5: the client's side of a review link (no session: the token is the capability) and its signed media.
   if (host) registerReviewPublicRoutes(app, ctx, { host, signer: new ReviewMediaSigner(deps.secretKey, now), dataDir: deps.dataDir, onChanged: backupSoon });
 
+  /** Who an audit row of a forwarded request names: the person (requestActor), or the service client. */
+  type AuditWho = ReturnType<typeof requestActor>;
+  const clientWho = (req: FastifyRequest, c: ServiceClientRow): AuditWho => {
+    const a = clientActor(c);
+    return { ...auditActorOf({ userId: a.userId, label: a.label, ip: req.ip, via: 'service', tokenName: c.name }), client: 'service' };
+  };
+
   /**
    * `core.request` (spec §13): a state-changing request a workspace core served, written once it is answered (or the
    * client went away). The route pattern and its params only: never a body, a URL or a query string (signed URLs and
    * tokens travel there).
    */
-  const auditWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, user: User) => {
+  const auditWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, who: AuditWho) => {
     let written = false;
     const write = () => {
       if (written || !host) return;
@@ -409,7 +530,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       const res = reply.raw;
       try {
         ctx.audit.append({
-          ...requestActor(req, user), workspaceId, action: 'core.request',
+          ...who, workspaceId, action: 'core.request',
           target: m?.pattern ?? null,
           details: { method: req.method, status: res.statusCode, params: redactParams(m?.params ?? {}), ...(res.writableFinished ? {} : { aborted: true }) },
         });
@@ -424,7 +545,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
    * later range of a resumed download is not a new download). The download id, the file's name (or `zip`) and the status:
    * never a path of the server.
    */
-  const auditDownloadWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, user: User) => {
+  const auditDownloadWhenAnswered = (req: FastifyRequest, reply: FastifyReply, workspaceId: string, who: AuditWho) => {
     let written = false;
     const write = () => {
       if (written || !host) return;
@@ -435,7 +556,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       if (status !== 200 && !(status === 206 && /^bytes=0-/.test(String(req.headers.range ?? '').trim()))) return;
       try {
         ctx.audit.append({
-          ...requestActor(req, user), workspaceId, action: 'export.downloaded', target: m.params.id ?? null,
+          ...who, workspaceId, action: 'export.downloaded', target: m.params.id ?? null,
           details: { project: m.params.slug, download: m.params.id, file: m.pattern === DOWNLOAD_ROUTES.zip ? 'zip' : m.params.name, status },
         });
       } catch (err) { logError(err); }
@@ -453,6 +574,13 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       // Any workspace id that is not a UUID: 404 before the guards.
       const id = workspaceIdOf(req);
       if (!UUID.test(id)) throw notFound();
+      // A service client's in-process call reaches its own workspace's core (the forwarding routes) and nothing else: not
+      // another workspace, not the platform's own routes of this one (members, budgets, its own client settings...).
+      const service = req.platform.service;
+      if (service) {
+        if (id !== service.workspaceId || !FORWARDING_ROUTES.has(req.routeOptions.url ?? '')) throw notFound();
+        return;
+      }
       requireTotpIfNeeded(req);
     });
     // Tripwire: whatever the path parsing above, a handler never sees an `:id` that is not a UUID.
@@ -463,14 +591,21 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     registerWorkspaceAdminRoutes(scope, ctx, deps.origin);
     registerBudgetRoutes(scope, ctx, budgets);
     registerClaudeAccountWorkspaceRoutes(scope, ctx, claudeAccounts);
+    registerServiceClientRoutes(scope, ctx, serviceClients, svcOutbox, {
+      objects: serviceObjects, purges: svcPurges,
+      monthUsd: (c) => budgets.costOfActor(c.workspaceId, `client:${c.id}`),
+      // A revoked client's running jobs are cancelled as a person's cancel (spec §1).
+      cancelJobs: async (ws, jobIds) => { await host?.cancelJobs(ws, jobIds); },
+      logError,
+    });
     if (jobGate) registerQueueLimitWorkspaceRoutes(scope, ctx, jobGate);
     await registerCodebaseRoutes(scope, ctx, codebases, join(deps.dataDir, 'tmp', 'codebase-uploads'));
     // Importing a project of the local app (server phase 3) places it in a workspace's core folder: only with the cores.
     if (host) await registerImportRoutes(scope, ctx, deps.dataDir, host, deps.storage);
     // The creative and project locks (Task 8) live with the cores' route policy, which enforces them.
-    if (host) registerLockRoutes(scope, ctx, host.locks, (ws, project) => host.assertProject(ws, project));
+    if (host) registerLockRoutes(scope, ctx, host.locks, (ws, project) => host.assertProject(ws, project), (ws, project) => host.isClientProject(ws, project));
     // Remote MCP (spec §5.7): the upload links the person's Claude asks for.
-    if (host) registerUploadLinkRoutes(scope, ctx, { uploads, assertProject: (ws, project) => host.assertProject(ws, project) });
+    if (host) registerUploadLinkRoutes(scope, ctx, { uploads, assertProject: (ws, project) => host.assertProject(ws, project), clientProject: (ws, project) => host.isClientProject(ws, project) });
     // Phase 5: the team's side of the client review links (the platform's review store; the cores only publish).
     if (host) registerReviewRoutes(scope, ctx, { host, dataDir: deps.dataDir, origin: deps.origin, logError, onChanged: backupSoon });
     await deps.routes?.workspace?.(scope, ctx);
@@ -482,8 +617,19 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
         fwd.removeAllContentTypeParsers();
         fwd.addContentTypeParser('*', passBodyThrough);
         const handler = async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
-          const s = requireTotpIfNeeded(req);
           const id = req.params.id;
+          const service = req.platform.service;
+          if (service) {
+            // The client acts as a member of its workspace (the scope's hook has checked it is its own), audited as itself.
+            if (id !== service.workspaceId) throw notFound();
+            await host.get(id);
+            host.actors.set(req.raw, clientActor(service));
+            host.policyRoles.set(req.raw, 'member');
+            if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, clientWho(req, service));
+            else if (req.method === 'GET') auditDownloadWhenAnswered(req, reply, id, clientWho(req, service));
+            return forward(id, req, reply);
+          }
+          const s = requireTotpIfNeeded(req);
           // The route policy needs the core's own router (the pattern it matches is what decides): it runs inside the core,
           // before any body or handler (WorkspaceHost.authorize). A server admin keeps that reach as a member too, except
           // through the remote MCP: there the membership role counts, and a server admin who is no member is a workspace admin.
@@ -495,8 +641,11 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
           host.actors.set(req.raw, actor);
           host.policyRoles.set(req.raw, policyRole);
           // State-changing requests only: reads and CORS preflights (OPTIONS) change nothing.
-          if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, s.user);
-          else if (req.method === 'GET') auditDownloadWhenAnswered(req, reply, id, s.user);
+          if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') auditWhenAnswered(req, reply, id, requestActor(req, s.user));
+          else if (req.method === 'GET') auditDownloadWhenAnswered(req, reply, id, requestActor(req, s.user));
+          return forward(id, req, reply);
+        };
+        const forward = async (id: string, req: FastifyRequest, reply: FastifyReply) => {
           reply.hijack();
           await host.forward(id, req.raw, reply.raw).catch((err: unknown) => {
             // The reply is the core's now: an unexpected failure is answered by hand, never by Fastify a second time.

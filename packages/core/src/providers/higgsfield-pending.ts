@@ -17,6 +17,11 @@ export interface PendingVideo {
    * idempotency key), then cancels it at Higgsfield at once. A late `completed` is still saved and billed once.
    */
   cancelRequested?: boolean;
+  /**
+   * Service API (final review I4): the job the clip's job was a child of (an automatic turn whose agent asked for it): the
+   * resumed job is made its child again, so the turn's cost and its final webhook still count the clip.
+   */
+  parentJobId?: string;
 }
 
 /**
