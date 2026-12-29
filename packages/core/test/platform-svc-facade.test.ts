@@ -104,6 +104,12 @@ registerSvcRoute({
   handler: async () => { throw Object.assign(new Error('MARKER-SECRET-1'), { cause: { body: 'MARKER-SECRET-2' } }); },
 });
 
+let big = 0;
+registerSvcRoute({
+  method: 'POST', path: '/_test/big', bodyLimit: 2 * 1024 * 1024, idempotency: false, ownRateLimit: true, openapi: { summary: 'test: a big body, no idempotency, own rate limit' },
+  handler: async () => { big++; return { status: 200, body: { big } }; },
+});
+
 let dir: string;
 let key: Buffer;
 let p: PlatformDb;
@@ -117,6 +123,7 @@ beforeEach(() => {
   key = randomBytes(32);
   clock = Date.UTC(2026, 11, 23, 12);
   runs = 0;
+  big = 0;
   flaky = 0;
   busy = 0;
   gate = Promise.resolve();
@@ -369,6 +376,34 @@ describe('limits and errors', () => {
     expect((await A('GET', '/ping')).statusCode).toBe(200);
   });
 
+  it('a route\'s own body limit: 1.5 MB passes, 3 MB is 413 invalid-request', async () => {
+    const { A } = await setup();
+    const ok = await A('POST', '/_test/big', { pad: 'x'.repeat(1.5 * 1024 * 1024) });
+    expect(ok.statusCode).toBe(200);
+    const over = await A('POST', '/_test/big', { pad: 'x'.repeat(3 * 1024 * 1024) });
+    expect(over.statusCode).toBe(413);
+    expect(over.json().error.code).toBe('invalid-request');
+    // the other routes keep the default limit
+    expect((await A('POST', '/_test/projects', { externalRef: 'x', name: 'x'.repeat(1.5 * 1024 * 1024) })).statusCode).toBe(413);
+  });
+
+  it('idempotency: false refuses an Idempotency-Key and does not run the handler', async () => {
+    const { A } = await setup();
+    const res = await A('POST', '/_test/big', {}, { 'idempotency-key': 'k1' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toEqual({ code: 'invalid-request', message: 'Idempotency-Key is not accepted on this route: a retry is a new call.' });
+    expect(big).toBe(0);
+    expect((await A('POST', '/_test/big', {})).statusCode).toBe(200);
+    expect((await A('POST', '/_test/big', {})).json()).toEqual({ big: 2 });
+  });
+
+  it('ownRateLimit: the route skips the 60-a-minute limiter, a normal route does not', async () => {
+    const { A } = await setup();
+    for (let i = 0; i < 70; i++) expect((await A('POST', '/_test/big', {})).statusCode).toBe(200);
+    for (let i = 0; i < 60; i++) expect((await A('GET', '/ping')).statusCode).toBe(200);
+    expect((await A('GET', '/ping')).statusCode).toBe(429);
+  });
+
   it('maps the inner calls\' refusals to the service codes', () => {
     const code = (e: unknown) => { const s = toSvcError(e); return [s.status, s.code]; };
     expect(code(new McpToolError(404, 'not-found', 'gone'))).toEqual([404, 'not-found']);
@@ -440,6 +475,8 @@ describe('limits and errors', () => {
     const post = doc.paths['/_test/projects']!.post as { requestBody?: unknown; parameters?: Array<{ name: string }> };
     expect(JSON.stringify(post.requestBody)).toContain('externalRef');
     expect(post.parameters?.map((x) => x.name)).toContain('Idempotency-Key');
+    const big = doc.paths['/_test/big']!.post as { parameters?: Array<{ name: string }> };
+    expect((big.parameters ?? []).map((x) => x.name)).not.toContain('Idempotency-Key');
   });
 });
 

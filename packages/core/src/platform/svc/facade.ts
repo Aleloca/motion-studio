@@ -57,7 +57,20 @@ export interface SvcRouteDef {
   /** Validates the JSON body (the query for GET); the parsed value replaces it. A refusal is 400 `invalid-request`. */
   schema?: ZodType;
   openapi: OpenApiOp;
+  /** This route's own body limit in bytes (Fastify's default otherwise). An oversize body is 413 `invalid-request`. */
+  bodyLimit?: number;
+  /** `false`: the route takes no `Idempotency-Key` (a sent one is 400) and a retry is a new call. */
+  idempotency?: false;
+  /** The route limits itself: the façade's per-client limiter skips it. */
+  ownRateLimit?: true;
   handler: (ctx: SvcContext, req: FastifyRequest) => Promise<{ status: number; body: unknown }>;
+}
+
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    /** The service route's definition (set on each route of the service API). */
+    svcDef?: SvcRouteDef;
+  }
 }
 
 const routes: SvcRouteDef[] = [];
@@ -94,7 +107,7 @@ export function openApiDocument(version: string): Record<string, unknown> {
   const paths: Record<string, Record<string, unknown>> = {};
   for (const r of routes) {
     const parameters: unknown[] = [...r.path.matchAll(/:(\w+)/g)].map((m) => ({ name: m[1], in: 'path', required: true, schema: { type: 'string' } }));
-    if (r.method === 'POST' || r.method === 'DELETE') {
+    if ((r.method === 'POST' || r.method === 'DELETE') && r.idempotency !== false) {
       parameters.push({ name: 'Idempotency-Key', in: 'header', required: false, schema: { type: 'string', maxLength: 255 }, description: 'Repeats within 24 hours answer the stored answer.' });
     }
     const responses: Record<string, unknown> = {};
@@ -174,7 +187,8 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
       const found = bearer !== undefined ? deps.clients.authenticate(bearer) : null;
       const client = found && deps.workspaceExists(found.workspaceId) ? found : null;
       if (!client) throw new SvcError(401, 'unauthorized', SVC_MESSAGES.unauthorized);
-      try { limit(client.id, SVC_RATE_LIMIT.max, SVC_RATE_LIMIT.windowMs); } catch (err) { throw toSvcError(err); }
+      const def = req.routeOptions.config?.svcDef;
+      if (!def?.ownRateLimit) try { limit(client.id, SVC_RATE_LIMIT.max, SVC_RATE_LIMIT.windowMs); } catch (err) { throw toSvcError(err); }
       req.svc = { client, idempotency: deps.idempotency };
     });
 
@@ -182,7 +196,8 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
 
     for (const def of routes) {
       scope.route({
-        method: def.method, url: def.path,
+        method: def.method, url: def.path, config: { svcDef: def },
+        ...(def.bodyLimit !== undefined ? { bodyLimit: def.bodyLimit } : {}),
         handler: async (req: FastifyRequest, reply: FastifyReply) => {
           const client = req.svc!.client;
           const ctx: SvcContext = {
@@ -191,6 +206,9 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
             origin: deps.origin ? new URL(deps.origin).origin : `${req.protocol}://${req.host}`,
             call: createSvcCaller(app, { secret: deps.secret, clientId: client.id, ip: req.ip, host: req.headers.host }),
           };
+          if (def.idempotency === false && req.headers['idempotency-key'] !== undefined) {
+            throw new SvcError(400, 'invalid-request', 'Idempotency-Key is not accepted on this route: a retry is a new call.');
+          }
           const run = async () => {
             if (def.schema) {
               const parsed = def.schema.safeParse(def.method === 'GET' ? req.query : req.body);
@@ -202,7 +220,7 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
             }
             return def.handler(ctx, req);
           };
-          if (def.method === 'POST' || def.method === 'DELETE') {
+          if ((def.method === 'POST' || def.method === 'DELETE') && def.idempotency !== false) {
             await withIdempotency(req, reply, run);
             return reply;
           }
