@@ -11,6 +11,7 @@ import { withIdempotency, type SvcIdempotency } from './idempotency.ts';
 import type { ServiceObjects } from './objects.ts';
 import type { SvcPurges } from './purges.ts';
 import type { CreativeLocks } from '../creative-locks.ts';
+import type { SvcLlmDeps } from './routes-llm.ts';
 
 export { SvcError } from './errors.ts';
 export { withIdempotency } from './idempotency.ts';
@@ -48,6 +49,8 @@ export interface SvcContext {
    * gone), and uploads are staged in its `tmp/`. Absent (tests of the routes alone): neither.
    */
   dataDir?: string;
+  /** What `/llm` calls the providers with; absent (tests of other routes alone): `/llm` answers 500. */
+  llm?: SvcLlmDeps;
 }
 
 export interface SvcRouteDef {
@@ -63,7 +66,8 @@ export interface SvcRouteDef {
   idempotency?: false;
   /** The route limits itself: the façade's per-client limiter skips it. */
   ownRateLimit?: true;
-  handler: (ctx: SvcContext, req: FastifyRequest) => Promise<{ status: number; body: unknown }>;
+  /** `reply` is there to watch the connection (a client that goes away), never to send: the answer is what it returns. */
+  handler: (ctx: SvcContext, req: FastifyRequest, reply: FastifyReply) => Promise<{ status: number; body: unknown }>;
 }
 
 declare module 'fastify' {
@@ -155,6 +159,8 @@ export interface SvcFacadeDeps {
   locks?: Pick<CreativeLocks, 'peek'>;
   /** See `SvcContext.dataDir`. */
   dataDir?: string;
+  /** See `SvcContext.llm`. */
+  llm?: SvcLlmDeps;
   workspaceExists: (id: string) => boolean;
   now: () => number;
   version: string;
@@ -203,6 +209,7 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
           const ctx: SvcContext = {
             client, objects: deps.objects, downloads: deps.downloads, purges: deps.purges, ...(deps.locks ? { locks: deps.locks } : {}),
             ...(deps.dataDir !== undefined ? { dataDir: deps.dataDir } : {}),
+            ...(deps.llm ? { llm: deps.llm } : {}),
             origin: deps.origin ? new URL(deps.origin).origin : `${req.protocol}://${req.host}`,
             call: createSvcCaller(app, { secret: deps.secret, clientId: client.id, ip: req.ip, host: req.headers.host }),
           };
@@ -218,7 +225,7 @@ export async function registerSvcFacade(app: FastifyInstance, deps: SvcFacadeDep
               }
               if (def.method === 'GET') req.query = parsed.data; else req.body = parsed.data;
             }
-            return def.handler(ctx, req);
+            return def.handler(ctx, req, reply);
           };
           if ((def.method === 'POST' || def.method === 'DELETE') && def.idempotency !== false) {
             await withIdempotency(req, reply, run);

@@ -49,6 +49,11 @@ describe('platform db', () => {
     }
     expect(() => p.db.prepare(`INSERT INTO workspace_secrets (workspace_id, provider, value_enc, set_at) VALUES ('w', 'bogus', 'x', 1)`).run()).toThrow();
     expect(() => p.db.prepare(`INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, at) VALUES ('w', '2026-12', 'bogus', 1, 'llm', 1)`).run()).toThrow();
+    // The /llm calls: metadata rows that go with their workspace.
+    p.db.prepare(`INSERT INTO svc_llm_calls (id, client_id, workspace_id, provider, model, input_tokens, cached_input_tokens, output_tokens, cost_usd, tags_json, status, duration_ms, at)
+      VALUES ('l_1', 'c', 'w', 'gemini', 'gemini-3.5-flash', 1, 0, 1, 0.1, '{}', 'ok', 1, 1)`).run();
+    p.db.prepare(`DELETE FROM workspaces WHERE id = 'w'`).run();
+    expect(p.db.prepare('SELECT COUNT(*) AS n FROM svc_llm_calls').get()).toEqual({ n: 0 });
     p.close();
   });
 

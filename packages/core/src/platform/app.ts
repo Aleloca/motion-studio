@@ -50,6 +50,13 @@ import './svc/routes-projects.ts'; // registers the service API's project routes
 import './svc/routes-creatives.ts'; // and its creatives, turns, jobs and usage routes
 import './svc/routes-export.ts'; // and its export route
 import './svc/routes-purge.ts'; // and its true deletion routes
+import { llmLimitsFromEnv, type LlmLimits } from './svc/routes-llm.ts'; // and /llm
+import { LlmCalls } from './svc/llm-calls.ts';
+import { WorkspaceVault } from './workspace-vault.ts';
+import { anthropic as anthropicModule, makeAnthropic } from '../providers/llm/anthropic.ts';
+import { gemini as geminiModule, makeGemini } from '../providers/llm/gemini.ts';
+import type { LlmModule } from '../providers/llm/types.ts';
+import type { LookupFn, Transport } from '../providers/safe-fetch.ts';
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
 import { CodebaseStore, type CodebaseStoreOptions } from './codebases.ts';
@@ -141,6 +148,14 @@ export interface PlatformDeps {
   purgeWaitMs?: number;
   /** Service API, test seam: the first backoff before the sweep retries a failed purge (default 30 s). */
   purgeRetryBaseMs?: number;
+  /**
+   * Service API `/llm`, seams for tests: the provider modules (default: the real Gemini and Anthropic modules on `fetch`), the
+   * fetch, the safe download's transport and lookup (the `url` parts), and limits over those of the environment.
+   */
+  llm?: {
+    modules?: Partial<Record<'gemini' | 'anthropic', LlmModule>>; fetch?: typeof fetch;
+    download?: { transport?: Transport; lookup?: LookupFn }; limits?: Partial<LlmLimits>;
+  };
 }
 
 /** The server's version: the root `package.json`'s `version`, read once ('0.0.0' when it has none). */
@@ -452,10 +467,22 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
     conns: ctx.mcpConnections, origin: deps.origin, secret: mcpSecret, version, logError, extraTools: deps.mcpExtraTools, rateLimit: ctx.rateLimit,
   });
   // The service API (`/api/svc/v1`): the other platforms' entry, with their own keys.
+  const llmFetch: typeof fetch = deps.llm?.fetch ?? ((input, init) => fetch(input, init));
   await registerSvcFacade(app, {
     clients: serviceClients, objects: serviceObjects, idempotency: new SvcIdempotency(store.db, now),
     secret: svcSecret, origin: deps.origin, downloads: downloadsOf, purges: svcPurges, ...(host ? { locks: host.locks } : {}), workspaceExists, now, version, logError: svcLogError(deps.svcLog ?? ((l) => console.error(l))),
     dataDir: deps.dataDir,
+    llm: {
+      // The host's vault when there is one; else (tests of the platform alone) one on the same table, which reads the same keys.
+      keyOf: (ws, p) => (host ? host.vaultOf(ws) : new WorkspaceVault(store, deps.secretKey, ws)).get(p),
+      budgets, calls: new LlmCalls(store.db), fetch: llmFetch, now,
+      modules: {
+        gemini: deps.llm?.modules?.gemini ?? (deps.llm?.fetch ? makeGemini({ fetch: llmFetch }) : geminiModule),
+        anthropic: deps.llm?.modules?.anthropic ?? (deps.llm?.fetch ? makeAnthropic({ fetch: llmFetch }) : anthropicModule),
+      },
+      ...(deps.llm?.download ? { download: deps.llm.download } : {}),
+      limits: { ...llmLimitsFromEnv(process.env), ...deps.llm?.limits },
+    },
   });
   // Spec §8: each settled job of a client becomes its event (with the body `GET /jobs/:j` answers), from every core.
   if (host) {

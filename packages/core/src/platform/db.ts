@@ -481,7 +481,7 @@ const MIGRATIONS: Record<number, string> = {
     CREATE INDEX IF NOT EXISTS svc_outbox_due ON svc_outbox (next_at) WHERE delivered_at IS NULL AND failed_at IS NULL;
   `,
   // /llm (service API phase 2): Gemini and Anthropic are providers of keys and usage, so the CHECKs of the two tables that
-  // listed them are rebuilt (as migration 16 did). Task 7 appends the `svc_llm_calls` table below.
+  // listed them are rebuilt (as migration 16 did), and the `/llm` calls get their table.
   18: `
     CREATE TABLE workspace_secrets_v18 (
       workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -512,6 +512,17 @@ const MIGRATIONS: Record<number, string> = {
     DROP TABLE workspace_usage;
     ALTER TABLE workspace_usage_v18 RENAME TO workspace_usage;
     CREATE INDEX workspace_usage_workspace_month ON workspace_usage (workspace_id, month);
+    -- One row per /llm call (design §6): metadata only, never a prompt, an attachment or an answer.
+    CREATE TABLE IF NOT EXISTS svc_llm_calls (
+      id TEXT PRIMARY KEY,
+      client_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL, model TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL, cached_input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+      cost_usd REAL NOT NULL, tags_json TEXT NOT NULL, status TEXT NOT NULL,
+      duration_ms INTEGER NOT NULL, at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS svc_llm_calls_client_at ON svc_llm_calls (client_id, at);
   `,
 };
 

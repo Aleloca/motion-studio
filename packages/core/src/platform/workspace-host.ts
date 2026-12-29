@@ -439,7 +439,7 @@ export class WorkspaceHost {
   }
 
   /** The workspace's provider keys; every change is audited (`secrets.set` / `secrets.removed`, target = provider, never the value). */
-  private vaultFor(workspaceId: string): WorkspaceVault {
+  vaultOf(workspaceId: string): WorkspaceVault {
     return new WorkspaceVault(this.opts.store, this.opts.secretKey, workspaceId, {
       setBy: () => this.actorScope.getStore()?.userId ?? null,
       onChange: ({ provider, action }) => {
@@ -505,7 +505,7 @@ export class WorkspaceHost {
         },
       },
       language: this.language, integrity: this.integrity,
-      appConfig, configDir, bridge, vault: this.vaultFor(id),
+      appConfig, configDir, bridge, vault: this.vaultOf(id),
       // R10 (decision 2157 point 3): no "Always" approval rule may cover or contain the server's data folder.
       rulesProtectedDir: this.opts.dataDir,
       // Only the workspace's own codebases are linked and read by an agent: no other folder of the server (spec §4).
