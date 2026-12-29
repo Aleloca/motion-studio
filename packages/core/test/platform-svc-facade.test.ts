@@ -23,6 +23,8 @@ import { McpToolError } from '../src/platform/mcp/tools/registry.ts';
 import { SVC_INTERNAL_HEADER } from '../src/platform/svc/caller.ts';
 import { ServiceClients } from '../src/platform/svc/clients.ts';
 import { toSvcError } from '../src/platform/svc/errors.ts';
+import { svcLogError } from '../src/platform/svc/log.ts';
+import { ProviderError } from '../src/providers/http.ts';
 import { openApiPath, registerSvcRoute, SvcError, svcRoutes } from '../src/platform/svc/facade.ts';
 import { SvcIdempotency } from '../src/platform/svc/idempotency.ts';
 import { ServiceObjects } from '../src/platform/svc/objects.ts';
@@ -97,6 +99,11 @@ registerSvcRoute({
   handler: async (ctx, req) => ({ status: 200, body: await ctx.call('GET', String((req.query as { path: string }).path)) }),
 });
 
+registerSvcRoute({
+  method: 'GET', path: '/_test/leak', openapi: { summary: 'test: throws an error with a message and a cause' },
+  handler: async () => { throw Object.assign(new Error('MARKER-SECRET-1'), { cause: { body: 'MARKER-SECRET-2' } }); },
+});
+
 let dir: string;
 let key: Buffer;
 let p: PlatformDb;
@@ -122,7 +129,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function setup(opts: { host?: boolean } = {}) {
+async function setup(opts: { host?: boolean; svcLog?: (line: string) => void } = {}) {
   p = openPlatformDb(dir);
   let host: WorkspaceHost | undefined;
   if (opts.host) {
@@ -134,7 +141,7 @@ async function setup(opts: { host?: boolean } = {}) {
       },
     });
   }
-  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, now, ...(host ? { workspaceHost: host } : {}), logError: () => {} });
+  app = await buildPlatformApp({ dataDir: dir, secretKey: key, insecureCookies: true, now, ...(host ? { workspaceHost: host } : {}), logError: () => {}, ...(opts.svcLog ? { svcLog: opts.svcLog } : {}) });
   const acc = new Accounts(p, key);
   const wss = new Workspaces(p, dir);
   const { token } = acc.createInvite({ email: `u${++n}@x.test`, isAdmin: true, createdBy: null });
@@ -377,6 +384,33 @@ describe('limits and errors', () => {
     expect(code(new Error('x'))).toEqual([500, 'internal']);
     expect(code(new SvcError(404, 'purged', 'gone for good'))).toEqual([404, 'purged']);
     expect(toSvcError(new McpToolError(404, 'not-found', 'projects/brand-site is missing')).message).not.toContain('brand-site');
+  });
+
+  it('maps a ProviderError to provider-error, timeout or rate-limited', () => {
+    const m = (e: unknown) => { const s = toSvcError(e); return [s.status, s.code, s.extra, s.retryAfterSec]; };
+    expect(m(new ProviderError(504, 'slow', 504))).toEqual([504, 'timeout', undefined, undefined]);
+    expect(m(new ProviderError(429, 'busy', 429, undefined, undefined, 7))).toEqual([429, 'rate-limited', { retryAfter: 7 }, 7]);
+    expect(m(new ProviderError(429, 'busy', 429))).toEqual([429, 'rate-limited', undefined, undefined]);
+    expect(m(new ProviderError(401, 'key', 401))).toEqual([502, 'provider-error', { providerStatus: 401 }, undefined]);
+    expect(m(new ProviderError(413, 'big', 413))).toEqual([400, 'invalid-request', undefined, undefined]);
+    expect(m(new ProviderError(500, 'oops', 500))).toEqual([502, 'provider-error', { providerStatus: 500 }, undefined]);
+  });
+
+  it('logs an internal error with its stack but never its message or cause', async () => {
+    const lines: string[] = [];
+    const setup2 = setup({ svcLog: (l) => { lines.push(l); } });
+    const { A } = await setup2;
+    const res = await A('GET', '/_test/leak');
+    expect(res.statusCode).toBe(500);
+    expect(res.json().error.code).toBe('internal');
+    expect(lines.join()).toContain('Error');
+    expect(lines.join()).not.toContain('MARKER');
+    // The logger itself: the class and a short code, the frames, nothing else.
+    const direct: string[] = [];
+    svcLogError((l) => direct.push(l))(Object.assign(new Error('MARKER-SECRET-3\nsecond line'), { code: 'ECONNRESET', name: 'TypeError' }));
+    expect(direct.join()).toContain('svc error: TypeError ECONNRESET');
+    expect(direct.join()).not.toContain('MARKER');
+    expect(direct.join()).not.toContain('second line');
   });
 
   it('openapi.json lists every route', async () => {

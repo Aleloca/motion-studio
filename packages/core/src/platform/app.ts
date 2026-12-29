@@ -39,6 +39,7 @@ import { createSvcCaller, SVC_INTERNAL_HEADER, svcInternalSignIn } from './svc/c
 import { recordSvcExportOutcome } from './svc/export-files.ts';
 import { clientActor, ServiceClients, type ServiceClientRow } from './svc/clients.ts';
 import { registerSvcFacade, SVC_PREFIX } from './svc/facade.ts';
+import { svcLogError } from './svc/log.ts';
 import { SvcIdempotency } from './svc/idempotency.ts';
 import { DownloadArea } from '../creatives/download-area.ts';
 import { ServiceObjects } from './svc/objects.ts';
@@ -84,6 +85,8 @@ export interface PlatformDeps {
   routes?: { workspace?: ScopeRoutes; admin?: ScopeRoutes };
   /** Where unexpected errors are reported (default `console.error`); clients only get `{ code: 'internal' }`. */
   logError?: (err: unknown) => void;
+  /** Where the service API's errors are written, as sanitized lines (class, code, stack frames; never a message): default `console.error`. */
+  svcLog?: (line: string) => void;
   /** The platform database, already open (the entry point reads its settings first); absent, opened here. Closed with the app. */
   store?: PlatformDb;
   /**
@@ -451,7 +454,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // The service API (`/api/svc/v1`): the other platforms' entry, with their own keys.
   await registerSvcFacade(app, {
     clients: serviceClients, objects: serviceObjects, idempotency: new SvcIdempotency(store.db, now),
-    secret: svcSecret, origin: deps.origin, downloads: downloadsOf, purges: svcPurges, ...(host ? { locks: host.locks } : {}), workspaceExists, now, version, logError,
+    secret: svcSecret, origin: deps.origin, downloads: downloadsOf, purges: svcPurges, ...(host ? { locks: host.locks } : {}), workspaceExists, now, version, logError: svcLogError(deps.svcLog ?? ((l) => console.error(l))),
     dataDir: deps.dataDir,
   });
   // Spec §8: each settled job of a client becomes its event (with the body `GET /jobs/:j` answers), from every core.

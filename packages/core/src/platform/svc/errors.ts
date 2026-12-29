@@ -3,6 +3,7 @@ import { AccountError } from '../accounts.ts';
 import { PlatformError } from '../guards.ts';
 import { McpToolError } from '../mcp/tools/registry.ts';
 import { WorkspaceAccessError } from '../workspaces.ts';
+import { ProviderError } from '../../providers/http.ts';
 
 /**
  * A refusal of the service API, answered as `{ error: { code, message, ...extra } }`. The codes are the API's stable ones
@@ -53,13 +54,20 @@ export const refTakenError = (message: string): SvcError => new SvcError(409, 'e
 export const assetPurgedError = (): SvcError => new SvcError(409, 'asset-purged', 'An asset this version used was purged, and its outputs with it: start a new turn, then export the new version.');
 
 /** The status, code, message and Retry-After of whatever was thrown: an inner call's refusal or a core/platform error. */
-function partsOf(err: unknown): { status: number; code: string; message: string; retryAfterSec?: number } | null {
+function partsOf(err: unknown): { status: number; code: string; message: string; retryAfterSec?: number; extra?: Record<string, unknown> } | null {
   if (err instanceof McpToolError) return { status: err.status, code: err.code, message: err.message };
   if (err instanceof PlatformError) return { status: err.status, code: err.platformCode, message: err.message, ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}) };
   if (err instanceof CodedError) return { status: err.status, code: err.apiCode, message: err.message, ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}) };
   if (err instanceof AccountError) return { status: err.status, code: err.accountCode, message: err.message };
   if (err instanceof WorkspaceAccessError) return { status: err.status, code: err.accessCode, message: err.message };
   if (err instanceof WorkspaceError) return { status: err.status, code: err.code ?? 'error', message: err.message };
+  if (err instanceof ProviderError) {
+    if (err.status === 504) return { status: 504, code: 'timeout', message: err.message };
+    if (err.status === 429) return { status: 429, code: 'rate-limited', message: err.message, ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}) };
+    if (err.status === 413) return { status: 400, code: 'invalid-request', message: err.message };
+    // 401 (the provider's key is not ours to show) and anything else: the provider failed.
+    return { status: 502, code: 'provider-error', message: err.message, extra: { providerStatus: err.upstreamStatus } };
+  }
   // Fastify's own refusals (a body that does not parse, an unsupported media type...).
   const status = (err as { statusCode?: unknown } | null)?.statusCode;
   if (typeof status === 'number' && status >= 400 && status < 500) return { status, code: 'invalid-request', message: SVC_MESSAGES.invalidRequest };
@@ -76,6 +84,11 @@ export function toSvcError(err: unknown): SvcError {
   const p = partsOf(err);
   if (!p) return new SvcError(500, 'internal', SVC_MESSAGES.internal);
   const { status, code, message, retryAfterSec } = p;
+  if (err instanceof ProviderError) {
+    if (code === 'rate-limited') return new SvcError(429, code, message || SVC_MESSAGES.rateLimited, retryAfterSec !== undefined ? { retryAfter: retryAfterSec } : undefined, retryAfterSec);
+    if (code === 'provider-error') return new SvcError(502, code, message, p.extra);
+    return new SvcError(status, code, message);
+  }
   if (status === 401) return new SvcError(401, 'unauthorized', SVC_MESSAGES.unauthorized);
   if (status === 404) return new SvcError(404, 'not-found', SVC_MESSAGES.notFound);
   if (status === 403) return new SvcError(403, 'forbidden', SVC_MESSAGES.forbidden);

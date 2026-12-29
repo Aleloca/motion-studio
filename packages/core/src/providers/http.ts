@@ -11,7 +11,7 @@ import { t } from '../i18n.ts';
 export type Refusal = 'permission' | 'invalid' | 'rateLimited' | 'refused';
 
 export class ProviderError extends Error {
-  constructor(public readonly status: number, message: string, public readonly upstreamStatus?: number, public readonly refusal?: Refusal, public readonly permissionNamed?: boolean) { super(message); this.name = 'ProviderError'; }
+  constructor(public readonly status: number, message: string, public readonly upstreamStatus?: number, public readonly refusal?: Refusal, public readonly permissionNamed?: boolean, public readonly retryAfterSec?: number) { super(message); this.name = 'ProviderError'; }
 }
 
 /** The words a provider uses for a known key that lacks a permission (ElevenLabs `missing_permissions`, OpenAI scopes). */
