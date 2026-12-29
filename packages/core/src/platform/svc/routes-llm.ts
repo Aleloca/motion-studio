@@ -164,6 +164,7 @@ async function run(ctx: SvcContext, llm: SvcLlmDeps, body: LlmBody, reply: Fasti
   const closed = new AbortController();
   const onClose = () => { if (!reply.raw.writableEnded) closed.abort(new Cancelled()); };
   reply.raw.on('close', onClose);
+  if (reply.raw.destroyed) onClose(); // gone before the listener was there
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(new TimedOut()), llm.limits.deadlineMs);
   const signal = AbortSignal.any([closed.signal, deadline.signal]);
