@@ -380,6 +380,66 @@ describe('true deletion', () => {
     expect(errors).toEqual([]);
   });
 
+  /** Every text the platform keeps of the workspace: audit, agent runs, usage, service objects. */
+  const recordsOf = (ws: string): string => JSON.stringify([
+    p.db.prepare('SELECT target, details_json FROM audit_log WHERE workspace_id = ?').all(ws),
+    p.db.prepare('SELECT project, creative, error FROM agent_runs WHERE workspace_id = ?').all(ws),
+    p.db.prepare('SELECT project FROM workspace_usage WHERE workspace_id = ?').all(ws),
+    p.db.prepare('SELECT project_slug, internal_id FROM service_objects WHERE workspace_id = ?').all(ws),
+  ]);
+  /** Records of the project as the core writes them: an agent command quoting the brief, a run, a cost. */
+  const seedRecords = (ws: string, slug: string, creative: string, asset: string) => {
+    p.db.prepare("INSERT INTO audit_log (at, actor_type, actor_label, workspace_id, action, target, details_json) VALUES (?, 'agent', 'Claude', ?, 'agent.tool', ?, ?)")
+      .run(Date.now(), ws, `${slug}/${creative}`, JSON.stringify({ jobId: 'j1', tool: 'Bash', command: `cp assets/${asset} creatives/${creative}/work/ # Mario Rossi` }));
+    p.db.prepare("INSERT INTO audit_log (at, actor_type, actor_label, workspace_id, action, target, details_json) VALUES (?, 'user', 'x', ?, 'core.request', '/api/projects/:slug', ?)")
+      .run(Date.now(), ws, JSON.stringify({ params: { slug, c: creative } }));
+    p.db.prepare("INSERT INTO agent_runs (id, job_id, workspace_id, project, creative, kind, started_at) VALUES (?, 'j1', ?, ?, ?, 'turn', ?)")
+      .run(`run-${slug}-${creative}`, ws, slug, creative, Date.now());
+    p.db.prepare("INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, project, at) VALUES (?, '2026-12', 'openai', 0.1, 'image', ?, ?)")
+      .run(ws, slug, Date.now());
+    // Another project's line holding the same asset name: never touched.
+    p.db.prepare("INSERT INTO audit_log (at, actor_type, actor_label, workspace_id, action, target, details_json) VALUES (?, 'user', 'x', ?, 'asset.added', 'someone-else', ?)")
+      .run(Date.now(), ws, JSON.stringify({ project: 'someone-else', file: asset }));
+  };
+
+  it('a project purge leaves ids, never its names, in the audit, runs, usage and the bucket mirror\'s cache', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, creativeId } = await makeAll(s, 'names');
+    const slug = slugOf(projectId);
+    const creative = internalOf(creativeId);
+    const asset = internalOf(assetId);
+    seedRecords(s.ws, slug, creative, asset);
+    // The bucket mirror's stat cache of the project (written by its snapshots): it lists the project's file names.
+    const cache = join(dir, 'storage', 'cache', s.ws, 'projects', `${slug}.json`);
+    mkdirSync(dirname(cache), { recursive: true });
+    writeFileSync(cache, JSON.stringify({ [`creatives/${creative}/creative.json`]: { size: 1 } }));
+    expect((await A('DELETE', `/projects/${projectId}`)).statusCode).toBe(200);
+    const after = recordsOf(s.ws);
+    expect(after).not.toContain(slug);
+    expect(after).not.toContain(creative);
+    expect(after).not.toContain('Mario Rossi');
+    expect(after).toContain(projectId);
+    expect(after).toContain(creativeId);
+    // The other project's line keeps the name it had.
+    expect(p.db.prepare("SELECT details_json AS d FROM audit_log WHERE target = 'someone-else'").get()).toEqual({ d: JSON.stringify({ project: 'someone-else', file: asset }) });
+    expect(existsSync(cache)).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it('a creative purge replaces its name and drops its agent commands; the live project keeps its own', async () => {
+    const s = await setup();
+    const { A, projectId, assetId, creativeId } = await makeAll(s, 'cnames');
+    const slug = slugOf(projectId);
+    const creative = internalOf(creativeId);
+    seedRecords(s.ws, slug, creative, internalOf(assetId));
+    expect((await A('DELETE', `/creatives/${creativeId}`)).statusCode).toBe(200);
+    const after = recordsOf(s.ws);
+    expect(after).not.toContain(creative);
+    expect(after).not.toContain('Mario Rossi');
+    expect(after).toContain(`${slug}/${creativeId}`);
+    expect(errors).toEqual([]);
+  });
+
   it('a creative purge removes its folder, its downloads and its jobs; the library asset stays', async () => {
     const s = await setup();
     const { A, creativeId, exportJob, projectDir } = await makeAll(s, 'one', { export: true });

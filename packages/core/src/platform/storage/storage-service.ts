@@ -229,6 +229,8 @@ export class StorageService {
         forgetRemoteState(u.key);
         await rm(u.basisFile, { force: true });
         await rm(`${u.basisFile}.pending`, { force: true });
+        // The mirror's stat cache lists the project's file names: it goes with the project.
+        if (u.unit.cacheFile) await rm(u.unit.cacheFile, { force: true });
         u.dirtySince = null;
         u.error = null;
         u.failure = null;

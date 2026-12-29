@@ -17,6 +17,7 @@ import type { StorageService } from '../storage/storage-service.ts';
 import { CodedError } from '../../workspace-store.ts';
 import { SvcError } from './errors.ts';
 import type { ServiceObjects, SvcObject } from './objects.ts';
+import { scrubPurgedNames, type PurgedName } from './scrub.ts';
 import type { SvcOutbox } from './webhooks.ts';
 
 /** A purge answers once done, or `202 { jobId }` when it takes longer than this (spec §7). */
@@ -227,6 +228,18 @@ export class SvcPurges {
       } : null,
       forgetRecords: async (target) => {
         for (const job of jobsOf(target)) await forgetTurnOutcome(configDir, job.internalId);
+        // Ids only from now on (spec §7): the slugs and file names of what goes leave the audit, agent runs and usage.
+        const object = objects.byPublicId(owner.objectId);
+        if (object) {
+          const names: PurgedName[] = target.kind === 'project'
+            ? [{ name: slug, publicId: object.publicId }, ...objects.liveOfProject(ws, slug)
+              .filter((o) => (o.kind === 'creative' || o.kind === 'asset') && !o.internalId.startsWith('purged:'))
+              .map((o) => ({ name: o.internalId, publicId: o.publicId }))]
+            // The object's own internal id: the journal forgets an asset's file name once the file is gone.
+            : object.internalId.startsWith('purged:') ? [] : [{ name: object.internalId, publicId: object.publicId }];
+          scrubPurgedNames(this.deps.db, ws, slug, names,
+            target.kind === 'asset' ? undefined : target.kind === 'creative' ? { creative: object.internalId } : {});
+        }
         if (target.kind === 'creative') {
           this.deps.db.prepare('DELETE FROM creative_locks WHERE workspace_id = ? AND project = ? AND scope = ?').run(ws, slug, lockScopeOf(target.id!));
           const file = await new CreativeSideStateStore(configDir).fileFor(projectDir, target.id!);
@@ -269,6 +282,10 @@ export class SvcPurges {
             ...(object.externalRef !== null ? { externalRef: object.externalRef } : {}),
             ...(info.keptDuplicates > 0 ? { keptDuplicates: info.keptDuplicates } : {}),
           });
+          // A purged project's rows keep its public id, not its slug (made from the name the client gave).
+          if (target.kind === 'project') {
+            this.deps.db.prepare('UPDATE service_objects SET project_slug = ? WHERE workspace_id = ? AND project_slug = ?').run(object.publicId, ws, slug);
+          }
           // Ids only: never a file name a client gave.
           this.deps.audit.append({
             ...owner.actor, workspaceId: ws, action: EVENT[target.kind], target: object.publicId,
