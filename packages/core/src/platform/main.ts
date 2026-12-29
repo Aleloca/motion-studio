@@ -23,6 +23,7 @@ import { DbBackups, ensureBucketMarker, restoreDbIfMissing } from './storage/db-
 import { StorageError, type ObjectStore } from './storage/object-store.ts';
 import { McpConnections } from './mcp/connections.ts';
 import { SvcIdempotency } from './svc/idempotency.ts';
+import { SvcOutbox } from './svc/webhooks.ts';
 import type { S3Config } from './storage/s3-config.ts';
 import { S3ObjectStore } from './storage/s3-object-store.ts';
 import { StorageService } from './storage/storage-service.ts';
@@ -331,11 +332,13 @@ export async function startPlatformServer(
     downloadsTimer.unref();
     // Decision 2244: the connectors' ended tokens, connections and unused clients, once now, then hourly.
     const connections = new McpConnections(store, Date.now);
-    // Service API: the Idempotency-Keys older than 24 h, with the same timer.
+    // Service API: the Idempotency-Keys older than 24 h and the webhook events delivered over 7 days ago, with the same timer.
     const idempotency = new SvcIdempotency(store.db, Date.now);
+    const outbox = new SvcOutbox(store.db, Date.now);
     const sweepConnections = () => {
       try { connections.sweep(); } catch (err) { console.error(err); }
       try { idempotency.sweep(); } catch (err) { console.error(err); }
+      try { outbox.sweep(); } catch (err) { console.error(err); }
     };
     sweepConnections();
     connectionsTimer = setInterval(sweepConnections, HOUR);

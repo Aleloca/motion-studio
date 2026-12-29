@@ -238,7 +238,7 @@ export class SvcPurges {
             // The object's own internal id: the journal forgets an asset's file name once the file is gone.
             : object.internalId.startsWith('purged:') ? [] : [{ name: object.internalId, publicId: object.publicId }];
           scrubPurgedNames(this.deps.db, ws, slug, names,
-            target.kind === 'asset' ? undefined : target.kind === 'creative' ? { creative: object.internalId } : {});
+            target.kind === 'asset' ? undefined : target.kind === 'creative' ? { creative: object.internalId } : {}, object.clientId);
         }
         if (target.kind === 'creative') {
           this.deps.db.prepare('DELETE FROM creative_locks WHERE workspace_id = ? AND project = ? AND scope = ?').run(ws, slug, lockScopeOf(target.id!));

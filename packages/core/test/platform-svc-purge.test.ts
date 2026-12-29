@@ -386,6 +386,7 @@ describe('true deletion', () => {
     p.db.prepare('SELECT project, creative, error FROM agent_runs WHERE workspace_id = ?').all(ws),
     p.db.prepare('SELECT project FROM workspace_usage WHERE workspace_id = ?').all(ws),
     p.db.prepare('SELECT project_slug, internal_id FROM service_objects WHERE workspace_id = ?').all(ws),
+    p.db.prepare('SELECT body FROM svc_outbox WHERE client_id IN (SELECT client_id FROM service_objects WHERE workspace_id = ?)').all(ws),
   ]);
   /** Records of the project as the core writes them: an agent command quoting the brief, a run, a cost. */
   const seedRecords = (ws: string, slug: string, creative: string, asset: string) => {
@@ -397,6 +398,10 @@ describe('true deletion', () => {
       .run(`run-${slug}-${creative}`, ws, slug, creative, Date.now());
     p.db.prepare("INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, project, at) VALUES (?, '2026-12', 'openai', 0.1, 'image', ?, ?)")
       .run(ws, slug, Date.now());
+    // A delivered export event of the client: its download link names the project.
+    const clientId = (p.db.prepare("SELECT client_id AS c FROM service_objects WHERE workspace_id = ? AND kind = 'project'").get(ws) as { c: string }).c;
+    p.db.prepare('INSERT INTO svc_outbox (event_id, client_id, type, body, created_at, attempts, next_at, delivered_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)')
+      .run(`ev-${slug}-${creative}`, clientId, 'job.done', JSON.stringify({ files: [{ url: `https://x/d/${ws}.${slug}.abc/instagram-image-4x5.png` }] }), Date.now(), Date.now(), Date.now());
     // Another project's line holding the same asset name: never touched.
     p.db.prepare("INSERT INTO audit_log (at, actor_type, actor_label, workspace_id, action, target, details_json) VALUES (?, 'user', 'x', ?, 'asset.added', 'someone-else', ?)")
       .run(Date.now(), ws, JSON.stringify({ project: 'someone-else', file: asset }));

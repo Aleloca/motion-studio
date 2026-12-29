@@ -98,6 +98,9 @@ const toRow = (r: Raw): OutboxRow => ({
 export interface PendingJob { publicId: string; workspaceId: string; internalId: string }
 
 /** The events waiting to be delivered to the clients, and those given up (`svc_outbox`). */
+/** A delivered event is kept 7 days, then the sweep removes it. */
+export const OUTBOX_KEEP_DELIVERED_MS = 7 * 24 * 60 * 60_000;
+
 export class SvcOutbox {
   constructor(private readonly db: DatabaseSync, private readonly now: () => number = Date.now) {}
 
@@ -169,6 +172,14 @@ export class SvcOutbox {
     const next = nextAttemptAt(r.created_at, attempts, now);
     if (next === null) this.db.prepare('UPDATE svc_outbox SET attempts = ?, failed_at = ?, last_error = ? WHERE event_id = ?').run(attempts, now, reason, eventId);
     else this.db.prepare('UPDATE svc_outbox SET attempts = ?, next_at = ?, last_error = ? WHERE event_id = ?').run(attempts, next, reason, eventId);
+  }
+
+  /**
+   * Removes the delivered events older than `OUTBOX_KEEP_DELIVERED_MS` (their bodies carry download links that name the
+   * project). Given-up events stay: admins see them. Returns how many went.
+   */
+  sweep(): number {
+    return Number(this.db.prepare('DELETE FROM svc_outbox WHERE delivered_at IS NOT NULL AND delivered_at < ?').run(this.now() - OUTBOX_KEEP_DELIVERED_MS).changes);
   }
 
   /** How many events of the client were given up. */

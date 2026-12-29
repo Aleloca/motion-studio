@@ -24,7 +24,7 @@ import { McpToolError } from '../src/platform/mcp/tools/registry.ts';
 import { ServiceClients } from '../src/platform/svc/clients.ts';
 import type { SvcContext } from '../src/platform/svc/facade.ts';
 import { ServiceObjects } from '../src/platform/svc/objects.ts';
-import { jobEventProducer, signWebhook, startWebhookWorker, SvcOutbox, WEBHOOK_GIVE_UP_MS } from '../src/platform/svc/webhooks.ts';
+import { OUTBOX_KEEP_DELIVERED_MS, jobEventProducer, signWebhook, startWebhookWorker, SvcOutbox, WEBHOOK_GIVE_UP_MS } from '../src/platform/svc/webhooks.ts';
 import { WorkspaceHost } from '../src/platform/workspace-host.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { fetchTransport, type SafeFetchDeps, type Transport } from '../src/providers/safe-fetch.ts';
@@ -118,6 +118,23 @@ describe('outbox and worker', () => {
     const made = clients.create(ws, 'Trion', 'u1', url);
     return { clients, outbox: new SvcOutbox(p.db, now), client: made.client, secret: made.webhookSecret };
   };
+
+  it('the sweep removes events delivered over 7 days ago; pending and given-up ones stay', () => {
+    const { outbox, client } = setup();
+    const old = outbox.enqueue(client.id, 'job.done', { jobId: 'j_old' });
+    outbox.delivered(old.eventId);
+    const pending = outbox.enqueue(client.id, 'job.done', { jobId: 'j_pending' });
+    const given = outbox.enqueue(client.id, 'job.failed', { jobId: 'j_given' });
+    p.db.prepare('UPDATE svc_outbox SET failed_at = ? WHERE event_id = ?').run(clock, given.eventId);
+    clock += OUTBOX_KEEP_DELIVERED_MS;
+    const recent = outbox.enqueue(client.id, 'job.done', { jobId: 'j_recent' });
+    outbox.delivered(recent.eventId);
+    expect(outbox.sweep()).toBe(0);
+    clock += 1;
+    expect(outbox.sweep()).toBe(1);
+    const left = (p.db.prepare('SELECT event_id AS id FROM svc_outbox').all() as Array<{ id: string }>).map((r) => r.id).sort();
+    expect(left).toEqual([pending.eventId, given.eventId, recent.eventId].sort());
+  });
 
   it('after 24 h the event is failed and listed for admins', async () => {
     const { clients, outbox, client } = setup();

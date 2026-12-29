@@ -13,10 +13,14 @@ export interface PurgedName {
   publicId: string;
 }
 
-/** A name stands alone: not part of a longer slug or file name (`a-1` in `a-10`, `pic.png` in `pic.png.bak`). */
+/**
+ * A name stands alone: not part of a longer slug or file name (`a-1` in `a-10`, `pic.png` in `pic.png.bak`). A slug has
+ * no dot, so a dot beside it ends it: a download link joins `<workspace>.<slug>.<id>`.
+ */
 function pattern(name: string): RegExp {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![A-Za-z0-9._-])${escaped}(?![A-Za-z0-9._-])`, 'g');
+  const word = name.includes('.') ? '[A-Za-z0-9._-]' : '[A-Za-z0-9_-]';
+  return new RegExp(`(?<!${word})${escaped}(?!${word})`, 'g');
 }
 
 function replaceAll(text: string, names: Array<{ re: RegExp; publicId: string }>): string {
@@ -28,12 +32,12 @@ function replaceAll(text: string, names: Array<{ re: RegExp; publicId: string }>
 /**
  * Replaces each name by its public id in the workspace's records of the project `project` (its slug, as the records
  * know it): the audit lines whose target is the project or one of its creatives, or whose details name it; its agent
- * runs; its usage rows. Rows of other projects are never touched, even when they hold the same name. `commands`: the
- * audit's agent tool lines of the whole project, or of the creative named, lose their `command`, which may quote the
- * brief's text.
+ * runs; its usage rows; with `clientId`, that client's webhook events that name the project. Rows of other projects
+ * are never touched, even when they hold the same name. `commands`: the audit's agent tool lines of the whole project,
+ * or of the creative named, lose their `command`, which may quote the brief's text.
  */
 export function scrubPurgedNames(
-  db: DatabaseSync, ws: string, project: string, names: PurgedName[], commands?: { creative?: string },
+  db: DatabaseSync, ws: string, project: string, names: PurgedName[], commands?: { creative?: string }, clientId?: string,
 ): void {
   const live = names.filter((n) => n.name.length > 0 && n.name !== n.publicId);
   if (!live.length) return;
@@ -68,6 +72,13 @@ export function scrubPurgedNames(
       .all(ws, project) as Array<{ id: number | string; project: string | null }>;
     const setUsage = db.prepare('UPDATE workspace_usage SET project = ? WHERE id = ?');
     for (const r of usage) setUsage.run(fix(r.project), r.id);
+    // The client's webhook events that name the project (an export's download links): the same ids.
+    if (clientId !== undefined) {
+      const events = db.prepare('SELECT event_id, body FROM svc_outbox WHERE client_id = ? AND body LIKE ?')
+        .all(clientId, `%${project}%`) as Array<{ event_id: string; body: string }>;
+      const setEvent = db.prepare('UPDATE svc_outbox SET body = ? WHERE event_id = ?');
+      for (const e of events) setEvent.run(replaceAll(e.body, res), e.event_id);
+    }
   };
 
   db.exec('BEGIN IMMEDIATE');
