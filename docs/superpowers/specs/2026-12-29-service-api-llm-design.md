@@ -104,7 +104,10 @@ Body (zod-validated):
   schemaName?: string,                 // [A-Za-z0-9_-]{1,64}, default 'answer'
   maxOutputTokens?: number,            // 1..64000, default: the model's entry in the price list
   temperature?: number,                // 0..2, passed when the model accepts it
-  reasoning?: 'low' | 'medium' | 'high', // mapped per provider (§3); omitted: the provider's default
+  schemaValidation?: 'retry' | 'none', // default 'retry' (see below)
+  reasoning?: 'none' | 'low' | 'medium' | 'high', // mapped per provider (§3); omitted: the provider's default
+  cache?: boolean,                     // Anthropic prompt caching; default false
+  fallback?: boolean,                  // Anthropic server-side fallback on overload; default true
   tags?: { [key: string]: string },    // at most 4; key [a-z][a-z0-9_]{0,31}, value [A-Za-z0-9_.:-]{1,64}
 }
 
@@ -121,10 +124,15 @@ Answer `200`:
 ```
 {
   text: string,                 // the model's text answer (with schema: the JSON as text)
-  json?: object,                // with schema: the parsed answer, validated against the schema
+  json?: object,                // with schema: the parsed answer (validated with 'retry'; whenever it parses with 'none')
+  schemaErrors?: [...],         // with schema: what did not match (paths and rules only, never values)
   stopReason: 'end' | 'max-tokens' | 'refusal' | 'other',
+  providerStopReason: string,   // the provider's raw value (STOP, SAFETY, RECITATION, end_turn, ...)
   provider, model,              // model: the id the provider reports
-  usage: { inputTokens, outputTokens, cachedInputTokens, reasoningTokens },
+  usage: {
+    inputTokens, outputTokens, cachedInputTokens, reasoningTokens,
+    inputByModality: { text, image, audio, document }   // when the provider reports it, else absent
+  },
   costUsd: number,
   tags: { ... },                // echoed
   callId: string,               // 'l_...', the id in /usage and in support questions
@@ -132,12 +140,17 @@ Answer `200`:
 }
 ```
 
-- **Schema.** The server passes the schema to the provider's structured output feature (§3). It then validates the
-  answer with its own JSON Schema validator. On a mismatch it retries once with the same request; the cost of both
-  attempts is charged and reported. A second mismatch answers `502 provider-error`, with the validation errors (paths
-  and rules only, never the values) in `details.schemaErrors`.
-- **Stop reasons.** `max-tokens` with a schema counts as a mismatch, since the JSON is cut. `refusal` is an answer
-  `200`, not an error: Trion decides what to do.
+- **Schema.** The client sends a real JSON Schema. The server passes it to the provider's structured output feature
+  (§3), keeping the order of `properties`: clients rely on the model writing its reasoning field before the value.
+  It then validates the answer with its own JSON Schema validator.
+  - `schemaValidation: 'retry'` (default): on a mismatch the server retries once with the same request; the cost of
+    both attempts is charged and reported. A second mismatch answers `502 provider-error`, with the validation errors
+    (paths and rules only, never the values) in `details.schemaErrors`.
+  - `schemaValidation: 'none'`: no retry. The answer is `200` with `text`, `json` when it parses, and `schemaErrors`
+    when it does not match. The client keeps the raw output and decides itself whether to try again.
+- **Stop reasons.** A `max-tokens` answer is never retried and is never an error, whatever `schemaValidation` says. It
+  comes back `200` as it is, with `schemaErrors` when a schema was given. `refusal` is also an answer `200`, not an
+  error: the client decides what to do.
 - **Idempotency.** `Idempotency-Key` is refused on `/llm` with `400 invalid-request`, because storing the answer would
   keep content. A retry is a new call and is charged again; Trion's adapter must not retry blindly on timeouts.
 - **Errors**, new codes in bold:
@@ -184,21 +197,31 @@ Each provider is one module in `packages/core/src/providers/llm/`, all with the 
 
 - **Gemini.** `generateContent` on the Gemini API with the workspace's `gemini` key.
   - Pictures and PDF go as inline data.
-  - Schema: `responseMimeType: application/json` with the JSON schema field the API offers.
-  - `reasoning` maps to the thinking level when the model has one.
+  - Schema: `responseMimeType: application/json` with `responseJsonSchema` (the JSON Schema as sent). If a model
+    accepts only `responseSchema`, a faithful conversion with `propertyOrdering` set to the order of `properties`.
+  - `reasoning: 'none'` maps to a thinking budget of 0. The other values map to the thinking level or budget the model
+    accepts.
 - **Anthropic.** The Messages API with the workspace's `anthropic` key (`x-api-key`).
   - Pictures go as `image` blocks and PDF as `document` blocks.
-  - Schema: the API's structured output feature; if a model lacks it, a forced single tool whose input schema is the
-    schema.
-  - `reasoning` maps to the effort or thinking setting the model accepts.
-  - Prompt caching: the server marks the system text and the conversation so far for caching. Multi-turn builders
-    then pay cached input on later turns; the cost reflects cache writes and reads.
+  - Schema: the API's structured output (`output_config.format` with type `json_schema`), as Trion uses today. No
+    tool-use emulation.
+  - `reasoning: 'none'` sends no thinking or effort setting. `low` and `medium` map to `output_config.effort`; `high`
+    to the model's high effort.
+  - `fallback` (default true): the server-side fallback beta with `fallbacks: "default"`, as Trion uses today
+    (`server-side-fallback-2026-07-01`). The answer's `model` then reports the model that actually answered, and the
+    price is that model's. The builder checks the beta in Anthropic's docs; if the fallback model is not in the price
+    list, the call still answers but the cost uses the requested model's prices and the row is flagged.
+  - `cache` (default false): the server marks the system text and the conversation so far for prompt caching. It is
+    off by default because single-turn calls with long system texts would pay the cache write and never read it.
+  - The call is made without streaming. If a long answer needs streaming as transport (the API requires it above some
+    output size), the server streams internally and returns the final message.
 - **OpenAI.** The Responses API with the existing `openai` key.
   - Pictures go as `input_image` and PDF as `input_file`.
   - Schema: `text.format` with type `json_schema` and `strict`. Strict mode demands every property to be required and
     `additionalProperties: false`. The server does not rewrite the client's schema. A schema strict mode rejects is
     sent non-strict, with the server's own validation still applied.
-  - `reasoning` maps to `reasoning.effort` on reasoning models.
+  - `reasoning` maps to `reasoning.effort` on reasoning models (`none` where the model accepts it, else omitted).
+  - `store: false` on every call.
 
 The builder reads each provider's current API documentation and uses the request shapes it gives. No provider SDK is
 added.
@@ -218,8 +241,9 @@ added.
 - A price list in code, `packages/core/src/providers/llm/prices.ts`. Per model id, it holds the input, cached input
   and output prices in USD per million tokens, any long-context tier, the default `maxOutputTokens`, and which
   features the model accepts (pictures, PDF, schema, temperature, reasoning).
-- Delivery 1 prices the models Trion uses today (Trion to confirm the exact ids in its review), plus each provider's
-  current cheaper sibling. The builder takes the figures from the providers' official price pages on the day, and
+- Delivery 1 prices the models Trion uses: `gemini-3.1-pro-preview`, `gemini-3.5-flash` and `claude-opus-5-5`. It also
+  prices the models Anthropic's fallback can answer with, and each provider's current cheaper sibling. OpenAI's text
+  models come with delivery 2: Trion's only OpenAI use needs web search. The builder takes the figures from the providers' official price pages on the day, and
   writes the date and source next to each entry.
 - `costUsd` is computed from the usage the provider reports. Reasoning tokens are billed as output.
 - **Budget gate.** Before the call, the server reserves an upper bound: the input size estimated from the text length
@@ -329,6 +353,11 @@ Per client, separate from the graphics flow:
     price list and in `costUsd`.
   - `Part { type: 'audio', data | url, mediaType }` on Gemini (and OpenAI's audio-capable models) up to the inline limit.
   - The «name on the AIs» function becomes two parallel calls on Trion's side.
+  - Trion's needs, from its review:
+    - Claude web search with `max_uses` (4 or 10) and `user_location` (city, timezone Europe/Rome);
+    - the server handles `pause_turn` itself until the turn ends;
+    - the answer carries sources and citations (url, title) and the number of searches, for the cost;
+    - OpenAI Responses with the `web_search` tool, `include: ['web_search_call.action.sources']` and `store: false`.
 - **3. Long audio.**
   - `async: true` on `/llm` answers a `jobId`; the result arrives in the webhook and in `GET /jobs/:j`.
   - Audio comes by `url` and is uploaded to the provider's file API, then deleted there right after.
@@ -343,7 +372,8 @@ Per client, separate from the graphics flow:
 - A model must be in the price list.
 - Limits 600 a minute, 20 in flight per client, 60 on the server, 300 s, 32 MB.
 - No new per-provider budget scopes in the app.
-- Anthropic prompt caching on by default.
+- Anthropic prompt caching off by default, and the server-side fallback on by default (both asked by Trion).
+- `schemaValidation` with `retry` as default; a cut answer is never retried.
 - `/usage` groups the LLM calls, with no per-call list.
 - Call rows kept with the usage (no expiry), with no content.
 - Gemini and Anthropic shown as their own lines in the Budget screen, with no cap. OpenAI text shares the `openai` cap.
