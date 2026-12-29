@@ -89,7 +89,7 @@ function CapsForm({ budget, reload }: { budget: BudgetView; reload(): void }) {
           {SPEND_ONLY.map((s) => (
             <tr key={s}>
               <td>{b.spendOnly[s]}</td>
-              <td>{b.noCapHere}</td>
+              <td>{b.noCap}</td>
               <td>{usd(budget.spent[s])}</td>
               <td />
             </tr>

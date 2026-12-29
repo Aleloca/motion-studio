@@ -202,7 +202,7 @@ Text is the exception: the brief, caption and composition text of a purged asset
 | `schema` | Optional JSON Schema (2020-12) of the answer, an object at the root. The order of `properties` is kept. |
 | `schemaName` | `[A-Za-z0-9_-]{1,64}`, default `answer`. |
 | `maxOutputTokens` | 1 to 64,000. Default: the model's own default in the price list. |
-| `temperature` | 0 to 2. Passed only when the model accepts it (Gemini 3.1 Pro and 3.5 Flash-Lite); dropped silently otherwise (every Claude model, the Gemini Flash models). |
+| `temperature` | 0 to 2. Passed only when the model accepts it (`gemini-3.1-pro-preview` and `gemini-3.5-flash-lite`); dropped silently otherwise (every Claude model, `gemini-3.5-flash` and `gemini-3.6-flash`). |
 | `schemaValidation` | `retry` (default) or `none`. |
 | `reasoning` | `none`, `low`, `medium`, `high`. Omitted: the provider's default. Gemini: `none` is a thinking budget of 0, the others the thinking level. Anthropic: `none` sends no effort, the others the effort. |
 | `cache` | Anthropic prompt caching of the system text and the conversation so far. Default `false`: a single call with a long system text would pay the cache write and never read it. |
@@ -243,8 +243,8 @@ Separate from the 60 requests a minute and the 4 jobs above: `/llm` never takes 
 | What | Limit |
 |---|---|
 | Requests | 600 a minute per client |
-| Calls in flight | 20 per client; the 21st answers `429` at once (no queue) |
-| Calls in flight, whole server | 60 |
+| Calls in flight | 12 per client; the 13th answers `429` at once (no queue) |
+| Calls in flight, whole server | 16 |
 | Body | 32 MB (over it: `413 invalid-request`) |
 | Pictures and PDFs | 20 parts in all; decoded, a picture at most 10 MB, a PDF 20 MB, all of them 20 MB together |
 | Messages | 200; 1,000,000 text characters in all, the system text included |
@@ -278,6 +278,8 @@ The table under [Errors](#errors) applies. What is particular to `/llm`:
 
 A call that fails after the provider has answered (a schema mismatched twice, a client that left) still costs what was billed.
 
+A call aborted while the provider was still generating (the 300 s deadline, or the client leaving before the answer) is recorded at $0, although the provider may still bill it. Keep `maxOutputTokens` within what the model can produce in 300 s.
+
 #### Usage of `/llm`
 
 `GET /usage` keeps its answer and adds `llm`, for the same `from` and `to`:
@@ -292,6 +294,8 @@ A call that fails after the provider has answered (a schema mismatched twice, a 
 - `calls` and the tokens count only the successful calls.
 - `costUsd` and `totalUsd` count all the money spent, including calls that were cancelled (the client left after the provider answered) or failed after a billed attempt. So a group can show cost with no call.
 - `projectId` and `creativeId` narrow the jobs only, never `llm`.
+- A call aborted while the provider was still generating (the 300 s deadline, or the client leaving) is recorded at $0, although the provider may still bill it.
+- `/llm` spend shows in the workspace's Budget screen and in the client's usage, not in the per-project Usage screen.
 
 #### Nothing kept
 
@@ -314,6 +318,6 @@ What is never written: anything of the request or the answer, in any table, log 
 - **People and client projects.** A client's projects are its own: nobody changes them in the app or through the remote MCP. Workspace admins can open them read-only and stop their jobs; members and viewers do not see them.
 - **Jobs need the workspace's Claude account** like any agent work: with none, a job fails with `no-claude-account`.
 - **`/llm` needs the workspace's Gemini or Anthropic key**, entered by a workspace admin in the workspace's settings (an Anthropic API key, not a Claude account; see [Providers](providers.md#service-api-text-gemini-and-anthropic)). The server's environment is never read for them.
-- **`/llm` limits.** `SVC_LLM_RPM` (default 600 requests a minute per client), `SVC_LLM_CONCURRENT` (20 calls in flight per client) and `SVC_LLM_SERVER_CONCURRENT` (60 on the server) raise them without a release. A value that is not a positive integer keeps the default.
+- **`/llm` limits.** `SVC_LLM_RPM` (default 600 requests a minute per client), `SVC_LLM_CONCURRENT` (12 calls in flight per client) and `SVC_LLM_SERVER_CONCURRENT` (16 on the server) raise them without a release. A value that is not a positive integer keeps the default.
 - **The reverse proxy must accept a 32 MB body and wait 300 s for an answer** on `/api/svc/v1/llm`. The shipped Caddy and nginx files already do. See [Self-hosting](self-hosting.md#the-service-apis-model-calls).
 - **Migration 18** adds the `/llm` call table and lets the key vault and the usage take `gemini` and `anthropic`. Copy `platform.sqlite` before the first start of a version that has it.

@@ -104,15 +104,17 @@ function providerMessage(j: unknown): string {
 }
 
 /**
- * Seconds to wait: the `retry-after` header (seconds or an HTTP date), else Gemini's `google.rpc.RetryInfo`
+ * Seconds to wait: the `retry-after` header (seconds, decimals allowed, or an HTTP date; at least 1 from a date), else Gemini's `google.rpc.RetryInfo`
  * (`error.details[].retryDelay`, e.g. "12.5s"), rounded up.
  */
 function retryAfter(header: string | null, body: unknown): number | undefined {
   if (header) {
     const h = header.trim();
-    if (/^\d+$/.test(h)) return Number(h);
-    const at = Date.parse(h);
-    if (!Number.isNaN(at)) return Math.max(0, Math.ceil((at - Date.now()) / 1000));
+    if (/^\d+(\.\d+)?$/.test(h)) return Math.ceil(Number(h));
+    if (/[A-Za-z]/.test(h)) {
+      const at = Date.parse(h);
+      if (!Number.isNaN(at)) return Math.max(1, Math.ceil((at - Date.now()) / 1000));
+    }
   }
   const details = (body as { error?: { details?: unknown } } | undefined)?.error?.details;
   if (Array.isArray(details)) {

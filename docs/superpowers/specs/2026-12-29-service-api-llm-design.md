@@ -261,8 +261,8 @@ Per client, separate from the graphics flow:
 | What | Limit |
 |---|---|
 | `/llm` requests | 600 a minute |
-| `/llm` calls in flight | 20 (the 21st answers `429` at once, no queue) |
-| `/llm` calls in flight, whole server | 60 |
+| `/llm` calls in flight | 12 (the 13th answers `429` at once, no queue) |
+| `/llm` calls in flight, whole server | 16 |
 | Body | 32 MB |
 | Attachments | 20 parts in all, decoded sizes: picture 10 MB each, PDF 20 MB each, 20 MB in all |
 | Messages | 200, text 1,000,000 characters in all |
@@ -344,7 +344,7 @@ Per client, separate from the graphics flow:
   - two schema mismatches;
   - oversize body and parts;
   - an `Idempotency-Key` sent.
-- Limits: the 21st concurrent call, the per-minute bucket independent from the 60 a minute.
+- Limits: the 13th concurrent call, the per-minute bucket independent from the 60 a minute.
 - No content anywhere: a marker string in system, messages, a picture's URL and the provider's error body, checked
   against the captured log stream, the platform DB file and the data dir after success and after each error.
 - `/usage` grouping and dates, and purge of a client's call rows.
@@ -374,7 +374,7 @@ Per client, separate from the graphics flow:
 - One generic `/llm`, and no `/analyze`.
 - No idempotency on `/llm`.
 - A model must be in the price list.
-- Limits 600 a minute, 20 in flight per client, 60 on the server, 300 s, 32 MB.
+- Limits 600 a minute, 12 in flight per client, 16 on the server, 300 s, 32 MB.
 - No new per-provider budget scopes in the app.
 - Anthropic prompt caching off by default, and the server-side fallback on by default (both asked by Trion).
 - `schemaValidation` with `retry` as default; a cut answer is never retried.

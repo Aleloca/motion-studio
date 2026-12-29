@@ -9,8 +9,10 @@ import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmUsage } from '../../
 import { schemaProblem, validateAgainst, type SchemaMismatch } from '../../providers/llm/validate.ts';
 import type { LookupFn, Transport } from '../../providers/safe-fetch.ts';
 import { safeDownload } from '../../providers/safe-url.ts';
+import { auditActorOf } from '../audit.ts';
 import type { Budgets } from '../budgets.ts';
 import { createRateLimit, PlatformError } from '../guards.ts';
+import { clientActor } from './clients.ts';
 import { SvcError, SVC_MESSAGES, toSvcError } from './errors.ts';
 import { registerSvcRoute, type SvcContext } from './facade.ts';
 import type { LlmCalls } from './llm-calls.ts';
@@ -31,7 +33,7 @@ export interface LlmLimits {
   deadlineMs: number;
 }
 
-export const LLM_LIMITS: LlmLimits = { rpm: 600, perClient: 20, server: 60, bodyBytes: 32 * MB, deadlineMs: LLM_DEADLINE_MS };
+export const LLM_LIMITS: LlmLimits = { rpm: 600, perClient: 12, server: 16, bodyBytes: 32 * MB, deadlineMs: LLM_DEADLINE_MS };
 /** Fixed limits of one call (design §5). */
 const MAX_ATTACHMENTS = 20;
 const PICTURE_MAX = 10 * MB;
@@ -236,7 +238,7 @@ async function run(ctx: SvcContext, llm: SvcLlmDeps, body: LlmBody, reply: Fasti
       } finally {
         // A paid answer is never lost to bookkeeping: a failure here is logged (sanitized) and the answer still goes back.
         if (tally.answered) {
-          try { llm.budgets.recordLlm(ws, { provider, model: tally.model, costUsd: tally.cost(), callId, actorId: `client:${ctx.client.id}` }); } catch (err) { llm.logError(err); }
+          try { llm.budgets.recordLlm(ws, { provider, model: tally.model, costUsd: tally.cost(), callId, actorId: `client:${ctx.client.id}`, actor: auditActorOf(clientActor(ctx.client)) }); } catch (err) { llm.logError(err); }
         }
         const u = tally.usage;
         try {

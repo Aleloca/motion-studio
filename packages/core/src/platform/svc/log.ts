@@ -6,8 +6,6 @@ const CODE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 export function svcLogError(log: (line: string) => void): (err: unknown) => void {
   return (err) => {
-    const name = err instanceof Error ? err.name : typeof err;
-    const code = (err as { code?: unknown } | null)?.code;
     log(`svc error: ${safeNameOf(err)}${codeOf(err)} \n${framesOf(err)}`);
   };
 }

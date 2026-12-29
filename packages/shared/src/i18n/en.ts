@@ -1820,7 +1820,6 @@ export const en = {
         scopes: { total: 'Total', openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield' },
         /** Spend only, no cap: the service API's text providers. */
         spendOnly: { gemini: 'Gemini', anthropic: 'Anthropic' },
-        noCapHere: 'No cap',
         capOf: (p: { scope: string }) => `Cap for ${p.scope}`,
         noCap: 'No cap',
         warn: '80% or more used',

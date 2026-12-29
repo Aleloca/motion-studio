@@ -22,6 +22,7 @@ import { paidRecord, type PaidBill } from '../src/usage/paid-usage.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const PW = 'correct horse battery';
+const CLIENT_ACTOR = { actorType: 'client', actorId: 'client:c1', actorLabel: 'Trion', ip: null, client: 'service' } as const;
 const ACTOR: PlatformActor = { userId: 'u-1', label: 'ann@x.test', role: 'member' };
 const ADMIN = { userId: 'u-admin', label: 'boss@x.test' };
 
@@ -64,7 +65,7 @@ const caps = (c: Partial<{ totalUsd: number | null; openaiUsd: number | null; el
 describe('Budgets', () => {
   it('counts gemini and anthropic in total and caps neither on its own', () => {
     caps({ totalUsd: 1, higgsfieldUsd: 0.01 });
-    budgets.recordLlm(ws, { provider: 'gemini', model: 'gemini-3.5-flash', costUsd: 0.5, callId: 'l_1', actorId: 'client:c1' });
+    budgets.recordLlm(ws, { provider: 'gemini', model: 'gemini-3.5-flash', costUsd: 0.5, callId: 'l_1', actorId: 'client:c1', actor: CLIENT_ACTOR });
     expect(budgets.spent(ws)).toEqual({ total: 0.5, openai: 0, elevenlabs: 0, higgsfield: 0, gemini: 0.5, anthropic: 0 });
     expect(budgets.check(ws, 'gemini', 0.4).ok).toBe(true);
     expect(budgets.check(ws, 'gemini', 0.6)).toMatchObject({ ok: false, code: 'budget-exceeded' });
@@ -72,12 +73,13 @@ describe('Budgets', () => {
   it('recordLlm moves the reservation of its callId to the spend and audits service.call', () => {
     const gate = budgets.check(ws, 'anthropic', 0.3, { jobId: 'l_2' });
     expect(gate.ok).toBe(true);
-    budgets.recordLlm(ws, { provider: 'anthropic', model: 'claude-x', costUsd: 0.1, callId: 'l_2', actorId: 'client:c1' });
+    budgets.recordLlm(ws, { provider: 'anthropic', model: 'claude-x', costUsd: 0.1, callId: 'l_2', actorId: 'client:c1', actor: CLIENT_ACTOR });
     const pending = (budgets as unknown as { pendingOf(w: string): Record<string, number> }).pendingOf(ws);
     expect(pending.anthropic).toBeCloseTo(0.2, 6);
     const rows = audit.query({ workspaceId: ws, action: 'service.call' }).entries;
     expect(rows).toHaveLength(1);
     expect(rows[0]!.target).toBe('anthropic');
+    expect(rows[0]).toMatchObject({ actorType: 'client', actorId: 'client:c1', actorLabel: 'Trion' });
     const d = rows[0]!.details as Record<string, unknown>;
     expect(d.service).toBe('llm');
     expect(Object.keys(d).sort()).toEqual(['costUsd', 'job', 'model', 'project', 'provider', 'service']);

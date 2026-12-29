@@ -1797,7 +1797,6 @@ export const it: Messages = {
         scopes: { total: 'Totale', openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield' },
         /** Solo la spesa, senza tetto: i fornitori di testo dell'API di servizio. */
         spendOnly: { gemini: 'Gemini', anthropic: 'Anthropic' },
-        noCapHere: 'Nessun tetto',
         capOf: (p) => `Limite per ${p.scope}`,
         noCap: 'Nessun limite',
         warn: 'Usato l’80% o più',
@@ -2919,7 +2918,7 @@ export const it: Messages = {
         readOnly: 'Solo un amministratore del workspace può cambiare le chiavi.',
         fromEnv: (p: { env: string }) => `Dalla variabile d’ambiente ${p.env}`,
         notConnected: 'Non collegato',
-        anthropicHint: "Una chiave API Anthropic, non un account Claude. La usano solo le piattaforme collegate (API di servizio), non l'agente.",
+        anthropicHint: "Una chiave API Anthropic, non un account Claude. La usano solo le piattaforme collegate (API di servizio), non l’agente.",
         addKey: 'Aggiungi chiave',
         replace: 'Sostituisci',
         replaceLabel: (p: { name: string }) => `Sostituisci la chiave ${p.name}`,

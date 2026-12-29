@@ -169,6 +169,9 @@ describe('/llm keeps nothing', () => {
     // No marker in anything written to the output or the logs.
     const logged = [...out, ...svcLines, ...appErrors].join('\n');
     for (const m of MARKERS) expect(logged, `${m} in the output`).not.toContain(m);
+    // The pictures' base64 forms (the sent one and the downloaded one), in the output and in every file below.
+    const b64s = [PICTURE, DOWNLOADED].map((b) => b.toString('base64'));
+    for (const b of b64s) expect(logged, 'a picture in base64 in the output').not.toContain(b);
 
     // No marker in any byte under the data dir: the database (and its WAL) after VACUUM, and every other file.
     p.db.exec('VACUUM');
@@ -176,6 +179,7 @@ describe('/llm keeps nothing', () => {
       const files = bytesUnder(dir);
       expect(files.some((f) => f.file.endsWith('.db') || f.file.endsWith('.sqlite'))).toBe(true);
       for (const { file, text } of files) for (const m of MARKERS) expect(text.includes(m), `${m} in ${file}`).toBe(false);
+      for (const { file, text } of files) for (const b of b64s) expect(text.includes(b), `a picture in base64 in ${file}`).toBe(false);
     };
     check();
     await app.close();

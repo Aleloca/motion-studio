@@ -399,8 +399,8 @@ describe('limits', () => {
   });
 
   it('llmLimitsFromEnv reads the overrides and keeps the defaults', () => {
-    expect(llmLimitsFromEnv({})).toEqual({ rpm: 600, perClient: 20, server: 60, bodyBytes: 32 * MB, deadlineMs: 300_000 });
-    expect(llmLimitsFromEnv({ SVC_LLM_RPM: '1200', SVC_LLM_CONCURRENT: '40', SVC_LLM_SERVER_CONCURRENT: 'x' })).toMatchObject({ rpm: 1200, perClient: 40, server: 60 });
+    expect(llmLimitsFromEnv({})).toEqual({ rpm: 600, perClient: 12, server: 16, bodyBytes: 32 * MB, deadlineMs: 300_000 });
+    expect(llmLimitsFromEnv({ SVC_LLM_RPM: '1200', SVC_LLM_CONCURRENT: '40', SVC_LLM_SERVER_CONCURRENT: 'x' })).toMatchObject({ rpm: 1200, perClient: 40, server: 16 });
   });
 });
 

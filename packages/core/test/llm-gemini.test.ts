@@ -194,6 +194,12 @@ describe('llmPost', () => {
     expect(e2.retryAfterSec).toBeLessThanOrEqual(30);
     expect(e2.message).toBe('Gemini answered 429');
 
+    // Decimal seconds round up; a date in the past is at least 1.
+    const fd = fakeFetch({}, 429, { 'retry-after': '1.5' });
+    expect(((await llmPost({ fetch: fd.fetch }, 'https://x.test/', {}, {}, o()).catch((x: unknown) => x)) as ProviderError).retryAfterSec).toBe(2);
+    const fp = fakeFetch({}, 429, { 'retry-after': new Date(Date.now() - 60_000).toUTCString() });
+    expect(((await llmPost({ fetch: fp.fetch }, 'https://x.test/', {}, {}, o()).catch((x: unknown) => x)) as ProviderError).retryAfterSec).toBe(1);
+
     // Gemini's own RetryInfo when there is no header.
     const f3 = fakeFetch({ error: { code: 429, message: 'Quota', details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '12.5s' }] } }, 429);
     const e3 = await llmPost({ fetch: f3.fetch }, 'https://x.test/', {}, {}, o()).catch((x: unknown) => x) as ProviderError;

@@ -185,7 +185,7 @@ export class Budgets {
    * actor), the cost moved off the call's reservation, `service.call` audited and the thresholds checked. No cap of its own
    * (only the total counts it).
    */
-  recordLlm(ws: string, r: { provider: 'gemini' | 'anthropic'; model: string; costUsd: number; callId: string; actorId: string }): void {
+  recordLlm(ws: string, r: { provider: 'gemini' | 'anthropic'; model: string; costUsd: number; callId: string; actorId: string; actor: ReturnType<typeof auditActorOf> }): void {
     const month = currentUtcMonth(this.now);
     const cost = Number.isFinite(r.costUsd) ? round(Math.max(0, r.costUsd)) : 0;
     this.db.prepare(
@@ -195,7 +195,7 @@ export class Budgets {
       if (p.jobId === r.callId && p.provider === r.provider) { p.amount = round(Math.max(0, p.amount - cost)); break; }
     }
     this.audit.append({
-      actorType: 'system', actorId: null, actorLabel: 'system', workspaceId: ws,
+      ...r.actor, workspaceId: ws,
       action: 'service.call', target: r.provider, costUsd: cost,
       details: { provider: r.provider, service: 'llm', model: r.model, costUsd: cost, project: null, job: r.callId },
     });

@@ -61,6 +61,8 @@ function partsOf(err: unknown): { status: number; code: string; message: string;
   if (err instanceof AccountError) return { status: err.status, code: err.accountCode, message: err.message };
   if (err instanceof WorkspaceAccessError) return { status: err.status, code: err.accessCode, message: err.message };
   if (err instanceof WorkspaceError) return { status: err.status, code: err.code ?? 'error', message: err.message };
+  // A ProviderError's message is shown to the client as is, so it must be English: only /llm's llm/http.ts throws English ones
+  // (the core's providers/http.ts ProviderErrors are localized, and never reach this façade).
   if (err instanceof ProviderError) {
     if (err.status === 504) return { status: 504, code: 'timeout', message: err.message };
     if (err.status === 429) return { status: 429, code: 'rate-limited', message: err.message, ...(err.retryAfterSec !== undefined ? { retryAfterSec: err.retryAfterSec } : {}) };
