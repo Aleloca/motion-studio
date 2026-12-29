@@ -141,7 +141,9 @@ Answer `200`:
 - **Idempotency.** `Idempotency-Key` is refused on `/llm` with `400 invalid-request`, because storing the answer would
   keep content. A retry is a new call and is charged again; Trion's adapter must not retry blindly on timeouts.
 - **Errors**, new codes in bold:
-  - `400 invalid-request`: a field, size or count is wrong.
+  - `400 invalid-request`: a field, size or count is wrong, or a `url` part is refused (not https, a private address,
+    too big, unreachable).
+  - `413 invalid-request`: the body is over 32 MB, as the existing handler already answers.
   - **`400 model-not-priced`**: the model is not in the price list; the message lists the priced ids of that provider.
   - **`409 provider-not-configured`**: the workspace has no key for that provider.
   - `409 budget-exceeded`.
@@ -149,7 +151,9 @@ Answer `200`:
     through, and the message says which.
   - `502 provider-error`: the provider refused or failed, or the schema mismatched twice. The provider's status
     goes in `details.providerStatus`. The provider's message is passed through only after redaction (key) and a 500
-    character cut. It is never logged.
+    character cut, in English. It is never logged.
+    - A provider 401 or 403 on the workspace key is also `502 provider-error`, never `401 unauthorized`, which would read
+      as the client's own `mss_` key.
   - **`504 timeout`**: the call took over the deadline (§5).
   - `500 internal`.
 
@@ -157,11 +161,18 @@ Answer `200`:
 
 ### 2. Nothing kept: where content could leak, and the rule for each
 
-- **Request logging.** Fastify's logger serializes the method, URL and status only (this is already the case on the
-  service API). This must be checked, with a test that a body containing a marker string never reaches the log
-  stream, both for success and for every error path.
-- **Error objects.** Provider adapters throw `ProviderError` with a status and a cleaned message. They never include the
-  request or the response body. Unknown errors are logged with the code and stack only, never `cause` bodies.
+- **Request logging.** Fastify runs with `logger: false` (`platform/app.ts:336`), so there is no request log. The real
+  path to a log is `logError`, which is `console.error(err)` with the whole object and its cause chain (`main.ts:389`).
+  The service API's error handler sends every `internal` error there (`svc/facade.ts:162`).
+- **Error objects.**
+  - On the service API, `logError` is replaced by a sanitized logger. It writes the error code, class and stack only:
+    never the message of a provider error, never `cause`, never bodies.
+  - `toSvcError` (`svc/errors.ts`) maps `ProviderError` to `502 provider-error`. Today an unmapped `ProviderError`
+    becomes `500 internal` and goes to `console.error` with the provider's text, which may echo the prompt.
+  - Provider adapters throw `ProviderError` with a status and a cleaned message, never the request or the response
+    body.
+- **Test.** A marker string must never reach the log, with stderr and `logError` captured, for success and for every
+  error path.
 - **Audit and usage.** One row per call, metadata only (§6).
 - **Downloads of `url` parts.** These are fetched into memory with the safe fetch and never written to disk.
 - **Crash reports and heap dumps.** None are configured; the design adds none.
@@ -189,8 +200,18 @@ Each provider is one module in `packages/core/src/providers/llm/`, all with the 
     sent non-strict, with the server's own validation still applied.
   - `reasoning` maps to `reasoning.effort` on reasoning models.
 
-The builder reads each provider's current API documentation and uses the request shapes it gives. Plain `fetch`
-through the existing `http.ts` helpers is enough; no provider SDK is added.
+The builder reads each provider's current API documentation and uses the request shapes it gives. No provider SDK is
+added.
+
+- **HTTP for these calls.** The existing `http.ts` `send` is not enough as it is:
+  - its deadline is 120 s;
+  - an abort becomes `502 unreachable`;
+  - a 429 drops `retry-after` (`http.ts:64-75`);
+  - its text is cut at 300 characters and localized with `t()` (`http.ts:86`).
+
+  The LLM modules use either an extended `send` or their own small helper. It has a 300 s signal, `504 timeout` on the
+  deadline, reads `retry-after`, and gives English text redacted to 500 characters.
+- **Gemini key.** It is sent in the `x-goog-api-key` header, never in the URL.
 
 ### 4. Prices
 
@@ -219,6 +240,11 @@ Per client, separate from the graphics flow:
 | Messages | 200, text 1,000,000 characters in all |
 | Deadline | 300 s per call, retry of a schema mismatch included |
 
+- How it is wired:
+  - `SvcRouteDef` gains `bodyLimit`, `rateLimit` and `idempotency: false`.
+  - The facade's `onRequest` limiter (`facade.ts:173`) skips routes with their own limit.
+  - `/llm` has its own per-minute limiter plus in-flight counters per client and per server.
+  - The OpenAPI entry of `/llm` does not list `Idempotency-Key`.
 - The numbers live in one config object and can be raised by environment variables
   (`SVC_LLM_RPM`, `SVC_LLM_CONCURRENT`, `SVC_LLM_SERVER_CONCURRENT`) without a release.
 - The existing 60 a minute keeps applying to every other route and no longer counts `/llm`.
@@ -236,8 +262,15 @@ Per client, separate from the graphics flow:
   - No content columns.
 - Each call also records its cost in `workspace_usage` (`kind 'llm'`, the provider), so the workspace's usage screens and
   budgets see it.
-- A schema migration extends the provider CHECK lists of `workspace_secrets`, `workspace_usage` and the budgets'
-  provider handling with `gemini` and `anthropic`.
+- A schema migration (v18) rebuilds `workspace_secrets` and `workspace_usage` with `gemini` and `anthropic` in their
+  provider CHECK lists, as v16 did.
+- Budgets:
+  - `Budgets.spent()` counts `gemini` and `anthropic` in `total` (today it adds only openai, elevenlabs and higgsfield,
+    `budgets.ts:74-77`).
+  - `capOf` gives them no cap; today an unknown provider falls to Higgsfield's cap.
+  - The shared schemas (`PaidProvider`, the paid service list, `usageKindSchema` with `llm`, `BudgetSpent`) gain them.
+  - The workspace's Budget screen shows Gemini and Anthropic as their own spending lines, with no cap field.
+  - OpenAI text calls go under the existing `openai` cap, shared with images and voices, because it is one key.
 - `GET /usage` keeps its current answer and adds `llm`:
 
   ```
@@ -246,17 +279,27 @@ Per client, separate from the graphics flow:
 
   - New query `groupBy`, a comma list of `module`, `site`, `provider`, `model` (any tag key is allowed).
   - `from` and `to` apply to calls as to jobs.
-- Purging a client deletes its `svc_llm_calls` rows with it. They hold no personal data, since tags are ids and module
-  names; the tag pattern forbids spaces and free text.
+- Call rows go when the workspace is deleted (`ON DELETE CASCADE`, like the other service tables). Clients are only
+  revoked today, never deleted, so the rows of a revoked client stay with the usage. They hold no personal data, since
+  tags are ids and module names; the tag pattern forbids spaces and free text.
+- Each paid call also writes the existing `service.call` audit row (metadata only). At 600 calls a minute that is a lot
+  of rows: the builder checks that the audit's existing pruning covers it, or records one audit row per call only on
+  errors.
 
 ### 7. Keys in the app
 
-- `gemini` and `anthropic` join `PROVIDER_IDS`, the vault, the key screen in workspace Settings (Italian and English) and
+- `gemini` and `anthropic` join `PROVIDER_IDS` (`shared/permissions.ts:4`), `KEY_CAPABILITIES`, the key check's
+  `plan()`, the vault, the key screen in workspace Settings (Italian and English) and
   the key check:
   - Gemini: list models with the key;
   - Anthropic: the models list endpoint.
 - Labels: "Gemini (Google AI Studio)" and "Anthropic API (a key, not a Claude account)". The screen says that this key is
   used only by the platforms' API, not by the agent.
+- Environment fallback names, from `PROVIDER_ENV` (`secrets/vault.ts:5`):
+  - Gemini uses `GEMINI_API_KEY`.
+  - Anthropic gets **no** environment fallback (make the map partial). `ANTHROPIC_API_KEY` is what the agent's Claude
+    API-key accounts use (`claude-accounts.ts:43`, `agent/run-hooks.ts:104`), and Claude credentials never come from
+    the environment.
 - The user enters Trion's keys into «Trion Gestionale». The OpenAI key already there stays unless the user replaces it.
 
 ### 8. Tests
@@ -303,10 +346,14 @@ Per client, separate from the graphics flow:
 - Anthropic prompt caching on by default.
 - `/usage` groups the LLM calls, with no per-call list.
 - Call rows kept with the usage (no expiry), with no content.
+- Gemini and Anthropic shown as their own lines in the Budget screen, with no cap. OpenAI text shares the `openai` cap.
+- No environment fallback for the Anthropic key.
+- In production, the reverse proxy must take 32 MB and 300 s. If Caddy needs a change for that, I ask the user before
+  the deploy.
 
 ## Left to the builder
 
 - Exact request shapes and field names per provider, taken from their current docs.
-- The JSON Schema validator, an existing dependency if one fits (zod 4 can convert, but validating an arbitrary JSON
-  Schema needs a validator: pick a small, maintained one).
+- The JSON Schema validator. None is installed: add a small maintained one (`@cfworker/json-schema` or `ajv`).
+- Whether to extend `http.ts` or write a separate helper for LLM calls.
 - The OpenAPI wording.
