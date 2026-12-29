@@ -281,9 +281,11 @@ describe('true deletion', () => {
     const up = multipart({ externalRef: 'a-one' }, { name: 'again.png', type: 'image/png', bytes: PNG });
     const again = await app.inject({ method: 'POST', url: `/api/svc/v1/projects/${projectId}/assets`, headers: { authorization: `Bearer ${s.key}`, ...up.headers }, payload: up.payload });
     expect(again.statusCode, again.body).toBe(409);
+    expect(again.json().error.code).toBe('external-ref-taken');
     expect(again.json().error.message).toMatch(/purged/);
     const exp = await A('POST', `/creatives/${creativeId}/export`, { versionId: `${creativeId}.v1` });
     expect(exp.statusCode, exp.body).toBe(409);
+    expect(exp.json().error.code).toBe('asset-purged');
     expect((await A('GET', `/projects/${projectId}/assets`)).json().assets).toEqual([]);
     expect(errors).toEqual([]);
   });
@@ -369,7 +371,9 @@ describe('true deletion', () => {
       if (kind !== 'assets') expect((await A('GET', `/${kind}/${id}`)).statusCode, id).toBe(410);
     }
     expect(outboxOf(s.clientId).find((e) => e.type === 'project.purged')).toMatchObject({ projectId, externalRef: 'p-one' });
-    expect((await A('POST', '/projects', { externalRef: 'p-one', name: 'Again' })).statusCode).toBe(409);
+    const reused = await A('POST', '/projects', { externalRef: 'p-one', name: 'Again' });
+    expect(reused.statusCode).toBe(409);
+    expect(reused.json().error.code).toBe('external-ref-taken');
     // The bucket's next look at the workspace finds no project to bring back.
     await storage.syncWorkspace(s.ws);
     expect(store.keys().filter((k) => k.startsWith(prefix))).toEqual([]);

@@ -181,6 +181,11 @@ describe('assets', () => {
     const again = await A('POST', `/projects/${id}/assets`, { url: 'https://cdn.example.com/pic.png', externalRef: 'pic-1' });
     expect(again.statusCode).toBe(200);
     expect(again.json().assetId).toBe(res.json().assetId);
+    // The same externalRef in another project is taken for good.
+    const other = (await A('POST', '/projects', { externalRef: 'a-other', name: 'Other' })).json().projectId as string;
+    const elsewhere = await A('POST', `/projects/${other}/assets`, { url: 'https://cdn.example.com/pic.png', externalRef: 'pic-1' });
+    expect(elsewhere.statusCode).toBe(409);
+    expect(elsewhere.json().error.code).toBe('external-ref-taken');
     const listed = await A('GET', `/projects/${id}/assets?externalRef=pic-1`);
     expect(listed.json().assets).toHaveLength(1);
     expect((await A('GET', `/projects/${id}/assets?externalRef=nope`)).json().assets).toEqual([]);

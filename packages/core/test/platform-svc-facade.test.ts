@@ -58,6 +58,14 @@ registerSvcRoute({
     return { status: 200, body: { projectId: o.publicId, externalRef: o.externalRef } };
   },
 });
+let taken = 0;
+registerSvcRoute({
+  method: 'POST', path: '/_test/taken', openapi: { summary: 'test: a permanent refusal' },
+  handler: async () => {
+    taken++;
+    throw new SvcError(409, 'external-ref-taken', 'taken');
+  },
+});
 let busy = 0;
 registerSvcRoute({
   method: 'POST', path: '/_test/busy', openapi: { summary: 'test: busy, then free' },
@@ -315,6 +323,18 @@ describe('idempotency', () => {
     expect(third.statusCode).toBe(200);
     expect((await A('POST', '/_test/busy', {}, h)).json()).toEqual({ busy: 3 });
     expect(busy).toBe(3);
+  });
+
+  it('a permanent 409 (external-ref-taken) is stored: the retry answers it without running again', async () => {
+    const { A } = await setup();
+    const h = { 'idempotency-key': 'k-taken' };
+    const first = await A('POST', '/_test/taken', {}, h);
+    expect(first.statusCode).toBe(409);
+    expect(first.json().error.code).toBe('external-ref-taken');
+    const before = taken;
+    const second = await A('POST', '/_test/taken', {}, h);
+    expect(second.json().error.code).toBe('external-ref-taken');
+    expect(taken).toBe(before);
   });
 
   it('a malformed key is refused; the sweep removes keys older than 24 h', async () => {

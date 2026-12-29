@@ -7,7 +7,8 @@ import { WorkspaceAccessError } from '../workspaces.ts';
 /**
  * A refusal of the service API, answered as `{ error: { code, message, ...extra } }`. The codes are the API's stable ones
  * (spec §2): `unauthorized`, `not-found`, `invalid-request`, `forbidden`, `conflict`, `budget-exceeded`,
- * `idempotency-conflict`, `idempotency-in-progress`, `rate-limited`, `provider-error`, `purged`, `internal`.
+ * `idempotency-conflict`, `idempotency-in-progress`, `rate-limited`, `provider-error`, `purged`, `internal`, and the
+ * permanent 409s `external-ref-taken` and `asset-purged` (unlike `conflict`, which says "not now", they say "never").
  * The messages are English: the API is a developer interface, whatever the server's language.
  */
 export class SvcError extends Error {
@@ -42,8 +43,14 @@ export const SVC_MESSAGES = {
 /** 410 `purged`: the object was purged (spec §7); its id and its externalRef stay taken. */
 export const purgedError = (): SvcError => new SvcError(410, 'purged', SVC_MESSAGES.purged);
 
-/** 409 `conflict`: a new object with the externalRef of a purged one (refs are never reused). */
-export const refPurgedError = (): SvcError => new SvcError(409, 'conflict', 'This externalRef belonged to an object that was purged: refs of purged objects are never reused.');
+/** 409 `external-ref-taken`: a new object with the externalRef of a purged one (refs are never reused). Permanent. */
+export const refPurgedError = (): SvcError => new SvcError(409, 'external-ref-taken', 'This externalRef belonged to an object that was purged: refs of purged objects are never reused.');
+
+/** 409 `external-ref-taken`: the externalRef already names something else (an asset of another project). Permanent. */
+export const refTakenError = (message: string): SvcError => new SvcError(409, 'external-ref-taken', message);
+
+/** 409 `asset-purged`: a version that used a purged asset cannot be exported. Permanent: start a new turn. */
+export const assetPurgedError = (): SvcError => new SvcError(409, 'asset-purged', 'An asset this version used was purged, and its outputs with it: start a new turn, then export the new version.');
 
 /** The status, code, message and Retry-After of whatever was thrown: an inner call's refusal or a core/platform error. */
 function partsOf(err: unknown): { status: number; code: string; message: string; retryAfterSec?: number } | null {

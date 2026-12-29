@@ -36,7 +36,9 @@ Every refusal is `{ "error": { "code": "...", "message": "..." } }`. The message
 | 400 | `invalid-request` | The body, a query or a pairing is wrong (the message names the field). Also `image: jpg` on an export, and a wrong `Idempotency-Key`. |
 | 403 | `forbidden` | Not allowed. |
 | 404 | `not-found` | No such object, or it is not yours. |
-| 409 | `conflict` | Not now: a turn already runs on that creative, a purge of the project is running, a creative lock is held by someone else, an `externalRef` that belonged to a purged object, a version whose asset was purged. Retry later, or change what you ask. |
+| 409 | `conflict` | Not now: a turn already runs on that creative, a purge of the project is running, a creative lock is held by someone else. Retry later. |
+| 409 | `external-ref-taken` | Never: the `externalRef` belonged to a purged object, or names an asset of another project. Use another `externalRef`. |
+| 409 | `asset-purged` | Never: the version used an asset that was purged, so it cannot be exported. Start a new turn and export the new version. |
 | 409 | `budget-exceeded` | The workspace budget refused the call. |
 | 409 | `idempotency-conflict` | This `Idempotency-Key` was used with another body. |
 | 409 | `idempotency-in-progress` | A request with this key is still running. |
@@ -56,7 +58,7 @@ A **job** that fails carries its own `error` in `GET /jobs/:j` and in the webhoo
 - the same key with another body answers `409 idempotency-conflict`;
 - the same key while the first request still runs answers `409 idempotency-in-progress`.
 
-**Stored:** `2xx` answers and `4xx` answers such as `invalid-request`, `not-found`, `forbidden`, `idempotency-conflict` and `purged`.
+**Stored:** `2xx` answers and `4xx` answers such as `invalid-request`, `not-found`, `forbidden`, `idempotency-conflict`, `external-ref-taken`, `asset-purged` and `purged`.
 **Not stored (a retry with the same key runs again):** every `5xx`, `429 rate-limited`, `409 conflict` and `409 budget-exceeded`. Those say "not now", not "no".
 
 ### Limits
@@ -108,7 +110,7 @@ Creating a creative, a turn, an export and a purge that takes long all answer a 
 ]
 ```
 
-The links are signed and last 24 hours. `sha256` is that of the bytes the link serves: check it. Images are PNG (`image: jpg` answers `400 invalid-request` for now); a reel is MP4 (`quality`: `standard`, `high` or `max`). Exporting renders what is not rendered yet, so it can take minutes. A version that used a purged asset cannot be exported (`409 conflict`): start a new turn and export the new version.
+The links are signed and last 24 hours. `sha256` is that of the bytes the link serves: check it. Images are PNG (`image: jpg` answers `400 invalid-request` for now); a reel is MP4 (`quality`: `standard`, `high` or `max`). Exporting renders what is not rendered yet, so it can take minutes. A version that used a purged asset cannot be exported (`409 asset-purged`): start a new turn and export the new version.
 
 ### Webhooks
 
@@ -165,7 +167,7 @@ A purged creative also loses its folder, brief, caption, compositions and job re
 
 Text is the exception: the brief, caption and composition text of a purged asset's or creative's versions stay in the project's git history (never media: see the limits below) until the whole project is purged.
 
-**While it runs**, the project is held: new jobs and imports in it answer `409 conflict`, and its running jobs are cancelled first. **After it**, the ids answer `410 purged`, and their `externalRef` **stays taken**: a new object with it answers `409 conflict`. Audit lines and webhooks keep ids, never a file name you gave.
+**While it runs**, the project is held: new jobs and imports in it answer `409 conflict`, and its running jobs are cancelled first. **After it**, the ids answer `410 purged`, and their `externalRef` **stays taken**: a new object with it answers `409 external-ref-taken`. Audit lines and webhooks keep ids, never a file name you gave.
 
 **Limits, stated plainly**
 

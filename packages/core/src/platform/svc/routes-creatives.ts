@@ -91,7 +91,7 @@ export function own(ctx: SvcContext, kind: SvcKind, publicId: string): SvcObject
 
 /**
  * The client's live object with that externalRef (null: none). One whose object was purged refuses the new one (409
- * `conflict`): refs of purged objects are never reused.
+ * `external-ref-taken`): refs of purged objects are never reused.
  */
 export function existingByRef(ctx: SvcContext, kind: SvcKind, ref: string): SvcObject | null {
   const o = ctx.objects.byRefAny(ctx.client.id, kind, ref);
@@ -217,7 +217,7 @@ registerSvcRoute({
   method: 'POST', path: '/projects/:p/creatives', schema: svcCreativeInput,
   openapi: {
     summary: 'Create a creative',
-    description: `Starts the server's agent on it at once (an automatic turn: nobody is asked anything). kind and format pair as: carousel and single take ${SVC_KIND_FORMATS.single.join(', ')} (the first is the default); story and reel take ${SVC_KIND_FORMATS.reel.join(', ')}. A carousel has 1 to 20 slides, one format instance per slide in order. assetIds are this client's assets of the project. maxUsd caps the job's paid services: going over ends it needs_confirmation. One creative per externalRef: a repeat answers 200 with the existing creative and its first job; the externalRef of a purged creative stays taken (409 conflict). At most ${SVC_JOB_LIMIT} jobs of a client queued or running at once (429 rate-limited).`,
+    description: `Starts the server's agent on it at once (an automatic turn: nobody is asked anything). kind and format pair as: carousel and single take ${SVC_KIND_FORMATS.single.join(', ')} (the first is the default); story and reel take ${SVC_KIND_FORMATS.reel.join(', ')}. A carousel has 1 to 20 slides, one format instance per slide in order. assetIds are this client's assets of the project. maxUsd caps the job's paid services: going over ends it needs_confirmation. One creative per externalRef: a repeat answers 200 with the existing creative and its first job; the externalRef of a purged creative stays taken (409 external-ref-taken). At most ${SVC_JOB_LIMIT} jobs of a client queued or running at once (429 rate-limited).`,
     responses: { 201: { description: 'Created; the job runs', schema: createdOut }, 200: { description: 'Already there', schema: createdOut } },
   },
   handler: async (ctx, req) => {

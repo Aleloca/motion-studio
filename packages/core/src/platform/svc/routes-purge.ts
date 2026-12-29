@@ -16,7 +16,7 @@ import { own, param } from './routes-creatives.ts';
 const purgedOut = z.object({ purged: z.literal(true) });
 const pendingOut = z.object({ jobId: z.string() });
 
-const AFTER = 'Answers { purged: true } once done, or 202 { jobId } when the purge takes longer than 30 seconds (GET /jobs/:j follows it); the event follows either way. `?purge=true` is accepted: a DELETE is always a purge. Asked again, a purged object answers 410 purged; its externalRef stays taken (a new object with it is refused, 409 conflict). 409 purge-incomplete: the bytes are still in the project\'s git history (never for a project made through this API).';
+const AFTER = 'Answers { purged: true } once done, or 202 { jobId } when the purge takes longer than 30 seconds (GET /jobs/:j follows it); the event follows either way. `?purge=true` is accepted: a DELETE is always a purge. Asked again, a purged object answers 410 purged; its externalRef stays taken (a new object with it is refused, 409 external-ref-taken). 409 purge-incomplete: the bytes are still in the project\'s git history (never for a project made through this API).';
 
 async function purgeOwn(ctx: SvcContext, kind: Exclude<SvcKind, 'job'>, id: string): Promise<{ status: number; body: unknown }> {
   const object = own(ctx, kind, id);

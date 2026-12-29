@@ -11,7 +11,7 @@ import type { AssetEntry, BrandKit, ProjectFile } from '@motion-studio/shared';
 import { z } from 'zod';
 import { KeyedMutex } from '../../keyed-mutex.ts';
 import { McpToolError, type McpCallOptions } from '../mcp/tools/registry.ts';
-import { purgedError, refPurgedError, SVC_MESSAGES, SvcError } from './errors.ts';
+import { purgedError, refPurgedError, refTakenError, SVC_MESSAGES, SvcError } from './errors.ts';
 import { registerSvcRoute, SVC_MAX_FILE_BYTES, type SvcContext } from './facade.ts';
 import type { SvcObject } from './objects.ts';
 
@@ -75,7 +75,7 @@ registerSvcRoute({
   method: 'POST', path: '/projects', schema: projectBody,
   openapi: {
     summary: 'Create a project',
-    description: 'One project per externalRef: a second call with the same externalRef answers 200 with the existing project (the name is ignored). The project is automatic: no media enters its history and it is never trashed. The externalRef of a purged project stays taken: a new project with it is refused (409 conflict).',
+    description: 'One project per externalRef: a second call with the same externalRef answers 200 with the existing project (the name is ignored). The project is automatic: no media enters its history and it is never trashed. The externalRef of a purged project stays taken: a new project with it is refused (409 external-ref-taken).',
     responses: { 201: { description: 'Created', schema: projectOut }, 200: { description: 'Already there', schema: projectOut } },
   },
   handler: async (ctx, req) => {
@@ -235,7 +235,7 @@ async function registered(ctx: SvcContext, project: SvcObject, path: string, ref
     const existing = ctx.objects.byRefAny(ctx.client.id, 'asset', ref);
     if (existing?.purgedAt) throw refPurgedError();
     if (existing) {
-      if (existing.projectSlug !== project.projectSlug) throw new SvcError(409, 'conflict', 'This externalRef is already used for an asset of another project.');
+      if (existing.projectSlug !== project.projectSlug) throw refTakenError('This externalRef is already used for an asset of another project.');
       return { status: 200, body: assetView(existing, await entryOf(ctx, path, existing.internalId)) };
     }
     if (ctx.purges.busy(project.workspaceId, project.projectSlug)) throw new SvcError(409, 'conflict', SVC_MESSAGES.purging);
@@ -254,7 +254,7 @@ registerSvcRoute({
   method: 'POST', path: '/projects/:p/assets',
   openapi: {
     summary: 'Add an asset',
-    description: `Either JSON { url, externalRef, fileName? } (an https address, fetched by the server; no private addresses; at most ${MAX_ASSET_MB} MB) or multipart/form-data with the part \`file\` and the field \`externalRef\` (one multipart upload at a time per client, two on the server: 429 rate-limited). One asset per externalRef: a repeat answers 200 with the existing asset; the externalRef of a purged asset stays taken (409 conflict). DELETE /assets/:a purges an asset.`,
+    description: `Either JSON { url, externalRef, fileName? } (an https address, fetched by the server; no private addresses; at most ${MAX_ASSET_MB} MB) or multipart/form-data with the part \`file\` and the field \`externalRef\` (one multipart upload at a time per client, two on the server: 429 rate-limited). One asset per externalRef: a repeat answers 200 with the existing asset; the externalRef of a purged asset, or of an asset of another project, stays taken (409 external-ref-taken). DELETE /assets/:a purges an asset.`,
     responses: { 201: { description: 'Added', schema: assetOut }, 200: { description: 'Already there', schema: assetOut } },
   },
   handler: async (ctx, req) => {
