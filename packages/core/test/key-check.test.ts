@@ -158,6 +158,32 @@ describe('checkKey · stock', () => {
   });
 });
 
+describe('checkKey · text providers', () => {
+  it('checks a Gemini key with the key in a header, never in the URL', async () => {
+    const f = fake(() => json(200, { models: [] }));
+    const r = await checkKey({ fetch: f.fetch }, 'gemini', KEY);
+    expect(statuses(r)).toEqual({ key: 'ok', text: 'ok' });
+    expect(f.sent).toHaveLength(1);
+    expect(f.sent[0]!.url).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+    expect(f.sent[0]!.url).not.toContain(KEY);
+    expect(f.sent[0]!.headers.get('x-goog-api-key')).toBe(KEY);
+    const bad = json(400, { error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } });
+    expect(statuses(await checkKey({ fetch: fake(() => bad.clone()).fetch }, 'gemini', KEY))).toEqual({ key: 'missing', text: 'missing' });
+    const forbidden = json(403, { error: { message: 'API key not valid', details: [{ reason: 'API_KEY_INVALID' }] } });
+    expect(statuses(await checkKey({ fetch: fake(() => forbidden.clone()).fetch }, 'gemini', KEY))).toEqual({ key: 'missing', text: 'missing' });
+    noKey(r);
+  });
+  it('checks an Anthropic key on the models list', async () => {
+    const f = fake(() => json(200, { data: [] }));
+    const r = await checkKey({ fetch: f.fetch }, 'anthropic', KEY);
+    expect(statuses(r)).toEqual({ key: 'ok', text: 'ok' });
+    expect(f.sent[0]!.url).toBe('https://api.anthropic.com/v1/models');
+    expect(f.sent[0]!.headers.get('x-api-key')).toBe(KEY);
+    expect(f.sent[0]!.headers.get('anthropic-version')).toBe('2023-06-01');
+    expect(statuses(await checkKey({ fetch: fake(() => json(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } })).fetch }, 'anthropic', KEY))).toEqual({ key: 'missing', text: 'missing' });
+  });
+});
+
 describe('checkKey · timing', () => {
   it('runs the probes in parallel, each with a 15 s deadline', async () => {
     expect(KEY_CHECK_TIMEOUT_MS).toBe(15_000);

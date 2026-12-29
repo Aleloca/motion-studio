@@ -1818,6 +1818,9 @@ export const en = {
         spent: 'Spent this month',
         state: 'State',
         scopes: { total: 'Total', openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield' },
+        /** Spend only, no cap: the service API's text providers. */
+        spendOnly: { gemini: 'Gemini', anthropic: 'Anthropic' },
+        noCapHere: 'No cap',
         capOf: (p: { scope: string }) => `Cap for ${p.scope}`,
         noCap: 'No cap',
         warn: '80% or more used',
@@ -2950,6 +2953,7 @@ export const en = {
         readOnly: 'Only a workspace administrator can change the keys.',
         fromEnv: (p: { env: string }) => `From the ${p.env} environment variable`,
         notConnected: 'Not connected',
+        anthropicHint: 'An Anthropic API key, not a Claude account. Only connected platforms use it (service API), not the agent.',
         addKey: 'Add key',
         replace: 'Replace',
         replaceLabel: (p: { name: string }) => `Replace ${p.name} key`,

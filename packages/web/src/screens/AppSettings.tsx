@@ -25,6 +25,8 @@ const PROVIDERS: ReadonlyArray<[ProviderId, string, string, string]> = [
   ['pexels', 'Pexels', 'PEXELS_API_KEY', 'Px'],
   ['unsplash', 'Unsplash', 'UNSPLASH_ACCESS_KEY', 'Un'],
   ['higgsfield', 'Higgsfield', 'HIGGSFIELD_API_KEY', 'Hf'],
+  ['gemini', 'Gemini (Google AI Studio)', 'GEMINI_API_KEY', 'Ge'],
+  ['anthropic', 'Anthropic API', '', 'An'],
 ];
 const THEMES: readonly Theme[] = ['system', 'light', 'dark'];
 
@@ -445,7 +447,8 @@ function KeyRow({ id, name, env, mark, status, onChange, reload, check, onCheck,
         <span className={cx('ms-key-mark', !status?.configured && 'ms-off')} aria-hidden="true">{mark}</span>
         <div className="ms-key-text">
           <b><span>{name}</span> <span className="ms-set-faint">· {p.uses[id]}</span></b>
-          {fromEnv ? <span>{p.fromEnv({ env })}</span> : inWorkspace ? <span className="ms-ok">{p.inWorkspace}</span> : <span>{p.notConnected}</span>}
+          {fromEnv && env ? <span>{p.fromEnv({ env })}</span> : inWorkspace ? <span className="ms-ok">{p.inWorkspace}</span> : <span>{p.notConnected}</span>}
+          {id === 'anthropic' ? <span>{p.anthropicHint}</span> : null}
           {/* Who saved the workspace's key, and when. */}
           {status?.source === 'workspace' && status.setAt !== undefined ? (() => {
             const date = formatDate(locale, new Date(status.setAt).toISOString(), { day: 'numeric', month: 'short', year: 'numeric' });
@@ -737,8 +740,9 @@ function PaidUsageCard({ paid, utcOffsetMinutes }: { paid: PaidUsageReport; utcO
       <span className="ms-usage-cost">{estimate(usd)}</span>
     </li>
   );
-  const services = paid.byService.filter((x) => x.calls > 0);
-  const kinds = paid.byKind.filter((x) => x.calls > 0);
+  // The service API's text rows (Gemini, Anthropic, llm) come back as zeros when unused: not shown until they have a call or a cost.
+  const services = paid.byService.filter((x) => x.calls > 0 || (x.costUsd > 0 && (x.provider === 'gemini' || x.provider === 'anthropic')));
+  const kinds = paid.byKind.filter((x) => x.calls > 0 || (x.costUsd > 0 && x.service === 'llm'));
   const projects = paid.byProject.filter((x) => x.calls > 0);
   return (
     <Card className="ms-usage-card" data-enter role="region" aria-labelledby="ms-paid-title">

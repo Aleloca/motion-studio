@@ -9,6 +9,7 @@ import { call } from './session.ts';
 
 const SCOPES: BudgetScope[] = ['total', 'openai', 'elevenlabs', 'higgsfield'];
 const KEY: Record<BudgetScope, keyof BudgetCaps> = { total: 'totalUsd', openai: 'openaiUsd', elevenlabs: 'elevenlabsUsd', higgsfield: 'higgsfieldUsd' };
+const SPEND_ONLY = ['gemini', 'anthropic'] as const;
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
 /** `/w/<id>/#/settings/budget`: the monthly caps and what was spent; every member reads it, only an admin edits. */
@@ -85,6 +86,14 @@ function CapsForm({ budget, reload }: { budget: BudgetView; reload(): void }) {
               </tr>
             );
           })}
+          {SPEND_ONLY.map((s) => (
+            <tr key={s}>
+              <td>{b.spendOnly[s]}</td>
+              <td>{b.noCapHere}</td>
+              <td>{usd(budget.spent[s])}</td>
+              <td />
+            </tr>
+          ))}
         </tbody>
       </table>
       {canEdit ? <Button type="submit" variant="ink" loading={busy}>{b.save}</Button> : <p className="ms-platform-note">{b.readOnly}</p>}

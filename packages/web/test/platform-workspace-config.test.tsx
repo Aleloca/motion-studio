@@ -37,7 +37,7 @@ function server(routes: Record<string, (req: Req) => Response>) {
 }
 const open = (hash: string) => history.replaceState(null, '', `/w/${WS1}/${hash}`);
 const budget = (over: Record<string, unknown> = {}) => ({
-  caps: { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, spent: { total: 0, openai: 0, elevenlabs: 0, higgsfield: 0 }, month: '2026-12', warn: false, blocked: [], claude: { runs: 0, costUsd: 0 }, ...over,
+  caps: { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, spent: { total: 0, openai: 0, elevenlabs: 0, higgsfield: 0, gemini: 0, anthropic: 0 }, month: '2026-12', warn: false, blocked: [], claude: { runs: 0, costUsd: 0 }, ...over,
 });
 const B = `/api/w/${WS1}/budget`;
 const CB = `/api/w/${WS1}/codebases`;
@@ -53,7 +53,7 @@ describe('budget screen', () => {
     open('#/settings/budget');
     const seen = server({
       'GET /api/auth/me': () => reply(200, meOf('admin')),
-      [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: 50, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, spent: { total: 12.5, openai: 10, elevenlabs: 2.5, higgsfield: 0 }, claude: { runs: 3, costUsd: 1.25 } })),
+      [`GET ${B}`]: () => reply(200, budget({ caps: { totalUsd: 50, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null }, spent: { total: 12.5, openai: 10, elevenlabs: 2.5, higgsfield: 0, gemini: 0, anthropic: 0 }, claude: { runs: 3, costUsd: 1.25 } })),
       [`PUT ${B}`]: () => reply(200, budget()),
     });
     render(<App />);

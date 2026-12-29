@@ -90,8 +90,15 @@ const plan = (provider: ProviderId, apiKey: string): Plan => {
       label: 'Unsplash', headers: { authorization: `Client-ID ${apiKey}`, 'accept-version': 'v1' }, scoped: false,
       probes: [{ capability: 'search', url: 'https://api.unsplash.com/search/photos?query=test&per_page=1', base: true }],
     };
-    case 'gemini':
-    case 'anthropic': throw new Error('not yet'); // Task 2 gives the two their key checks
+    case 'gemini': return {
+      // The key goes in a header, never in the URL (a URL ends up in logs).
+      label: 'Gemini', headers: { 'x-goog-api-key': apiKey }, scoped: false,
+      probes: [{ capability: 'text', url: 'https://generativelanguage.googleapis.com/v1beta/models', base: true }],
+    };
+    case 'anthropic': return {
+      label: 'Anthropic', headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, scoped: false,
+      probes: [{ capability: 'text', url: 'https://api.anthropic.com/v1/models', base: true }],
+    };
   }
 };
 
@@ -107,6 +114,8 @@ async function probe(deps: HttpDeps, p: Plan, pr: Probe, apiKey: string): Promis
       if (r === 'permission' || r === 'invalid') return { kind: 'denied', why: r, named: PERMISSION_WORDS.test(a.body) };
       return { kind: 'error', detail: t().keyChecks.refused };
     }
+    // Gemini answers a bad key with a 400 naming API_KEY_INVALID.
+    if (a.status === 400 && /API_KEY_INVALID/.test(a.body)) return { kind: 'denied', why: 'invalid' };
     if (a.status === 404 && pr.notFound) return { kind: 'notFound' };
     return { kind: 'error', detail: t().keyChecks.status({ status: a.status }) };
   } catch (e) {
