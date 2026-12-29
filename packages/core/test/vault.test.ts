@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '../src/i18n.ts';
-import { MemoryVault, redact } from '../src/secrets/vault.ts';
+import { MemoryVault, PROVIDER_ENV, redact, SECRET_ENV } from '../src/secrets/vault.ts';
 
 describe('MemoryVault', () => {
   it('prefers env, stores, deletes and reports status without values', async () => {
@@ -14,6 +14,8 @@ describe('MemoryVault', () => {
       { provider: 'pexels', configured: true, source: 'workspace' },
       { provider: 'unsplash', configured: false, source: null },
       { provider: 'higgsfield', configured: false, source: null },
+      { provider: 'gemini', configured: false, source: null },
+      { provider: 'anthropic', configured: false, source: null },
     ]);
     await v.delete('pexels');
     expect(await v.get('pexels')).toBeNull();
@@ -44,5 +46,12 @@ describe('redact', () => {
   });
   it('hides the longer secret first when one contains another', () => {
     expect(redact('key sk-abcdef', ['sk-abc', 'sk-abcdef'])).toBe('key •••');
+  });
+});
+
+describe('Gemini and Anthropic', () => {
+  it('Gemini has an env key and is kept out of programs; Anthropic has none', () => {
+    expect(SECRET_ENV).toContain('GEMINI_API_KEY');
+    expect(PROVIDER_ENV.anthropic).toBeUndefined();
   });
 });

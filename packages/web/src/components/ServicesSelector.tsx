@@ -13,7 +13,7 @@ import './services.css';
 type Choice = (typeof SERVICE_CHOICES)[ServiceKind][number];
 /** The keys a choice needs (stock: either stock provider). */
 const NEEDS: Partial<Record<Choice, ProviderId[]>> = { openai: ['openai'], elevenlabs: ['elevenlabs'], higgsfield: ['higgsfield'], stock: ['pexels', 'unsplash'] };
-const PROVIDER_LABEL: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield' };
+const PROVIDER_LABEL: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield', gemini: 'Gemini', anthropic: 'Anthropic' };
 
 /**
  * The providers whose key is set, read once; null while loading or when the list cannot be read (then nothing is

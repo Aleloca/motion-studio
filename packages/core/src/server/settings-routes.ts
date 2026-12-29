@@ -21,7 +21,7 @@ export interface SettingsRoutesContext {
 /** Server phase 4, Task 9 (spec §10): true when the request's person may answer an approval of the job `jobId`. */
 export type ApprovalOwnerCheck = (req: FastifyRequest, jobId: string) => boolean;
 
-const LABEL: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield' };
+const LABEL: Record<ProviderId, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', pexels: 'Pexels', unsplash: 'Unsplash', higgsfield: 'Higgsfield', gemini: 'Gemini', anthropic: 'Anthropic' };
 
 const providerOf = (p: string): ProviderId => {
   if (!(PROVIDER_IDS as readonly string[]).includes(p)) throw new WorkspaceError(400, t().errors.unknownProvider({ provider: p }));

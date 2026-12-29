@@ -62,6 +62,28 @@ const caps = (c: Partial<{ totalUsd: number | null; openaiUsd: number | null; el
   budgets.setCaps(ws, { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null, ...c }, ADMIN);
 
 describe('Budgets', () => {
+  it('counts gemini and anthropic in total and caps neither on its own', () => {
+    caps({ totalUsd: 1, higgsfieldUsd: 0.01 });
+    budgets.recordLlm(ws, { provider: 'gemini', model: 'gemini-3.5-flash', costUsd: 0.5, callId: 'l_1', actorId: 'client:c1' });
+    expect(budgets.spent(ws)).toEqual({ total: 0.5, openai: 0, elevenlabs: 0, higgsfield: 0, gemini: 0.5, anthropic: 0 });
+    expect(budgets.check(ws, 'gemini', 0.4).ok).toBe(true);
+    expect(budgets.check(ws, 'gemini', 0.6)).toMatchObject({ ok: false, code: 'budget-exceeded' });
+  });
+  it('recordLlm moves the reservation of its callId to the spend and audits service.call', () => {
+    const gate = budgets.check(ws, 'anthropic', 0.3, { jobId: 'l_2' });
+    expect(gate.ok).toBe(true);
+    budgets.recordLlm(ws, { provider: 'anthropic', model: 'claude-x', costUsd: 0.1, callId: 'l_2', actorId: 'client:c1' });
+    const pending = (budgets as unknown as { pendingOf(w: string): Record<string, number> }).pendingOf(ws);
+    expect(pending.anthropic).toBeCloseTo(0.2, 6);
+    const rows = audit.query({ workspaceId: ws, action: 'service.call' }).entries;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.target).toBe('anthropic');
+    const d = rows[0]!.details as Record<string, unknown>;
+    expect(d.service).toBe('llm');
+    expect(Object.keys(d).sort()).toEqual(['costUsd', 'job', 'model', 'project', 'provider', 'service']);
+    const u = p.db.prepare('SELECT provider, kind, project, job_id, actor_id FROM workspace_usage WHERE workspace_id = ?').get(ws);
+    expect(u).toMatchObject({ provider: 'anthropic', kind: 'llm', project: null, job_id: 'l_2', actor_id: 'client:c1' });
+  });
   it('caps Higgsfield spending like the other providers', () => {
     caps({ higgsfieldUsd: 1 });
     expect(budgets.caps(ws).higgsfieldUsd).toBe(1);
@@ -172,7 +194,7 @@ describe('Budgets', () => {
     expect(() => budgets.record(ws, { ...paid('openai', 0), costUsd: Number.NaN }, ACTOR, 'promo')).not.toThrow();
     expect(() => budgets.record(ws, { ...paid('openai', 0), costUsd: Number.POSITIVE_INFINITY }, ACTOR, 'promo')).not.toThrow();
     expect(() => budgets.record(ws, { ...claude(0), costUsd: Number.NaN }, ACTOR, 'promo')).not.toThrow();
-    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0 });
+    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0, gemini: 0, anthropic: 0 });
     expect(budgets.check(ws, 'openai', 0.5).ok).toBe(true);
   });
 
@@ -207,8 +229,8 @@ describe('Budgets', () => {
     expect(budgets.check(ws, 'openai', null)).toMatchObject({ ok: false });
     clock = Date.UTC(2027, 0, 1, 0, 0, 0);
     expect(currentUtcMonth(now)).toBe('2027-01');
-    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0 });
-    expect(budgets.spent(ws, '2026-12')).toEqual({ total: 1, openai: 1, elevenlabs: 0, higgsfield: 0 });
+    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0, gemini: 0, anthropic: 0 });
+    expect(budgets.spent(ws, '2026-12')).toEqual({ total: 1, openai: 1, elevenlabs: 0, higgsfield: 0, gemini: 0, anthropic: 0 });
     expect(budgets.check(ws, 'openai', 0.5)).toMatchObject({ ok: true });
   });
 
@@ -257,7 +279,7 @@ describe('Budgets', () => {
     caps({ totalUsd: 1, openaiUsd: 1 });
     budgets.record(ws, claude(25), ACTOR, 'promo');
     budgets.record(ws, claude(5), ACTOR, 'promo');
-    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0 });
+    expect(budgets.spent(ws)).toEqual({ total: 0, openai: 0, elevenlabs: 0, higgsfield: 0, gemini: 0, anthropic: 0 });
     expect(budgets.check(ws, 'openai', 0.5)).toMatchObject({ ok: true });
     expect(budgets.view(ws).claude).toEqual({ runs: 2, costUsd: 30 });
     const rows = p.db.prepare('SELECT provider, kind, cost_usd FROM workspace_usage WHERE workspace_id = ?').all(ws);
@@ -272,7 +294,7 @@ describe('Budgets', () => {
     budgets.record(ws, paid('elevenlabs', 8.5), ACTOR, 'promo');
     expect(budgets.view(ws)).toEqual({
       caps: { totalUsd: 20, openaiUsd: 5, elevenlabsUsd: 10, higgsfieldUsd: null },
-      spent: { total: 13.5, openai: 5, elevenlabs: 8.5, higgsfield: 0 },
+      spent: { total: 13.5, openai: 5, elevenlabs: 8.5, higgsfield: 0, gemini: 0, anthropic: 0 },
       month: '2026-12', warn: true, blocked: ['openai'], claude: { runs: 0, costUsd: 0 },
     });
   });
@@ -353,7 +375,7 @@ describe('WorkspaceHost wiring', () => {
       const deps = seen[0]!;
       caps({ openaiUsd: 1 });
       deps.usageSink!({ projectDir: join(dir, 'workspaces', ws, 'projects', 'promo'), record: paid('openai', 0.5, 'j-1'), actor: ACTOR });
-      expect(budgets.spent(ws)).toEqual({ total: 0.5, openai: 0.5, elevenlabs: 0, higgsfield: 0 });
+      expect(budgets.spent(ws)).toEqual({ total: 0.5, openai: 0.5, elevenlabs: 0, higgsfield: 0, gemini: 0, anthropic: 0 });
       expect(audit.query({ workspaceId: ws, action: 'service.call' }).entries[0]!.details).toMatchObject({ project: 'promo', job: 'j-1' });
       const pass = deps.paidGate!({ provider: 'openai', operation: 'provider:openai-images', estimatedUsd: 0.4, actor: ACTOR, jobId: 'j-2' });
       expect(pass.ok).toBe(true);

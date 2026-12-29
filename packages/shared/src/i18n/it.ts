@@ -2869,8 +2869,8 @@ export const it: Messages = {
           byService: 'Per servizio',
           byKind: 'Per tipo',
           byProject: 'Per progetto',
-          services: { openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield' },
-          kinds: { images: 'Immagini', voice: 'Voce', music: 'Musica', sfx: 'Effetti sonori', video: 'Clip video', transcription: 'Trascrizione' },
+          services: { openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield', gemini: 'Gemini', anthropic: 'Anthropic' },
+          kinds: { images: 'Immagini', voice: 'Voce', music: 'Musica', sfx: 'Effetti sonori', video: 'Clip video', transcription: 'Trascrizione', llm: 'Testo (API)' },
           estimate: (p) => `≈ ${p.cost}`,
           approx: (p) => `≈ ${p.text}`,
           units: {
@@ -2909,7 +2909,7 @@ export const it: Messages = {
       paid: {
         title: 'Servizi a pagamento',
         subWorkspace: 'Le chiavi sono salvate nel workspace, cifrate sul server, e l’agente non le vede mai.',
-        uses: { openai: 'immagini e voce fuori campo', elevenlabs: 'voci premium', pexels: 'video stock', unsplash: 'foto stock', higgsfield: 'clip video' },
+        uses: { openai: 'immagini e voce fuori campo', elevenlabs: 'voci premium', pexels: 'video stock', unsplash: 'foto stock', higgsfield: 'clip video', gemini: 'testo per l’API di servizio', anthropic: 'testo per l’API di servizio' },
         inWorkspace: 'Salvata nel workspace',
         savedBy: (p: { name: string; date: string }) => `Salvata da ${p.name} · ${p.date}`,
         savedOn: (p: { date: string }) => `Salvata · ${p.date}`,
@@ -2939,7 +2939,7 @@ export const it: Messages = {
         savedChecking: 'Salvata · verifica…',
         checksLabel: (p: { name: string }) => `Cosa può fare la chiave ${p.name}`,
         checkFailed: (p: { detail: string }) => `Prova non eseguita: ${p.detail}`,
-        caps: { key: 'Chiave', images: 'Immagini', tts: 'Voce fuori campo', voices: 'Elenco voci', account: 'Account', sfx: 'Effetti sonori', music: 'Musica', search: 'Ricerca', video: 'Clip video' },
+        caps: { key: 'Chiave', images: 'Immagini', tts: 'Voce fuori campo', voices: 'Elenco voci', account: 'Account', sfx: 'Effetti sonori', music: 'Musica', search: 'Ricerca', video: 'Clip video', text: 'Testo' },
         capStatus: { ok: 'funziona', missing: 'manca', unverified: 'non verificata', error: 'errore' },
         keyRefused: 'Il servizio ha rifiutato questa chiave o la richiesta: controlla la chiave, o una restrizione di area, organizzazione o firewall presso il fornitore.',
         someErrors: (p: { detail: string }) => `Alcune prove non sono finite (${p.detail}). Premi Prova per riprovare.`,
@@ -2951,6 +2951,8 @@ export const it: Messages = {
           pexels: 'Le chiavi Pexels non hanno permessi: se la chiave è rifiutata, creane una nuova su pexels.com/api.',
           unsplash: 'Le chiavi Unsplash non hanno permessi: se la chiave è rifiutata, controlla la tua app su unsplash.com/developers.',
           higgsfield: 'Le chiavi Higgsfield non hanno permessi: incolla la chiave come ID:SEGRETO (ID e segreto della chiave, uniti da due punti) e ricarica il credito se il test dice che è esaurito.',
+          gemini: 'Le chiavi Gemini non hanno permessi: creane una in Google AI Studio.',
+          anthropic: 'Le chiavi Anthropic non hanno permessi: creane una nella Console Anthropic.',
         },
       },
       notifications: {

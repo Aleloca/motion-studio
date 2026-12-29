@@ -2,7 +2,7 @@ import { PROVIDER_IDS, type ProviderId, type SecretStatus } from '@motion-studio
 import { WorkspaceError } from '../workspace-store.ts';
 import { t } from '../i18n.ts';
 
-export const PROVIDER_ENV: Record<ProviderId, string> = { openai: 'OPENAI_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY', pexels: 'PEXELS_API_KEY', unsplash: 'UNSPLASH_ACCESS_KEY', higgsfield: 'HIGGSFIELD_API_KEY' };
+export const PROVIDER_ENV: Partial<Record<ProviderId, string>> = { openai: 'OPENAI_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY', pexels: 'PEXELS_API_KEY', unsplash: 'UNSPLASH_ACCESS_KEY', higgsfield: 'HIGGSFIELD_API_KEY', gemini: 'GEMINI_API_KEY' };
 /**
  * The platform server's own settings (server phase 1): the secret key that encrypts the 2FA secrets, the data folder, the
  * first admin's invite, the `PLATFORM_*` switches, the bucket's `S3_*` settings (server phase 3), `PREVIEW_ORIGIN` and the dev-only `MS_DEV_UI_ORIGIN` (server phase 6). startPlatformServer removes them from `process.env` once read
@@ -51,7 +51,7 @@ abstract class BaseVault implements SecretsVault {
   protected abstract read(p: ProviderId): Promise<string | null>;
   protected abstract write(p: ProviderId, v: string): Promise<void>;
   protected abstract remove(p: ProviderId): Promise<void>;
-  private fromEnv(p: ProviderId) { const v = this.env[PROVIDER_ENV[p]]?.trim(); return v ? v : null; }
+  private fromEnv(p: ProviderId) { const name = PROVIDER_ENV[p]; const v = name ? this.env[name]?.trim() : undefined; return v ? v : null; }
   async get(p: ProviderId) { return this.fromEnv(p) ?? (await this.read(p)); }
   async set(p: ProviderId, value: string) { await this.write(p, cleanSecret(value, p)); }
   async delete(p: ProviderId) { await this.remove(p); }

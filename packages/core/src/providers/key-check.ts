@@ -90,6 +90,8 @@ const plan = (provider: ProviderId, apiKey: string): Plan => {
       label: 'Unsplash', headers: { authorization: `Client-ID ${apiKey}`, 'accept-version': 'v1' }, scoped: false,
       probes: [{ capability: 'search', url: 'https://api.unsplash.com/search/photos?query=test&per_page=1', base: true }],
     };
+    case 'gemini':
+    case 'anthropic': throw new Error('not yet'); // Task 2 gives the two their key checks
   }
 };
 

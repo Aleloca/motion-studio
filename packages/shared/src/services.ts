@@ -23,7 +23,7 @@ export function effectiveServices(brief: { services?: BriefServices }): Required
   return { images: s.images ?? 'auto', voice: s.voice ?? 'auto', music: s.music ?? 'auto', sfx: s.sfx ?? 'auto', video: s.video ?? 'auto' };
 }
 
-export type KeyCapability = 'key' | 'images' | 'tts' | 'voices' | 'account' | 'sfx' | 'music' | 'search' | 'video';
+export type KeyCapability = 'key' | 'images' | 'tts' | 'voices' | 'account' | 'sfx' | 'music' | 'search' | 'video' | 'text';
 export type KeyCheckStatus = 'ok' | 'missing' | 'unverified' | 'error';
 export type KeyCheckResult = {
   provider: ProviderId;
@@ -38,6 +38,8 @@ export const KEY_CAPABILITIES: Record<ProviderId, readonly KeyCapability[]> = {
   pexels: ['key', 'search'],
   unsplash: ['key', 'search'],
   higgsfield: ['key', 'video'],
+  gemini: ['key', 'text'],
+  anthropic: ['key', 'text'],
 };
 
 /**
@@ -51,6 +53,8 @@ export const KEY_PERMISSIONS: Record<ProviderId, Partial<Record<KeyCapability, s
   pexels: {},
   unsplash: {},
   higgsfield: {},
+  gemini: {},
+  anthropic: {},
 };
 
 /** The key capability each service choice uses (`stock` stands for the stock tools, which search Pexels or Unsplash). */

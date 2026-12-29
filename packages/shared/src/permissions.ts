@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { variantIdSchema } from './variants.ts';
 
-export const PROVIDER_IDS = ['openai', 'elevenlabs', 'pexels', 'unsplash', 'higgsfield'] as const;
+export const PROVIDER_IDS = ['openai', 'elevenlabs', 'pexels', 'unsplash', 'higgsfield', 'gemini', 'anthropic'] as const;
 export type ProviderId = typeof PROVIDER_IDS[number];
 export interface SecretStatus {
   provider: ProviderId;

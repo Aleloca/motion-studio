@@ -2902,8 +2902,8 @@ export const en = {
           byService: 'By service',
           byKind: 'By kind',
           byProject: 'By project',
-          services: { openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield' },
-          kinds: { images: 'Images', voice: 'Voice', music: 'Music', sfx: 'Sound effects', video: 'Video clips', transcription: 'Transcription' },
+          services: { openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield', gemini: 'Gemini', anthropic: 'Anthropic' },
+          kinds: { images: 'Images', voice: 'Voice', music: 'Music', sfx: 'Sound effects', video: 'Video clips', transcription: 'Transcription', llm: 'Text (API)' },
           estimate: (p: { cost: string }) => `≈ ${p.cost}`,
           /** An amount that is partly a guess (a sound effect with no duration asked). */
           approx: (p: { text: string }) => `≈ ${p.text}`,
@@ -2943,7 +2943,7 @@ export const en = {
       paid: {
         title: 'Paid services',
         subWorkspace: 'Keys are stored in the workspace, encrypted on the server, and never shown to the agent.',
-        uses: { openai: 'images and voice-over', elevenlabs: 'premium voices', pexels: 'stock footage', unsplash: 'stock photos', higgsfield: 'video clips' },
+        uses: { openai: 'images and voice-over', elevenlabs: 'premium voices', pexels: 'stock footage', unsplash: 'stock photos', higgsfield: 'video clips', gemini: 'text for the service API', anthropic: 'text for the service API' },
         inWorkspace: 'Saved in the workspace',
         savedBy: (p: { name: string; date: string }) => `Saved by ${p.name} · ${p.date}`,
         savedOn: (p: { date: string }) => `Saved · ${p.date}`,
@@ -2973,7 +2973,7 @@ export const en = {
         savedChecking: 'Saved · checking…',
         checksLabel: (p: { name: string }) => `What the ${p.name} key can do`,
         checkFailed: (p: { detail: string }) => `Test not run: ${p.detail}`,
-        caps: { key: 'Key', images: 'Images', tts: 'Voice-over', voices: 'Voice list', account: 'Account', sfx: 'Sound effects', music: 'Music', search: 'Search', video: 'Video clips' },
+        caps: { key: 'Key', images: 'Images', tts: 'Voice-over', voices: 'Voice list', account: 'Account', sfx: 'Sound effects', music: 'Music', search: 'Search', video: 'Video clips', text: 'Text' },
         capStatus: { ok: 'works', missing: 'missing', unverified: 'not verified', error: 'error' },
         keyRefused: 'The service refused this key or the request: check the key, or a region, organization or firewall restriction at the provider.',
         someErrors: (p: { detail: string }) => `Some checks did not finish (${p.detail}). Press Test to try again.`,
@@ -2985,6 +2985,8 @@ export const en = {
           pexels: 'Pexels keys have no permissions: if the key is refused, create a new one on pexels.com/api.',
           unsplash: 'Unsplash access keys have no permissions: if the key is refused, check your app on unsplash.com/developers.',
           higgsfield: 'Higgsfield keys have no permissions: paste the key as ID:SECRET (key ID and secret, joined by a colon), and top up the credit if the test says it is used up.',
+          gemini: 'Gemini keys have no permissions: create one in Google AI Studio.',
+          anthropic: 'Anthropic keys have no permissions: create one in the Anthropic Console.',
         },
       },
       notifications: {

@@ -13,14 +13,14 @@ export function currentUtcMonth(now: () => number = Date.now): string {
 const WARN_RATIO = 0.8;
 const NO_CAPS: BudgetCaps = { totalUsd: null, openaiUsd: null, elevenlabsUsd: null, higgsfieldUsd: null };
 const SCOPE_ORDER: BudgetScope[] = ['openai', 'elevenlabs', 'higgsfield', 'total'];
-const SCOPE_LABEL: Record<PaidProvider, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield' };
+const SCOPE_LABEL: Record<PaidProvider, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs', higgsfield: 'Higgsfield', gemini: 'Gemini', anthropic: 'Anthropic' };
 
 /** Sums of REAL money columns, rounded to micro-dollars so 9.9 + 0.1 compares equal to 10. */
 const round = (usd: number) => Math.round(usd * 1e6) / 1e6;
 const usd = (n: number) => n.toFixed(2);
-const capOf = (caps: BudgetCaps, scope: BudgetScope): number | null =>
-  scope === 'total' ? caps.totalUsd : scope === 'openai' ? caps.openaiUsd : scope === 'elevenlabs' ? caps.elevenlabsUsd : caps.higgsfieldUsd;
-const scopeLabel = (scope: BudgetScope) => (scope === 'total' ? t().platform.budgetScopeTotal : SCOPE_LABEL[scope]);
+const capOf = (caps: BudgetCaps, scope: BudgetScope | PaidProvider): number | null =>
+  scope === 'total' ? caps.totalUsd : scope === 'openai' ? caps.openaiUsd : scope === 'elevenlabs' ? caps.elevenlabsUsd : scope === 'higgsfield' ? caps.higgsfieldUsd : null;
+const scopeLabel = (scope: BudgetScope | PaidProvider) => (scope === 'total' ? t().platform.budgetScopeTotal : SCOPE_LABEL[scope]);
 
 /** An estimate the gate passed and the paid call has not settled yet (recorded, or released on failure/cancel). */
 interface Reservation { provider: PaidProvider; amount: number; jobId: string | null }
@@ -74,7 +74,9 @@ export class Budgets {
     const openai = by.openai ?? 0;
     const elevenlabs = by.elevenlabs ?? 0;
     const higgsfield = by.higgsfield ?? 0;
-    return { total: round(openai + elevenlabs + higgsfield), openai, elevenlabs, higgsfield };
+    const gemini = by.gemini ?? 0;
+    const anthropic = by.anthropic ?? 0;
+    return { total: round(openai + elevenlabs + higgsfield + gemini + anthropic), openai, elevenlabs, higgsfield, gemini, anthropic };
   }
 
   /** What one actor (e.g. `client:<id>`) cost in `month`, Claude's reported cost included. */
@@ -93,7 +95,7 @@ export class Budgets {
   }
 
   private pendingOf(ws: string): Record<PaidProvider, number> {
-    const out: Record<PaidProvider, number> = { openai: 0, elevenlabs: 0, higgsfield: 0 };
+    const out: Record<PaidProvider, number> = { openai: 0, elevenlabs: 0, higgsfield: 0, gemini: 0, anthropic: 0 };
     for (const r of this.pending.get(ws) ?? []) out[r.provider] += r.amount;
     return out;
   }
@@ -111,9 +113,10 @@ export class Budgets {
     const pend = this.pendingOf(ws);
     const used: Record<'total' | PaidProvider, number> = {
       openai: spent.openai + pend.openai, elevenlabs: spent.elevenlabs + pend.elevenlabs, higgsfield: spent.higgsfield + pend.higgsfield,
-      total: spent.total + pend.openai + pend.elevenlabs + pend.higgsfield,
+      gemini: spent.gemini + pend.gemini, anthropic: spent.anthropic + pend.anthropic,
+      total: spent.total + pend.openai + pend.elevenlabs + pend.higgsfield + pend.gemini + pend.anthropic,
     };
-    let warn: { scope: BudgetScope; percent: number; cap: number } | null = null;
+    let warn: { scope: BudgetScope | PaidProvider; percent: number; cap: number } | null = null;
     for (const scope of [provider, 'total'] as const) {
       const cap = capOf(caps, scope);
       if (cap === null) continue;
@@ -175,6 +178,28 @@ export class Budgets {
       },
     });
     this.thresholds(ws, month, paid.provider);
+  }
+
+  /**
+   * One `/llm` call of a service client: a `workspace_usage` row of kind `llm` (no project; the call id as job, the client as
+   * actor), the cost moved off the call's reservation, `service.call` audited and the thresholds checked. No cap of its own
+   * (only the total counts it).
+   */
+  recordLlm(ws: string, r: { provider: 'gemini' | 'anthropic'; model: string; costUsd: number; callId: string; actorId: string }): void {
+    const month = currentUtcMonth(this.now);
+    const cost = Number.isFinite(r.costUsd) ? round(Math.max(0, r.costUsd)) : 0;
+    this.db.prepare(
+      `INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, project, job_id, actor_id, at) VALUES (?, ?, ?, ?, 'llm', NULL, ?, ?, ?)`,
+    ).run(ws, month, r.provider, cost, r.callId, r.actorId, this.now());
+    for (const p of this.pending.get(ws) ?? []) {
+      if (p.jobId === r.callId && p.provider === r.provider) { p.amount = round(Math.max(0, p.amount - cost)); break; }
+    }
+    this.audit.append({
+      actorType: 'system', actorId: null, actorLabel: 'system', workspaceId: ws,
+      action: 'service.call', target: r.provider, costUsd: cost,
+      details: { provider: r.provider, service: 'llm', model: r.model, costUsd: cost, project: null, job: r.callId },
+    });
+    this.thresholds(ws, month, r.provider);
   }
 
   /** `budget.threshold` for each capped scope the spend has reached 80% / 100% of, once per month, scope and percent. */

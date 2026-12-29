@@ -38,6 +38,20 @@ describe('platform db', () => {
     p.close();
   });
 
+  it('v18: gemini and anthropic are accepted as providers of keys and usage, bogus is not', () => {
+    const p = openPlatformDb(dir);
+    expect(SCHEMA_VERSION).toBe(18);
+    addUser(p.db, 'u');
+    p.db.prepare(`INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w', 'W', 'u', 1)`).run();
+    for (const prov of ['gemini', 'anthropic']) {
+      p.db.prepare(`INSERT INTO workspace_secrets (workspace_id, provider, value_enc, set_at) VALUES ('w', ?, 'x', 1)`).run(prov);
+      p.db.prepare(`INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, at) VALUES ('w', '2026-12', ?, 1, 'llm', 1)`).run(prov);
+    }
+    expect(() => p.db.prepare(`INSERT INTO workspace_secrets (workspace_id, provider, value_enc, set_at) VALUES ('w', 'bogus', 'x', 1)`).run()).toThrow();
+    expect(() => p.db.prepare(`INSERT INTO workspace_usage (workspace_id, month, provider, cost_usd, kind, at) VALUES ('w', '2026-12', 'bogus', 1, 'llm', 1)`).run()).toThrow();
+    p.close();
+  });
+
   it('migrating twice is a no-op', () => {
     openPlatformDb(dir).close();
     const p = openPlatformDb(dir);

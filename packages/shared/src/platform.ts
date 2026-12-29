@@ -304,7 +304,7 @@ export const budgetScopeSchema = z.enum(['total', 'openai', 'elevenlabs', 'higgs
 export type BudgetScope = z.infer<typeof budgetScopeSchema>;
 
 /** What the paid services cost this month (estimates at list price, as recorded). */
-export const budgetSpentSchema = z.object({ total: z.number(), openai: z.number(), elevenlabs: z.number(), higgsfield: z.number() });
+export const budgetSpentSchema = z.object({ total: z.number(), openai: z.number(), elevenlabs: z.number(), higgsfield: z.number(), gemini: z.number(), anthropic: z.number() });
 export type BudgetSpent = z.infer<typeof budgetSpentSchema>;
 
 /**
