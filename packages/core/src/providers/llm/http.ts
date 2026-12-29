@@ -16,6 +16,9 @@ export interface LlmPostOptions {
   deadlineMs: number;
 }
 
+/** The deadline of an LLM call (design §3: a 300 s signal). */
+export const LLM_DEADLINE_MS = 300_000;
+
 const JSON_MAX = 16 * 1024 * 1024;
 const ERROR_BODY_MAX = 64 * 1024;
 const DETAIL_MAX = 500;

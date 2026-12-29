@@ -1,5 +1,5 @@
 import { ProviderError } from '../http.ts';
-import { llmPost } from './http.ts';
+import { LLM_DEADLINE_MS, llmPost } from './http.ts';
 import { priceOf } from './prices.ts';
 import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmUsage } from './types.ts';
 
@@ -14,7 +14,6 @@ import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmUsage } from './type
  * candidates), so `reasoningTokens` are billed on top of `outputTokens` (`REASONING_ON_TOP.gemini` in prices.ts).
  */
 const BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-export const LLM_DEADLINE_MS = 300_000;
 
 /**
  * Models that refuse `responseJsonSchema` and take only the OpenAPI-style `responseSchema`. None of the priced models

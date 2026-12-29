@@ -26,7 +26,13 @@ export interface LlmUsage {
 
 export interface LlmResult {
   text: string; stopReason: 'end' | 'max-tokens' | 'refusal' | 'other';
+  /** `model` and `usage` are the attempt that produced the answer. */
   providerStopReason: string; model: string; usage: LlmUsage;
+  /**
+   * Other attempts of the same call that the provider may bill, each at its own model's prices: the attempts a model
+   * declined before an Anthropic server-side fallback answered. Absent when there were none.
+   */
+  otherAttempts?: { model: string; usage: LlmUsage }[];
 }
 
 export interface LlmModule { call(req: LlmRequest, key: string, signal: AbortSignal): Promise<LlmResult> }

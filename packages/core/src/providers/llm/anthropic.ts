@@ -1,6 +1,5 @@
 import { ProviderError } from '../http.ts';
-import { LLM_DEADLINE_MS } from './gemini.ts';
-import { llmPost, llmPostSse } from './http.ts';
+import { LLM_DEADLINE_MS, llmPost, llmPostSse } from './http.ts';
 import { priceOf } from './prices.ts';
 import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmUsage } from './types.ts';
 
@@ -80,7 +79,8 @@ function stopReason(raw: string): LlmResult['stopReason'] {
   return 'other';
 }
 
-interface AnthropicUsage { input_tokens?: unknown; output_tokens?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown }
+interface AnthropicUsage { input_tokens?: unknown; output_tokens?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown; iterations?: unknown }
+interface AnthropicIteration extends AnthropicUsage { type?: unknown; model?: unknown }
 interface AnthropicBlock { type?: unknown; text?: unknown; to?: { model?: unknown } }
 interface AnthropicMessage { model?: unknown; content?: unknown; stop_reason?: unknown; usage?: AnthropicUsage }
 
@@ -101,19 +101,36 @@ export function readMessage(j: AnthropicMessage, requested: string): LlmResult {
   const text = blocks.slice(from).filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text as string).join('');
   const model = typeof j.model === 'string' && j.model ? j.model : requested;
   const raw = typeof j.stop_reason === 'string' ? j.stop_reason : '';
-  return { text, stopReason: stopReason(raw), providerStopReason: raw, model, usage: usageOf(j.usage) };
+  const result: LlmResult = { text, stopReason: stopReason(raw), providerStopReason: raw, model, usage: usageOf(j.usage) };
+  const others = otherAttempts(j.usage, requested);
+  if (others.length) result.otherAttempts = others;
+  return result;
+}
+
+/**
+ * The attempts before the one that answered, from `usage.iterations` (server-side fallback pricing: each attempt is
+ * billed at its own model's prices, the top-level `usage` is only the answering one's). The answering attempt is the last
+ * `fallback_message` entry; with none, no fallback ran and there is nothing else to bill.
+ */
+function otherAttempts(u: AnthropicUsage | undefined, requested: string): { model: string; usage: LlmUsage }[] {
+  const it = Array.isArray(u?.iterations) ? (u.iterations as (AnthropicIteration | null)[]) : [];
+  let answering = -1;
+  it.forEach((e, i) => { if (e?.type === 'fallback_message') answering = i; });
+  return it.slice(0, Math.max(0, answering)).filter((e): e is AnthropicIteration => typeof e === 'object' && e !== null)
+    .map((e) => ({ model: typeof e.model === 'string' && e.model ? e.model : requested, usage: usageOf(e) }));
 }
 
 /** Builds the final message from the stream's events, as the non-streaming call would answer it. */
 export function accumulate(events: unknown[]): AnthropicMessage {
   let msg: AnthropicMessage | undefined;
   const content: AnthropicBlock[] = [];
-  let usage: Record<string, unknown> = {};
+  let startUsage: Record<string, unknown> = {};
+  let deltaUsage: Record<string, unknown> = {};
   let stopped = false;
   for (const e of events as { type?: unknown; [k: string]: any }[]) {
     if (e?.type === 'message_start' && typeof e.message === 'object' && e.message) {
       msg = { model: e.message.model, stop_reason: e.message.stop_reason };
-      usage = { ...(e.message.usage ?? {}) };
+      startUsage = { ...(e.message.usage ?? {}) };
     } else if (e?.type === 'content_block_start' && Number.isInteger(e.index) && e.content_block) {
       content[e.index] = { ...e.content_block };
     } else if (e?.type === 'content_block_delta' && Number.isInteger(e.index) && e.delta?.type === 'text_delta') {
@@ -122,13 +139,15 @@ export function accumulate(events: unknown[]): AnthropicMessage {
     } else if (e?.type === 'message_delta') {
       if (msg && e.delta && 'stop_reason' in e.delta) msg.stop_reason = e.delta.stop_reason;
       // Cumulative counts: the latest value of each field wins.
-      if (e.usage && typeof e.usage === 'object') usage = { ...usage, ...e.usage };
+      if (e.usage && typeof e.usage === 'object') deltaUsage = { ...deltaUsage, ...e.usage };
     } else if (e?.type === 'message_stop') stopped = true;
   }
   if (!msg || !stopped) throw new ProviderError(502, 'Anthropic ended the stream before the message was complete');
   const blocks = content.filter(Boolean);
   // After a fallback partway through, `message_start` named the declined model: the last fallback block names the new one.
   const handover = blocks.filter((b) => b.type === 'fallback').at(-1)?.to?.model;
+  // `message_start` then holds the declined attempt's counts: the answering one's are only in the `message_delta` usage.
+  const usage = blocks.some((b) => b.type === 'fallback') ? deltaUsage : { ...startUsage, ...deltaUsage };
   return { ...msg, model: typeof handover === 'string' && handover ? handover : msg.model, content: blocks, usage };
 }
 

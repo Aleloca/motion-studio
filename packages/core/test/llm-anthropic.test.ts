@@ -164,17 +164,31 @@ describe('anthropic module', () => {
     }
   });
 
-  it('reports the model that answered after a fallback, and only its text', async () => {
+  it('reports the model that answered after a fallback, its text and usage, and the declined attempt apart', async () => {
     const f = fakeFetch({ json: message({
       model: 'claude-opus-5',
       content: [
         { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-5' }, trigger: { type: 'refusal', category: 'cyber' } },
         { type: 'text', text: 'answer' },
       ],
+      usage: {
+        input_tokens: 412, output_tokens: 264, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+        iterations: [
+          { type: 'message', model: 'claude-opus-5-5', input_tokens: 535, output_tokens: 40, cache_read_input_tokens: 10, cache_creation_input_tokens: 5 },
+          { type: 'fallback_message', model: 'claude-opus-5', input_tokens: 412, output_tokens: 264, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        ],
+      },
     }) });
     const r = await makeAnthropic({ fetch: f.fetch }).call(req(), KEY, signal());
     expect(r.model).toBe('claude-opus-5');
     expect(r.text).toBe('answer');
+    expect(r.usage).toEqual({ inputTokens: 412, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 264, reasoningTokens: 0 });
+    expect(r.otherAttempts).toEqual([
+      { model: 'claude-opus-5-5', usage: { inputTokens: 550, cachedInputTokens: 10, cacheWriteTokens: 5, outputTokens: 40, reasoningTokens: 0 } },
+    ]);
+    // No fallback: no other attempts.
+    const plain = await makeAnthropic({ fetch: fakeFetch({ json: message() }).fetch }).call(req(), KEY, signal());
+    expect(plain.otherAttempts).toBeUndefined();
   });
 
   it('streams internally when the API demands it and returns the final message', async () => {
@@ -208,9 +222,9 @@ describe('anthropic module', () => {
     expect(g.sent[0]!.body.stream).toBeUndefined();
   });
 
-  it('keeps only the text after a fallback partway through a stream, and its model', async () => {
+  it('keeps only the text, model and usage of the answering attempt after a fallback partway through a stream, and lists the declined one', async () => {
     const events = [
-      { type: 'message_start', message: { ...message({ content: [], stop_reason: null }), usage: { input_tokens: 10, output_tokens: 1 } } },
+      { type: 'message_start', message: { ...message({ content: [], stop_reason: null }), usage: { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 700, cache_creation_input_tokens: 300 } } },
       { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
       { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial' } },
       { type: 'content_block_stop', index: 0 },
@@ -219,14 +233,23 @@ describe('anthropic module', () => {
       { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } },
       { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: 'full answer' } },
       { type: 'content_block_stop', index: 2 },
-      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { input_tokens: 20, output_tokens: 30 } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: {
+        input_tokens: 20, output_tokens: 30,
+        iterations: [
+          { type: 'message', model: 'claude-opus-5-5', input_tokens: 10, output_tokens: 7, cache_read_input_tokens: 700, cache_creation_input_tokens: 300 },
+          { type: 'fallback_message', model: 'claude-opus-4-8', input_tokens: 20, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        ],
+      } },
       { type: 'message_stop' },
     ];
     const r = await makeAnthropic({ fetch: fakeFetch({ sse: sse(events) }).fetch }).call(req({ maxOutputTokens: 64_000 }), KEY, signal());
     expect(r.text).toBe('full answer');
     expect(r.model).toBe('claude-opus-4-8');
-    expect(r.usage.inputTokens).toBe(20);
-    expect(r.usage.outputTokens).toBe(30);
+    // The answering attempt only: none of the declined model's cache counts from message_start.
+    expect(r.usage).toEqual({ inputTokens: 20, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 30, reasoningTokens: 0 });
+    expect(r.otherAttempts).toEqual([
+      { model: 'claude-opus-5-5', usage: { inputTokens: 1010, cachedInputTokens: 700, cacheWriteTokens: 300, outputTokens: 7, reasoningTokens: 0 } },
+    ]);
   });
 
   it('turns a stream error event or a cut stream into a 502 without echoing content', async () => {
