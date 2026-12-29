@@ -35,7 +35,8 @@ Trion's answers (2026-12-29):
 ## Goals (delivery 1)
 
 - `POST /api/svc/v1/llm`, synchronous:
-  - providers and models: `gemini`, `anthropic` or `openai`, with an exact model id;
+  - providers and models: `gemini` or `anthropic`, with an exact model id (`openai` comes with delivery 2, when its
+    only use at Trion needs web search);
   - a multi-turn conversation with an optional system text;
   - attachments: pictures and PDF;
   - an optional JSON Schema for the answer;
@@ -44,7 +45,7 @@ Trion's answers (2026-12-29):
 - Nothing kept. Prompts, attachments and answers live in memory for the call only. They never appear in logs, the
   audit, the usage ledger, error reports or idempotency storage.
 - Keys: Gemini and Anthropic (an API key, not a Claude subscription account) join the workspace's key vault, its key
-  check and its usage. OpenAI's existing key is reused for text.
+  check and its usage. OpenAI's existing key will be reused for text in delivery 2.
 - Separate limits for `/llm`, independent from the 60 requests a minute and 4 jobs of the graphics flow.
 - Per-call cost with tags. `GET /usage` adds the calls, grouped by tags, provider and model.
 
@@ -215,7 +216,10 @@ Each provider is one module in `packages/core/src/providers/llm/`, all with the 
     off by default because single-turn calls with long system texts would pay the cache write and never read it.
   - The call is made without streaming. If a long answer needs streaming as transport (the API requires it above some
     output size), the server streams internally and returns the final message.
-- **OpenAI.** The Responses API with the existing `openai` key.
+- **OpenAI (delivery 2).** Trion's only OpenAI use needs web search, so the OpenAI module moves to delivery 2.
+  `provider: 'openai'` is accepted by the schema from delivery 1 but answers `400 model-not-priced` until then.
+  The design of the module:
+  - The Responses API with the existing `openai` key.
   - Pictures go as `input_image` and PDF as `input_file`.
   - Schema: `text.format` with type `json_schema` and `strict`. Strict mode demands every property to be required and
     `additionalProperties: false`. The server does not rewrite the client's schema. A schema strict mode rejects is
