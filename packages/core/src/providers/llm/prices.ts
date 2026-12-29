@@ -1,0 +1,100 @@
+import type { LlmProvider, LlmUsage } from './types.ts';
+
+/** USD per million tokens, and what the model accepts. */
+export interface ModelPrice {
+  provider: LlmProvider;
+  inputPerM: number; cachedInputPerM: number;
+  /** Writing to a prompt cache (Anthropic); absent: cache writes cost the input price. */
+  cacheWritePerM?: number;
+  outputPerM: number;
+  /** A dearer tier for the whole call when the prompt is over `aboveTokens` (Gemini Pro). */
+  longContext?: { aboveTokens: number; inputPerM: number; cachedInputPerM: number; outputPerM: number };
+  defaultMaxOutput: number;
+  accepts: { images: boolean; pdf: boolean; schema: boolean; temperature: boolean; reasoning: boolean };
+}
+
+/**
+ * Whether a provider reports reasoning tokens apart from `outputTokens`, so that they must be billed on top.
+ * - Gemini: yes. `candidatesTokenCount` holds the answer only; `thoughtsTokenCount` is counted apart (`totalTokenCount` is
+ *   "prompt + tool-use prompt + thoughts + response candidates") and the price page bills output "including thinking
+ *   tokens". Checked 2026-12-29 on https://aistudio.google.com/api-reference/generate-content and /docs/pricing.
+ * - Anthropic and OpenAI: no, their output token counts already hold thinking / reasoning tokens.
+ */
+export const REASONING_ON_TOP: Record<LlmProvider, boolean> = { gemini: true, anthropic: false, openai: false };
+
+const GEMINI_PRICING = 'https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing redirects there)';
+const all = { images: true, pdf: true, schema: true, reasoning: true };
+
+/**
+ * The price list. Standard (paid tier) prices; only models listed here can be called. Every entry gives the day and the
+ * page its figures come from. Context-cache storage (per hour) is not charged: the service API makes no explicit cache.
+ */
+export const LLM_PRICES: Record<string, ModelPrice> = {
+  // ── Gemini ────────────────────────────────────────────────────────────────────────────────────────────────────────
+  // 2026-12-29, GEMINI_PRICING, "Gemini 3.1 Pro Preview": input $2.00 (≤200k) / $4.00 (>200k), output incl. thinking
+  // $12.00 / $18.00, context caching $0.20 / $0.40.
+  'gemini-3.1-pro-preview': {
+    provider: 'gemini', inputPerM: 2, cachedInputPerM: 0.2, outputPerM: 12,
+    longContext: { aboveTokens: 200_000, inputPerM: 4, cachedInputPerM: 0.4, outputPerM: 18 },
+    defaultMaxOutput: 32_000, accepts: { ...all, temperature: true },
+  },
+  // 2026-12-29, GEMINI_PRICING and https://aistudio.google.com/docs/deprecations: gemini-3.5-flash is deprecated, has no
+  // price row of its own, and its endpoint routes every request to gemini-3.6-flash. Priced as "Gemini 3.6 Flash" from
+  // January 1, 2027: input $1.50, output incl. thinking $7.50, context caching $0.15 (until December 31, 2026 the page
+  // gives $0.75 / $3.75 / $0.075; the 2027 figures are kept so that no call is under-charged after the change).
+  // 3.6 Flash "silently ignores" temperature, so it is never sent.
+  'gemini-3.5-flash': {
+    provider: 'gemini', inputPerM: 1.5, cachedInputPerM: 0.15, outputPerM: 7.5,
+    defaultMaxOutput: 16_000, accepts: { ...all, temperature: false },
+  },
+  // 2026-12-29, GEMINI_PRICING, "Gemini 3.6 Flash" (what gemini-3.5-flash answers as): same figures as above.
+  'gemini-3.6-flash': {
+    provider: 'gemini', inputPerM: 1.5, cachedInputPerM: 0.15, outputPerM: 7.5,
+    defaultMaxOutput: 16_000, accepts: { ...all, temperature: false },
+  },
+  // 2026-12-29, GEMINI_PRICING, "Gemini 3.5 Flash-Lite" (the cheaper sibling): input $0.30 (text / image / video /
+  // audio), output incl. thinking $2.50, context caching $0.03. No long-context tier.
+  'gemini-3.5-flash-lite': {
+    provider: 'gemini', inputPerM: 0.3, cachedInputPerM: 0.03, outputPerM: 2.5,
+    defaultMaxOutput: 8_000, accepts: { ...all, temperature: true },
+  },
+  // ── Anthropic (Task 6) ────────────────────────────────────────────────────────────────────────────────────────────
+};
+
+export function priceOf(provider: LlmProvider, model: string): ModelPrice | null {
+  const p = Object.hasOwn(LLM_PRICES, model) ? LLM_PRICES[model]! : null;
+  return p && p.provider === provider ? p : null;
+}
+
+export function pricedModels(provider: LlmProvider): string[] {
+  return Object.keys(LLM_PRICES).filter((m) => LLM_PRICES[m]!.provider === provider);
+}
+
+const round = (usd: number) => Math.round(usd * 1e6) / 1e6;
+
+/**
+ * The cost in USD (to a millionth) of what a call used. Cache reads go at the cached price, cache writes at the cache
+ * write price (or the input price), the rest of the input at the input price. Over `longContext.aboveTokens` of prompt the
+ * whole call takes the long-context prices. Reasoning tokens are added to the output when the provider counts them apart.
+ */
+export function costOf(price: ModelPrice, u: LlmUsage): number {
+  const tier = price.longContext && u.inputTokens > price.longContext.aboveTokens ? price.longContext : price;
+  const plainInput = Math.max(0, u.inputTokens - u.cachedInputTokens - u.cacheWriteTokens);
+  const output = u.outputTokens + (REASONING_ON_TOP[price.provider] ? u.reasoningTokens : 0);
+  const writePerM = price.cacheWritePerM ?? tier.inputPerM;
+  return round((plainInput * tier.inputPerM + u.cachedInputTokens * tier.cachedInputPerM + u.cacheWriteTokens * writePerM + output * tier.outputPerM) / 1e6);
+}
+
+/** Tokens reserved per picture or PDF part in the budget estimate. */
+const TOKENS_PER_PART = 1_600;
+
+/**
+ * An upper bound of a call's cost, for the budget gate: `textChars / 3` tokens plus 1,600 per part, plus
+ * `maxOutputTokens`, at the non-cached prices of the dearest tier.
+ */
+export function estimateUsd(price: ModelPrice, textChars: number, parts: number, maxOutputTokens: number): number {
+  const input = Math.ceil(textChars / 3) + parts * TOKENS_PER_PART;
+  const inPerM = Math.max(price.inputPerM, price.longContext?.inputPerM ?? 0, price.cacheWritePerM ?? 0);
+  const outPerM = Math.max(price.outputPerM, price.longContext?.outputPerM ?? 0);
+  return round((input * inPerM + maxOutputTokens * outPerM) / 1e6);
+}

@@ -1,0 +1,115 @@
+import { classifyRefusal, PERMISSION_WORDS, ProviderError } from '../http.ts';
+import { redact } from '../../secrets/vault.ts';
+
+/**
+ * The HTTP helper of the LLM modules (design §3). Unlike `send` in ../http.ts it has its own deadline (a `504`), lets the
+ * caller's abort through untouched, carries `retry-after` on a `429`, and words its errors in English. Nothing kept: no
+ * error ever holds the request or the response body, only the provider's own error `message` field, redacted and cut to
+ * 500 characters. Nothing is logged.
+ */
+export interface LlmPostOptions {
+  provider: 'Gemini' | 'Anthropic' | 'OpenAI';
+  /** Redacted out of every message (the key). */
+  secrets: string[];
+  /** The caller's signal: its abort is re-thrown as is. */
+  signal: AbortSignal;
+  deadlineMs: number;
+}
+
+const JSON_MAX = 16 * 1024 * 1024;
+const ERROR_BODY_MAX = 64 * 1024;
+const DETAIL_MAX = 500;
+
+export async function llmPost(deps: { fetch: typeof fetch }, url: string, headers: Record<string, string>, body: unknown, o: LlmPostOptions): Promise<unknown> {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), o.deadlineMs);
+  const signal = AbortSignal.any([o.signal, deadline.signal]);
+  // Any failure while sending or reading: the caller's abort as is, our deadline as a 504, the rest as unreachable.
+  const failed = (e: unknown): unknown => {
+    if (e instanceof ProviderError) return e;
+    if (o.signal.aborted) return o.signal.reason ?? e;
+    if (deadline.signal.aborted) return new ProviderError(504, `${o.provider} did not answer within ${Math.round(o.deadlineMs / 1000)} s`);
+    return new ProviderError(502, `${o.provider} could not be reached`);
+  };
+  try {
+    let res: Response;
+    try {
+      res = await deps.fetch(url, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal });
+    } catch (e) { throw failed(e); }
+    if (!res.ok) {
+      let text = '';
+      try { text = (await readBounded(res, ERROR_BODY_MAX, false)).toString('utf8'); } catch (e) { if (o.signal.aborted || deadline.signal.aborted) throw failed(e); }
+      throw errorFor(res, text, o);
+    }
+    let buf: Buffer;
+    try { buf = await readBounded(res, JSON_MAX, true); } catch (e) {
+      if (e instanceof TooLarge) throw new ProviderError(502, `${o.provider} answered more than 16 MB`);
+      throw failed(e);
+    }
+    try { return JSON.parse(buf.toString('utf8')) as unknown; }
+    catch { throw new ProviderError(502, `${o.provider} answered something that is not JSON`); }
+  } finally { clearTimeout(timer); }
+}
+
+function errorFor(res: Response, text: string, o: LlmPostOptions): ProviderError {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+  const detail = redact(providerMessage(parsed), o.secrets).slice(0, DETAIL_MAX);
+  const message = redact(`${o.provider} answered ${res.status}${detail ? `: ${detail}` : ''}`, o.secrets);
+  if (res.status === 429) return new ProviderError(429, message, 429, 'rateLimited', false, retryAfter(res.headers.get('retry-after'), parsed));
+  if (res.status === 401 || res.status === 403) return new ProviderError(401, message, res.status, classifyRefusal(o.provider, res.status, text), PERMISSION_WORDS.test(text));
+  return new ProviderError(502, message, res.status);
+}
+
+/** The provider's own error `message` (Gemini, Anthropic, OpenAI: `error.message`; else a top-level `message`), or ''. */
+function providerMessage(j: unknown): string {
+  if (typeof j !== 'object' || j === null) return '';
+  const { error, message } = j as { error?: unknown; message?: unknown };
+  if (typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string') return (error as { message: string }).message;
+  return typeof message === 'string' ? message : '';
+}
+
+/**
+ * Seconds to wait: the `retry-after` header (seconds or an HTTP date), else Gemini's `google.rpc.RetryInfo`
+ * (`error.details[].retryDelay`, e.g. "12.5s"), rounded up.
+ */
+function retryAfter(header: string | null, body: unknown): number | undefined {
+  if (header) {
+    const h = header.trim();
+    if (/^\d+$/.test(h)) return Number(h);
+    const at = Date.parse(h);
+    if (!Number.isNaN(at)) return Math.max(0, Math.ceil((at - Date.now()) / 1000));
+  }
+  const details = (body as { error?: { details?: unknown } } | undefined)?.error?.details;
+  if (Array.isArray(details)) {
+    for (const d of details) {
+      const delay = (d as { retryDelay?: unknown } | null)?.retryDelay;
+      const m = typeof delay === 'string' ? /^(\d+(?:\.\d+)?)s$/.exec(delay) : null;
+      if (m) return Math.ceil(Number(m[1]));
+    }
+  }
+  return undefined;
+}
+
+class TooLarge extends Error {}
+
+/** Reads the body up to `max` bytes: over the limit it throws `TooLarge` (strict) or truncates. */
+async function readBounded(res: Response, max: number, strict: boolean): Promise<Buffer> {
+  const reader = res.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      if (strict) throw new TooLarge();
+      chunks.push(Buffer.from(value.subarray(0, value.byteLength - (size - max))));
+      break;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
