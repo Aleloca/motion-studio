@@ -187,7 +187,7 @@ const turnBody = z.object({
 }).strict();
 const listQuery = z.object({ externalRef: ref.optional() });
 const isoTime = z.iso.datetime({ offset: true });
-const usageQuery = z.object({ projectId: id.optional(), creativeId: id.optional(), from: isoTime.optional(), to: isoTime.optional() });
+const usageQuery = z.object({ projectId: id.optional(), creativeId: id.optional(), from: isoTime.optional(), to: isoTime.optional(), groupBy: z.string().max(400).optional() });
 
 const createdOut = z.object({ creativeId: z.string(), jobId: z.string() });
 const creativeOut = z.object({
@@ -200,7 +200,17 @@ const jobOut = z.object({
   error: z.object({ code: z.string(), message: z.string(), retryAfter: z.string().optional() }).optional(), note: z.literal('no-change').optional(),
   files: z.array(z.object({ slide: z.number().nullable(), format: z.string(), url: z.string(), expiresAt: z.string(), sha256: z.string(), bytes: z.number() })).optional(),
 });
-const usageOut = z.object({ totalUsd: z.number(), byJob: z.array(z.object({ jobId: z.string(), creativeId: z.string().optional(), costUsd: z.number(), at: z.string() })) });
+const usageOut = z.object({
+  totalUsd: z.number(), byJob: z.array(z.object({ jobId: z.string(), creativeId: z.string().optional(), costUsd: z.number(), at: z.string() })),
+  llm: z.object({
+    totalUsd: z.number(), calls: z.number(),
+    groups: z.array(z.object({
+      tags: z.record(z.string(), z.string()), provider: z.string().optional(), model: z.string().optional(),
+      calls: z.number(), inputTokens: z.number(), outputTokens: z.number(), costUsd: z.number(),
+    })),
+  }),
+});
+const LLM_GROUP_KEY = /^(provider|model|[a-z][a-z0-9_]{0,31})$/;
 
 async function creativeView(ctx: SvcContext, creative: SvcObject): Promise<z.infer<typeof creativeOut>> {
   const d = await ctx.call<CreativeDetail>('GET', creativePath(creative));
@@ -328,11 +338,17 @@ registerSvcRoute({
   method: 'GET', path: '/usage', schema: usageQuery,
   openapi: {
     summary: 'Read the client\'s costs',
-    description: 'What each job of this client cost and the total, in USD; narrowed by projectId, creativeId, and from/to (ISO times, on the job\'s start).',
+    description: 'What each job of this client cost and the total, in USD; narrowed by projectId, creativeId, and from/to (ISO times, on the job\'s start; both ends are included, so from equal to to is one instant). '
+      + '`llm` adds the client\'s /llm calls in the same from/to, grouped by `groupBy`: a comma list of `provider`, `model` and tag keys ([a-z][a-z0-9_]{0,31}); without it, one group of all. '
+      + 'A group\'s `tags` holds only the tag keys grouped by; a call without such a tag is its own group with the key absent. '
+      + '`calls` and the tokens count only the calls answered (status ok); `costUsd` and `llm.totalUsd` count all the money spent, a cancelled call\'s included (an answer finished but not sent), so a cancelled call adds cost and no call. '
+      + 'projectId and creativeId narrow the jobs only, never `llm`; top-level `totalUsd` and `byJob` are jobs only.',
     responses: { 200: { description: 'The costs', schema: usageOut } },
   },
   handler: async (ctx, req) => {
     const q = req.query as z.infer<typeof usageQuery>;
+    const groupBy = q.groupBy === undefined ? [] : q.groupBy.split(',').map((k) => k.trim());
+    for (const k of groupBy) if (!LLM_GROUP_KEY.test(k)) throw new SvcError(400, 'invalid-request', 'groupBy: a comma list of provider, model and tag keys ([a-z][a-z0-9_]{0,31}).');
     const projects = new Map(ctx.objects.listForClient(ctx.client.id, 'project').filter((o) => o.workspaceId === ctx.client.workspaceId).map((o) => [o.projectSlug, o]));
     let jobs = ctx.objects.listForClient(ctx.client.id, 'job').filter((o) => o.workspaceId === ctx.client.workspaceId && projects.has(o.projectSlug) && !o.meta?.purge);
     if (q.projectId !== undefined) {
@@ -360,6 +376,8 @@ registerSvcRoute({
       const creativeId = typeof o.meta?.creativeId === 'string' ? o.meta.creativeId : undefined;
       return { jobId: o.publicId, ...(creativeId ? { creativeId } : {}), costUsd: costs.get(`${o.projectSlug}\0${o.internalId}`) ?? 0, at: o.createdAt };
     });
-    return { status: 200, body: { totalUsd: round(byJob.reduce((sum, j) => sum + j.costUsd, 0)), byJob } };
+    const groups = ctx.llm ? ctx.llm.calls.groups(ctx.client.id, ctx.client.workspaceId, Number.isFinite(from) ? from : 0, Number.isFinite(to) ? to : Number.MAX_SAFE_INTEGER, groupBy) : [];
+    const llm = { totalUsd: round(groups.reduce((sum, g) => sum + g.costUsd, 0)), calls: groups.reduce((sum, g) => sum + g.calls, 0), groups };
+    return { status: 200, body: { totalUsd: round(byJob.reduce((sum, j) => sum + j.costUsd, 0)), byJob, llm } };
   },
 });

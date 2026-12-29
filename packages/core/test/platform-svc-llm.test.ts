@@ -553,6 +553,66 @@ describe('LlmCalls.groups', () => {
   });
 });
 
+describe('GET /usage with the LLM calls', () => {
+  it('/usage groups the LLM calls by tags, provider and model', async () => {
+    const { ws, a } = await setup();
+    const clients = new ServiceClients(p.db, key, now);
+    const other = clients.create(ws, 'Other', a.client.createdBy ?? null, null);
+    const calls = new LlmCalls(p.db);
+    const row = (id: string, clientId: string, at: number, tags: Record<string, string>, model: string, cost: number, status = 'ok', inTok = 10) => calls.add({
+      id, clientId, workspaceId: ws, provider: model.startsWith('claude') ? 'anthropic' : 'gemini', model, inputTokens: inTok, cachedInputTokens: 0, outputTokens: 5, costUsd: cost, tags, status, durationMs: 1, at,
+    });
+    const T = Date.parse('2026-12-01T00:00:00Z');
+    row('l_1', a.client.id, T, { module: 'IMAGING_SESSION', site: 's1' }, 'gemini-3.5-flash', 0.01);
+    row('l_2', a.client.id, T + 1000, { module: 'IMAGING_SESSION', site: 's1' }, 'gemini-3.5-flash', 0.02);
+    row('l_3', a.client.id, T + 2000, { module: 'SOCIAL_CONTENT', site: 's1' }, 'claude-opus-5-5', 0.30);
+    row('l_x', other.client.id, T, { module: 'IMAGING_SESSION' }, 'gemini-3.5-flash', 5);
+    const get = (q: string) => app.inject({ method: 'GET', url: `/api/svc/v1/usage${q}`, headers: { authorization: `Bearer ${a.key}` } });
+    const r = await get('?groupBy=module,model');
+    expect(r.statusCode, r.body).toBe(200);
+    const body = r.json();
+    expect(body.llm.totalUsd).toBe(0.33);
+    expect(body.llm.calls).toBe(3);
+    expect(body.llm.groups).toHaveLength(2);
+    expect(body.llm.groups).toEqual(expect.arrayContaining([
+      { tags: { module: 'IMAGING_SESSION' }, model: 'gemini-3.5-flash', calls: 2, inputTokens: 20, outputTokens: 10, costUsd: 0.03 },
+      { tags: { module: 'SOCIAL_CONTENT' }, model: 'claude-opus-5-5', calls: 1, inputTokens: 10, outputTokens: 5, costUsd: 0.3 },
+    ]));
+    expect(body.totalUsd).toBe(0);
+    expect(body.byJob).toEqual([]);
+    // from/to exclude the third; from == to is accepted.
+    const iso = (ms: number) => encodeURIComponent(new Date(ms).toISOString());
+    const narrow = (await get(`?groupBy=module,model&from=${iso(T)}&to=${iso(T + 1000)}`)).json();
+    expect(narrow.llm.groups).toHaveLength(1);
+    expect(narrow.llm.totalUsd).toBe(0.03);
+    const same = await get(`?groupBy=module&from=${iso(T)}&to=${iso(T)}`);
+    expect(same.statusCode).toBe(200);
+    expect(same.json().llm.calls).toBe(1);
+    // No groupBy: one group of everything. Bad keys are refused.
+    expect((await get('')).json().llm.groups).toEqual([{ tags: {}, calls: 3, inputTokens: 30, outputTokens: 15, costUsd: 0.33 }]);
+    expect((await get('?groupBy=bad%20key')).statusCode).toBe(400);
+    expect((await get('?groupBy=Module')).statusCode).toBe(400);
+    expect((await get("?groupBy=a'b")).statusCode).toBe(400);
+    expect((await get('?groupBy=module,')).statusCode).toBe(400);
+    // A call without the grouped tag is its own group, tag absent.
+    row('l_4', a.client.id, T + 3000, { module: 'M' }, 'gemini-3.5-flash', 0.1);
+    const bySite = (await get('?groupBy=site')).json().llm.groups;
+    expect(bySite).toEqual(expect.arrayContaining([{ tags: {}, calls: 1, inputTokens: 10, outputTokens: 5, costUsd: 0.1 }]));
+  });
+
+  it('counts only ok calls; a cancelled call adds its cost, an error call is no call', async () => {
+    const { ws, a } = await setup();
+    const calls = new LlmCalls(p.db);
+    const T = Date.parse('2026-12-01T00:00:00Z');
+    const row = (id: string, status: string, cost: number) => calls.add({
+      id, clientId: a.client.id, workspaceId: ws, provider: 'gemini', model: 'gemini-3.5-flash', inputTokens: 10, cachedInputTokens: 0, outputTokens: 5, costUsd: cost, tags: {}, status, durationMs: 1, at: T,
+    });
+    row('l_1', 'ok', 0.1); row('l_2', 'ok-unpriced-fallback', 0.1); row('l_3', 'ok-no-usage', 0); row('l_4', 'cancelled', 0.2); row('l_5', 'rate-limited', 0);
+    const body = (await app.inject({ method: 'GET', url: '/api/svc/v1/usage', headers: { authorization: `Bearer ${a.key}` } })).json();
+    expect(body.llm).toEqual({ totalUsd: 0.4, calls: 3, groups: [{ tags: {}, calls: 3, inputTokens: 30, outputTokens: 15, costUsd: 0.4 }] });
+  });
+});
+
 describe('openapi', () => {
   it('lists /llm without Idempotency-Key', async () => {
     const { a } = await setup();

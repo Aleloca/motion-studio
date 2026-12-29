@@ -35,8 +35,11 @@ export class LlmCalls {
   }
 
   /**
-   * The client's calls in `[from, to)` of the workspace, summed per group. `groupBy` holds `provider`, `model` and tag keys
-   * (`module`, `site`, any other); an empty list is one group of all the calls (none when there is no call).
+   * The client's calls with `from <= at <= to` (both ends in, so `from == to` is one instant) of the workspace, summed per
+   * group. `groupBy` holds `provider`, `model` and tag keys (checked against the tag key pattern before they reach the query;
+   * a tag key goes in as a bound JSON path). An empty list is one group of all the calls (none when there is no call).
+   * `calls` and the tokens count only the answered calls (`status` starting `ok`); `costUsd` is every cent spent, a cancelled
+   * call's included (an answer finished but never sent). A call without a grouped tag has that key absent from `tags`.
    */
   groups(clientId: string, workspaceId: string, from: number, to: number, groupBy: string[]): LlmCallGroup[] {
     const keys = [...new Set(groupBy)];
@@ -50,11 +53,11 @@ export class LlmCalls {
     ];
     const groupCols = [...tagKeys.map((_, i) => `t${i}`), ...(byProvider ? ['provider'] : []), ...(byModel ? ['model'] : [])];
     const rows = this.db.prepare(
-      `SELECT ${[...cols, 'COUNT(*) AS calls', 'SUM(input_tokens) AS input', 'SUM(output_tokens) AS output', 'SUM(cost_usd) AS usd'].join(', ')}
-       FROM svc_llm_calls WHERE client_id = ? AND workspace_id = ? AND at >= ? AND at < ?
+      `SELECT ${[...cols, `SUM(CASE WHEN status LIKE 'ok%' THEN 1 ELSE 0 END) AS calls`, `SUM(CASE WHEN status LIKE 'ok%' THEN input_tokens ELSE 0 END) AS input`, `SUM(CASE WHEN status LIKE 'ok%' THEN output_tokens ELSE 0 END) AS output`, 'SUM(cost_usd) AS usd'].join(', ')}
+       FROM svc_llm_calls WHERE client_id = ? AND workspace_id = ? AND at >= ? AND at <= ?
        ${groupCols.length ? `GROUP BY ${groupCols.join(', ')}` : ''}`,
     ).all(...tagKeys.map((k) => `$.${k}`), clientId, workspaceId, from, to) as Array<Record<string, string | number | null>>;
-    return rows.filter((r) => Number(r.calls) > 0).map((r) => {
+    return rows.filter((r) => Number(r.calls) > 0 || Number(r.usd ?? 0) > 0).map((r) => {
       const tags: Record<string, string> = {};
       tagKeys.forEach((k, i) => { const v = r[`t${i}`]; if (typeof v === 'string') tags[k] = v; });
       return {

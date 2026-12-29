@@ -303,7 +303,7 @@ describe('creatives and jobs', () => {
     expect(Date.parse(ua.json().byJob[0].at)).not.toBeNaN();
     expect((await s.B('GET', '/usage')).json()).toMatchObject({ totalUsd: 0.5, byJob: [{ jobId: mb.jobId }] });
     expect((await s.A('GET', `/usage?projectId=${pa}&creativeId=${ma.creativeId}`)).json().totalUsd).toBe(0.25);
-    expect((await s.A('GET', `/usage?from=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)).json()).toEqual({ totalUsd: 0, byJob: [] });
+    expect((await s.A('GET', `/usage?from=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)).json()).toEqual({ totalUsd: 0, byJob: [], llm: { totalUsd: 0, calls: 0, groups: [] } });
     // Another client's project or creative is not-found.
     expect((await s.A('GET', `/usage?projectId=${pb}`)).statusCode).toBe(404);
     expect((await s.A('GET', `/usage?creativeId=${mb.creativeId}`)).statusCode).toBe(404);
