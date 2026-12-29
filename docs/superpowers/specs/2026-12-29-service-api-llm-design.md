@@ -1,0 +1,312 @@
+# Service API, Phase 2 extended: one way in for every AI call of a client (design, delivery 1)
+
+Draft of 2026-12-29, written for the user's approval. It extends `2026-12-23-service-api-design.md` (Phase 1 is live).
+
+## Why
+
+The user wants every AI call of Trion to pass through Motion Studio, so that Trion no longer calls any provider
+directly. Trion has 17 AI functions:
+
+- A: pictures and PDF to JSON;
+- B: audio transcription;
+- C: text only, including multi-turn builders and web search.
+
+The approved Phase 2 had only `POST /analyze` (pictures, video, PDF to JSON). This design replaces it with one generic
+call to a model. `/analyze` becomes a special case of it and is not built separately.
+
+The user approved the extended scope on 2026-12-29, with this order of deliveries:
+
+1. `/llm` synchronous, with Gemini, Anthropic and OpenAI: text, pictures, PDF, JSON schema, tags and usage.
+2. Provider tools (web search) and short audio.
+3. Async jobs for long audio.
+4. Generation without a project (the old §9), if still needed.
+
+This document designs delivery 1 in full and sketches 2 and 3, so that delivery 1 does not close doors on them.
+
+Trion's answers (2026-12-29):
+
+- no streaming;
+- tags `module` (the Trion AI module, for example `IMAGING_SESSION`, `SOCIAL_CONTENT`) and `site` (the clinic site's
+  id);
+- the provider keys are Trion's own, entered by the user in the app once delivery 1 is live;
+- one adapter per function on Trion's side, behind a per-function switch;
+- they start with the photo analyses.
+
+## Goals (delivery 1)
+
+- `POST /api/svc/v1/llm`, synchronous:
+  - providers and models: `gemini`, `anthropic` or `openai`, with an exact model id;
+  - a multi-turn conversation with an optional system text;
+  - attachments: pictures and PDF;
+  - an optional JSON Schema for the answer;
+  - tags;
+  - the answer carries tokens and cost in USD.
+- Nothing kept. Prompts, attachments and answers live in memory for the call only. They never appear in logs, the
+  audit, the usage ledger, error reports or idempotency storage.
+- Keys: Gemini and Anthropic (an API key, not a Claude subscription account) join the workspace's key vault, its key
+  check and its usage. OpenAI's existing key is reused for text.
+- Separate limits for `/llm`, independent from the 60 requests a minute and 4 jobs of the graphics flow.
+- Per-call cost with tags. `GET /usage` adds the calls, grouped by tags, provider and model.
+
+## Non-goals (delivery 1)
+
+- Streaming (Trion does not use it).
+- Provider tools such as web search (delivery 2).
+- Audio input (deliveries 2 and 3).
+- Async LLM jobs (delivery 3).
+- Embeddings, fine-tuning, batch APIs.
+- Server-side resizing of pictures. The core has no image library, and Trion sizes its pictures today. It can come
+  later with `sharp` if needed.
+- Keeping a conversation on the server. The client sends the whole history every turn.
+- New budget scopes per provider in the app for Gemini and Anthropic. The workspace's total cap still applies; the user
+  chose no cap for now.
+- Generation without a project (§9 of the old design).
+
+## Anti-goals
+
+- **Prompts or answers written anywhere.** This includes logs (request logging, error stacks, provider error bodies) and
+  idempotency storage. Trion sends clinical data: a single leak in a log is a failure even if everything else works.
+- **A model whose cost is unknown.** Every call has a price, or it is refused before calling the provider.
+- **The graphics flow slowed by LLM traffic.** The limits are separate, and LLM calls never take a job slot.
+
+## Approaches considered
+
+1. **A generic endpoint (chosen).** The client names the provider and the model and sends messages in one neutral shape.
+   The server translates to each provider's API.
+   - One adapter on Trion's side per group, and new models with no new route.
+   - It costs a translation layer per provider.
+2. **A raw pass-through.** The client sends each provider's native body and the server forwards it with the key.
+   - Least work, and every provider feature for free.
+   - But the server cannot check sizes, price the call reliably, enforce the no-tools rule, or validate the schema; and
+     Trion's code stays tied to three APIs.
+   - Rejected.
+3. **Task endpoints (`/analyze`, `/transcribe`, `/extract`, ...).** Rejected: 17 functions do not fit a handful of
+   shapes, and every new use would need a new route.
+
+## Design
+
+### 1. The route
+
+`POST /api/svc/v1/llm`, with the client's `mss_` key, as every service route.
+
+Body (zod-validated):
+
+```
+{
+  provider: 'gemini' | 'anthropic' | 'openai',
+  model: string,                       // exact provider id, must be in the price list (§4)
+  system?: string,
+  messages: [                          // 1..200, alternating as the provider requires; the last one is 'user'
+    { role: 'user' | 'assistant',
+      content: string | Part[] }
+  ],
+  schema?: object,                     // JSON Schema of the answer (an object at the root)
+  schemaName?: string,                 // [A-Za-z0-9_-]{1,64}, default 'answer'
+  maxOutputTokens?: number,            // 1..64000, default: the model's entry in the price list
+  temperature?: number,                // 0..2, passed when the model accepts it
+  reasoning?: 'low' | 'medium' | 'high', // mapped per provider (§3); omitted: the provider's default
+  tags?: { [key: string]: string },    // at most 4; key [a-z][a-z0-9_]{0,31}, value [A-Za-z0-9_.:-]{1,64}
+}
+
+Part =
+  | { type: 'text', text: string }
+  | { type: 'image', url: string }                         // https, fetched with the safe fetch
+  | { type: 'image', data: string, mediaType: 'image/jpeg'|'image/png'|'image/webp'|'image/gif' }
+  | { type: 'pdf', url: string }
+  | { type: 'pdf', data: string }                          // base64
+```
+
+Answer `200`:
+
+```
+{
+  text: string,                 // the model's text answer (with schema: the JSON as text)
+  json?: object,                // with schema: the parsed answer, validated against the schema
+  stopReason: 'end' | 'max-tokens' | 'refusal' | 'other',
+  provider, model,              // model: the id the provider reports
+  usage: { inputTokens, outputTokens, cachedInputTokens, reasoningTokens },
+  costUsd: number,
+  tags: { ... },                // echoed
+  callId: string,               // 'l_...', the id in /usage and in support questions
+  durationMs: number
+}
+```
+
+- **Schema.** The server passes the schema to the provider's structured output feature (§3). It then validates the
+  answer with its own JSON Schema validator. On a mismatch it retries once with the same request; the cost of both
+  attempts is charged and reported. A second mismatch answers `502 provider-error`, with the validation errors (paths
+  and rules only, never the values) in `details.schemaErrors`.
+- **Stop reasons.** `max-tokens` with a schema counts as a mismatch, since the JSON is cut. `refusal` is an answer
+  `200`, not an error: Trion decides what to do.
+- **Idempotency.** `Idempotency-Key` is refused on `/llm` with `400 invalid-request`, because storing the answer would
+  keep content. A retry is a new call and is charged again; Trion's adapter must not retry blindly on timeouts.
+- **Errors**, new codes in bold:
+  - `400 invalid-request`: a field, size or count is wrong.
+  - **`400 model-not-priced`**: the model is not in the price list; the message lists the priced ids of that provider.
+  - **`409 provider-not-configured`**: the workspace has no key for that provider.
+  - `409 budget-exceeded`.
+  - `429 rate-limited`: Motion Studio's own limit, or the provider's 429. The provider's `retry-after` is carried
+    through, and the message says which.
+  - `502 provider-error`: the provider refused or failed, or the schema mismatched twice. The provider's status
+    goes in `details.providerStatus`. The provider's message is passed through only after redaction (key) and a 500
+    character cut. It is never logged.
+  - **`504 timeout`**: the call took over the deadline (§5).
+  - `500 internal`.
+
+  The idempotency storage rules of the existing table do not apply: nothing on `/llm` is stored.
+
+### 2. Nothing kept: where content could leak, and the rule for each
+
+- **Request logging.** Fastify's logger serializes the method, URL and status only (this is already the case on the
+  service API). This must be checked, with a test that a body containing a marker string never reaches the log
+  stream, both for success and for every error path.
+- **Error objects.** Provider adapters throw `ProviderError` with a status and a cleaned message. They never include the
+  request or the response body. Unknown errors are logged with the code and stack only, never `cause` bodies.
+- **Audit and usage.** One row per call, metadata only (§6).
+- **Downloads of `url` parts.** These are fetched into memory with the safe fetch and never written to disk.
+- **Crash reports and heap dumps.** None are configured; the design adds none.
+
+### 3. Providers
+
+Each provider is one module in `packages/core/src/providers/llm/`, all with the same interface:
+`call(req: LlmRequest, key: string, signal: AbortSignal) => Promise<LlmResult>`.
+
+- **Gemini.** `generateContent` on the Gemini API with the workspace's `gemini` key.
+  - Pictures and PDF go as inline data.
+  - Schema: `responseMimeType: application/json` with the JSON schema field the API offers.
+  - `reasoning` maps to the thinking level when the model has one.
+- **Anthropic.** The Messages API with the workspace's `anthropic` key (`x-api-key`).
+  - Pictures go as `image` blocks and PDF as `document` blocks.
+  - Schema: the API's structured output feature; if a model lacks it, a forced single tool whose input schema is the
+    schema.
+  - `reasoning` maps to the effort or thinking setting the model accepts.
+  - Prompt caching: the server marks the system text and the conversation so far for caching. Multi-turn builders
+    then pay cached input on later turns; the cost reflects cache writes and reads.
+- **OpenAI.** The Responses API with the existing `openai` key.
+  - Pictures go as `input_image` and PDF as `input_file`.
+  - Schema: `text.format` with type `json_schema` and `strict`. Strict mode demands every property to be required and
+    `additionalProperties: false`. The server does not rewrite the client's schema. A schema strict mode rejects is
+    sent non-strict, with the server's own validation still applied.
+  - `reasoning` maps to `reasoning.effort` on reasoning models.
+
+The builder reads each provider's current API documentation and uses the request shapes it gives. Plain `fetch`
+through the existing `http.ts` helpers is enough; no provider SDK is added.
+
+### 4. Prices
+
+- A price list in code, `packages/core/src/providers/llm/prices.ts`. Per model id, it holds the input, cached input
+  and output prices in USD per million tokens, any long-context tier, the default `maxOutputTokens`, and which
+  features the model accepts (pictures, PDF, schema, temperature, reasoning).
+- Delivery 1 prices the models Trion uses today (Trion to confirm the exact ids in its review), plus each provider's
+  current cheaper sibling. The builder takes the figures from the providers' official price pages on the day, and
+  writes the date and source next to each entry.
+- `costUsd` is computed from the usage the provider reports. Reasoning tokens are billed as output.
+- **Budget gate.** Before the call, the server reserves an upper bound: the input size estimated from the text length
+  and attachment count, plus `maxOutputTokens`, at the model's prices. It settles to the real cost afterwards, as
+  paid services do today. With no cap set (the current choice) the gate never refuses.
+
+### 5. Limits
+
+Per client, separate from the graphics flow:
+
+| What | Limit |
+|---|---|
+| `/llm` requests | 600 a minute |
+| `/llm` calls in flight | 20 (the 21st answers `429` at once, no queue) |
+| `/llm` calls in flight, whole server | 60 |
+| Body | 32 MB |
+| Attachments | 20 parts in all, decoded sizes: picture 10 MB each, PDF 20 MB each, 20 MB in all |
+| Messages | 200, text 1,000,000 characters in all |
+| Deadline | 300 s per call, retry of a schema mismatch included |
+
+- The numbers live in one config object and can be raised by environment variables
+  (`SVC_LLM_RPM`, `SVC_LLM_CONCURRENT`, `SVC_LLM_SERVER_CONCURRENT`) without a release.
+- The existing 60 a minute keeps applying to every other route and no longer counts `/llm`.
+- The 20 MB total keeps every provider's inline limit. Larger files wait for the provider file APIs, which are not in
+  delivery 1.
+- The reverse proxy in front of the server must allow a 32 MB body and a 300 s answer. If Caddy needs a change for
+  that, it is announced and needs the user's yes, and Caddy is reloaded, never restarted.
+
+### 6. Usage and tags
+
+- New table `svc_llm_calls`:
+  - `id` (the `callId`), `client_id`, `workspace_id`, `provider`, `model`;
+  - `input_tokens`, `cached_input_tokens`, `output_tokens`, `cost_usd`;
+  - `tags_json`, `status` (`ok` | error code), `duration_ms`, `at`.
+  - No content columns.
+- Each call also records its cost in `workspace_usage` (`kind 'llm'`, the provider), so the workspace's usage screens and
+  budgets see it.
+- A schema migration extends the provider CHECK lists of `workspace_secrets`, `workspace_usage` and the budgets'
+  provider handling with `gemini` and `anthropic`.
+- `GET /usage` keeps its current answer and adds `llm`:
+
+  ```
+  llm: { totalUsd, calls, groups: [{ tags, provider, model, calls, inputTokens, outputTokens, costUsd }] }
+  ```
+
+  - New query `groupBy`, a comma list of `module`, `site`, `provider`, `model` (any tag key is allowed).
+  - `from` and `to` apply to calls as to jobs.
+- Purging a client deletes its `svc_llm_calls` rows with it. They hold no personal data, since tags are ids and module
+  names; the tag pattern forbids spaces and free text.
+
+### 7. Keys in the app
+
+- `gemini` and `anthropic` join `PROVIDER_IDS`, the vault, the key screen in workspace Settings (Italian and English) and
+  the key check:
+  - Gemini: list models with the key;
+  - Anthropic: the models list endpoint.
+- Labels: "Gemini (Google AI Studio)" and "Anthropic API (a key, not a Claude account)". The screen says that this key is
+  used only by the platforms' API, not by the agent.
+- The user enters Trion's keys into «Trion Gestionale». The OpenAI key already there stays unless the user replaces it.
+
+### 8. Tests
+
+- Simulated providers on a local HTTP server, one per provider. They check the outgoing shape for text, pictures, PDF,
+  schema and reasoning, and answer canned usage.
+- Cost per provider from canned usage, including cached tokens and the schema retry.
+- Errors:
+  - a model with no price;
+  - no key;
+  - provider 429 with a retry-after;
+  - provider 500;
+  - provider timeout (504);
+  - two schema mismatches;
+  - oversize body and parts;
+  - an `Idempotency-Key` sent.
+- Limits: the 21st concurrent call, the per-minute bucket independent from the 60 a minute.
+- No content anywhere: a marker string in system, messages, a picture's URL and the provider's error body, checked
+  against the captured log stream, the platform DB file and the data dir after success and after each error.
+- `/usage` grouping and dates, and purge of a client's call rows.
+- OpenAPI lists `/llm` and the new codes.
+
+## Later deliveries (sketch only)
+
+- **2. Tools and short audio.**
+  - `tools: [{ type: 'web_search', maxUses? }]` on Anthropic and OpenAI, from an allow-list. The search fees go in the
+    price list and in `costUsd`.
+  - `Part { type: 'audio', data | url, mediaType }` on Gemini (and OpenAI's audio-capable models) up to the inline limit.
+  - The «name on the AIs» function becomes two parallel calls on Trion's side.
+- **3. Long audio.**
+  - `async: true` on `/llm` answers a `jobId`; the result arrives in the webhook and in `GET /jobs/:j`.
+  - Audio comes by `url` and is uploaded to the provider's file API, then deleted there right after.
+  - Nothing is kept: the job's result is held in memory until the webhook is delivered or 1 hour passes. After that,
+    `GET /jobs/:j` answers the metadata only. Delivery 3 designs this in detail.
+  - These jobs count in a separate limit, not the graphics' 4.
+
+## My calls (the user can change any)
+
+- One generic `/llm`, and no `/analyze`.
+- No idempotency on `/llm`.
+- A model must be in the price list.
+- Limits 600 a minute, 20 in flight per client, 60 on the server, 300 s, 32 MB.
+- No new per-provider budget scopes in the app.
+- Anthropic prompt caching on by default.
+- `/usage` groups the LLM calls, with no per-call list.
+- Call rows kept with the usage (no expiry), with no content.
+
+## Left to the builder
+
+- Exact request shapes and field names per provider, taken from their current docs.
+- The JSON Schema validator, an existing dependency if one fits (zod 4 can convert, but validating an arbitrary JSON
+  Schema needs a validator: pick a small, maintained one).
+- The OpenAPI wording.
