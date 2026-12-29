@@ -10,6 +10,15 @@ Providers are external services the agent uses through MCP tools of the `studio`
 - Keys do not end up in project files. The variables are removed from the environment of the agent and its MCP server; provider error messages are scrubbed of keys (`redact`).
 - A missing key produces the error "Set the <Provider> key in the Motion Studio settings" (shown in the language chosen in Settings → Language); in the request to the agent, unconfigured tools appear as "not configured".
 
+## Service API text: Gemini and Anthropic
+Two keys of a workspace serve only the connected platforms' `POST /api/svc/v1/llm` ([Service API](service-api.md#model-calls-llm)), never the agent:
+- **Gemini** (Google AI Studio): an API key from Google AI Studio. Gemini keys have no permissions to choose. Sent in the `x-goog-api-key` header, never in a URL.
+- **Anthropic**: an Anthropic API key (`x-api-key`), **not a Claude account**. The agent's Claude accounts are separate (Administration → Claude accounts) and are never used for `/llm`.
+- A workspace admin enters both in the workspace's settings, with the other keys. On the server they come only from there: the server never reads its own environment for a workspace's keys. `GEMINI_API_KEY` is Gemini's variable where an environment is read (the core's in-memory vault of tests and tools), and it is removed from the agent's environment like the others. Anthropic has no environment variable at all: `ANTHROPIC_API_KEY` belongs to Claude accounts, which never come from the environment.
+- Their spending shows as its own line per provider in the workspace's Budget screen, with no cap of its own; the workspace's total cap still applies.
+- Request shapes: Gemini `generateContent` (pictures and PDF as inline data, `responseJsonSchema`, `thinkingConfig`); Anthropic Messages (`image` and `document` blocks, `output_config.format` and `output_config.effort`, the server-side fallback beta `server-side-fallback-2026-07-01` with `fallbacks: "default"` on Claude Opus 5.5, Opus 5 and Sonnet 5.5, streamed internally above 21,333 output tokens). Prices in `providers/llm/prices.ts`, each entry with its date and source page.
+- Verification status: covered by tests with simulated providers. `reasoning: 'none'` on Gemini 3.1 Pro and the lowercase `thinkingLevel` values have not been tried live yet (a cheap live call per model is due at deploy).
+
 ## Services per creative (`brief.services`)
 A creative's brief can choose, per kind, which service the agent may use: `images` (`auto`, `openai`, `stock`, `none`), `voice` (`auto`, `openai`, `elevenlabs`, `none`), `music` and `sfx` (`auto`, `elevenlabs`, `none`). Absent kinds are `auto`, the behavior from before (old briefs load unchanged). The core decides in `services/service-policy.ts` (`resolveService`), never the agent, before any confirmation or request:
 - `none`: the tool is refused with a message that tells the agent to point the user at the **Services** button;
@@ -103,6 +112,8 @@ When a key is saved in **Settings → Paid services**, and with the **Test** but
 | Higgsfield | `POST /estimate/…` (a 5 s Kling draft, free) | key, video |
 | Pexels | `GET /v1/search?query=test&per_page=1` | key, search |
 | Unsplash | `GET /search/photos?query=test&per_page=1` | key, search |
+| Gemini | `GET https://generativelanguage.googleapis.com/v1beta/models` (key in `x-goog-api-key`) | key, text |
+| Anthropic | `GET https://api.anthropic.com/v1/models` (`x-api-key`) | key, text |
 
 Outcomes:
 - `ok`: the request worked.

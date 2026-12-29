@@ -1,6 +1,6 @@
 # Service API
 
-A stable HTTP API, `/api/svc/v1`, for other platforms (Trion, ...) that need graphics and videos made by Motion Studio's agent with nobody in between: a carousel, a single graphic, a story or a reel from a brief, a new version from a change request, files to download, the cost of each job, and true deletion afterwards.
+A stable HTTP API, `/api/svc/v1`, for other platforms (Trion, ...) that need graphics and videos made by Motion Studio's agent with nobody in between: a carousel, a single graphic, a story or a reel from a brief, a new version from a change request, files to download, the cost of each job, and true deletion afterwards. It is also the one way in for the platforms' own AI calls: `POST /llm` calls a Gemini or Anthropic model with the workspace's key and keeps nothing of it (see [Model calls](#model-calls-llm)).
 
 The routes, bodies and answers are listed in the OpenAPI 3.1 document the server generates from its own route registry: `GET /api/svc/v1/openapi.json` (no key needed). Build clients and fake servers from it. This page covers what the document cannot: the rules around the routes.
 
@@ -40,19 +40,22 @@ Every refusal is `{ "error": { "code": "...", "message": "..." } }`. The message
 | 409 | `external-ref-taken` | Never: the `externalRef` belonged to a purged object, or names an asset of another project. Use another `externalRef`. |
 | 409 | `asset-purged` | Never: the version used an asset that was purged, so it cannot be exported. Start a new turn and export the new version. |
 | 409 | `budget-exceeded` | The workspace budget refused the call. |
+| 400 | `model-not-priced` | `/llm` only: the model is not in the price list. The message lists the priced models of that provider. |
+| 409 | `provider-not-configured` | `/llm` only: the workspace has no key for that provider. |
 | 409 | `idempotency-conflict` | This `Idempotency-Key` was used with another body. |
 | 409 | `idempotency-in-progress` | A request with this key is still running. |
 | 409 | `purge-incomplete` | A purge could not prove it removed every copy (carries `jobId`). |
 | 410 | `purged` | The object was purged: it is gone for good. |
 | 429 | `rate-limited` | Over the rate or the concurrent-job limit. `Retry-After` and `retryAfter` (seconds) when known. |
-| 502 | `provider-error` | A provider (images, voices, ...) refused or failed. |
+| 502 | `provider-error` | A provider (images, voices, a model on `/llm`, ...) refused or failed. On `/llm` see [its errors](#errors-of-llm). |
+| 504 | `timeout` | `/llm` only: the call took over 300 s. |
 | 500 | `internal` | Something went wrong on the server. The message tells nothing more. |
 
 A **job** that fails carries its own `error` in `GET /jobs/:j` and in the webhook, with these codes: `timeout` (the job took over its 45-minute ceiling), `no-claude-account` (the workspace has none), `claude-unavailable` (every Claude account is limited until after the ceiling; `retryAfter` is the reset time), `budget-exceeded`, `project-quarantined` (an integrity check holds the project; a workspace admin must review it), `interrupted` (the server restarted before the job ended: start it again), and `failed` (anything else). While the workspace's Claude accounts are limited but a reset is within the ceiling, the job stays `queued` and waits.
 
 ### Idempotency
 
-`POST` and `DELETE` accept `Idempotency-Key` (1 to 255 visible ASCII characters), scoped to the client and the route. For 24 hours:
+`POST` and `DELETE` accept `Idempotency-Key` (1 to 255 visible ASCII characters), scoped to the client and the route; only `POST /llm` refuses it (see [Model calls](#model-calls-llm)). For 24 hours:
 
 - the same key with the same body answers the stored answer, with the header `Idempotent-Replayed: true`;
 - the same key with another body answers `409 idempotency-conflict`;
@@ -63,7 +66,7 @@ A **job** that fails carries its own `error` in `GET /jobs/:j` and in the webhoo
 
 ### Limits
 
-- **60 requests a minute** per client; over it, `429 rate-limited` with `Retry-After`.
+- **60 requests a minute** per client; over it, `429 rate-limited` with `Retry-After`. `/llm` does not count here: it has [its own limits](#limits-of-llm).
 - **4 jobs queued or running at once** per client, exports included; over it, `429 rate-limited`.
 - A creative takes **one turn at a time**: a turn on a creative that is busy answers `409 conflict`.
 - A job has a ceiling of **45 minutes**, then it fails with `timeout`.
@@ -97,7 +100,7 @@ Creating a creative, a turn, an export and a purge that takes long all answer a 
 
 - `done` carries `versionId` (not on `no-change`), and `files` for an export.
 - `needs_confirmation` appears only when you sent `maxUsd` and the next **paid service** (images, voices, music, sound effects, Higgsfield clips) would pass it. The job ends without spending and carries `estimatedUsd`; start a new turn with a higher `maxUsd`. The agent's own Claude cost is not capped by `maxUsd`. Without `maxUsd` there is no cap of yours, but the workspace's budget still applies (`budget-exceeded`).
-- `costUsd` is the job's cost so far in USD: the agent's Claude cost (an estimate, as in the app), the paid services, and its child jobs. It is final in the webhook. `GET /usage` sums by job, with `projectId`, `creativeId`, `from` and `to`.
+- `costUsd` is the job's cost so far in USD: the agent's Claude cost (an estimate, as in the app), the paid services, and its child jobs. It is final in the webhook. `GET /usage` sums by job, with `projectId`, `creativeId`, `from` and `to`, and adds the `/llm` calls (see [Usage of `/llm`](#usage-of-llm)).
 - `cancelled` follows a cancel: a revoked client, a purge, or a person in the app.
 
 ### Export
@@ -175,6 +178,132 @@ Text is the exception: the brief, caption and composition text of a purged asset
 - Projects made through this API are **automatic**: git never receives media (images, video, audio, PDF, fonts), nor the library (`assets/`, `references/`) or the analysis text. But git history **does keep text**: briefs, captions and composition text of the creatives. Purging a creative removes its files and prunes what git no longer reaches; purging a project removes the repository with the folder. If bytes of a purged asset are still found in git, the purge fails with `409 purge-incomplete` instead of claiming success.
 - Logs and the audit trail hold no pixels. The bucket's own backups are covered only as in the next section.
 
+### Model calls: `/llm`
+
+`POST /llm` makes one synchronous call to a model with the workspace's own provider key, and answers when the model has answered. The cost goes to the workspace's usage and budget, under the client's name. Nothing of the request or the answer is kept (see [Nothing kept](#nothing-kept)).
+
+**Providers.** `gemini` and `anthropic`. `openai` is accepted by the body but answers `400 model-not-priced` until delivery 2. The model is the provider's exact id, and it must be in the price list; any other is refused with `400 model-not-priced` before any call, and the message lists the priced ones.
+
+| Provider | Priced models |
+|---|---|
+| `gemini` | `gemini-3.1-pro-preview`, `gemini-3.5-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite` |
+| `anthropic` | `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-haiku-5-5` |
+
+`gemini-3.5-flash` is deprecated: Google answers it with Gemini 3.6 Flash, and it is priced at 3.6 Flash's figures. Move to `gemini-3.6-flash`.
+
+**Body**
+
+| Field | Value |
+|---|---|
+| `provider` | `gemini`, `anthropic` (`openai`: see above). |
+| `model` | The exact provider id, from the price list. |
+| `system` | Optional system text. |
+| `messages` | 1 to 200 `{ role: 'user' \| 'assistant', content }`, alternating as the provider requires, the last one from the user. `content` is a string or a list of parts. |
+| `schema` | Optional JSON Schema (2020-12) of the answer, an object at the root. The order of `properties` is kept. |
+| `schemaName` | `[A-Za-z0-9_-]{1,64}`, default `answer`. |
+| `maxOutputTokens` | 1 to 64,000. Default: the model's own default in the price list. |
+| `temperature` | 0 to 2. Passed only when the model accepts it (Gemini 3.1 Pro and 3.5 Flash-Lite); dropped silently otherwise (every Claude model, the Gemini Flash models). |
+| `schemaValidation` | `retry` (default) or `none`. |
+| `reasoning` | `none`, `low`, `medium`, `high`. Omitted: the provider's default. Gemini: `none` is a thinking budget of 0, the others the thinking level. Anthropic: `none` sends no effort, the others the effort. |
+| `cache` | Anthropic prompt caching of the system text and the conversation so far. Default `false`: a single call with a long system text would pay the cache write and never read it. |
+| `fallback` | Anthropic's server-side fallback when the model is overloaded (Claude Opus 5.5, Opus 5 and Sonnet 5.5). Default `true`. |
+| `tags` | Optional, see [Tags](#tags). |
+
+A part is `{ type: 'text', text }`, `{ type: 'image', data, mediaType }` (`image/jpeg`, `image/png`, `image/webp`, `image/gif`), `{ type: 'pdf', data }`, or `{ type: 'image' | 'pdf', url }`. `data` is bare base64, without a `data:` prefix. A `url` must be `https` on a public address and answer `200`; the server downloads it into memory (never to disk) under the same size limits, and a picture's type comes from its `content-type`.
+
+**Answer `200`**
+
+| Field | Value |
+|---|---|
+| `text` | The model's answer (with a schema: the JSON as text). |
+| `json` | With a schema, the parsed answer whenever it parses. |
+| `schemaErrors` | With a schema, what did not match: `[{ path, rule }]`, never the values. |
+| `stopReason` | `end`, `max-tokens`, `refusal` or `other`. |
+| `providerStopReason` | The provider's own value (`STOP`, `SAFETY`, `end_turn`, ...). |
+| `provider`, `model` | `model` is the model that answered, as the provider reports it (after an Anthropic fallback, the fallback model). |
+| `usage` | `inputTokens`, `outputTokens`, `cachedInputTokens`, `reasoningTokens`, and `inputByModality` (`text`, `image`, `audio`, `document`) when the provider reports it. Summed over every attempt. |
+| `costUsd` | The call's cost in USD, every attempt included. |
+| `tags` | Your tags, echoed (`{}` without). |
+| `callId` | `l_...`: the id of the call in `/usage` and in support questions. |
+| `durationMs` | The time the call took on the server. |
+
+**Schema.** The server passes the schema to the provider's structured output and checks the answer itself.
+
+- `retry` (default): a mismatch is tried once more with the same request. Both attempts are charged and reported. A second mismatch answers `502 provider-error` with `error.schemaErrors`.
+- `none`: no retry. The answer is `200` with `schemaErrors`; you decide whether to try again.
+- A cut answer (`max-tokens`), a `refusal` or another stop is never tried again and is never an error: it comes back `200` as it is, with `schemaErrors` when it does not match.
+- A schema the server cannot use (a `pattern` that is not a valid regular expression, a `$ref` that does not resolve inside it, a root that is not an object) is refused with `400 invalid-request` before any call, so it costs nothing.
+
+**No `Idempotency-Key`.** It is refused with `400 invalid-request`: storing the answer would keep it. **A retry is a new call and costs again.** Do not retry blindly on a timeout or a lost connection.
+
+#### Limits of `/llm`
+
+Separate from the 60 requests a minute and the 4 jobs above: `/llm` never takes a job slot.
+
+| What | Limit |
+|---|---|
+| Requests | 600 a minute per client |
+| Calls in flight | 20 per client; the 21st answers `429` at once (no queue) |
+| Calls in flight, whole server | 60 |
+| Body | 32 MB (over it: `413 invalid-request`) |
+| Pictures and PDFs | 20 parts in all; decoded, a picture at most 10 MB, a PDF 20 MB, all of them 20 MB together |
+| Messages | 200; 1,000,000 text characters in all, the system text included |
+| Deadline | 300 s for the whole call: downloads, the provider and a schema retry |
+
+The server's admin can raise the first three (see [For self-hosters](#for-self-hosters)).
+
+#### Tags
+
+At most 4. A key is `[a-z][a-z0-9_]{0,31}`, a value `[A-Za-z0-9_.:-]{1,64}`: ids and module names, never free text (no spaces). For Trion: `module` (the AI module, such as `IMAGING_SESSION`) and `site` (the clinic site's id). Tags are echoed in the answer and grouped by in `/usage`.
+
+#### Errors of `/llm`
+
+The table under [Errors](#errors) applies. What is particular to `/llm`:
+
+- `400 invalid-request`: a field, a size or a count is wrong (the message names the part, such as `messages.0.content.1.data`), an `Idempotency-Key` was sent, the schema cannot be used, or a `url` could not be fetched.
+- `400 model-not-priced`: the model is not in the price list; the message lists the priced models of that provider.
+- `409 provider-not-configured`: the workspace has no key for that provider. An admin of the workspace adds it in its settings.
+- `409 budget-exceeded`: the workspace's monthly budget does not allow the call. The server reserves an upper bound before the call (the input estimated from its size, plus `maxOutputTokens`, doubled with a schema retry) and settles to the real cost after.
+- `429 rate-limited`: Motion Studio's own limit (the message starts with "Motion Studio's own limit") or the provider's. Either way `retryAfter` (seconds) and `Retry-After` come when known; the provider's comes from its own `retry-after`.
+- `502 provider-error`: the provider refused or failed, with the provider's HTTP status in `error.providerStatus` (absent when it could not be reached or answered something unreadable) and its own message, cut to 500 characters, with the key removed. Or the answer mismatched the schema twice, with `error.schemaErrors`. Both extras are at the top level of `error`, as `retryAfter` is. **A provider's 401 or 403 is `502 provider-error`, never `401 unauthorized`**: it is the workspace's provider key that was refused, not your `mss_` key.
+- `504 timeout`: the call took over 300 s.
+
+#### Cost
+
+`costUsd` is computed from the usage the provider reports, at the price list's figures (reasoning tokens billed as output). Every billed attempt counts:
+
+- a schema retry: both attempts;
+- an Anthropic fallback: the attempts the overloaded model declined, each at its own model's price, and the answer at the model that gave it;
+- a fallback model that is not in the price list is priced at the requested model's figures (the call's row is marked `ok-unpriced-fallback`).
+
+A call that fails after the provider has answered (a schema mismatched twice, a client that left) still costs what was billed.
+
+#### Usage of `/llm`
+
+`GET /usage` keeps its answer and adds `llm`, for the same `from` and `to`:
+
+```json
+"llm": { "totalUsd": 0.0765, "calls": 12, "groups": [
+  { "tags": { "module": "IMAGING_SESSION" }, "provider": "gemini", "model": "gemini-3.6-flash", "calls": 12, "inputTokens": 30500, "outputTokens": 4100, "costUsd": 0.0765 }
+] }
+```
+
+- `groupBy` is a comma list of `provider`, `model` and tag keys (`?groupBy=module,model`). Without it, one group of all the calls. A call without a grouped tag leaves that key out of `tags`.
+- `calls` and the tokens count only the successful calls.
+- `costUsd` and `totalUsd` count all the money spent, including calls that were cancelled (the client left after the provider answered) or failed after a billed attempt. So a group can show cost with no call.
+- `projectId` and `creativeId` narrow the jobs only, never `llm`.
+
+#### Nothing kept
+
+Clients send clinical data. The prompt, the system text, the attachments (and the files fetched from a `url`), the schema and the answer live in memory for the call only.
+
+What is recorded per call, metadata only:
+
+- a call row: `callId`, the client, the workspace, provider, model, input, cached input and output tokens, cost, tags, status (`ok`, `ok-no-usage`, `ok-unpriced-fallback`, `cancelled` or the error code), duration and time. It stays with the workspace's usage until the workspace is deleted;
+- when the provider answered, a usage row of the workspace (kind `llm`, the provider, the cost, the `callId`) and an audit line (provider, model, cost, `callId`).
+
+What is never written: anything of the request or the answer, in any table, log or file. An error log line holds the error's class, code and stack frames only, never its message (a provider's refusal may quote the prompt). The provider's message goes back to you in the `502` and nowhere else. A test sends markers in every field and checks that none reaches the output, the logs, the database or any file under the data folder.
+
 ## For self-hosters
 
 - **Create a client** as a workspace admin in the app: **Platforms**. The key and the webhook secret are shown once. Server admins see every client.
@@ -184,3 +313,7 @@ Text is the exception: the brief, caption and composition text of a purged asset
 - **Set `PLATFORM_ORIGIN`** to the public address clients reach: the download links of exports are made on it. Unset, `GET /jobs/:j` makes them on the request's own address, and the webhooks on the address the server listens on (its bind address, usually unreachable from outside).
 - **People and client projects.** A client's projects are its own: nobody changes them in the app or through the remote MCP. Workspace admins can open them read-only and stop their jobs; members and viewers do not see them.
 - **Jobs need the workspace's Claude account** like any agent work: with none, a job fails with `no-claude-account`.
+- **`/llm` needs the workspace's Gemini or Anthropic key**, entered by a workspace admin in the workspace's settings (an Anthropic API key, not a Claude account; see [Providers](providers.md#service-api-text-gemini-and-anthropic)). The server's environment is never read for them.
+- **`/llm` limits.** `SVC_LLM_RPM` (default 600 requests a minute per client), `SVC_LLM_CONCURRENT` (20 calls in flight per client) and `SVC_LLM_SERVER_CONCURRENT` (60 on the server) raise them without a release. A value that is not a positive integer keeps the default.
+- **The reverse proxy must accept a 32 MB body and wait 300 s for an answer** on `/api/svc/v1/llm`. The shipped Caddy and nginx files already do. See [Self-hosting](self-hosting.md#the-service-apis-model-calls).
+- **Migration 18** adds the `/llm` call table and lets the key vault and the usage take `gemini` and `anthropic`. Copy `platform.sqlite` before the first start of a version that has it.

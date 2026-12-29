@@ -93,6 +93,7 @@ Copy `deploy/.env.example` to `.env` next to the compose file, `chmod 600`, and 
 | `PLATFORM_TRUST_PROXY` | The subnet of `ms_proxy`, the network the server shares with the proxy (see [The proxy network](#the-proxy-network)), e.g. `172.20.0.0/16`. The server then takes the client's address from `X-Forwarded-For`, only from a peer inside it, so rate limits and the audit log see the real client. That is safe because Caddy does not pass on a client's own `X-Forwarded-For`: it replaces it with the address the connection comes from. |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` | The bucket: all five or none. The two keys are **secret**. `S3_PATH_STYLE=0` switches to virtual-hosted addressing. |
 | `TZ` | The server's time zone, e.g. `Europe/Rome`. |
+| `SVC_LLM_RPM`, `SVC_LLM_CONCURRENT`, `SVC_LLM_SERVER_CONCURRENT` | Optional. The limits of the service API's model calls: requests a minute per client (default 600), calls in flight per client (20) and on the whole server (60). Positive integers; any other value keeps the default. See [The service API's model calls](#the-service-apis-model-calls). |
 
 The compose file also reads `MS_TAG` (the image tag), `PROXY_NETWORK` (the network shared with the proxy, default `ms_proxy`) and, for the standalone file, `MS_PANEL_HOST` and `MS_PREVIEW_HOST`. The standalone file's Caddy reads `caddy/Caddyfile.standalone` next to it: copy `deploy/caddy/Caddyfile.standalone` into a `caddy/` folder there.
 
@@ -108,7 +109,7 @@ fi
 
 Every value is checked before the server starts. A missing or wrong one (no `SECRET_KEY`, a short key, a preview on the app's host, a partial `S3_*` set, a bucket that refuses the credentials on a fresh volume, no `ADMIN_EMAIL` while the server has no admin) stops the container with one line naming the variable, and no secret in it. The session cookie is always `Secure`: there is no plain-HTTP mode in production.
 
-**Claude accounts are never configured in `.env` or the environment.** A server admin adds them in the app (see [Administration](#administration)).
+**Claude accounts are never configured in `.env` or the environment.** A server admin adds them in the app (see [Administration](#administration)). Nor are the workspaces' provider keys (OpenAI, ElevenLabs, Gemini, Anthropic...): a workspace admin enters them in the workspace's settings, and the server never reads its environment for them.
 
 **Time zone.** The times the server writes (a Claude account's "at the limit until HH:MM", the queue's estimate, the chat's "continues at HH:MM") use `TZ`. A viewer in another zone still sees the server's times.
 
@@ -183,6 +184,16 @@ When a release changes `compose.yaml` or `seccomp-bwrap.json`, copy them again n
 Members connect their own Claude (claude.ai, the Claude apps, Claude Code) to the server as a remote MCP connector. Its address is the app's host followed by `/mcp`, `PLATFORM_ORIGIN` + `/mcp` (for example `https://studio.example.com/mcp`), never the preview host. In claude.ai and the Claude apps it is added in **Settings → Connectors → Add custom connector**; in Claude Code with `claude mcp add --transport http motion-studio https://studio.example.com/mcp`. The member approves on the server with a two-step code; **My account → Apps connected to Motion Studio** lists and disconnects the connections. The proxy must pass `/mcp`, `/.well-known/`, `/oauth/`, `/p/`, `/u/`, `/d/` and `/v/` to the server (see [DNS](#dns)).
 
 The Claude Code plugin of 0.2.0 (its own sign-in, `/git` and pushes from a local folder) was retired at 0.3.0: updating revokes its sign-ins, and the server deletes the plugin's git repositories (`plugin-git/` in the data volume) at its first start. Versions pushed with it keep their "Claude Code" label. The plugin of 0.3.0 only adds a skill and commands, and works through the connector.
+
+## The service API's model calls
+
+Connected platforms call Gemini and Anthropic models through `POST /api/svc/v1/llm` ([Service API](service-api.md#model-calls-llm)) with the workspace's own keys:
+
+- **Keys.** A workspace admin enters the Gemini key and the Anthropic API key in the workspace's settings. The Anthropic key is an API key, not a Claude account, and is only ever entered in the app. Neither comes from `.env`.
+- **The reverse proxy must accept a 32 MB body and wait 300 s for an answer** on that route. The shipped files already do: Caddy sets no body limit and no answer timeout by default, and the nginx file allows 2 GB and waits 10 minutes. A proxy of your own needs at least that.
+- **Limits.** 600 requests a minute and 20 calls in flight per client, 60 on the whole server. Raise them with `SVC_LLM_RPM`, `SVC_LLM_CONCURRENT` and `SVC_LLM_SERVER_CONCURRENT` in `.env` and a restart of the container; no release is needed.
+- **Nothing kept.** No prompt, attachment or answer is written anywhere: one row of metadata per call (tokens, cost, tags, status), the workspace's usage and an audit line. Error lines in the log hold the error's class and stack frames only.
+- **Migration 18** adds the call table. Copy `platform.sqlite` before the first start of a version that has it.
 
 ## Pinned versions
 
