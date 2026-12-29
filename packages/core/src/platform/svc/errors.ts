@@ -8,7 +8,7 @@ import { ProviderError } from '../../providers/http.ts';
 /**
  * A refusal of the service API, answered as `{ error: { code, message, ...extra } }`. The codes are the API's stable ones
  * (spec §2): `unauthorized`, `not-found`, `invalid-request`, `forbidden`, `conflict`, `budget-exceeded`,
- * `idempotency-conflict`, `idempotency-in-progress`, `rate-limited`, `provider-error`, `purged`, `internal`, and the
+ * `idempotency-conflict`, `idempotency-in-progress`, `rate-limited`, `timeout`, `provider-error`, `purged`, `internal`, and the
  * permanent 409s `external-ref-taken` and `asset-purged` (unlike `conflict`, which says "not now", they say "never").
  * The messages are English: the API is a developer interface, whatever the server's language.
  */

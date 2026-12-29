@@ -413,6 +413,20 @@ describe('limits and errors', () => {
     expect(direct.join()).not.toContain('second line');
   });
 
+  it('svcLogError cuts the message off by position, not by pattern', () => {
+    const out = (e: unknown) => { const l: string[] = []; svcLogError((x) => l.push(x))(e); return l.join('\n'); };
+    const multi = out(new Error('a\n    at LEAK-1 (x)'));
+    expect(multi).not.toContain('LEAK');
+    expect(multi).toContain('    at ');
+    expect(out(new Error(''))).toContain('    at ');
+    const renamed = new Error('MARKER-4\n    at MARKER-5 (y)');
+    renamed.name = 'Renamed';
+    expect(out(renamed)).not.toContain('MARKER');
+    const custom = new Error('MARKER-6');
+    custom.stack = 'something else MARKER-X\n    at MARKER-7 (z)';
+    expect(out(custom)).not.toContain('MARKER');
+  });
+
   it('openapi.json lists every route', async () => {
     await setup();
     const res = await app.inject({ method: 'GET', url: '/api/svc/v1/openapi.json' });
