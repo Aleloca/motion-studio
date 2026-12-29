@@ -6,7 +6,7 @@ import { ProviderError } from '../../providers/http.ts';
 import { LLM_DEADLINE_MS } from '../../providers/llm/http.ts';
 import { costOf, estimateUsd, priceOf, pricedModels, type ModelPrice } from '../../providers/llm/prices.ts';
 import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmUsage } from '../../providers/llm/types.ts';
-import { validateAgainst, type SchemaMismatch } from '../../providers/llm/validate.ts';
+import { schemaProblem, validateAgainst, type SchemaMismatch } from '../../providers/llm/validate.ts';
 import type { LookupFn, Transport } from '../../providers/safe-fetch.ts';
 import { safeDownload } from '../../providers/safe-url.ts';
 import type { Budgets } from '../budgets.ts';
@@ -59,6 +59,8 @@ export interface SvcLlmDeps {
   limits: LlmLimits;
   /** The clock of the per-minute limit and of `at`. */
   now: () => number;
+  /** The service API's sanitized error log (class, code, frames; never a message): bookkeeping failures go there. */
+  logError: (err: unknown) => void;
 }
 
 // ── Body ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -156,6 +158,8 @@ async function run(ctx: SvcContext, llm: SvcLlmDeps, body: LlmBody, reply: Fasti
   }
   const provider = body.provider;
   if (body.schema && body.schema.type !== 'object') throw bad('schema: the root must be an object schema (type "object").');
+  const problem = body.schema ? schemaProblem(body.schema) : null;
+  if (problem !== null) throw bad(`schema${problem.startsWith('/') ? '' : ': '}${problem}.`);
   const counted = countParts(body, price);
   const key = await llm.keyOf(ws, provider);
   if (!key) throw new SvcError(409, 'provider-not-configured', `The workspace has no ${provider} key: an admin of the workspace adds it in its settings.`);
@@ -184,7 +188,8 @@ async function run(ctx: SvcContext, llm: SvcLlmDeps, body: LlmBody, reply: Fasti
     // An upper bound: a retry may double the call.
     const estimate = estimateUsd(price, counted.textChars, counted.attachments, maxOutputTokens) * (retry ? 2 : 1);
     const gate = llm.budgets.check(ws, provider, estimate, { jobId: callId });
-    if (!gate.ok) throw new SvcError(409, 'budget-exceeded', gate.message);
+    // The gate's own text is in the server's language; the API's is English.
+    if (!gate.ok) throw new SvcError(409, 'budget-exceeded', `The workspace's monthly budget does not allow this call (estimated at most $${estimate.toFixed(4)}): an admin of the workspace can raise the cap.`);
     try {
       const request: LlmRequest = {
         model: body.model, ...(body.system !== undefined ? { system: body.system } : {}), messages,
@@ -205,11 +210,12 @@ async function run(ctx: SvcContext, llm: SvcLlmDeps, body: LlmBody, reply: Fasti
         let res = await attempt();
         let checked = body.schema ? checkAnswer(body.schema, res.text) : null;
         // Only a finished answer is tried again: a cut one (max-tokens), a refusal or another stop is the client's to judge.
-        if (checked?.errors.length && retry && res.stopReason === 'end') {
+        // A schema the validator could not use (`broken`) is not the model's fault: no retry, the answer goes back as it is.
+        if (checked?.errors.length && !checked.broken && retry && res.stopReason === 'end') {
           res = await attempt();
           checked = checkAnswer(body.schema!, res.text);
-          if (checked.errors.length && res.stopReason === 'end') {
-            throw new SvcError(502, 'provider-error', 'The answer did not match the schema, twice.', { details: { schemaErrors: checked.errors } });
+          if (checked.errors.length && !checked.broken && res.stopReason === 'end') {
+            throw new SvcError(502, 'provider-error', 'The answer did not match the schema, twice.', { schemaErrors: checked.errors });
           }
         }
         status = tally.okStatus(res);
@@ -228,13 +234,18 @@ async function run(ctx: SvcContext, llm: SvcLlmDeps, body: LlmBody, reply: Fasti
         status = f.status;
         throw f.error;
       } finally {
-        if (tally.answered) llm.budgets.recordLlm(ws, { provider, model: tally.model, costUsd: tally.cost(), callId, actorId: `client:${ctx.client.id}` });
+        // A paid answer is never lost to bookkeeping: a failure here is logged (sanitized) and the answer still goes back.
+        if (tally.answered) {
+          try { llm.budgets.recordLlm(ws, { provider, model: tally.model, costUsd: tally.cost(), callId, actorId: `client:${ctx.client.id}` }); } catch (err) { llm.logError(err); }
+        }
         const u = tally.usage;
-        llm.calls.add({
-          id: callId, clientId: ctx.client.id, workspaceId: ws, provider, model: tally.model,
-          inputTokens: u.inputTokens, cachedInputTokens: u.cachedInputTokens, outputTokens: u.outputTokens, costUsd: tally.cost(),
-          tags: body.tags ?? {}, status, durationMs: Math.round(performance.now() - started), at: llm.now(),
-        });
+        try {
+          llm.calls.add({
+            id: callId, clientId: ctx.client.id, workspaceId: ws, provider, model: tally.model,
+            inputTokens: u.inputTokens, cachedInputTokens: u.cachedInputTokens, outputTokens: u.outputTokens, costUsd: tally.cost(),
+            tags: body.tags ?? {}, status, durationMs: Math.round(performance.now() - started), at: llm.now(),
+          });
+        } catch (err) { llm.logError(err); }
       }
     } finally {
       gate.release?.();
@@ -316,10 +327,14 @@ async function download(llm: SvcLlmDeps, raw: string, maxBytes: number, signal: 
   }
 }
 
-function checkAnswer(schema: Record<string, unknown>, text: string): { json?: unknown; errors: SchemaMismatch[] } {
+/**
+ * The answer parsed and checked. Never throws: a schema the validator cannot use (the pre-check missed it) gives
+ * `[{ path: '', rule: 'schema' }]` with `broken`, which is never retried.
+ */
+export function checkAnswer(schema: Record<string, unknown>, text: string): { json?: unknown; errors: SchemaMismatch[]; broken?: true } {
   let json: unknown;
   try { json = JSON.parse(text); } catch { return { errors: [{ path: '', rule: 'json' }] }; }
-  return { json, errors: validateAgainst(schema, json) };
+  try { return { json, errors: validateAgainst(schema, json) }; } catch { return { json, errors: [{ path: '', rule: 'schema' }], broken: true }; }
 }
 
 const ZERO: LlmUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 };
@@ -381,7 +396,8 @@ registerSvcRoute({
       'message lists the priced models of the provider); 409 provider-not-configured (no key in the workspace); 409',
       "budget-exceeded; 429 rate-limited (Motion Studio's limit or the provider's, with Retry-After); 502 provider-error (the",
       'provider refused or failed, with providerStatus; or the answer mismatched the schema twice, with',
-      'details.schemaErrors as paths and rules only); 504 timeout; 413 when the body is over 32 MB.',
+      'error.schemaErrors as paths and rules only); 504 timeout; 413 when the body is over 32 MB. A schema with an invalid pattern',
+      'or a $ref that does not resolve inside it is a 400 before any call.',
     ].join(' '),
     responses: { 200: { description: 'The answer, its usage and cost', schema: answerOut } },
   },

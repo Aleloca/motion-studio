@@ -468,14 +468,15 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   });
   // The service API (`/api/svc/v1`): the other platforms' entry, with their own keys.
   const llmFetch: typeof fetch = deps.llm?.fetch ?? ((input, init) => fetch(input, init));
+  const svcLogger = svcLogError(deps.svcLog ?? ((l) => console.error(l)));
   await registerSvcFacade(app, {
     clients: serviceClients, objects: serviceObjects, idempotency: new SvcIdempotency(store.db, now),
-    secret: svcSecret, origin: deps.origin, downloads: downloadsOf, purges: svcPurges, ...(host ? { locks: host.locks } : {}), workspaceExists, now, version, logError: svcLogError(deps.svcLog ?? ((l) => console.error(l))),
+    secret: svcSecret, origin: deps.origin, downloads: downloadsOf, purges: svcPurges, ...(host ? { locks: host.locks } : {}), workspaceExists, now, version, logError: svcLogger,
     dataDir: deps.dataDir,
     llm: {
       // The host's vault when there is one; else (tests of the platform alone) one on the same table, which reads the same keys.
       keyOf: (ws, p) => (host ? host.vaultOf(ws) : new WorkspaceVault(store, deps.secretKey, ws)).get(p),
-      budgets, calls: new LlmCalls(store.db), fetch: llmFetch, now,
+      budgets, calls: new LlmCalls(store.db), fetch: llmFetch, now, logError: svcLogger,
       modules: {
         gemini: deps.llm?.modules?.gemini ?? (deps.llm?.fetch ? makeGemini({ fetch: llmFetch }) : geminiModule),
         anthropic: deps.llm?.modules?.anthropic ?? (deps.llm?.fetch ? makeAnthropic({ fetch: llmFetch }) : anthropicModule),

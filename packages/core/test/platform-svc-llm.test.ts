@@ -17,13 +17,13 @@ import { Budgets } from '../src/platform/budgets.ts';
 import { openPlatformDb, type PlatformDb } from '../src/platform/db.ts';
 import { ServiceClients } from '../src/platform/svc/clients.ts';
 import { LlmCalls } from '../src/platform/svc/llm-calls.ts';
-import { llmLimitsFromEnv } from '../src/platform/svc/routes-llm.ts';
+import { checkAnswer, llmLimitsFromEnv } from '../src/platform/svc/routes-llm.ts';
 import { WorkspaceVault } from '../src/platform/workspace-vault.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { ProviderError } from '../src/providers/http.ts';
 import { costOf, priceOf } from '../src/providers/llm/prices.ts';
 import type { LlmModule, LlmRequest, LlmResult, LlmUsage } from '../src/providers/llm/types.ts';
-import { validateAgainst } from '../src/providers/llm/validate.ts';
+import { schemaProblem, validateAgainst } from '../src/providers/llm/validate.ts';
 import type { Transport } from '../src/providers/safe-fetch.ts';
 
 const PW = 'correct horse battery';
@@ -206,7 +206,8 @@ describe('schema', () => {
     expect(res.statusCode).toBe(502);
     const err = res.json().error;
     expect(err.code).toBe('provider-error');
-    expect(err.details.schemaErrors[0]).toEqual({ path: '', rule: 'required' });
+    expect(err.schemaErrors[0]).toEqual({ path: '', rule: 'required' });
+    expect(err.details).toBeUndefined();
     expect(res.body).not.toContain(MARKER);
     expect(gem.calls).toHaveLength(2);
     expect(rows()[0]).toMatchObject({ status: 'provider-error' });
@@ -236,6 +237,32 @@ describe('schema', () => {
     expect(res.json()).toMatchObject({ stopReason: 'max-tokens', schemaErrors: [{ path: '', rule: 'json' }] });
     expect(res.json().json).toBeUndefined();
     expect(gem.calls).toHaveLength(1);
+  });
+
+  it('a schema the validator cannot use is refused before any call', async () => {
+    const { A } = await setup();
+    for (const schema of [
+      { type: 'object', properties: { a: { type: 'string', pattern: '[' } } },
+      { type: 'object', properties: { a: { $ref: '#/$defs/missing' } } },
+      { type: 'object', patternProperties: { '(': {} } },
+    ]) {
+      const res = await A(simple({ schema }));
+      expect(res.statusCode, JSON.stringify(schema)).toBe(400);
+      expect(res.json().error.code).toBe('invalid-request');
+      expect(res.json().error.message).toMatch(/^schema\//);
+    }
+    expect(gem.calls).toHaveLength(0);
+    expect(rows()).toHaveLength(0);
+    // A $ref that resolves is fine.
+    gem.queue.push({ text: '{"b":"x"}' });
+    expect((await A(simple({ schema: { type: 'object', $defs: { s: { type: 'string' } }, properties: { b: { $ref: '#/$defs/s' } } } }))).statusCode).toBe(200);
+  });
+
+  it('checkAnswer never throws: a schema the validator cannot use is one "schema" error, never retried', () => {
+    expect(schemaProblem({ type: 'object', properties: { a: { pattern: '[' } } })).toBe('/properties/a/pattern: not a valid regular expression');
+    expect(checkAnswer({ type: 'object', properties: { a: { type: 'string', pattern: '[' } } }, '{"a":"x"}')).toEqual({ json: { a: 'x' }, errors: [{ path: '', rule: 'schema' }], broken: true });
+    expect(checkAnswer({ type: 'object', properties: { a: { $ref: '#/$defs/missing' } } }, '{"a":1}')).toMatchObject({ errors: [{ path: '', rule: 'schema' }], broken: true });
+    expect(checkAnswer({ type: 'object' }, 'nope')).toEqual({ errors: [{ path: '', rule: 'json' }] });
   });
 
   it('a schema whose root is not an object is refused', async () => {
@@ -289,6 +316,8 @@ describe('refusals before any provider call', () => {
     const res = await A(simple());
     expect(res.statusCode).toBe(409);
     expect(res.json().error.code).toBe('budget-exceeded');
+    // English whatever the server's language (the tests run in Italian).
+    expect(res.json().error.message).toMatch(/^The workspace's monthly budget does not allow this call \(estimated at most \$\d+\.\d{4}\): an admin of the workspace can raise the cap\.$/);
     expect(gem.calls).toHaveLength(0);
   });
 });
@@ -470,6 +499,24 @@ describe('provider errors', () => {
     expect(rows()[0]!.status).toBe('timeout');
     // The first attempt answered: it is billed.
     expect(usageRows()).toHaveLength(1);
+  });
+
+  it('a paid answer is never lost to bookkeeping: the failure is logged sanitized and the answer goes back', async () => {
+    const { A } = await setup();
+    vi.spyOn(budgets, 'recordLlm').mockImplementation(() => { throw new Error(`db locked ${MARKER}`); });
+    const res = await A(simple());
+    expect(res.statusCode).toBe(200);
+    expect(res.json().text).toBe('hello');
+    expect(rows()).toHaveLength(1);
+    expect(logLines.join('\n')).toMatch(/^svc error: Error/);
+    expect(logLines.join('\n')).not.toContain(MARKER);
+    const add = vi.spyOn(LlmCalls.prototype, 'add').mockImplementation(() => { throw new Error(MARKER); });
+    logLines.length = 0;
+    const res2 = await A(simple());
+    expect(res2.statusCode).toBe(200);
+    expect(logLines).toHaveLength(2);
+    expect(logLines.join('\n')).not.toContain(MARKER);
+    add.mockRestore();
   });
 
   it('nothing of the content reaches the log on an unexpected failure', async () => {
