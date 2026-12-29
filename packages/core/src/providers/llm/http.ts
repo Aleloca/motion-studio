@@ -21,6 +21,40 @@ const ERROR_BODY_MAX = 64 * 1024;
 const DETAIL_MAX = 500;
 
 export async function llmPost(deps: { fetch: typeof fetch }, url: string, headers: Record<string, string>, body: unknown, o: LlmPostOptions): Promise<unknown> {
+  return exchange(deps, url, headers, body, o, async (res) => {
+    const buf = await readBounded(res, JSON_MAX, true);
+    try { return JSON.parse(buf.toString('utf8')) as unknown; }
+    catch { throw new ProviderError(502, `${o.provider} answered something that is not JSON`); }
+  });
+}
+
+/**
+ * The same as `llmPost` for a request sent with `stream: true`: reads the server-sent events to the end (16 MB at most,
+ * under the same deadline) and answers the JSON `data` of each, in order. An `error` event (`{ type: 'error', error:
+ * { message } }`) becomes a `502` with the provider's message only, redacted and cut; an event that is not JSON a `502`
+ * that holds nothing of it.
+ */
+export async function llmPostSse(deps: { fetch: typeof fetch }, url: string, headers: Record<string, string>, body: unknown, o: LlmPostOptions): Promise<unknown[]> {
+  return exchange(deps, url, headers, body, o, async (res) => {
+    const text = (await readBounded(res, JSON_MAX, true)).toString('utf8');
+    const events: unknown[] = [];
+    for (const block of text.replace(/\r\n?/g, '\n').split('\n\n')) {
+      const data = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n');
+      if (!data) continue;
+      let ev: unknown;
+      try { ev = JSON.parse(data); } catch { throw new ProviderError(502, `${o.provider} streamed an event that is not JSON`); }
+      if ((ev as { type?: unknown } | null)?.type === 'error') {
+        const detail = redact(providerMessage(ev), o.secrets).slice(0, DETAIL_MAX);
+        throw new ProviderError(502, redact(`${o.provider} failed while streaming${detail ? `: ${detail}` : ''}`, o.secrets));
+      }
+      events.push(ev);
+    }
+    return events;
+  });
+}
+
+/** Sends the POST under the deadline and hands an OK response to `read`; maps every failure as the header says. */
+async function exchange<T>(deps: { fetch: typeof fetch }, url: string, headers: Record<string, string>, body: unknown, o: LlmPostOptions, read: (res: Response) => Promise<T>): Promise<T> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), o.deadlineMs);
   const signal = AbortSignal.any([o.signal, deadline.signal]);
@@ -41,13 +75,10 @@ export async function llmPost(deps: { fetch: typeof fetch }, url: string, header
       try { text = (await readBounded(res, ERROR_BODY_MAX, false)).toString('utf8'); } catch (e) { if (o.signal.aborted || deadline.signal.aborted) throw failed(e); }
       throw errorFor(res, text, o);
     }
-    let buf: Buffer;
-    try { buf = await readBounded(res, JSON_MAX, true); } catch (e) {
+    try { return await read(res); } catch (e) {
       if (e instanceof TooLarge) throw new ProviderError(502, `${o.provider} answered more than 16 MB`);
       throw failed(e);
     }
-    try { return JSON.parse(buf.toString('utf8')) as unknown; }
-    catch { throw new ProviderError(502, `${o.provider} answered something that is not JSON`); }
   } finally { clearTimeout(timer); }
 }
 

@@ -53,4 +53,34 @@ describe('LLM price list', () => {
     const f = priceOf('gemini', 'gemini-3.5-flash')!;
     expect(estimateUsd(f, 3000, 0, 1000)).toBeCloseTo(0.001 * 1.5 + 0.001 * 7.5, 6);
   });
+
+  it('prices the Anthropic models, their server-side fallbacks and the cheaper siblings', () => {
+    for (const m of ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5']) {
+      const p = priceOf('anthropic', m);
+      expect(p, m).not.toBeNull();
+      expect(p!.cacheWritePerM, m).toBeGreaterThan(p!.inputPerM);
+      expect(p!.accepts.temperature, m).toBe(false);
+    }
+    expect(pricedModels('anthropic')).toContain('claude-opus-5-5');
+  });
+
+  it('costs Anthropic cache reads and writes without counting them twice', () => {
+    const p = priceOf('anthropic', 'claude-opus-5-5')!;
+    // As the module reports it: input_tokens 900 + cache read 100 + cache write 50.
+    const u = usage({ inputTokens: 1_050_000, cachedInputTokens: 100_000, cacheWriteTokens: 50_000, outputTokens: 400_000 });
+    // 900k × $4 + 100k × $0.20 + 50k × $5 + 400k × $20.
+    expect(costOf(p, u)).toBe(11.87);
+    // Thinking is already in Anthropic's output tokens: never billed on top.
+    expect(costOf(p, usage({ outputTokens: 1_000_000, reasoningTokens: 500_000 }))).toBe(20);
+  });
+
+  it("applies Claude Haiku 5.5's dearer prices, cache writes included, over 100,000 prompt tokens", () => {
+    const p = priceOf('anthropic', 'claude-haiku-5-5')!;
+    expect(costOf(p, usage({ inputTokens: 100_000, outputTokens: 1_000_000 }))).toBeCloseTo(0.01 + 0.5, 6);
+    // 100k plain + 50k read + 50k written = 200k prompt: all at the long-context prices.
+    const u = usage({ inputTokens: 200_000, cachedInputTokens: 50_000, cacheWriteTokens: 50_000, outputTokens: 1_000_000 });
+    expect(costOf(p, u)).toBeCloseTo(0.1 * 0.5 + 0.05 * 0.05 + 0.05 * 0.625 + 2.5, 6);
+    // The estimate takes the dearest input price, the long-context cache write.
+    expect(estimateUsd(p, 3_000_000, 0, 0)).toBeCloseTo(1 * 0.625, 6);
+  });
 });

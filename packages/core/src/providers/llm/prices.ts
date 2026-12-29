@@ -7,8 +7,11 @@ export interface ModelPrice {
   /** Writing to a prompt cache (Anthropic); absent: cache writes cost the input price. */
   cacheWritePerM?: number;
   outputPerM: number;
-  /** A dearer tier for the whole call when the prompt is over `aboveTokens` (Gemini Pro). */
-  longContext?: { aboveTokens: number; inputPerM: number; cachedInputPerM: number; outputPerM: number };
+  /**
+   * A dearer tier for the whole call when the prompt (`inputTokens`, cache reads and writes included) is over
+   * `aboveTokens` (Gemini Pro, Claude Haiku 5.5).
+   */
+  longContext?: { aboveTokens: number; inputPerM: number; cachedInputPerM: number; cacheWritePerM?: number; outputPerM: number };
   defaultMaxOutput: number;
   accepts: { images: boolean; pdf: boolean; schema: boolean; temperature: boolean; reasoning: boolean };
 }
@@ -23,7 +26,13 @@ export interface ModelPrice {
 export const REASONING_ON_TOP: Record<LlmProvider, boolean> = { gemini: true, anthropic: false, openai: false };
 
 const GEMINI_PRICING = 'https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing redirects there)';
+const ANTHROPIC_PRICING = 'https://platform.claude.com/docs/en/about-claude/pricing ("Model pricing")';
 const all = { images: true, pdf: true, schema: true, reasoning: true };
+/**
+ * Claude models from 4.7 on refuse `temperature` (Claude Sonnet 5.5 and Claude Haiku 5.5 refuse any non-default value): it
+ * is never sent. Effort (`output_config.effort`) is accepted by all of them.
+ */
+const claude = { ...all, temperature: false };
 
 /**
  * The price list. Standard (paid tier) prices; only models listed here can be called. Every entry gives the day and the
@@ -58,7 +67,30 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
     provider: 'gemini', inputPerM: 0.3, cachedInputPerM: 0.03, outputPerM: 2.5,
     defaultMaxOutput: 8_000, accepts: { ...all, temperature: true },
   },
-  // ── Anthropic (Task 6) ────────────────────────────────────────────────────────────────────────────────────────────
+  // ── Anthropic ─────────────────────────────────────────────────────────────────────────────────────────────────────
+  // All figures 2026-12-29, ANTHROPIC_PRICING: base input, 5-minute cache write (the only kind the module asks for:
+  // `cache_control: { type: 'ephemeral' }` with no ttl), cache hit, output. Thinking is billed inside the output tokens.
+  // Which model answers after a server-side fallback: 2026-12-29,
+  // https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/fallback-models ("Permitted
+  // fallback models": Claude Opus 5.5 → claude-opus-5, claude-opus-4-8; Claude Sonnet 5.5 → claude-sonnet-5; Claude
+  // Haiku 5.5 → none).
+  // "Claude Opus 5.5": $4 / $5 / $0.20 (0.05x) / $20. Full 1M context at the standard price.
+  'claude-opus-5-5': { provider: 'anthropic', inputPerM: 4, cacheWritePerM: 5, cachedInputPerM: 0.2, outputPerM: 20, defaultMaxOutput: 16_000, accepts: claude },
+  // "Claude Opus 5" (fallback of Opus 5.5): $5 / $6.25 / $0.50 / $25.
+  'claude-opus-5': { provider: 'anthropic', inputPerM: 5, cacheWritePerM: 6.25, cachedInputPerM: 0.5, outputPerM: 25, defaultMaxOutput: 16_000, accepts: claude },
+  // "Claude Opus 4.8" (fallback of Opus 5.5): $5 / $6.25 / $0.50 / $25.
+  'claude-opus-4-8': { provider: 'anthropic', inputPerM: 5, cacheWritePerM: 6.25, cachedInputPerM: 0.5, outputPerM: 25, defaultMaxOutput: 16_000, accepts: claude },
+  // "Claude Sonnet 5.5" (the cheaper sibling): $2 / $2.50 / $0.10 (0.05x) / $10.
+  'claude-sonnet-5-5': { provider: 'anthropic', inputPerM: 2, cacheWritePerM: 2.5, cachedInputPerM: 0.1, outputPerM: 10, defaultMaxOutput: 16_000, accepts: claude },
+  // "Claude Sonnet 5" (fallback of Sonnet 5.5): $2 / $2.50 / $0.20 / $10 (the introductory price became the standard one).
+  'claude-sonnet-5': { provider: 'anthropic', inputPerM: 2, cacheWritePerM: 2.5, cachedInputPerM: 0.2, outputPerM: 10, defaultMaxOutput: 16_000, accepts: claude },
+  // "Claude Haiku 5.5" (the cheapest sibling): up to 100,000 prompt tokens $0.10 / $0.125 / $0.01 / $0.50; over that
+  // (cache reads and writes count in the prompt) $0.50 / $0.625 / $0.05 / $2.50 for the whole request.
+  'claude-haiku-5-5': {
+    provider: 'anthropic', inputPerM: 0.1, cacheWritePerM: 0.125, cachedInputPerM: 0.01, outputPerM: 0.5,
+    longContext: { aboveTokens: 100_000, inputPerM: 0.5, cacheWritePerM: 0.625, cachedInputPerM: 0.05, outputPerM: 2.5 },
+    defaultMaxOutput: 8_000, accepts: claude,
+  },
 };
 
 export function priceOf(provider: LlmProvider, model: string): ModelPrice | null {
@@ -81,7 +113,7 @@ export function costOf(price: ModelPrice, u: LlmUsage): number {
   const tier = price.longContext && u.inputTokens > price.longContext.aboveTokens ? price.longContext : price;
   const plainInput = Math.max(0, u.inputTokens - u.cachedInputTokens - u.cacheWriteTokens);
   const output = u.outputTokens + (REASONING_ON_TOP[price.provider] ? u.reasoningTokens : 0);
-  const writePerM = price.cacheWritePerM ?? tier.inputPerM;
+  const writePerM = tier.cacheWritePerM ?? tier.inputPerM;
   return round((plainInput * tier.inputPerM + u.cachedInputTokens * tier.cachedInputPerM + u.cacheWriteTokens * writePerM + output * tier.outputPerM) / 1e6);
 }
 
@@ -94,7 +126,7 @@ const TOKENS_PER_PART = 1_600;
  */
 export function estimateUsd(price: ModelPrice, textChars: number, parts: number, maxOutputTokens: number): number {
   const input = Math.ceil(textChars / 3) + parts * TOKENS_PER_PART;
-  const inPerM = Math.max(price.inputPerM, price.longContext?.inputPerM ?? 0, price.cacheWritePerM ?? 0);
+  const inPerM = Math.max(price.inputPerM, price.longContext?.inputPerM ?? 0, price.cacheWritePerM ?? 0, price.longContext?.cacheWritePerM ?? 0);
   const outPerM = Math.max(price.outputPerM, price.longContext?.outputPerM ?? 0);
   return round((input * inPerM + maxOutputTokens * outPerM) / 1e6);
 }
