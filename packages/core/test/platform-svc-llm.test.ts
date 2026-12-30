@@ -21,8 +21,8 @@ import { checkAnswer, llmLimitsFromEnv } from '../src/platform/svc/routes-llm.ts
 import { WorkspaceVault } from '../src/platform/workspace-vault.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { ProviderError } from '../src/providers/http.ts';
-import { costOf, priceOf } from '../src/providers/llm/prices.ts';
-import type { LlmModule, LlmRequest, LlmResult, LlmUsage } from '../src/providers/llm/types.ts';
+import { costOf, estimateUsd, priceOf } from '../src/providers/llm/prices.ts';
+import { LlmPaidError, type LlmModule, type LlmRequest, type LlmResult, type LlmUsage } from '../src/providers/llm/types.ts';
 import { schemaProblem, validateAgainst } from '../src/providers/llm/validate.ts';
 import type { Transport } from '../src/providers/safe-fetch.ts';
 
@@ -68,6 +68,7 @@ function fake(): Fake {
 
 let gem: Fake;
 let ant: Fake;
+let oai: Fake;
 let budgets: Budgets;
 
 beforeEach(() => {
@@ -78,6 +79,7 @@ beforeEach(() => {
   site = new Map();
   gem = fake();
   ant = fake();
+  oai = fake();
 });
 afterEach(async () => {
   await app?.close();
@@ -87,14 +89,18 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function setup(opts: { limits?: Record<string, number>; keys?: Array<'gemini' | 'anthropic'>; listen?: boolean } = {}) {
+async function setup(opts: { limits?: Record<string, number>; keys?: Array<'gemini' | 'anthropic' | 'openai'>; listen?: boolean; fetch?: typeof fetch } = {}) {
   p = openPlatformDb(dir);
   budgets = new Budgets(p, new AuditLog(p, now), now);
   const errors: unknown[] = [];
   app = await buildPlatformApp({
     dataDir: dir, secretKey: key, insecureCookies: true, now, budgets,
     logError: (e) => { errors.push(e); }, svcLog: (l) => { logLines.push(l); },
-    llm: { modules: { gemini: gem, anthropic: ant }, download: { transport, lookup }, limits: opts.limits ?? {} },
+    llm: {
+      // With `fetch`, the real Gemini module on that fetch (the fakes stay for the other providers).
+      modules: opts.fetch ? { anthropic: ant, openai: oai } : { gemini: gem, anthropic: ant, openai: oai },
+      download: { transport, lookup }, limits: opts.limits ?? {}, ...(opts.fetch ? { fetch: opts.fetch } : {}),
+    },
   });
   const acc = new Accounts(p, key);
   const wss = new Workspaces(p, dir);
@@ -102,7 +108,7 @@ async function setup(opts: { limits?: Record<string, number>; keys?: Array<'gemi
   const user = (await acc.acceptInvite(token, { name: 'N', password: PW })).user;
   const ws = wss.create('A', user.id).id;
   const vault = new WorkspaceVault(p, key, ws);
-  for (const k of opts.keys ?? ['gemini', 'anthropic']) await vault.set(k, `${k}-secret-key-123`);
+  for (const k of opts.keys ?? ['gemini', 'anthropic', 'openai']) await vault.set(k, `${k}-secret-key-123`);
   const clients = new ServiceClients(p.db, key, now);
   const a = clients.create(ws, 'Trion', user.id, null);
   const A = (payload: unknown, headers: Record<string, string> = {}) =>
@@ -283,7 +289,9 @@ describe('refusals before any provider call', () => {
       return res.json().error as { message: string; details?: unknown };
     };
     const openai = await check(simple({ provider: 'openai', model: 'gpt-5' }), 400, 'model-not-priced');
-    expect(openai.message).not.toMatch(/gemini|claude|gpt-/);
+    expect(openai.message).toContain('chat-latest');
+    expect(openai.message).not.toMatch(/gemini|claude/);
+    await check(simple({ provider: 'openai', model: 'chat-latest' }), 409, 'provider-not-configured');
     const unknown = await check(simple({ model: 'gemini-unknown' }), 400, 'model-not-priced');
     expect(unknown.message).toContain('gemini-3.5-flash');
     expect(unknown.message).not.toContain('claude');
@@ -399,7 +407,9 @@ describe('limits', () => {
   });
 
   it('llmLimitsFromEnv reads the overrides and keeps the defaults', () => {
-    expect(llmLimitsFromEnv({})).toEqual({ rpm: 600, perClient: 12, server: 16, bodyBytes: 32 * MB, deadlineMs: 300_000 });
+    expect(llmLimitsFromEnv({})).toEqual({ rpm: 600, perClient: 12, server: 16, bodyBytes: 32 * MB, deadlineMs: 300_000, audioDeadlineMs: 600_000 });
+    expect(llmLimitsFromEnv({ SVC_LLM_AUDIO_DEADLINE_MS: '900000' }).audioDeadlineMs).toBe(900_000);
+    expect(llmLimitsFromEnv({ SVC_LLM_AUDIO_DEADLINE_MS: 'soon' }).audioDeadlineMs).toBe(600_000);
     expect(llmLimitsFromEnv({ SVC_LLM_RPM: '1200', SVC_LLM_CONCURRENT: '40', SVC_LLM_SERVER_CONCURRENT: 'x' })).toMatchObject({ rpm: 1200, perClient: 40, server: 16 });
   });
 });
@@ -631,6 +641,261 @@ describe('openapi', () => {
     const op = doc.paths['/llm'].post;
     expect(op.parameters ?? []).toEqual([]);
     expect(JSON.stringify(op)).toContain('model-not-priced');
+    for (const word of ['tool-not-supported', 'part-not-supported', 'OpenAI', 'web search', 'audio', '600 s', 'search-unfinished']) expect(JSON.stringify(op)).toContain(word);
+    expect(doc.paths['/llm'].post.responses['200'].content['application/json'].schema.properties.provider.enum).toContain('openai');
     expect(op.requestBody).toBeTruthy();
+  });
+});
+
+describe('delivery 2: web search, OpenAI, audio', () => {
+  const claude = (extra: Record<string, unknown> = {}) => simple({ provider: 'anthropic', model: 'claude-opus-5-5', ...extra });
+  const search = (extra: Record<string, unknown> = {}) => ({ type: 'web_search', ...extra });
+  const audioPart = (bytes: Buffer, mediaType = 'audio/webm') => ({ type: 'audio', data: bytes.toString('base64'), mediaType });
+  const OPUS = Buffer.from(`OggS-webm-${MARKER}`);
+  /** Waits for a condition with real `setImmediate` turns (fake timers fake only `setTimeout`). */
+  const until = async (cond: () => boolean) => { for (let i = 0; i < 10_000 && !cond(); i++) await new Promise((r) => setImmediate(r)); expect(cond()).toBe(true); };
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('web search on Anthropic answers sources and the search cost; the row and /usage count the searches', async () => {
+    const { a, A } = await setup();
+    const sources = [{ url: 'https://a.test/1', title: 'A', pageAge: '2 days ago' }, { url: 'https://b.test/2' }];
+    ant.queue.push({ text: 'Found it', sources, usage: { ...usage(2000, 300), webSearches: 3 } });
+    const res = await A(claude({ tools: [search({ location: { country: 'IT', city: 'Milano' } })] }));
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json();
+    const price = priceOf('anthropic', 'claude-opus-5-5')!;
+    const cost = Math.round((costOf(price, usage(2000, 300)) + (3 * 10) / 1000) * 1e6) / 1e6;
+    expect(body.sources).toEqual(sources);
+    expect(body.usage).toEqual({ inputTokens: 2000, outputTokens: 300, cachedInputTokens: 0, reasoningTokens: 0, webSearches: 3 });
+    expect(body.costUsd).toBe(cost);
+    expect(ant.calls[0]!.req.tools).toEqual([{ type: 'web_search', maxUses: 5, location: { country: 'IT', city: 'Milano' } }]);
+    expect(rows()[0]).toMatchObject({ provider: 'anthropic', web_searches: 3, cost_usd: cost, status: 'ok' });
+    const u = (await app.inject({ method: 'GET', url: '/api/svc/v1/usage', headers: { authorization: `Bearer ${a.key}` } })).json();
+    expect(u.llm.groups).toEqual([expect.objectContaining({ webSearches: 3, costUsd: cost })]);
+    // Without web search: no sources, no webSearches, and no tools to the module.
+    ant.queue.push({ sources });
+    const plain = (await A(claude())).json();
+    expect(plain.sources).toBeUndefined();
+    expect(plain.usage.webSearches).toBeUndefined();
+    expect(ant.calls[1]!.req.tools).toBeUndefined();
+    expect(rows().find((r) => r.id === plain.callId)).toMatchObject({ web_searches: 0 });
+    // maxUses is passed as sent.
+    expect((await A(claude({ tools: [search({ maxUses: 12 })] }))).statusCode).toBe(200);
+    expect(ant.calls[2]!.req.tools).toEqual([{ type: 'web_search', maxUses: 12 }]);
+  });
+
+  it('refusals before any call: tools and parts a provider does not take, bad tools', async () => {
+    // No key at all: a refusal after the key lookup would be a 409 provider-not-configured.
+    const { A } = await setup({ keys: [] });
+    const gate = vi.spyOn(budgets, 'check');
+    const check = async (payload: unknown, code: string) => {
+      const res = await A(payload);
+      expect(res.statusCode, `${JSON.stringify(payload).slice(0, 200)} → ${res.body}`).toBe(400);
+      expect(res.json().error.code).toBe(code);
+    };
+    await check(simple({ tools: [search()] }), 'tool-not-supported');
+    await check(claude({ tools: [search()], schema: SCHEMA }), 'tool-not-supported');
+    await check(simple({ provider: 'openai', model: 'chat-latest', tools: [search()], schema: SCHEMA }), 'tool-not-supported');
+    await check({ ...claude(), messages: [{ role: 'user', content: [audioPart(OPUS)] }] }, 'part-not-supported');
+    await check({ ...simple({ provider: 'openai', model: 'chat-latest' }), messages: [{ role: 'user', content: [audioPart(OPUS)] }] }, 'part-not-supported');
+    await check({ ...simple({ provider: 'openai', model: 'chat-latest' }), messages: [{ role: 'user', content: [{ type: 'image', data: PNG.toString('base64'), mediaType: 'image/png' }] }] }, 'part-not-supported');
+    await check({ ...simple({ provider: 'openai', model: 'chat-latest' }), messages: [{ role: 'user', content: [{ type: 'pdf', url: 'https://cdn.test/a.pdf' }] }] }, 'part-not-supported');
+    await check(claude({ tools: [search(), search()] }), 'invalid-request');
+    await check(claude({ tools: [search({ maxUses: 21 })] }), 'invalid-request');
+    await check(claude({ tools: [search({ maxUses: 0 })] }), 'invalid-request');
+    await check(claude({ tools: [{ type: 'web_fetch' }] }), 'invalid-request');
+    await check(claude({ tools: [search({ location: { country: 'Italy' } })] }), 'invalid-request');
+    expect(gem.calls.length + ant.calls.length + oai.calls.length).toBe(0);
+    expect(gate).not.toHaveBeenCalled();
+    expect(rows()).toHaveLength(0);
+  });
+
+  it('audio/webm;codecs=opus is accepted and reaches Gemini as audio/webm; an unknown type is a 400', async () => {
+    const { A } = await setup();
+    const res = await A({ ...simple(), messages: [{ role: 'user', content: [{ type: 'text', text: 'Transcribe' }, audioPart(OPUS, 'audio/webm;codecs=opus')] }] });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(gem.calls[0]!.req.messages[0]!.parts[1]).toEqual({ type: 'audio', bytes: OPUS, mediaType: 'audio/webm' });
+    expect((await A({ ...simple(), messages: [{ role: 'user', content: [audioPart(OPUS, ' Audio/OGG ; codecs=opus')] }] })).statusCode).toBe(200);
+    expect(gem.calls[1]!.req.messages[0]!.parts[0]).toMatchObject({ mediaType: 'audio/ogg' });
+    expect((await A({ ...simple(), messages: [{ role: 'user', content: [audioPart(OPUS, 'audio/mp3')] }] })).statusCode).toBe(200);
+    expect(gem.calls[2]!.req.messages[0]!.parts[0]).toMatchObject({ mediaType: 'audio/mp3' });
+    for (const mediaType of ['audio/x-unknown', 'video/webm', 'x'.repeat(101)]) {
+      const bad = await A({ ...simple(), messages: [{ role: 'user', content: [audioPart(OPUS, mediaType)] }] });
+      expect(bad.statusCode, mediaType).toBe(400);
+      expect(bad.json().error.code).toBe('invalid-request');
+    }
+    expect(gem.calls).toHaveLength(3);
+  });
+
+  it('audio caps: 20 MB per part, 20 MB with the pictures and PDFs', async () => {
+    const { A } = await setup();
+    const big = await A({ ...simple(), messages: [{ role: 'user', content: [audioPart(Buffer.alloc(21 * MB, 1))] }] });
+    expect(big.statusCode).toBe(400);
+    expect(big.json().error.code).toBe('invalid-request');
+    expect(big.json().error.message).toContain('at most 20 MB');
+    const mixed = await A({ ...simple(), messages: [{ role: 'user', content: [audioPart(Buffer.alloc(12 * MB, 1)), { type: 'image', data: Buffer.alloc(9 * MB, 1).toString('base64'), mediaType: 'image/png' }] }] });
+    expect(mixed.statusCode).toBe(400);
+    expect(mixed.json().error.code).toBe('invalid-request');
+    expect(gem.calls).toHaveLength(0);
+    // 19 MB of audio alone is fine.
+    expect((await A({ ...simple(), messages: [{ role: 'user', content: [audioPart(Buffer.alloc(19 * MB, 1))] }] })).statusCode).toBe(200);
+  });
+
+  it('audio by url: the type from the request, else the response content-type', async () => {
+    const { A } = await setup();
+    site.set('https://cdn.test/a.ogg', { body: OPUS, type: 'audio/ogg; codecs=opus' });
+    site.set('https://cdn.test/a.bin', { body: OPUS, type: 'application/octet-stream' });
+    const res = await A({ ...simple(), messages: [{ role: 'user', content: [{ type: 'audio', url: 'https://cdn.test/a.ogg' }, { type: 'audio', url: 'https://cdn.test/a.bin', mediaType: 'audio/webm;codecs=opus' }] }] });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(gem.calls[0]!.req.messages[0]!.parts).toEqual([{ type: 'audio', bytes: OPUS, mediaType: 'audio/ogg' }, { type: 'audio', bytes: OPUS, mediaType: 'audio/webm' }]);
+    const bad = await A({ ...simple(), messages: [{ role: 'user', content: [{ type: 'audio', url: 'https://cdn.test/a.bin' }] }] });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error.message).toContain('messages.0.content.0.url');
+  });
+
+  it('the deadline is 600 s with audio, 300 s without', async () => {
+    const { A } = await setup();
+    const hang = (_req: LlmRequest, signal: AbortSignal) => new Promise<Partial<LlmResult>>((_r, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    gem.queue.push(hang, hang);
+    let text: Awaited<ReturnType<typeof A>> | undefined;
+    void A(simple()).then((r) => { text = r; });
+    await until(() => gem.calls.length === 1);
+    await vi.advanceTimersByTimeAsync(299_000);
+    expect(text).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await until(() => text !== undefined);
+    expect(text!.statusCode).toBe(504);
+    expect(text!.json().error).toMatchObject({ code: 'timeout', message: 'The call took over 300 s.' });
+    let audio: Awaited<ReturnType<typeof A>> | undefined;
+    void A({ ...simple(), messages: [{ role: 'user', content: [audioPart(OPUS)] }] }).then((r) => { audio = r; });
+    await until(() => gem.calls.length === 2);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(audio).toBeUndefined();
+    expect(gem.calls[1]!.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(300_000);
+    await until(() => audio !== undefined);
+    expect(audio!.statusCode).toBe(504);
+    expect(audio!.json().error.message).toBe('The call took over 600 s.');
+    expect(rows().map((r) => r.status)).toEqual(['timeout', 'timeout']);
+  });
+
+  it('a text call is cut at 300 s by the route, though the real Gemini module waits 600 s', async () => {
+    let seen: AbortSignal | undefined;
+    const hangingFetch: typeof fetch = (_url, init) => new Promise((_r, reject) => {
+      seen = init!.signal!;
+      seen.addEventListener('abort', () => reject(seen!.reason));
+    });
+    const { A } = await setup({ fetch: hangingFetch });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let res: Awaited<ReturnType<typeof A>> | undefined;
+    void A(simple()).then((r) => { res = r; });
+    await until(() => seen !== undefined);
+    await vi.advanceTimersByTimeAsync(300_000);
+    await until(() => res !== undefined);
+    expect(res!.statusCode).toBe(504);
+    expect(res!.json().error.message).toBe('The call took over 300 s.');
+  });
+
+  it('the platform server sets no request or connection timeout of its own', async () => {
+    await setup();
+    // Node's own default request timeout is 300 s: a 600 s audio call would be cut without this.
+    expect(app.server.requestTimeout).toBe(0);
+    expect(app.server.timeout).toBe(0);
+  });
+
+  it('paid rounds of a failed search are billed; the error carries the reason and no content', async () => {
+    const { A } = await setup();
+    const paidUsage = { ...usage(1000, 100), webSearches: 4 };
+    ant.queue.push(new LlmPaidError(502, 'Anthropic: the search did not finish in 4 rounds', undefined, [{ model: 'claude-opus-5-5', usage: paidUsage }], 'search-unfinished'));
+    const res = await A(claude({ tools: [search()] }));
+    expect(res.statusCode).toBe(502);
+    const body = res.json();
+    expect(body.error).toMatchObject({ code: 'provider-error', reason: 'search-unfinished' });
+    expect(body.text).toBeUndefined();
+    expect(body.sources).toBeUndefined();
+    expect(body.error.sources).toBeUndefined();
+    const cost = costOf(priceOf('anthropic', 'claude-opus-5-5')!, paidUsage);
+    expect(cost).toBeGreaterThan(0.04);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ status: 'provider-error', cost_usd: cost, web_searches: 4, input_tokens: 1000 });
+    expect(usageRows()).toHaveLength(1);
+    expect(usageRows()[0]).toMatchObject({ provider: 'anthropic', cost_usd: cost });
+    // A paid error without a reason has none in the body.
+    ant.queue.push(new LlmPaidError(429, 'Anthropic answered 429', 429, [{ model: 'claude-opus-5-5', usage: paidUsage }], undefined, 9));
+    const r429 = await A(claude({ tools: [search()] }));
+    expect(r429.statusCode).toBe(429);
+    expect(r429.headers['retry-after']).toBe('9');
+    expect(r429.json().error.reason).toBeUndefined();
+    expect(rows().find((r) => r.status === 'rate-limited')).toMatchObject({ web_searches: 4 });
+    expect(usageRows()).toHaveLength(2);
+  });
+
+  it('a paid search cut by the deadline answers 504 and bills the paid rounds', async () => {
+    const { A } = await setup({ limits: { deadlineMs: 80 } });
+    const paidUsage = { ...usage(1000, 100), webSearches: 2 };
+    ant.queue.push((_req, signal) => new Promise((_r, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new LlmPaidError(502, 'Anthropic: interrupted', undefined, [{ model: 'claude-opus-5-5', usage: paidUsage }]), { cause: signal.reason })));
+    }));
+    const res = await A(claude({ tools: [search()] }));
+    expect(res.statusCode).toBe(504);
+    expect(res.json().error.code).toBe('timeout');
+    expect(rows()[0]).toMatchObject({ status: 'timeout', web_searches: 2, cost_usd: costOf(priceOf('anthropic', 'claude-opus-5-5')!, paidUsage) });
+    expect(usageRows()).toHaveLength(1);
+  });
+
+  it('a paid search cut by the client going away is cancelled and bills the paid rounds', async () => {
+    const { a } = await setup();
+    const paidUsage = { ...usage(1000, 100), webSearches: 2 };
+    ant.queue.push((_req, signal) => new Promise((_r, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new LlmPaidError(502, 'Anthropic: interrupted', undefined, [{ model: 'claude-opus-5-5', usage: paidUsage }]), { cause: signal.reason })));
+    }));
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address() as { port: number };
+    const ac = new AbortController();
+    const pending = fetch(`http://127.0.0.1:${addr.port}/api/svc/v1/llm`, {
+      method: 'POST', signal: ac.signal, headers: { authorization: `Bearer ${a.key}`, 'content-type': 'application/json' }, body: JSON.stringify(claude({ tools: [search()] })),
+    }).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(ant.calls).toHaveLength(1));
+    ac.abort();
+    await pending;
+    await vi.waitFor(() => expect(rows()[0]?.status).toBe('cancelled'));
+    expect(rows()[0]).toMatchObject({ web_searches: 2, cost_usd: costOf(priceOf('anthropic', 'claude-opus-5-5')!, paidUsage) });
+    expect(usageRows()).toHaveLength(1);
+    app.server.closeAllConnections();
+  });
+
+  it('OpenAI calls use the openai key and cap; an unpriced answering model is priced as chat-latest', async () => {
+    const { ws, A } = await setup();
+    const gate = vi.spyOn(budgets, 'check');
+    const record = vi.spyOn(budgets, 'recordLlm');
+    const sources = [{ url: 'https://c.test/x', title: 'C' }];
+    oai.queue.push({ model: 'gpt-x-unpriced', text: 'ChatGPT says', sources, usage: { ...usage(1000, 100), webSearches: 2 } });
+    const res = await A(simple({ provider: 'openai', model: 'chat-latest', tools: [search({ location: { country: 'IT' } })] }));
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json();
+    const cost = costOf(priceOf('openai', 'chat-latest')!, { ...usage(1000, 100), webSearches: 2 });
+    expect(body).toMatchObject({ provider: 'openai', model: 'gpt-x-unpriced', text: 'ChatGPT says', sources, costUsd: cost, usage: { webSearches: 2 } });
+    expect(oai.calls[0]!.key).toBe('openai-secret-key-123');
+    expect(oai.calls[0]!.req.tools).toEqual([{ type: 'web_search', maxUses: 5, location: { country: 'IT' } }]);
+    expect(gate).toHaveBeenCalledWith(ws, 'openai', expect.any(Number), expect.anything());
+    expect(record).toHaveBeenCalledWith(ws, expect.objectContaining({ provider: 'openai', model: 'gpt-x-unpriced', costUsd: cost }));
+    expect(rows()[0]).toMatchObject({ provider: 'openai', status: 'ok-unpriced-fallback', web_searches: 2 });
+    expect(usageRows()[0]).toMatchObject({ provider: 'openai', cost_usd: cost });
+  });
+
+  it('estimate: × 4 tokens and maxUses searches on Anthropic, 10 searches on OpenAI', async () => {
+    const { A } = await setup();
+    const gate = vi.spyOn(budgets, 'check');
+    const chars = `Say hi ${MARKER}`.length;
+    expect((await A(claude({ tools: [search({ maxUses: 10 })] }))).statusCode).toBe(200);
+    const ap = priceOf('anthropic', 'claude-opus-5-5')!;
+    expect(gate.mock.calls[0]![2]).toBeCloseTo(4 * estimateUsd(ap, chars, 0, ap.defaultMaxOutput) + (10 * 10) / 1000, 6);
+    expect((await A(simple({ provider: 'openai', model: 'chat-latest', tools: [search({ maxUses: 2 })] }))).statusCode).toBe(200);
+    const op = priceOf('openai', 'chat-latest')!;
+    expect(gate.mock.calls[1]![2]).toBeCloseTo(estimateUsd(op, chars, 0, op.defaultMaxOutput) + (10 * 10) / 1000, 6);
+    // Without search: delivery 1's estimate.
+    expect((await A(claude())).statusCode).toBe(200);
+    expect(gate.mock.calls[2]![2]).toBeCloseTo(estimateUsd(ap, chars, 0, ap.defaultMaxOutput), 6);
   });
 });

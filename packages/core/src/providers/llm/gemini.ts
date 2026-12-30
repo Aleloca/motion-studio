@@ -1,5 +1,5 @@
 import { ProviderError } from '../http.ts';
-import { LLM_DEADLINE_MS, llmPost } from './http.ts';
+import { LLM_AUDIO_DEADLINE_MS, llmPost } from './http.ts';
 import { priceOf } from './prices.ts';
 import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmUsage } from './types.ts';
 
@@ -114,11 +114,12 @@ export function readAnswer(j: GeminiAnswer, requested: string): LlmResult {
   return { text, stopReason: stopReason(raw), providerStopReason: raw, model, usage };
 }
 
+/** Its own deadline defaults to 600 s (it takes audio): the caller's signal is the real cut (300 s, or 600 s with audio). */
 export function makeGemini(deps: { fetch: typeof fetch; deadlineMs?: number }): LlmModule {
   return {
     async call(req, key, signal) {
       const url = `${BASE}/${encodeURIComponent(req.model)}:generateContent`;
-      const j = await llmPost(deps, url, { 'x-goog-api-key': key }, geminiBody(req), { provider: 'Gemini', secrets: [key], signal, deadlineMs: deps.deadlineMs ?? LLM_DEADLINE_MS });
+      const j = await llmPost(deps, url, { 'x-goog-api-key': key }, geminiBody(req), { provider: 'Gemini', secrets: [key], signal, deadlineMs: deps.deadlineMs ?? LLM_AUDIO_DEADLINE_MS });
       if (typeof j !== 'object' || j === null) throw new ProviderError(502, 'Gemini answered something that is not an object');
       return readAnswer(j as GeminiAnswer, req.model);
     },

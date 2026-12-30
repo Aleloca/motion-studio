@@ -55,7 +55,8 @@ import { LlmCalls } from './svc/llm-calls.ts';
 import { WorkspaceVault } from './workspace-vault.ts';
 import { anthropic as anthropicModule, makeAnthropic } from '../providers/llm/anthropic.ts';
 import { gemini as geminiModule, makeGemini } from '../providers/llm/gemini.ts';
-import type { LlmModule } from '../providers/llm/types.ts';
+import { makeOpenAi, openai as openaiModule } from '../providers/llm/openai.ts';
+import type { LlmModule, LlmProvider } from '../providers/llm/types.ts';
 import type { LookupFn, Transport } from '../providers/safe-fetch.ts';
 import { Budgets } from './budgets.ts';
 import { registerCodebaseRoutes } from './codebase-routes.ts';
@@ -149,11 +150,11 @@ export interface PlatformDeps {
   /** Service API, test seam: the first backoff before the sweep retries a failed purge (default 30 s). */
   purgeRetryBaseMs?: number;
   /**
-   * Service API `/llm`, seams for tests: the provider modules (default: the real Gemini and Anthropic modules on `fetch`), the
+   * Service API `/llm`, seams for tests: the provider modules (default: the real Gemini, Anthropic and OpenAI modules on `fetch`), the
    * fetch, the safe download's transport and lookup (the `url` parts), and limits over those of the environment.
    */
   llm?: {
-    modules?: Partial<Record<'gemini' | 'anthropic', LlmModule>>; fetch?: typeof fetch;
+    modules?: Partial<Record<LlmProvider, LlmModule>>; fetch?: typeof fetch;
     download?: { transport?: Transport; lookup?: LookupFn }; limits?: Partial<LlmLimits>;
   };
 }
@@ -349,8 +350,10 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
   // `{ code, error }` shape, except on the preview host, which the platform never answers with its own: a bare 400 there.
   const isPreviewHost = (host: string | undefined) => deps.preview !== undefined && host?.toLowerCase() === new URL(deps.preview.origin()).host.toLowerCase();
   // Decision 2245: a file name in a route parameter may be long (Fastify's default, 100 characters, answers 414).
+  // `requestTimeout` and `connectionTimeout` 0 (Fastify's defaults, set on purpose): no server cut of its own, since a `/llm`
+  // call with audio may last 600 s and has its own deadline.
   const app = Fastify({
-    maxParamLength: 2048,
+    maxParamLength: 2048, requestTimeout: 0, connectionTimeout: 0,
     logger: false, ...(deps.trustProxy ? { trustProxy: deps.trustProxy } : {}),
     frameworkErrors: (err, req, reply) => {
       if (!isPreviewHost(req.headers.host)) { onError(err, req, reply); return; }
@@ -480,6 +483,7 @@ export async function buildPlatformApp(deps: PlatformDeps): Promise<FastifyInsta
       modules: {
         gemini: deps.llm?.modules?.gemini ?? (deps.llm?.fetch ? makeGemini({ fetch: llmFetch }) : geminiModule),
         anthropic: deps.llm?.modules?.anthropic ?? (deps.llm?.fetch ? makeAnthropic({ fetch: llmFetch }) : anthropicModule),
+        openai: deps.llm?.modules?.openai ?? (deps.llm?.fetch ? makeOpenAi({ fetch: llmFetch }) : openaiModule),
       },
       ...(deps.llm?.download ? { download: deps.llm.download } : {}),
       limits: { ...llmLimitsFromEnv(process.env), ...deps.llm?.limits },
