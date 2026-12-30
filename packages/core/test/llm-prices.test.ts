@@ -9,10 +9,10 @@ describe('LLM price list', () => {
     expect(priceOf('gemini', 'gemini-3.5-flash')).not.toBeNull();
     expect(priceOf('gemini', 'gemini-3.1-pro-preview')).not.toBeNull();
     expect(priceOf('openai', 'gpt-x')).toBeNull();
+    expect(priceOf('openai', 'chat-latest')).not.toBeNull();
     // A model is priced for its own provider only.
     expect(priceOf('anthropic', 'gemini-3.5-flash')).toBeNull();
     expect(pricedModels('gemini')).toEqual(expect.arrayContaining(['gemini-3.1-pro-preview', 'gemini-3.5-flash']));
-    expect(pricedModels('openai')).toEqual([]);
   });
 
   it('costs non-cached input, cached input and output from the table entry', () => {
@@ -82,5 +82,43 @@ describe('LLM price list', () => {
     expect(costOf(p, u)).toBeCloseTo(0.1 * 0.5 + 0.05 * 0.05 + 0.05 * 0.625 + 2.5, 6);
     // The estimate takes the dearest input price, the long-context cache write.
     expect(estimateUsd(p, 3_000_000, 0, 0)).toBeCloseTo(1 * 0.625, 6);
+  });
+
+  it('costOf bills audio tokens at the audio price', () => {
+    const p = { ...priceOf('gemini', 'gemini-3.5-flash')!, inputPerM: 1, audioInputPerM: 3, outputPerM: 0, longContext: undefined };
+    expect(costOf(p, usage({ inputTokens: 1_000_000, inputByModality: { text: 400_000, audio: 600_000 } }))).toBe(2.2);
+  });
+
+  it('costOf adds the search fee', () => {
+    const p = { ...priceOf('anthropic', 'claude-sonnet-5-5')!, searchFeePerK: 10 };
+    expect(costOf(p, usage({ webSearches: 3 }))).toBe(0.03);
+  });
+
+  it('every Anthropic model takes web search at $10 per 1,000', () => {
+    for (const m of pricedModels('anthropic')) {
+      const p = priceOf('anthropic', m)!;
+      expect(p.accepts.webSearch, m).toBe(true);
+      expect(p.searchFeePerK, m).toBe(10);
+      expect(p.accepts.audio, m).toBe(false);
+    }
+    for (const m of pricedModels('gemini')) {
+      const p = priceOf('gemini', m)!;
+      expect(p.accepts.webSearch, m).toBe(false);
+      expect(p.accepts.audio, m).toBe(true);
+    }
+  });
+
+  it('OpenAI models are priced, text only', () => {
+    expect(pricedModels('openai')).toContain('chat-latest');
+    for (const m of pricedModels('openai')) {
+      const p = priceOf('openai', m)!;
+      expect(p.accepts, m).toMatchObject({ images: false, pdf: false, audio: false, webSearch: true });
+      expect(p.searchFeePerK, m).toBeGreaterThan(0);
+    }
+  });
+
+  it('estimateUsd adds the searches', () => {
+    const p = priceOf('anthropic', 'claude-sonnet-5-5')!;
+    expect(estimateUsd(p, 0, 0, 0, 5)).toBeCloseTo(5 * p.searchFeePerK! / 1000, 6);
   });
 });
