@@ -8,7 +8,7 @@ export interface PlatformDb {
 }
 
 /** Latest schema version; bump together with a new entry in MIGRATIONS. */
-export const SCHEMA_VERSION = 18;
+export const SCHEMA_VERSION = 19;
 
 const MIGRATIONS: Record<number, string> = {
   1: `
@@ -523,6 +523,10 @@ const MIGRATIONS: Record<number, string> = {
       duration_ms INTEGER NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS svc_llm_calls_client_at ON svc_llm_calls (client_id, at);
+  `,
+  // /llm delivery 2: the web searches a call was billed (searches are paid even when the call fails).
+  19: `
+    ALTER TABLE svc_llm_calls ADD COLUMN web_searches INTEGER NOT NULL DEFAULT 0;
   `,
 };
 

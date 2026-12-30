@@ -246,6 +246,7 @@ async function run(ctx: SvcContext, llm: SvcLlmDeps, body: LlmBody, reply: Fasti
             id: callId, clientId: ctx.client.id, workspaceId: ws, provider, model: tally.model,
             inputTokens: u.inputTokens, cachedInputTokens: u.cachedInputTokens, outputTokens: u.outputTokens, costUsd: tally.cost(),
             tags: body.tags ?? {}, status, durationMs: Math.round(performance.now() - started), at: llm.now(),
+            webSearches: tally.usage.webSearches ?? 0,
           });
         } catch (err) { llm.logError(err); }
       }

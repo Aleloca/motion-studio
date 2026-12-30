@@ -206,7 +206,7 @@ const usageOut = z.object({
     totalUsd: z.number(), calls: z.number(),
     groups: z.array(z.object({
       tags: z.record(z.string(), z.string()), provider: z.string().optional(), model: z.string().optional(),
-      calls: z.number(), inputTokens: z.number(), outputTokens: z.number(), costUsd: z.number(),
+      calls: z.number(), inputTokens: z.number(), outputTokens: z.number(), costUsd: z.number(), webSearches: z.number(),
     })),
   }),
 });
@@ -341,7 +341,7 @@ registerSvcRoute({
     description: 'What each job of this client cost and the total, in USD; narrowed by projectId, creativeId, and from/to (ISO times, on the job\'s start; both ends are included, so from equal to to is one instant). '
       + '`llm` adds the client\'s /llm calls in the same from/to, grouped by `groupBy`: a comma list of `provider`, `model` and tag keys ([a-z][a-z0-9_]{0,31}); without it, one group of all. '
       + 'A group\'s `tags` holds only the tag keys grouped by; a call without such a tag is its own group with the key absent. '
-      + '`calls` and the tokens count only the calls answered (status ok); `costUsd` and `llm.totalUsd` count all the money spent, a cancelled call\'s included (an answer finished but not sent), so a cancelled call adds cost and no call. '
+      + '`calls` and the tokens count only the calls answered (status ok); `costUsd` and `llm.totalUsd` count all the money spent, a cancelled call\'s included (an answer finished but not sent), so a cancelled call adds cost and no call. `webSearches` counts all the web searches billed, failed calls included. '
       + 'projectId and creativeId narrow the jobs only, never `llm`; top-level `totalUsd` and `byJob` are jobs only.',
     responses: { 200: { description: 'The costs', schema: usageOut } },
   },

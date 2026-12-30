@@ -38,9 +38,9 @@ describe('platform db', () => {
     p.close();
   });
 
-  it('v18: gemini and anthropic are accepted as providers of keys and usage, bogus is not', () => {
+  it('v18/v19: gemini and anthropic are accepted as providers of keys and usage, bogus is not', () => {
     const p = openPlatformDb(dir);
-    expect(SCHEMA_VERSION).toBe(18);
+    expect(SCHEMA_VERSION).toBe(19);
     addUser(p.db, 'u');
     p.db.prepare(`INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w', 'W', 'u', 1)`).run();
     for (const prov of ['gemini', 'anthropic']) {
@@ -55,6 +55,22 @@ describe('platform db', () => {
     p.db.prepare(`DELETE FROM workspaces WHERE id = 'w'`).run();
     expect(p.db.prepare('SELECT COUNT(*) AS n FROM svc_llm_calls').get()).toEqual({ n: 0 });
     p.close();
+  });
+
+  it('v19: svc_llm_calls gains web_searches, old rows read 0', () => {
+    const p = openPlatformDb(dir);
+    p.db.exec('DELETE FROM schema_version WHERE version = 19');
+    p.db.exec('ALTER TABLE svc_llm_calls DROP COLUMN web_searches');
+    addUser(p.db, 'u');
+    p.db.prepare(`INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w', 'W', 'u', 1)`).run();
+    p.db.prepare(`INSERT INTO svc_llm_calls (id, client_id, workspace_id, provider, model, input_tokens, cached_input_tokens, output_tokens, cost_usd, tags_json, status, duration_ms, at)
+      VALUES ('l_1', 'c', 'w', 'gemini', 'gemini-3.5-flash', 1, 0, 1, 0.1, '{}', 'ok', 1, 1)`).run();
+    p.close();
+    const q = openPlatformDb(dir);
+    const cols = q.db.prepare(`PRAGMA table_info(svc_llm_calls)`).all() as Array<{ name: string; type: string; notnull: number; dflt_value: string }>;
+    expect(cols.find((c) => c.name === 'web_searches')).toMatchObject({ type: 'INTEGER', notnull: 1, dflt_value: '0' });
+    expect(q.db.prepare(`SELECT web_searches AS n FROM svc_llm_calls WHERE id = 'l_1'`).get()).toEqual({ n: 0 });
+    q.close();
   });
 
   it('migrating twice is a no-op', () => {
@@ -79,7 +95,7 @@ describe('platform db', () => {
   it('v13: the locks of a v12 database are kept, and a lock may now be held via mcp', () => {
     const p = openPlatformDb(dir);
     // Back to v12's table (the old CHECK), with a lock held from the plugin.
-    p.db.exec(`DROP TABLE upload_links; DROP TABLE creative_locks; DELETE FROM schema_version WHERE version >= 13;
+    p.db.exec(`DROP TABLE svc_llm_calls; DROP TABLE upload_links; DROP TABLE creative_locks; DELETE FROM schema_version WHERE version >= 13;
       CREATE TABLE creative_locks (workspace_id TEXT NOT NULL, project TEXT NOT NULL, scope TEXT NOT NULL, holder_id TEXT NOT NULL,
         since INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, takeover_by TEXT, takeover_at INTEGER,
         via TEXT CHECK (via IS NULL OR via = 'plugin'), PRIMARY KEY (workspace_id, project, scope));
@@ -99,7 +115,7 @@ describe('platform db', () => {
     addUser(p.db, 'u1');
     p.db.prepare(`INSERT INTO workspaces (id, name, created_at, created_by) VALUES ('w1','W',1,'u1')`).run();
     // Back to v15's tables (the old CHECKs, no higgsfield_usd), with a key, a budget and two usage rows.
-    p.db.exec(`DROP TABLE workspace_secrets; DROP TABLE workspace_budgets; DROP TABLE workspace_usage; DELETE FROM schema_version WHERE version >= 16;
+    p.db.exec(`DROP TABLE svc_llm_calls; DROP TABLE workspace_secrets; DROP TABLE workspace_budgets; DROP TABLE workspace_usage; DELETE FROM schema_version WHERE version >= 16;
       CREATE TABLE workspace_secrets (workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
         provider TEXT NOT NULL CHECK (provider IN ('openai','elevenlabs','pexels','unsplash')), value_enc TEXT NOT NULL, set_by TEXT,
         set_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, provider));
@@ -146,7 +162,7 @@ describe('platform db', () => {
     const p = openPlatformDb(dir);
     addUser(p.db, 'u1');
     p.db.prepare(`INSERT INTO workspaces (id, name, created_at, created_by) VALUES ('w1','W',1,'u1')`).run();
-    p.db.exec(`DROP TABLE svc_outbox; DROP TABLE svc_idempotency; DROP TABLE service_objects; DROP TABLE service_clients; DELETE FROM schema_version WHERE version >= 17;`);
+    p.db.exec(`DROP TABLE svc_llm_calls; DROP TABLE svc_outbox; DROP TABLE svc_idempotency; DROP TABLE service_objects; DROP TABLE service_clients; DELETE FROM schema_version WHERE version >= 17;`);
     p.close();
     const again = openPlatformDb(dir);
     const names = (again.db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as { name: string }[]).map((r) => r.name);
