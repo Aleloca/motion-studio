@@ -199,12 +199,12 @@ Text is the exception: the brief, caption and composition text of a purged asset
 | `model` | The exact provider id, from the price list. |
 | `system` | Optional system text. |
 | `messages` | 1 to 200 `{ role: 'user' \| 'assistant', content }`, alternating as the provider requires, the last one from the user. `content` is a string or a list of parts. |
-| `schema` | Optional JSON Schema (2020-12) of the answer, an object at the root. The order of `properties` is kept. |
+| `schema` | Optional JSON Schema (2020-12) of the answer, an object at the root. The order of `properties` is kept. For Anthropic every object that does not set `additionalProperties` is sent with `additionalProperties: false`, which its structured outputs require; one that sets it to `true` is refused by Anthropic (`502`). |
 | `schemaName` | `[A-Za-z0-9_-]{1,64}`, default `answer`. |
 | `maxOutputTokens` | 1 to 64,000. Default: the model's own default in the price list. |
 | `temperature` | 0 to 2. Passed only when the model accepts it (`gemini-3.1-pro-preview` and `gemini-3.5-flash-lite`); dropped silently otherwise (every Claude model, `gemini-3.5-flash` and `gemini-3.6-flash`). |
 | `schemaValidation` | `retry` (default) or `none`. |
-| `reasoning` | `none`, `low`, `medium`, `high`. Omitted: the provider's default. Gemini: `none` is a thinking budget of 0, the others the thinking level. Anthropic: `none` sends no effort, the others the effort. |
+| `reasoning` | `none`, `low`, `medium`, `high`. Omitted: the provider's default. Gemini: `none` is a thinking budget of 0, the others the thinking level; Gemini 3.1 Pro and 3.5 Flash-Lite cannot stop thinking, so there `none` is the `low` level. Anthropic: `none` sends no effort, the others the effort. |
 | `cache` | Anthropic prompt caching of the system text and the conversation so far. Default `false`: a single call with a long system text would pay the cache write and never read it. |
 | `fallback` | Anthropic's server-side fallback when the model is overloaded (Claude Opus 5.5, Opus 5 and Sonnet 5.5). Default `true`. |
 | `tags` | Optional, see [Tags](#tags). |

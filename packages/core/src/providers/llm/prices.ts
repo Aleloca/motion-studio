@@ -13,6 +13,11 @@ export interface ModelPrice {
    */
   longContext?: { aboveTokens: number; inputPerM: number; cachedInputPerM: number; cacheWritePerM?: number; outputPerM: number };
   defaultMaxOutput: number;
+  /**
+   * What `reasoning: 'none'` becomes on a model that cannot stop thinking (Gemini answers 400 to `thinkingBudget: 0` on
+   * 3.1 Pro and 3.5 Flash-Lite, live check 2026-12-30): its lowest level.
+   */
+  reasoningNoneAs?: 'low';
   accepts: { images: boolean; pdf: boolean; schema: boolean; temperature: boolean; reasoning: boolean };
 }
 
@@ -45,7 +50,7 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
   'gemini-3.1-pro-preview': {
     provider: 'gemini', inputPerM: 2, cachedInputPerM: 0.2, outputPerM: 12,
     longContext: { aboveTokens: 200_000, inputPerM: 4, cachedInputPerM: 0.4, outputPerM: 18 },
-    defaultMaxOutput: 32_000, accepts: { ...all, temperature: true },
+    defaultMaxOutput: 32_000, reasoningNoneAs: 'low', accepts: { ...all, temperature: true },
   },
   // 2026-12-29, GEMINI_PRICING and https://aistudio.google.com/docs/deprecations: gemini-3.5-flash is deprecated, has no
   // price row of its own, and its endpoint routes every request to gemini-3.6-flash. Priced as "Gemini 3.6 Flash" from
@@ -65,7 +70,7 @@ export const LLM_PRICES: Record<string, ModelPrice> = {
   // audio), output incl. thinking $2.50, context caching $0.03. No long-context tier.
   'gemini-3.5-flash-lite': {
     provider: 'gemini', inputPerM: 0.3, cachedInputPerM: 0.03, outputPerM: 2.5,
-    defaultMaxOutput: 8_000, accepts: { ...all, temperature: true },
+    defaultMaxOutput: 8_000, reasoningNoneAs: 'low', accepts: { ...all, temperature: true },
   },
   // ── Anthropic ─────────────────────────────────────────────────────────────────────────────────────────────────────
   // All figures 2026-12-29, ANTHROPIC_PRICING: base input, 5-minute cache write (the only kind the module asks for:

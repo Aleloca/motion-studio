@@ -45,6 +45,28 @@ const block = (p: LlmPart): Record<string, unknown> => {
   return { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: p.bytes.toString('base64') } };
 };
 
+/**
+ * Structured outputs refuse an object schema that does not set `additionalProperties: false` (live check 2026-12-30:
+ * "For 'object' type, 'additionalProperties' must be explicitly set to false"). A copy of the schema with that set on
+ * every object that leaves it out; a value the client set is kept, and Anthropic judges it.
+ */
+export function closeObjects(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(closeObjects);
+  if (!schema || typeof schema !== 'object') return schema;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    // `properties`, `$defs` and `definitions` map names to schemas: close each value, never the map itself.
+    if ((k === 'properties' || k === '$defs' || k === 'definitions' || k === 'patternProperties') && v && typeof v === 'object' && !Array.isArray(v)) {
+      out[k] = Object.fromEntries(Object.entries(v).map(([n, sub]) => [n, closeObjects(sub)]));
+    } else if (k === 'enum' || k === 'const' || k === 'default' || k === 'examples' || k === 'required') out[k] = v;
+    else out[k] = closeObjects(v);
+  }
+  const s = schema as Record<string, unknown>;
+  const isObject = s.type === 'object' || (Array.isArray(s.type) && s.type.includes('object')) || ('properties' in s && s.type === undefined);
+  if (isObject && !('additionalProperties' in s)) out.additionalProperties = false;
+  return out;
+}
+
 export function anthropicBody(req: LlmRequest): Record<string, unknown> {
   const price = priceOf('anthropic', req.model);
   const messages = req.messages.map((m) => ({ role: m.role, content: m.parts.map(block) }));
@@ -54,7 +76,7 @@ export function anthropicBody(req: LlmRequest): Record<string, unknown> {
     if (last) last.cache_control = EPHEMERAL;
   }
   const outputConfig: Record<string, unknown> = {};
-  if (req.schema) outputConfig.format = { type: 'json_schema', schema: req.schema };
+  if (req.schema) outputConfig.format = { type: 'json_schema', schema: closeObjects(req.schema) };
   // 'none' sends nothing: the model's default (thinking cannot be turned off on Claude Opus 5.5).
   if (req.reasoning && req.reasoning !== 'none' && (price?.accepts.reasoning ?? true)) outputConfig.effort = req.reasoning;
   return {

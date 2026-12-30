@@ -69,6 +69,31 @@ describe('anthropic module', () => {
     expect(s.body.tools).toBeUndefined();
   });
 
+  it('closes every object of the schema with additionalProperties false, as structured outputs require (live check 2026-12-30)', async () => {
+    const f = fakeFetch({ json: message() });
+    const schema = {
+      type: 'object', required: ['ok'],
+      properties: {
+        ok: { type: 'boolean' },
+        list: { type: 'array', items: { type: 'object', properties: { x: { type: 'string' } } } },
+        either: { anyOf: [{ type: 'object', properties: { y: { type: 'number' } } }, { type: 'null' }] },
+        free: { type: 'object', additionalProperties: true },
+      },
+      $defs: { d: { type: 'object', properties: { z: { type: 'string' } } } },
+    };
+    const before = JSON.stringify(schema);
+    await makeAnthropic({ fetch: f.fetch }).call(req({ schema }), KEY, signal());
+    const s = f.sent[0]!.body.output_config.format.schema;
+    expect(s.additionalProperties).toBe(false);
+    expect(s.properties.list.items.additionalProperties).toBe(false);
+    expect(s.properties.either.anyOf[0].additionalProperties).toBe(false);
+    expect(s.properties.either.anyOf[1]).toEqual({ type: 'null' });
+    expect(s.properties.free.additionalProperties).toBe(true); // the client's own choice is kept
+    expect(s.$defs.d.additionalProperties).toBe(false);
+    expect(s.properties.ok).toEqual({ type: 'boolean' });
+    expect(JSON.stringify(schema)).toBe(before); // the request's schema is not changed in place
+  });
+
   it('sends the schema as output_config.format', async () => {
     const f = fakeFetch({ json: message() });
     const schema = {

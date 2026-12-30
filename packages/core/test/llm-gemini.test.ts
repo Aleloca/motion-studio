@@ -95,6 +95,15 @@ describe('gemini module', () => {
     expect(s.properties.a.items.propertyOrdering).toEqual(['q', 'p']);
   });
 
+  it('maps reasoning none to the lowest level on the models that cannot stop thinking (live check 2026-12-30)', async () => {
+    const f = fakeFetch(ok());
+    const g = makeGemini({ fetch: f.fetch });
+    for (const model of ['gemini-3.1-pro-preview', 'gemini-3.5-flash-lite']) {
+      await g.call(req({ model, reasoning: 'none' }), KEY, signal());
+      expect(f.sent.at(-1)!.body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'low' });
+    }
+  });
+
   it('maps reasoning none to thinkingBudget 0', async () => {
     const f = fakeFetch(ok());
     const g = makeGemini({ fetch: f.fetch });

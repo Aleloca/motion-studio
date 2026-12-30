@@ -51,7 +51,8 @@ export function geminiBody(req: LlmRequest): Record<string, unknown> {
     else generationConfig.responseJsonSchema = req.schema;
   }
   if (req.reasoning && (price?.accepts.reasoning ?? true)) {
-    generationConfig.thinkingConfig = req.reasoning === 'none' ? { thinkingBudget: 0 } : { thinkingLevel: req.reasoning };
+    const level = req.reasoning === 'none' ? price?.reasoningNoneAs : req.reasoning;
+    generationConfig.thinkingConfig = level ? { thinkingLevel: level } : { thinkingBudget: 0 };
   }
   return {
     ...(req.system ? { systemInstruction: { parts: [{ text: req.system }] } } : {}),
