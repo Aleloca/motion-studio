@@ -525,6 +525,7 @@ const MIGRATIONS: Record<number, string> = {
     CREATE INDEX IF NOT EXISTS svc_llm_calls_client_at ON svc_llm_calls (client_id, at);
   `,
   // /llm delivery 2: the web searches a call was billed (searches are paid even when the call fails).
+  // SQLite has no ADD COLUMN IF NOT EXISTS: migrate() skips the statement when a rewound test database already has it.
   19: `
     ALTER TABLE svc_llm_calls ADD COLUMN web_searches INTEGER NOT NULL DEFAULT 0;
   `,
@@ -544,7 +545,9 @@ function migrate(db: DatabaseSync): void {
     if (!sql) throw new Error(`Missing platform migration v${v}`);
     db.exec('BEGIN');
     try {
-      db.exec(sql);
+      const hasWebSearches = v === 19
+        && (db.prepare('PRAGMA table_info(svc_llm_calls)').all() as Array<{ name: string }>).some((c) => c.name === 'web_searches');
+      if (!hasWebSearches) db.exec(sql);
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(v);
       db.exec('COMMIT');
     } catch (err) {

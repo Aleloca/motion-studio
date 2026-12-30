@@ -95,7 +95,7 @@ describe('platform db', () => {
   it('v13: the locks of a v12 database are kept, and a lock may now be held via mcp', () => {
     const p = openPlatformDb(dir);
     // Back to v12's table (the old CHECK), with a lock held from the plugin.
-    p.db.exec(`DROP TABLE svc_llm_calls; DROP TABLE upload_links; DROP TABLE creative_locks; DELETE FROM schema_version WHERE version >= 13;
+    p.db.exec(`DROP TABLE upload_links; DROP TABLE creative_locks; DELETE FROM schema_version WHERE version >= 13;
       CREATE TABLE creative_locks (workspace_id TEXT NOT NULL, project TEXT NOT NULL, scope TEXT NOT NULL, holder_id TEXT NOT NULL,
         since INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, takeover_by TEXT, takeover_at INTEGER,
         via TEXT CHECK (via IS NULL OR via = 'plugin'), PRIMARY KEY (workspace_id, project, scope));
@@ -115,7 +115,7 @@ describe('platform db', () => {
     addUser(p.db, 'u1');
     p.db.prepare(`INSERT INTO workspaces (id, name, created_at, created_by) VALUES ('w1','W',1,'u1')`).run();
     // Back to v15's tables (the old CHECKs, no higgsfield_usd), with a key, a budget and two usage rows.
-    p.db.exec(`DROP TABLE svc_llm_calls; DROP TABLE workspace_secrets; DROP TABLE workspace_budgets; DROP TABLE workspace_usage; DELETE FROM schema_version WHERE version >= 16;
+    p.db.exec(`DROP TABLE workspace_secrets; DROP TABLE workspace_budgets; DROP TABLE workspace_usage; DELETE FROM schema_version WHERE version >= 16;
       CREATE TABLE workspace_secrets (workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
         provider TEXT NOT NULL CHECK (provider IN ('openai','elevenlabs','pexels','unsplash')), value_enc TEXT NOT NULL, set_by TEXT,
         set_at INTEGER NOT NULL, PRIMARY KEY (workspace_id, provider));
@@ -162,7 +162,7 @@ describe('platform db', () => {
     const p = openPlatformDb(dir);
     addUser(p.db, 'u1');
     p.db.prepare(`INSERT INTO workspaces (id, name, created_at, created_by) VALUES ('w1','W',1,'u1')`).run();
-    p.db.exec(`DROP TABLE svc_llm_calls; DROP TABLE svc_outbox; DROP TABLE svc_idempotency; DROP TABLE service_objects; DROP TABLE service_clients; DELETE FROM schema_version WHERE version >= 17;`);
+    p.db.exec(`DROP TABLE svc_outbox; DROP TABLE svc_idempotency; DROP TABLE service_objects; DROP TABLE service_clients; DELETE FROM schema_version WHERE version >= 17;`);
     p.close();
     const again = openPlatformDb(dir);
     const names = (again.db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as { name: string }[]).map((r) => r.name);
