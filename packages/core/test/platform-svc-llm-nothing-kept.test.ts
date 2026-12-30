@@ -4,6 +4,9 @@
  * twice, a provider refusal and an unexpected error each carry distinct markers in the system text, the messages, the
  * picture bytes, the downloaded url and the model's answer; afterwards no marker is in the captured output nor in any byte
  * under the data dir (the SQLite file and its WAL included, after VACUUM).
+ *
+ * Delivery 2, Task 7: the same for audio (bytes and a url's path), a web search (`location.city`, the sources' url and
+ * title) and a paid failure whose message quotes the request.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -21,7 +24,7 @@ import { ServiceClients } from '../src/platform/svc/clients.ts';
 import { WorkspaceVault } from '../src/platform/workspace-vault.ts';
 import { Workspaces } from '../src/platform/workspaces.ts';
 import { ProviderError } from '../src/providers/http.ts';
-import type { LlmModule, LlmRequest, LlmResult } from '../src/providers/llm/types.ts';
+import { LlmPaidError, type LlmModule, type LlmRequest, type LlmResult } from '../src/providers/llm/types.ts';
 import type { Transport } from '../src/providers/safe-fetch.ts';
 
 const MARKERS = ['MARKER-S', 'MARKER-M', 'MARKER-P', 'MARKER-U', 'MARKER-A', 'MARKER-E', 'MARKER-X'] as const;
@@ -29,6 +32,10 @@ const PIC_URL = 'https://example.test/MARKER-U.png';
 const PNG_HEAD = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const PICTURE = Buffer.concat([PNG_HEAD, Buffer.from('MARKER-P')]);
 const DOWNLOADED = Buffer.concat([PNG_HEAD, Buffer.from('MARKER-U')]);
+const AUDIO_MARKERS = ['MARKER-D', 'MARKER-L', 'MARKER-C', 'MARKER-R', 'MARKER-T', 'MARKER-G'] as const;
+const AUDIO_URL = 'https://example.test/MARKER-L.mp3';
+const AUDIO_BYTES = Buffer.concat([Buffer.from('ID3'), Buffer.from('MARKER-D')]);
+const AUDIO_DOWNLOADED = Buffer.concat([Buffer.from('ID3'), Buffer.from('MARKER-L-bytes')]);
 const SCHEMA = { type: 'object', required: ['b'], properties: { b: { type: 'integer' } } };
 
 let dir: string;
@@ -39,6 +46,7 @@ let out: string[];
 const lookup = async () => [{ address: '93.184.216.34', family: 4 as const }];
 const transport: Transport = async (url, _init, resolve) => {
   await resolve(url.hostname);
+  if (url.href === AUDIO_URL) return new Response(new Uint8Array(AUDIO_DOWNLOADED), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   if (url.href !== PIC_URL) return new Response('no', { status: 404 });
   return new Response(new Uint8Array(DOWNLOADED), { status: 200, headers: { 'content-type': 'image/png' } });
 };
@@ -180,6 +188,107 @@ describe('/llm keeps nothing', () => {
       expect(files.some((f) => f.file.endsWith('.db') || f.file.endsWith('.sqlite'))).toBe(true);
       for (const { file, text } of files) for (const m of MARKERS) expect(text.includes(m), `${m} in ${file}`).toBe(false);
       for (const { file, text } of files) for (const b of b64s) expect(text.includes(b), `a picture in base64 in ${file}`).toBe(false);
+    };
+    check();
+    await app.close();
+    app = undefined;
+    p.close();
+    p = undefined;
+    check();
+  });
+
+  it('keeps no audio, location or source anywhere, on a success and on a paid failure', async () => {
+    const key = randomBytes(32);
+    const now = () => Date.now();
+    p = openPlatformDb(dir);
+    const budgets = new Budgets(p, new AuditLog(p, now), now);
+    const svcLines: string[] = [];
+    const appErrors: string[] = [];
+    const claudeSeen: LlmRequest[] = [];
+    const claudeQueue: Answer[] = [];
+    const claude: LlmModule = {
+      async call(req) {
+        claudeSeen.push(req);
+        const a = claudeQueue.shift() ?? {};
+        if (a instanceof Error) throw a;
+        return {
+          text: 'Found MARKER-A', stopReason: 'end', providerStopReason: 'end_turn', model: req.model,
+          usage: { inputTokens: 1000, outputTokens: 200, cachedInputTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, webSearches: 2 },
+          sources: [{ url: 'https://src.example/MARKER-R', title: 'Title MARKER-T' }], ...a,
+        };
+      },
+    };
+    app = await buildPlatformApp({
+      dataDir: dir, secretKey: key, insecureCookies: true, now, budgets,
+      logError: (e) => { appErrors.push(inspect(e, { depth: 8 })); }, svcLog: (l) => { svcLines.push(l); },
+      llm: { modules: { gemini: gem, anthropic: claude }, download: { transport, lookup }, limits: {} },
+    });
+    const acc = new Accounts(p, key);
+    const { token } = acc.createInvite({ email: 'kept2@x.test', isAdmin: true, createdBy: null });
+    const user = (await acc.acceptInvite(token, { name: 'N', password: 'correct horse battery' })).user;
+    const ws = new Workspaces(p, dir).create('A', user.id).id;
+    await new WorkspaceVault(p, key, ws).set('gemini', 'gemini-secret-key-123');
+    await new WorkspaceVault(p, key, ws).set('anthropic', 'anthropic-secret-key-123');
+    const client = new ServiceClients(p.db, key, now).create(ws, 'Trion', user.id, null);
+    const post = (payload: Record<string, unknown>) => app!.inject({
+      method: 'POST', url: '/api/svc/v1/llm', headers: { authorization: `Bearer ${client.key}` }, payload,
+    });
+
+    // 1. Audio by bytes (with codec parameters) and by url, on Gemini.
+    const audio = await post({
+      provider: 'gemini', model: 'gemini-3.5-flash',
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: 'Transcribe' },
+        { type: 'audio', data: AUDIO_BYTES.toString('base64'), mediaType: 'audio/mpeg;codecs=x' },
+        { type: 'audio', url: AUDIO_URL },
+      ] }],
+    });
+    expect(audio.statusCode, audio.body).toBe(200);
+    expect(seen[0]!.messages[0]!.parts).toEqual([
+      { type: 'text', text: 'Transcribe' },
+      { type: 'audio', bytes: AUDIO_BYTES, mediaType: 'audio/mpeg' },
+      { type: 'audio', bytes: AUDIO_DOWNLOADED, mediaType: 'audio/mpeg' },
+    ]);
+
+    // 2. A web search on Anthropic: sources come back to the client, and are kept nowhere.
+    const search = await post({
+      provider: 'anthropic', model: 'claude-sonnet-5-5',
+      messages: [{ role: 'user', content: 'Look' }],
+      tools: [{ type: 'web_search', location: { country: 'it', city: 'MARKER-C' } }],
+    });
+    expect(search.statusCode, search.body).toBe(200);
+    expect(search.json().sources).toEqual([{ url: 'https://src.example/MARKER-R', title: 'Title MARKER-T' }]);
+    expect(JSON.stringify(claudeSeen[0]!.tools)).toContain('MARKER-C');
+
+    // 3. A paid failure whose message quotes the request: charged, and nothing of it in any log.
+    claudeQueue.push(new LlmPaidError(502, 'Anthropic quoted "MARKER-G" and https://src.example/MARKER-R', 529,
+      [{ model: 'claude-sonnet-5-5', usage: { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, webSearches: 1 } }],
+      'search-unfinished'));
+    const paid = await post({
+      provider: 'anthropic', model: 'claude-sonnet-5-5',
+      messages: [{ role: 'user', content: 'Look' }],
+      tools: [{ type: 'web_search', location: { city: 'MARKER-C' } }],
+    });
+    expect(paid.statusCode, paid.body).toBe(502);
+    expect(paid.json().error).toMatchObject({ code: 'provider-error', reason: 'search-unfinished' });
+    expect(paid.json()).not.toHaveProperty('sources');
+
+    const rows = p.db.prepare('SELECT status, web_searches AS searches FROM svc_llm_calls ORDER BY at, id').all() as Array<{ status: string; searches: number }>;
+    expect(rows.map((r) => r.status).sort()).toEqual(['ok', 'ok', 'provider-error']);
+    expect(rows.map((r) => r.searches).sort()).toEqual([0, 1, 2]);
+
+    const logged = [...out, ...svcLines, ...appErrors].join('\n');
+    for (const m of AUDIO_MARKERS) expect(logged, `${m} in the output`).not.toContain(m);
+    const b64s = [AUDIO_BYTES, AUDIO_DOWNLOADED].map((b) => b.toString('base64'));
+    for (const b of b64s) expect(logged, 'audio in base64 in the output').not.toContain(b);
+    p.db.exec('VACUUM');
+    const check = () => {
+      const files = bytesUnder(dir);
+      for (const { file, text } of files) {
+        for (const m of AUDIO_MARKERS) expect(text.includes(m), `${m} in ${file}`).toBe(false);
+        for (const b of b64s) expect(text.includes(b), `audio in base64 in ${file}`).toBe(false);
+        expect(text.includes('MARKER-A'), `an answer in ${file}`).toBe(false);
+      }
     };
     check();
     await app.close();
