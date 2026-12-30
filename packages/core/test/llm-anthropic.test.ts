@@ -506,7 +506,7 @@ describe('anthropic module', () => {
       expect(s.usage.webSearches).toBe(0);
     });
 
-    it('rethrows the caller abort as it is, even after a paid round', async () => {
+    it('an abort after a paid round reports the paid ones, with the abort reason as cause', async () => {
       const ac = new AbortController();
       const reason = new Error('cancelled');
       let calls = 0;
@@ -516,6 +516,19 @@ describe('anthropic module', () => {
         ac.abort(reason);
         throw reason;
       }) as unknown as typeof globalThis.fetch;
+      const e = await makeAnthropic({ fetch }).call(search(), KEY, ac.signal).catch((x: unknown) => x) as LlmPaidError;
+      expect(e).toBeInstanceOf(LlmPaidError);
+      expect(e.status).toBe(502);
+      expect(e.message).toBe('Anthropic search interrupted');
+      expect(e.reason).toBeUndefined();
+      expect(e.cause).toBe(reason);
+      expect(e.paid).toEqual([{ model: 'claude-opus-5-5', usage: { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 1 } }]);
+    });
+
+    it('rethrows the caller abort as it is when no round was paid', async () => {
+      const ac = new AbortController();
+      const reason = new Error('cancelled');
+      const fetch = (async () => { ac.abort(reason); throw reason; }) as unknown as typeof globalThis.fetch;
       const e = await makeAnthropic({ fetch }).call(search(), KEY, ac.signal).catch((x: unknown) => x);
       expect(e).toBe(reason);
     });

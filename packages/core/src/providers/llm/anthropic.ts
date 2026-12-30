@@ -241,8 +241,8 @@ const sum = (a: LlmUsage, b: LlmUsage): LlmUsage => ({
  * A web search call (design §4): each `pause_turn` answer goes back unchanged as an assistant turn and the call goes on,
  * 4 rounds at most. Every round is billed: the answer sums the rounds of the model that answered last; a round answered by
  * another model (after a server-side fallback) joins `otherAttempts`, as every round's declined attempts do. A round that
- * fails after a billed one, or a 4th round still paused, throws `LlmPaidError` listing what was billed; the caller's abort
- * goes through as it is.
+ * fails after a billed one, a 4th round still paused, or the caller's abort after a billed round (its reason as `cause`)
+ * throws `LlmPaidError` listing what was billed; an abort before any billed round goes through as it is.
  */
 async function searchRounds(body: Record<string, unknown>, requested: string, signal: AbortSignal, send: (body: Record<string, unknown>) => Promise<AnthropicMessage>): Promise<LlmResult> {
   const rounds: { result: LlmResult; blocks: AnthropicBlock[] }[] = [];
@@ -261,7 +261,14 @@ async function searchRounds(body: Record<string, unknown>, requested: string, si
       turns.push({ role: 'assistant', content: blocks });
     }
   } catch (e) {
-    if (e instanceof LlmPaidError || signal.aborted || !rounds.length || !(e instanceof ProviderError)) throw e;
+    if (e instanceof LlmPaidError || !rounds.length) throw e;
+    // The caller's abort after a billed round: the route tells cancel from timeout by its own signals, the rounds are billed.
+    if (signal.aborted) {
+      const paidError = new LlmPaidError(502, 'Anthropic search interrupted', undefined, paid());
+      paidError.cause = signal.reason ?? e;
+      throw paidError;
+    }
+    if (!(e instanceof ProviderError)) throw e;
     throw new LlmPaidError(e.status, e.message, e.upstreamStatus, paid(), undefined, e.retryAfterSec);
   }
   const last = rounds.at(-1)!.result;
