@@ -1,6 +1,6 @@
 import { ProviderError } from '../http.ts';
 import { redact } from '../../secrets/vault.ts';
-import { LLM_AUDIO_DEADLINE_MS, llmPost } from './http.ts';
+import { LLM_DEADLINE_MS, llmPost } from './http.ts';
 import { priceOf } from './prices.ts';
 import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmSource, LlmUsage, LlmWebSearch } from './types.ts';
 
@@ -12,7 +12,7 @@ import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmSource, LlmUsage, Ll
  * Requests: `input` messages of `input_text` (user) and `output_text` (assistant) parts, `instructions`, `max_output_tokens`,
  * `reasoning.effort`, `text.format` `{ type: 'json_schema', name, schema, strict }`, `store: false` always.
  * Usage: `output_tokens` already holds the reasoning tokens (`REASONING_ON_TOP.openai` is false).
- * Only one search is billed per `search` action; `open_page` and `find_in_page` are not searches.
+ * One search is counted per `search` action that did not fail; `open_page` and `find_in_page` are not searches.
  */
 const RESPONSES_URL = 'https://api.openai.com/v1/responses';
 
@@ -80,7 +80,8 @@ function stopReason(status: string, reason: string, refused: boolean): LlmResult
   return 'other';
 }
 
-export function readResponse(j: unknown, requested: string, secrets: string[] = []): LlmResult {
+/** `searched`: the request had web search, so `webSearches` and `sources` are present even when nothing was found. */
+export function readResponse(j: unknown, requested: string, secrets: string[] = [], searched = false): LlmResult {
   const r = obj(j);
   if (!r) throw new ProviderError(502, 'OpenAI answered something that is not an object');
   const status = typeof r.status === 'string' ? r.status : '';
@@ -102,8 +103,9 @@ export function readResponse(j: unknown, requested: string, secrets: string[] = 
     const o = obj(item);
     if (o?.type === 'web_search_call') {
       sawSearch = true;
+      // A search is an action of type `search` (or none); `open_page` and `find_in_page` are not, nor is a failed call.
       const t = obj(o.action)?.type;
-      if (t !== 'open_page' && t !== 'find_in_page') searches++;
+      if ((t === undefined || t === '' || t === 'search') && o.status !== 'failed') searches++;
       if (Array.isArray(o.action?.sources)) for (const s of o.action.sources) add(obj(s)?.url, obj(s)?.title);
     } else if (o?.type === 'message' && Array.isArray(o.content)) {
       for (const c of o.content as unknown[]) {
@@ -121,18 +123,16 @@ export function readResponse(j: unknown, requested: string, secrets: string[] = 
     text: answer, stopReason: stopReason(status, reason, refused), providerStopReason: status === 'incomplete' && reason ? reason : status,
     model: typeof r.model === 'string' && r.model ? r.model : requested, usage,
   };
-  if (sawSearch || sources.size) { usage.webSearches = searches; result.sources = [...sources.values()]; }
+  if (searched || sawSearch || sources.size) { usage.webSearches = searches; result.sources = [...sources.values()]; }
   return result;
 }
 
 export function makeOpenAi(deps: { fetch: typeof fetch; deadlineMs?: number }): LlmModule {
   return {
     async call(req, key, signal) {
-      const o = { provider: 'OpenAI' as const, secrets: [key], signal, deadlineMs: deps.deadlineMs ?? LLM_AUDIO_DEADLINE_MS };
+      const o = { provider: 'OpenAI' as const, secrets: [key], signal, deadlineMs: deps.deadlineMs ?? LLM_DEADLINE_MS };
       const j = await llmPost(deps, RESPONSES_URL, { authorization: `Bearer ${key}` }, openAiBody(req), o);
-      const result = readResponse(j, req.model, [key]);
-      if (req.tools?.length) { result.usage.webSearches ??= 0; result.sources ??= []; }
-      return result;
+      return readResponse(j, req.model, [key], !!req.tools?.length);
     },
   };
 }

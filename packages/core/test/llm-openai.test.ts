@@ -127,6 +127,29 @@ describe('openai module', () => {
     expect(stop({ status: 'cancelled' })).toEqual(['other', 'cancelled']);
   });
 
+  it('a message refusal part is a refusal', () => {
+    const r = readResponse(response({ output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'no' }] }] }), 'chat-latest');
+    expect(r.stopReason).toBe('refusal');
+    expect(r.text).toBe('');
+  });
+
+  it('counts only searches that did not fail', () => {
+    const r = readResponse(response({ output: [
+      { type: 'web_search_call', status: 'completed', action: { type: 'search' } },
+      { type: 'web_search_call', status: 'failed', action: { type: 'search' } },
+      { type: 'web_search_call', status: 'completed', action: { type: 'find_in_page' } },
+      { type: 'web_search_call', status: 'completed' },
+    ] }), 'chat-latest');
+    expect(r.usage.webSearches).toBe(2);
+  });
+
+  it('honours deps.deadlineMs with a 504', async () => {
+    const fetch = ((_u: string, init: RequestInit) => new Promise((_res, rej) => { init.signal!.addEventListener('abort', () => rej(new Error('aborted'))); })) as unknown as typeof globalThis.fetch;
+    const e = await makeOpenAi({ fetch, deadlineMs: 20 }).call(req(), KEY, signal()).catch((x) => x);
+    expect(e).toBeInstanceOf(ProviderError);
+    expect(e.status).toBe(504);
+  });
+
   it('a failed response is a 502 with the redacted message', () => {
     const e = (() => { try { readResponse(response({ status: 'failed', error: { code: 'server_error', message: `bad ${KEY}` } }), 'chat-latest'); } catch (x) { return x; } })();
     expect(e).toBeInstanceOf(ProviderError);
