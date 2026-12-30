@@ -63,6 +63,39 @@ describe('gemini module', () => {
     expect(s.body.generationConfig.responseMimeType).toBeUndefined();
   });
 
+  it('sends audio inline with its media type', async () => {
+    const f = fakeFetch(ok());
+    const audio = Buffer.from('webm-bytes');
+    await makeGemini({ fetch: f.fetch }).call(req({
+      messages: [{ role: 'user', parts: [{ type: 'text', text: 'Transcribe' }, { type: 'audio', bytes: audio, mediaType: 'audio/webm' }] }],
+    }), KEY, signal());
+    expect(f.sent[0]!.body.contents[0].parts).toEqual([
+      { text: 'Transcribe' },
+      { inlineData: { mimeType: 'audio/webm', data: audio.toString('base64') } },
+    ]);
+  });
+
+  it('reads the audio modality', async () => {
+    const f = fakeFetch(ok({
+      usageMetadata: { promptTokenCount: 910, candidatesTokenCount: 2, promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 900 }, { modality: 'TEXT', tokenCount: 10 }] },
+    }));
+    const r = await makeGemini({ fetch: f.fetch }).call(req(), KEY, signal());
+    expect(r.usage.inputByModality).toEqual({ audio: 900, text: 10 });
+  });
+
+  it('keeps schema order and reasoning none with audio', async () => {
+    const f = fakeFetch(ok({ modelVersion: 'gemini-3.6-flash' }));
+    const schema = { type: 'object', properties: { reasoning: { type: 'string' }, value: { type: 'integer' } }, required: ['reasoning', 'value'], additionalProperties: false };
+    await makeGemini({ fetch: f.fetch }).call(req({
+      model: 'gemini-3.6-flash', schema, reasoning: 'none',
+      messages: [{ role: 'user', parts: [{ type: 'audio', bytes: Buffer.from('x'), mediaType: 'audio/mpeg' }] }],
+    }), KEY, signal());
+    const g = f.sent[0]!.body.generationConfig;
+    expect(Object.keys(g.responseJsonSchema.properties)).toEqual(['reasoning', 'value']);
+    expect(g.responseJsonSchema).toEqual(schema);
+    expect(g.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
+
   it('sends the schema verbatim as responseJsonSchema and keeps the key order', async () => {
     const f = fakeFetch(ok());
     const schema = {

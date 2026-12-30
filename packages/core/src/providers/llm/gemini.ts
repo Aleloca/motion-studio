@@ -23,7 +23,7 @@ const RESPONSE_SCHEMA_ONLY = new Set<string>();
 
 const part = (p: LlmPart): Record<string, unknown> => {
   if (p.type === 'text') return { text: p.text };
-  if (p.type === 'image') return { inlineData: { mimeType: p.mediaType, data: p.bytes.toString('base64') } };
+  if (p.type === 'image' || p.type === 'audio') return { inlineData: { mimeType: p.mediaType, data: p.bytes.toString('base64') } };
   return { inlineData: { mimeType: 'application/pdf', data: p.bytes.toString('base64') } };
 };
 
