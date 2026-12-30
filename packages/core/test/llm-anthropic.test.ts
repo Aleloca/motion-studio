@@ -412,8 +412,8 @@ describe('anthropic module', () => {
       });
       const f = fakeFetch({ json: fellBack }, { json: final });
       const r = await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal());
-      // The fallback block only marks the handover: it is not sent back.
-      expect(f.sent[1]!.body.messages.at(-1)).toEqual({ role: 'assistant', content: pausedContent });
+      // Without a declined part, the content goes back unchanged, the fallback block where it appeared.
+      expect(f.sent[1]!.body.messages.at(-1)).toEqual({ role: 'assistant', content: fellBack.content });
       expect(r.model).toBe('claude-opus-5-5');
       expect(r.usage).toEqual({ inputTokens: 300, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 30, reasoningTokens: 0, webSearches: 2 });
       // Round 1's declined attempt, and round 1's answer by another model, are billed at their own models' prices.
@@ -422,6 +422,74 @@ describe('anthropic module', () => {
         { model: 'claude-opus-5', usage: { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 1 } },
       ]);
       expect(r.text).toBe('Let me search. Answer.');
+    });
+
+    it('sends a turn back after a fallback partway through as the fallback responses page says', async () => {
+      const fallback = { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-5' }, trigger: { type: 'refusal', category: 'cyber' } };
+      const declinedResult = { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_x', content: [{ type: 'web_search_result', url: 'https://x.example/', title: 'X', page_age: null, encrypted_content: 'enc-x' }] };
+      const content = [
+        { type: 'thinking', thinking: 'MARKER-THINK', signature: 'sig' },
+        { type: 'redacted_thinking', data: 'enc' },
+        { type: 'text', text: 'Declined start. ' },
+        { type: 'server_tool_use', id: 'srvtoolu_x', name: 'web_search', input: { query: 'q' } },
+        declinedResult,
+        { type: 'server_tool_use', id: 'srvtoolu_open', name: 'web_search', input: { query: 'q2' } },
+        { type: 'tool_use', id: 'toolu_1', name: 'x', input: {} },
+        { type: 'connector_text', text: 'between' },
+        fallback,
+        { type: 'thinking', thinking: 'after', signature: 'sig2' },
+        ...pausedContent,
+      ];
+      const f = fakeFetch({ json: message({ model: 'claude-opus-5', stop_reason: 'pause_turn', content, usage: searchUsage(100, 20, 1) }) }, { json: final });
+      const r = await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal());
+      expect(f.sent[1]!.body.messages.at(-1)).toEqual({ role: 'assistant', content: [
+        { type: 'text', text: 'Declined start. ' },
+        { type: 'server_tool_use', id: 'srvtoolu_x', name: 'web_search', input: { query: 'q' } },
+        declinedResult,
+        fallback,
+        { type: 'thinking', thinking: 'after', signature: 'sig2' },
+        ...pausedContent,
+      ] });
+      // The answer's text and sources are what follows the last fallback block.
+      expect(r.text).toBe('Let me search. Answer.');
+      expect(r.sources!.map((s) => s.url)).toEqual(['https://a.example/', 'https://b.example/', 'https://c.example/']);
+    });
+
+    it('keeps the code-execution container across rounds', async () => {
+      const f = fakeFetch(
+        { json: { ...paused, container: { id: 'container_1', expires_at: '2026-12-31T12:00:00Z' } } },
+        { json: paused },
+        { json: final },
+      );
+      await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal());
+      expect(f.sent[0]!.body.container).toBeUndefined();
+      expect(f.sent[1]!.body.container).toBe('container_1');
+      // A round that names none keeps the latest one seen.
+      expect(f.sent[2]!.body.container).toBe('container_1');
+
+      const start = { type: 'message_start', message: { ...message({ content: [], stop_reason: null }), container: { id: 'container_s', expires_at: 'x' } } };
+      const round = (stop: string, extra: Record<string, unknown> = {}) => sse([
+        start,
+        { type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use', id: 'srvtoolu_9', name: 'code_execution' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null, ...extra }, usage: { output_tokens: 3 } },
+        { type: 'message_stop' },
+      ]);
+      const g = fakeFetch({ sse: round('pause_turn') }, { sse: round('pause_turn', { container: { id: 'container_d' } }) }, { sse: round('end_turn') });
+      await makeAnthropic({ fetch: g.fetch }).call(search({ maxOutputTokens: 32_000 }), KEY, signal());
+      expect(g.sent[1]!.body.container).toBe('container_s');
+      expect(g.sent[2]!.body.container).toBe('container_d');
+      // A tool block streamed with no input at all gets an empty one.
+      expect(g.sent[1]!.body.messages.at(-1).content).toEqual([{ type: 'server_tool_use', id: 'srvtoolu_9', name: 'code_execution', input: {} }]);
+    });
+
+    it('a later round whose answer is not a message reports the paid ones', async () => {
+      const f = fakeFetch({ json: paused }, { json: { echo: 'MARKER' } });
+      const e = await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal()).catch((x: unknown) => x) as LlmPaidError;
+      expect(e).toBeInstanceOf(LlmPaidError);
+      expect(e.status).toBe(502);
+      expect(e.message).not.toContain('MARKER');
+      expect(e.paid).toHaveLength(1);
     });
 
     it('streams web search and keeps every block whole', async () => {

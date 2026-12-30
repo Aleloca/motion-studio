@@ -1,5 +1,5 @@
 import { ProviderError } from '../http.ts';
-import { LLM_AUDIO_DEADLINE_MS, llmPost, llmPostSse } from './http.ts';
+import { LLM_DEADLINE_MS, llmPost, llmPostSse } from './http.ts';
 import { priceOf } from './prices.ts';
 import { LlmPaidError, type LlmModule, type LlmPart, type LlmRequest, type LlmResult, type LlmSource, type LlmUsage, type LlmWebSearch } from './types.ts';
 
@@ -23,6 +23,11 @@ import { LlmPaidError, type LlmModule, type LlmPart, type LlmRequest, type LlmRe
  *   blocks, and `web_search_tool_result` blocks with a `caller`. `pause_turn`: send the paused assistant content back
  *   unchanged in a new request. Searches billed: `usage.server_tool_use.web_search_requests`. Streaming: a tool's
  *   `input` comes as `input_json_delta` chunks, citations as `citations_delta`, result blocks whole in `content_block_start`.
+ *   "Keep the container": a paused response's `container` (`{ id, … }`) goes back as `container: id` on the next round,
+ *   or that round runs in a new code-execution container.
+ * - `/build-with-claude/refusals-and-fallback/server-side-fallback/responses`, "Send the turn back" (2026-12-31): before
+ *   the last `fallback` block, leave out `thinking`, `redacted_thinking`, `connector_text`, `tool_use`, and a
+ *   `server_tool_use` with no result; keep the rest, the `fallback` blocks where they appeared, and all after the last one.
  *
  * Usage: `input_tokens` leaves out cache reads and cache writes, so `inputTokens` adds them back (types.ts: the whole
  * prompt). Thinking is inside `output_tokens` (`REASONING_ON_TOP.anthropic` is false), so `reasoningTokens` is 0.
@@ -124,7 +129,7 @@ interface AnthropicUsage {
 }
 interface AnthropicIteration extends AnthropicUsage { type?: unknown; model?: unknown }
 interface AnthropicBlock { type?: unknown; text?: unknown; to?: { model?: unknown }; [k: string]: unknown }
-interface AnthropicMessage { model?: unknown; content?: unknown; stop_reason?: unknown; usage?: AnthropicUsage }
+interface AnthropicMessage { model?: unknown; content?: unknown; stop_reason?: unknown; usage?: AnthropicUsage; container?: unknown }
 
 const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
@@ -139,6 +144,25 @@ function answered(blocks: AnthropicBlock[]): AnthropicBlock[] {
   let from = 0;
   blocks.forEach((b, i) => { if (b?.type === 'fallback') from = i + 1; });
   return blocks.slice(from);
+}
+
+/** The id of a message's code-execution container (`{ id, expires_at }`, or the bare id), if any. */
+function containerId(c: unknown): string | undefined {
+  if (typeof c === 'string' && c) return c;
+  const id = (c as { id?: unknown } | null | undefined)?.id;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
+const DROPPED_BEFORE_FALLBACK = new Set(['thinking', 'redacted_thinking', 'connector_text', 'tool_use']);
+
+/** A round's content as the next round sends it back ("Send the turn back"; unchanged when no fallback ran). */
+function sendBack(blocks: AnthropicBlock[]): AnthropicBlock[] {
+  let last = -1;
+  blocks.forEach((b, i) => { if (b?.type === 'fallback') last = i; });
+  if (last < 0) return blocks;
+  const withResult = new Set(blocks.map((b) => b?.tool_use_id).filter((id): id is string => typeof id === 'string'));
+  return blocks.filter((b, i) => i >= last || b?.type === 'fallback'
+    || !(DROPPED_BEFORE_FALLBACK.has(String(b?.type)) || (b?.type === 'server_tool_use' && !withResult.has(String(b.id)))));
 }
 
 export function readMessage(j: AnthropicMessage, requested: string): LlmResult {
@@ -176,7 +200,7 @@ export function accumulate(events: unknown[]): AnthropicMessage {
   let stopped = false;
   for (const e of events as { type?: unknown; [k: string]: any }[]) {
     if (e?.type === 'message_start' && typeof e.message === 'object' && e.message) {
-      msg = { model: e.message.model, stop_reason: e.message.stop_reason };
+      msg = { model: e.message.model, stop_reason: e.message.stop_reason, ...(e.message.container ? { container: e.message.container } : {}) };
       startUsage = { ...(e.message.usage ?? {}) };
     } else if (e?.type === 'content_block_start' && Number.isInteger(e.index) && e.content_block) {
       content[e.index] = { ...e.content_block };
@@ -189,13 +213,17 @@ export function accumulate(events: unknown[]): AnthropicMessage {
       else if (d.type === 'signature_delta' && typeof d.signature === 'string') b.signature = String(b.signature ?? '') + d.signature;
       else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') json.set(e.index, (json.get(e.index) ?? '') + d.partial_json);
       else if (d.type === 'citations_delta' && d.citation) b.citations = [...(Array.isArray(b.citations) ? b.citations : []), d.citation];
-    } else if (e?.type === 'content_block_stop' && Number.isInteger(e.index) && content[e.index] && json.has(e.index)) {
-      const raw = json.get(e.index)!;
+    } else if (e?.type === 'content_block_stop' && Number.isInteger(e.index) && content[e.index]) {
+      const b = content[e.index]!;
+      const raw = json.get(e.index);
       json.delete(e.index);
-      try { content[e.index]!.input = raw.trim() ? JSON.parse(raw) : {}; }
-      catch { throw new ProviderError(502, 'Anthropic streamed a tool input that is not JSON'); }
+      if (raw !== undefined) {
+        try { b.input = raw.trim() ? JSON.parse(raw) : {}; }
+        catch { throw new ProviderError(502, 'Anthropic streamed a tool input that is not JSON'); }
+      } else if ((b.type === 'server_tool_use' || b.type === 'tool_use') && b.input === undefined) b.input = {};
     } else if (e?.type === 'message_delta') {
       if (msg && e.delta && 'stop_reason' in e.delta) msg.stop_reason = e.delta.stop_reason;
+      if (msg && e.delta?.container) msg.container = e.delta.container;
       // Cumulative counts: the latest value of each field wins.
       if (e.usage && typeof e.usage === 'object') deltaUsage = { ...deltaUsage, ...e.usage };
     } else if (e?.type === 'message_stop') stopped = true;
@@ -247,18 +275,20 @@ const sum = (a: LlmUsage, b: LlmUsage): LlmUsage => ({
 async function searchRounds(body: Record<string, unknown>, requested: string, signal: AbortSignal, send: (body: Record<string, unknown>) => Promise<AnthropicMessage>): Promise<LlmResult> {
   const rounds: { result: LlmResult; blocks: AnthropicBlock[] }[] = [];
   const turns: { role: 'assistant'; content: AnthropicBlock[] }[] = [];
+  let container: string | undefined;
   const paid = () => rounds.flatMap(({ result: r }) => [...(r.otherAttempts ?? []), { model: r.model, usage: r.usage }]);
   try {
     for (;;) {
-      const j = await send({ ...body, messages: [...(body.messages as unknown[]), ...turns] });
+      const j = await send({ ...body, messages: [...(body.messages as unknown[]), ...turns], ...(container ? { container } : {}) });
       const result = readMessage(j, requested);
       result.usage.webSearches = n(j.usage?.server_tool_use?.web_search_requests);
-      // The `fallback` block only marks a handover (and what precedes it was declined): the rest goes back unchanged.
-      const blocks = answered(j.content as AnthropicBlock[]);
-      rounds.push({ result, blocks });
+      const content = j.content as AnthropicBlock[];
+      // The answer's sources, like its text, are what follows the last `fallback` block.
+      rounds.push({ result, blocks: answered(content) });
+      container = containerId(j.container) ?? container;
       if (result.providerStopReason !== 'pause_turn') break;
       if (rounds.length === MAX_ROUNDS) throw new LlmPaidError(502, `Anthropic was still searching after ${MAX_ROUNDS} rounds`, undefined, paid(), 'search-unfinished');
-      turns.push({ role: 'assistant', content: blocks });
+      turns.push({ role: 'assistant', content: sendBack(content) });
     }
   } catch (e) {
     if (e instanceof LlmPaidError || !rounds.length) throw e;
@@ -293,8 +323,8 @@ export function makeAnthropic(deps: { fetch: typeof fetch; deadlineMs?: number }
       const body = anthropicBody(req);
       const headers: Record<string, string> = { 'x-api-key': key, 'anthropic-version': VERSION };
       if (useFallback(req)) headers['anthropic-beta'] = FALLBACK_BETA;
-      // Each request's own deadline; the caller's signal (300 s, or 600 s with audio) is the real cut over every round.
-      const o = { provider: 'Anthropic' as const, secrets: [key], signal, deadlineMs: deps.deadlineMs ?? LLM_AUDIO_DEADLINE_MS };
+      // Each request's own deadline (Anthropic takes no audio, so 300 s); the caller's signal is the cut over every round.
+      const o = { provider: 'Anthropic' as const, secrets: [key], signal, deadlineMs: deps.deadlineMs ?? LLM_DEADLINE_MS };
       const send = async (b: Record<string, unknown>): Promise<AnthropicMessage> => {
         const j = b.stream ? accumulate(await llmPostSse(deps, MESSAGES_URL, headers, b, o)) : await llmPost(deps, MESSAGES_URL, headers, b, o);
         if (typeof j !== 'object' || j === null) throw new ProviderError(502, 'Anthropic answered something that is not an object');
