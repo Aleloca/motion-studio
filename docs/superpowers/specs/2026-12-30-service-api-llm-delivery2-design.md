@@ -145,7 +145,7 @@ usage.webSearches?: number                                       // searches bil
   - Tool `web_search_20260318`, name `web_search`, `max_uses`, `user_location`. It is the version Trion uses today.
     Dynamic filtering (the default `allowed_callers`) stays on, as at Trion.
   - `pause_turn`: the server sends the paused assistant content back unchanged and calls again, at most 3 times
-    (4 rounds), as Trion does. Still paused after that: `502 provider-error` with code `search-unfinished`.
+    (4 rounds), as Trion does. Still paused after that: `502 provider-error` with `reason: 'search-unfinished'`.
   - A round that fails (network, `429`, `5xx`) ends the call with that error; there is no restart from round 1. The
     call's deadline (300 s, or 600 s with audio) covers all rounds.
   - Paid but failed: the rounds already answered are billed as delivery 1 bills a failed-but-billed call: one call row
@@ -200,9 +200,9 @@ New codes:
 
 - `400 tool-not-supported`: web search on Gemini, or with a schema.
 - `400 part-not-supported`: a part the model does not take (audio on Anthropic or OpenAI, pictures on OpenAI).
-- `400 too-large`: audio over its cap (the existing code, with the audio limit in the message).
-- `502 provider-error` with `code: 'search-unfinished'` inside `error` when the search turn is still paused after 4
-  rounds.
+- `400 invalid-request`: audio over its cap (the code delivery 1 uses for sizes, with the audio limit in the message).
+- `502 provider-error` with `reason: 'search-unfinished'` at the top of `error` (next to `code`, as delivery 1 puts
+  its extras) when the search turn is still paused after 4 rounds.
 - `504 timeout` uses the 600 s deadline for calls with audio.
 
 ### 7. Nothing kept
