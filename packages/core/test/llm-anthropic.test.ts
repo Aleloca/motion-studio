@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderError } from '../src/providers/http.ts';
 import { makeAnthropic, STREAM_ABOVE_MAX_TOKENS } from '../src/providers/llm/anthropic.ts';
-import type { LlmRequest } from '../src/providers/llm/types.ts';
+import { LlmPaidError, type LlmRequest } from '../src/providers/llm/types.ts';
 
 const KEY = 'sk-ant-api03-secret-key-123';
 
 interface Sent { url: string; headers: Record<string, string>; body: any }
 
 /** Answers each call with the next item of `answers` (the last one repeats): JSON, or an SSE text with `sse`. */
-function fakeFetch(...answers: { status?: number; json?: unknown; sse?: string }[]) {
+function fakeFetch(...answers: { status?: number; json?: unknown; sse?: string; headers?: Record<string, string> }[]) {
   const sent: Sent[] = [];
   const fetch = (async (url: string, init: RequestInit) => {
     sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) });
     const a = answers[Math.min(sent.length - 1, answers.length - 1)]!;
     if (a.sse !== undefined) return new Response(a.sse, { status: a.status ?? 200, headers: { 'content-type': 'text/event-stream' } });
-    return new Response(JSON.stringify(a.json), { status: a.status ?? 200, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify(a.json), { status: a.status ?? 200, headers: { 'content-type': 'application/json', ...a.headers } });
   }) as unknown as typeof globalThis.fetch;
   return { fetch, sent };
 }
@@ -318,5 +318,206 @@ describe('anthropic module', () => {
     expect(e).toBeInstanceOf(ProviderError);
     expect((e as ProviderError).status).toBe(502);
     expect((e as Error).message).not.toContain('MARKER');
+  });
+  describe('web search', () => {
+    const search = (over: Partial<LlmRequest> = {}) => req({ tools: [{ type: 'web_search', maxUses: 10 }], ...over });
+    const searchUsage = (input: number, output: number, searches: number) => ({ input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: searches } });
+    const pausedContent = [
+      { type: 'text', text: 'Let me search. ' },
+      { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'MARKER-QUERY' } },
+      { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [
+        { type: 'web_search_result', url: 'https://a.example/', title: 'A', page_age: '2 days ago', encrypted_content: 'enc-a' },
+        { type: 'web_search_result', url: 'https://b.example/', title: 'B', page_age: null, encrypted_content: 'enc-b' },
+      ] },
+    ];
+    const paused = message({ stop_reason: 'pause_turn', content: pausedContent, usage: searchUsage(100, 20, 1) });
+    const final = message({
+      content: [{ type: 'text', text: 'Answer.', citations: [
+        { type: 'web_search_result_location', url: 'https://b.example/', title: 'B', encrypted_index: 'i1', cited_text: 'MARKER-CITED' },
+        { type: 'web_search_result_location', url: 'https://c.example/', title: 'C', encrypted_index: 'i2', cited_text: 'MARKER-CITED' },
+      ] }],
+      usage: searchUsage(300, 30, 2),
+    });
+
+    it('sends the web search tool', async () => {
+      const f = fakeFetch({ json: message() });
+      await makeAnthropic({ fetch: f.fetch }).call(req({ tools: [{ type: 'web_search', maxUses: 10, location: { country: 'IT', city: 'Milano', timezone: 'Europe/Rome' } }] }), KEY, signal());
+      expect(f.sent[0]!.body.tools).toEqual([
+        { type: 'web_search_20260318', name: 'web_search', max_uses: 10, user_location: { type: 'approximate', country: 'IT', city: 'Milano', timezone: 'Europe/Rome' } },
+      ]);
+      expect(JSON.stringify(f.sent[0]!.body)).not.toContain('allowed_callers');
+      // Without a location, no user_location.
+      await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal());
+      expect(f.sent[1]!.body.tools).toEqual([{ type: 'web_search_20260318', name: 'web_search', max_uses: 10 }]);
+    });
+
+    it('continues after pause_turn with the paused content unchanged', async () => {
+      const f = fakeFetch({ json: paused }, { json: final });
+      const r = await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal());
+      expect(f.sent).toHaveLength(2);
+      const second = f.sent[1]!.body;
+      expect(second.messages).toHaveLength(2);
+      expect(second.messages[0]).toEqual(f.sent[0]!.body.messages[0]);
+      expect(second.messages.at(-1)).toEqual({ role: 'assistant', content: pausedContent });
+      expect(second.tools).toEqual(f.sent[0]!.body.tools);
+      expect(r.text).toBe('Let me search. Answer.');
+      expect(r.stopReason).toBe('end');
+      expect(r.providerStopReason).toBe('end_turn');
+      expect(r.usage).toEqual({ inputTokens: 400, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 50, reasoningTokens: 0, webSearches: 3 });
+      expect(r.sources).toEqual([
+        { url: 'https://a.example/', title: 'A', pageAge: '2 days ago' },
+        { url: 'https://b.example/', title: 'B' },
+        { url: 'https://c.example/', title: 'C' },
+      ]);
+      expect(JSON.stringify(r)).not.toContain('MARKER');
+    });
+
+    it('stops after 4 rounds', async () => {
+      const f = fakeFetch({ json: paused });
+      const e = await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal()).catch((x: unknown) => x) as LlmPaidError;
+      expect(f.sent).toHaveLength(4);
+      expect(e).toBeInstanceOf(LlmPaidError);
+      expect(e.status).toBe(502);
+      expect(e.reason).toBe('search-unfinished');
+      const usage = { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 1 };
+      expect(e.paid).toEqual([1, 2, 3, 4].map(() => ({ model: 'claude-opus-5-5', usage })));
+      expect(e.message).not.toContain('MARKER');
+      // Each continuation carries every paused round so far.
+      expect(f.sent[3]!.body.messages.slice(1)).toEqual([1, 2, 3].map(() => ({ role: 'assistant', content: pausedContent })));
+    });
+
+    it('a failing later round reports the paid ones', async () => {
+      const f = fakeFetch({ json: paused }, { status: 429, json: { type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } }, headers: { 'retry-after': '7' } });
+      const e = await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal()).catch((x: unknown) => x) as LlmPaidError;
+      expect(e).toBeInstanceOf(LlmPaidError);
+      expect(e.status).toBe(429);
+      expect(e.upstreamStatus).toBe(429);
+      expect(e.retryAfterSec).toBe(7);
+      expect(e.reason).toBeUndefined();
+      expect(e.message).toContain('slow down');
+      expect(e.paid).toEqual([{ model: 'claude-opus-5-5', usage: { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 1 } }]);
+      // A first round that fails is the plain error: nothing was paid.
+      const g = fakeFetch({ status: 429, json: { type: 'error', error: { message: 'slow down' } } });
+      const e2 = await makeAnthropic({ fetch: g.fetch }).call(search(), KEY, signal()).catch((x: unknown) => x);
+      expect(e2).toBeInstanceOf(ProviderError);
+      expect(e2).not.toBeInstanceOf(LlmPaidError);
+    });
+
+    it('bills the declined attempts of every round', async () => {
+      const declined = { type: 'message', model: 'claude-opus-5-5', input_tokens: 50, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+      const fellBack = message({
+        model: 'claude-opus-5', stop_reason: 'pause_turn',
+        content: [{ type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-5' }, trigger: { type: 'refusal', category: 'cyber' } }, ...pausedContent],
+        usage: { ...searchUsage(100, 20, 1), iterations: [declined, { type: 'fallback_message', model: 'claude-opus-5', ...searchUsage(100, 20, 1) }] },
+      });
+      const f = fakeFetch({ json: fellBack }, { json: final });
+      const r = await makeAnthropic({ fetch: f.fetch }).call(search(), KEY, signal());
+      // The fallback block only marks the handover: it is not sent back.
+      expect(f.sent[1]!.body.messages.at(-1)).toEqual({ role: 'assistant', content: pausedContent });
+      expect(r.model).toBe('claude-opus-5-5');
+      expect(r.usage).toEqual({ inputTokens: 300, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 30, reasoningTokens: 0, webSearches: 2 });
+      // Round 1's declined attempt, and round 1's answer by another model, are billed at their own models' prices.
+      expect(r.otherAttempts).toEqual([
+        { model: 'claude-opus-5-5', usage: { inputTokens: 50, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 5, reasoningTokens: 0 } },
+        { model: 'claude-opus-5', usage: { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 1 } },
+      ]);
+      expect(r.text).toBe('Let me search. Answer.');
+    });
+
+    it('streams web search and keeps every block whole', async () => {
+      const thinking = { type: 'thinking', thinking: 'MARKER-THINK', signature: 'sig-1' };
+      const nested = { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_2', caller: { type: 'code_execution_20260120', tool_id: 'srvtoolu_0' }, content: [
+        { type: 'web_search_result', url: 'https://d.example/', title: 'D', page_age: '1 week ago', encrypted_content: 'enc-d' },
+        { type: 'web_search_result', url: 'https://a.example/', title: 'A again', page_age: null, encrypted_content: 'enc-a' },
+      ] };
+      const citation = { type: 'web_search_result_location', url: 'https://c.example/', title: 'C', encrypted_index: 'i2', cited_text: 'MARKER-CITED' };
+      const expected = [
+        thinking,
+        { type: 'text', text: 'Let me search. ' },
+        { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'MARKER-QUERY' } },
+        pausedContent[2],
+        { type: 'server_tool_use', id: 'srvtoolu_0', name: 'code_execution', input: {} },
+        nested,
+        { type: 'text', text: 'Found it.', citations: [citation] },
+      ];
+      const round1 = [
+        { type: 'message_start', message: { ...message({ content: [], stop_reason: null }), usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'MARKER-' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'THINK' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig-1' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Let me search. ' } },
+        { type: 'content_block_stop', index: 1 },
+        { type: 'content_block_start', index: 2, content_block: { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} } },
+        { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{"query": "MARK' } },
+        { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: 'ER-QUERY"}' } },
+        { type: 'content_block_stop', index: 2 },
+        { type: 'content_block_start', index: 3, content_block: pausedContent[2] },
+        { type: 'content_block_stop', index: 3 },
+        { type: 'content_block_start', index: 4, content_block: { type: 'server_tool_use', id: 'srvtoolu_0', name: 'code_execution', input: {} } },
+        { type: 'content_block_delta', index: 4, delta: { type: 'input_json_delta', partial_json: '' } },
+        { type: 'content_block_stop', index: 4 },
+        { type: 'content_block_start', index: 5, content_block: nested },
+        { type: 'content_block_stop', index: 5 },
+        { type: 'content_block_start', index: 6, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 6, delta: { type: 'citations_delta', citation } },
+        { type: 'content_block_delta', index: 6, delta: { type: 'text_delta', text: 'Found it.' } },
+        { type: 'content_block_stop', index: 6 },
+        { type: 'message_delta', delta: { stop_reason: 'pause_turn', stop_sequence: null }, usage: { output_tokens: 20, server_tool_use: { web_search_requests: 2 } } },
+        { type: 'message_stop' },
+      ];
+      const round2 = [
+        { type: 'message_start', message: { ...message({ content: [], stop_reason: null }), usage: { input_tokens: 300, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: ' Done.' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 30, server_tool_use: { web_search_requests: 0 } } },
+        { type: 'message_stop' },
+      ];
+      const f = fakeFetch({ sse: sse(round1) }, { sse: sse(round2) });
+      const r = await makeAnthropic({ fetch: f.fetch }).call(search({ maxOutputTokens: 32_000 }), KEY, signal());
+      expect(f.sent[0]!.body.stream).toBe(true);
+      expect(f.sent[1]!.body.stream).toBe(true);
+      expect(f.sent[1]!.body.messages.at(-1)).toEqual({ role: 'assistant', content: expected });
+      expect(r.text).toBe('Let me search. Found it. Done.');
+      expect(r.usage).toEqual({ inputTokens: 400, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 50, reasoningTokens: 0, webSearches: 2 });
+      expect(r.sources).toEqual([
+        { url: 'https://a.example/', title: 'A', pageAge: '2 days ago' },
+        { url: 'https://b.example/', title: 'B' },
+        { url: 'https://d.example/', title: 'D', pageAge: '1 week ago' },
+        { url: 'https://c.example/', title: 'C' },
+      ]);
+      expect(JSON.stringify(r)).not.toContain('MARKER');
+    });
+
+    it('no web search: no sources and no webSearches', async () => {
+      const f = fakeFetch({ json: message({ usage: searchUsage(10, 2, 0) }) });
+      const r = await makeAnthropic({ fetch: f.fetch }).call(req(), KEY, signal());
+      expect(f.sent[0]!.body.tools).toBeUndefined();
+      expect(r.sources).toBeUndefined();
+      expect(r.usage.webSearches).toBeUndefined();
+      expect('sources' in r).toBe(false);
+      // With web search and nothing found: an empty list and 0 searches.
+      const g = fakeFetch({ json: message({ usage: searchUsage(10, 2, 0) }) });
+      const s = await makeAnthropic({ fetch: g.fetch }).call(search(), KEY, signal());
+      expect(s.sources).toEqual([]);
+      expect(s.usage.webSearches).toBe(0);
+    });
+
+    it('rethrows the caller abort as it is, even after a paid round', async () => {
+      const ac = new AbortController();
+      const reason = new Error('cancelled');
+      let calls = 0;
+      const fetch = (async () => {
+        calls++;
+        if (calls === 1) return new Response(JSON.stringify(paused), { status: 200 });
+        ac.abort(reason);
+        throw reason;
+      }) as unknown as typeof globalThis.fetch;
+      const e = await makeAnthropic({ fetch }).call(search(), KEY, ac.signal).catch((x: unknown) => x);
+      expect(e).toBe(reason);
+    });
   });
 });

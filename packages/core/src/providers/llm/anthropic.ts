@@ -1,7 +1,7 @@
 import { ProviderError } from '../http.ts';
-import { LLM_DEADLINE_MS, llmPost, llmPostSse } from './http.ts';
+import { LLM_AUDIO_DEADLINE_MS, llmPost, llmPostSse } from './http.ts';
 import { priceOf } from './prices.ts';
-import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmUsage } from './types.ts';
+import { LlmPaidError, type LlmModule, type LlmPart, type LlmRequest, type LlmResult, type LlmSource, type LlmUsage, type LlmWebSearch } from './types.ts';
 
 /**
  * Claude through the Messages API (design §3), with no SDK. Shapes checked 2026-12-29 on platform.claude.com/docs:
@@ -16,6 +16,13 @@ import type { LlmModule, LlmPart, LlmRequest, LlmResult, LlmUsage } from './type
  *   `refusal`, `model_context_window_exceeded`, `server_timeout`, `schema_enforcement_failed`.
  * - `/build-with-claude/streaming`: `message_start`, `content_block_start|delta|stop`, `message_delta` (its `usage` is
  *   cumulative), `message_stop`, `ping`, `error`.
+ *
+ * - `/agents-and-tools/tool-use/web-search-tool` and the server tools page (2026-12-30): tool `web_search_20260318` with
+ *   `max_uses` and `user_location: { type: 'approximate', … }`; dynamic filtering (the default `allowed_callers`) runs
+ *   searches through code execution, so the content can hold `server_tool_use` blocks of `code_execution`, their result
+ *   blocks, and `web_search_tool_result` blocks with a `caller`. `pause_turn`: send the paused assistant content back
+ *   unchanged in a new request. Searches billed: `usage.server_tool_use.web_search_requests`. Streaming: a tool's
+ *   `input` comes as `input_json_delta` chunks, citations as `citations_delta`, result blocks whole in `content_block_start`.
  *
  * Usage: `input_tokens` leaves out cache reads and cache writes, so `inputTokens` adds them back (types.ts: the whole
  * prompt). Thinking is inside `output_tokens` (`REASONING_ON_TOP.anthropic` is false), so `reasoningTokens` is 0.
@@ -38,6 +45,15 @@ const SERVER_FALLBACK = new Set(['claude-opus-5-5', 'claude-opus-5', 'claude-son
 export const STREAM_ABOVE_MAX_TOKENS = 21_333;
 
 const EPHEMERAL = { type: 'ephemeral' } as const;
+
+const WEB_SEARCH_TOOL = 'web_search_20260318';
+/** `pause_turn` continuations: at most 3, so 4 rounds (design §4, as Trion does). */
+const MAX_ROUNDS = 4;
+
+const webSearchTool = (t: LlmWebSearch): Record<string, unknown> => ({
+  type: WEB_SEARCH_TOOL, name: 'web_search', max_uses: t.maxUses,
+  ...(t.location ? { user_location: { type: 'approximate', ...t.location } } : {}),
+});
 
 const block = (p: LlmPart): Record<string, unknown> => {
   if (p.type === 'text') return { type: 'text', text: p.text };
@@ -86,6 +102,7 @@ export function anthropicBody(req: LlmRequest): Record<string, unknown> {
     messages,
     ...(req.temperature !== undefined && price?.accepts.temperature ? { temperature: req.temperature } : {}),
     ...(Object.keys(outputConfig).length ? { output_config: outputConfig } : {}),
+    ...(req.tools?.length ? { tools: req.tools.map(webSearchTool) } : {}),
     ...(useFallback(req) ? { fallbacks: 'default' } : {}),
     ...(req.maxOutputTokens > STREAM_ABOVE_MAX_TOKENS ? { stream: true } : {}),
   };
@@ -101,9 +118,12 @@ function stopReason(raw: string): LlmResult['stopReason'] {
   return 'other';
 }
 
-interface AnthropicUsage { input_tokens?: unknown; output_tokens?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown; iterations?: unknown }
+interface AnthropicUsage {
+  input_tokens?: unknown; output_tokens?: unknown; cache_read_input_tokens?: unknown; cache_creation_input_tokens?: unknown; iterations?: unknown;
+  server_tool_use?: { web_search_requests?: unknown };
+}
 interface AnthropicIteration extends AnthropicUsage { type?: unknown; model?: unknown }
-interface AnthropicBlock { type?: unknown; text?: unknown; to?: { model?: unknown } }
+interface AnthropicBlock { type?: unknown; text?: unknown; to?: { model?: unknown }; [k: string]: unknown }
 interface AnthropicMessage { model?: unknown; content?: unknown; stop_reason?: unknown; usage?: AnthropicUsage }
 
 const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
@@ -114,13 +134,16 @@ function usageOf(u: AnthropicUsage | undefined): LlmUsage {
   return { inputTokens: n(u?.input_tokens) + read + write, cachedInputTokens: read, cacheWriteTokens: write, outputTokens: n(u?.output_tokens), reasoningTokens: 0 };
 }
 
-export function readMessage(j: AnthropicMessage, requested: string): LlmResult {
-  if (!Array.isArray(j.content)) throw new ProviderError(502, 'Anthropic answered without a message');
-  const blocks = j.content as AnthropicBlock[];
-  // After a fallback, only what follows the last `fallback` block is the answer.
+/** After a fallback, only what follows the last `fallback` block is the answer. */
+function answered(blocks: AnthropicBlock[]): AnthropicBlock[] {
   let from = 0;
   blocks.forEach((b, i) => { if (b?.type === 'fallback') from = i + 1; });
-  const text = blocks.slice(from).filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text as string).join('');
+  return blocks.slice(from);
+}
+
+export function readMessage(j: AnthropicMessage, requested: string): LlmResult {
+  if (!Array.isArray(j.content)) throw new ProviderError(502, 'Anthropic answered without a message');
+  const text = answered(j.content as AnthropicBlock[]).filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text as string).join('');
   const model = typeof j.model === 'string' && j.model ? j.model : requested;
   const raw = typeof j.stop_reason === 'string' ? j.stop_reason : '';
   const result: LlmResult = { text, stopReason: stopReason(raw), providerStopReason: raw, model, usage: usageOf(j.usage) };
@@ -148,6 +171,8 @@ export function accumulate(events: unknown[]): AnthropicMessage {
   const content: AnthropicBlock[] = [];
   let startUsage: Record<string, unknown> = {};
   let deltaUsage: Record<string, unknown> = {};
+  // A tool's `input`, as the `input_json_delta` chunks of each block index have joined it so far.
+  const json = new Map<number, string>();
   let stopped = false;
   for (const e of events as { type?: unknown; [k: string]: any }[]) {
     if (e?.type === 'message_start' && typeof e.message === 'object' && e.message) {
@@ -155,9 +180,20 @@ export function accumulate(events: unknown[]): AnthropicMessage {
       startUsage = { ...(e.message.usage ?? {}) };
     } else if (e?.type === 'content_block_start' && Number.isInteger(e.index) && e.content_block) {
       content[e.index] = { ...e.content_block };
-    } else if (e?.type === 'content_block_delta' && Number.isInteger(e.index) && e.delta?.type === 'text_delta') {
-      const b = content[e.index];
-      if (b && typeof e.delta.text === 'string') b.text = String(b.text ?? '') + e.delta.text;
+    } else if (e?.type === 'content_block_delta' && Number.isInteger(e.index) && content[e.index] && e.delta) {
+      // Every block is rebuilt whole, as the non-streaming call answers it: a `pause_turn` round sends it back unchanged.
+      const b = content[e.index]!;
+      const d = e.delta;
+      if (d.type === 'text_delta' && typeof d.text === 'string') b.text = String(b.text ?? '') + d.text;
+      else if (d.type === 'thinking_delta' && typeof d.thinking === 'string') b.thinking = String(b.thinking ?? '') + d.thinking;
+      else if (d.type === 'signature_delta' && typeof d.signature === 'string') b.signature = String(b.signature ?? '') + d.signature;
+      else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') json.set(e.index, (json.get(e.index) ?? '') + d.partial_json);
+      else if (d.type === 'citations_delta' && d.citation) b.citations = [...(Array.isArray(b.citations) ? b.citations : []), d.citation];
+    } else if (e?.type === 'content_block_stop' && Number.isInteger(e.index) && content[e.index] && json.has(e.index)) {
+      const raw = json.get(e.index)!;
+      json.delete(e.index);
+      try { content[e.index]!.input = raw.trim() ? JSON.parse(raw) : {}; }
+      catch { throw new ProviderError(502, 'Anthropic streamed a tool input that is not JSON'); }
     } else if (e?.type === 'message_delta') {
       if (msg && e.delta && 'stop_reason' in e.delta) msg.stop_reason = e.delta.stop_reason;
       // Cumulative counts: the latest value of each field wins.
@@ -173,16 +209,92 @@ export function accumulate(events: unknown[]): AnthropicMessage {
   return { ...msg, model: typeof handover === 'string' && handover ? handover : msg.model, content: blocks, usage };
 }
 
+/**
+ * The pages a search found, into `into` by URL (the first appearance wins): the entries of every `web_search_tool_result`
+ * wherever it sits (one called from code execution included) and the `web_search_result_location` citations of text.
+ * The cited text and the encrypted content are never taken.
+ */
+function collectSources(v: unknown, into: Map<string, LlmSource>): void {
+  if (Array.isArray(v)) { for (const x of v) collectSources(x, into); return; }
+  if (!v || typeof v !== 'object') return;
+  const o = v as Record<string, unknown>;
+  const add = (url: unknown, title: unknown, pageAge: unknown) => {
+    if (typeof url !== 'string' || !url || into.has(url)) return;
+    into.set(url, { url, ...(typeof title === 'string' ? { title } : {}), ...(typeof pageAge === 'string' ? { pageAge } : {}) });
+  };
+  if (o.type === 'web_search_tool_result') {
+    // An error result has an object as `content`: nothing found.
+    if (Array.isArray(o.content)) for (const r of o.content as Record<string, unknown>[]) if (r && typeof r === 'object') add(r.url, r.title, r.page_age);
+    return;
+  }
+  if (o.type === 'web_search_result_location') { add(o.url, o.title, undefined); return; }
+  for (const x of Object.values(o)) collectSources(x, into);
+}
+
+const sum = (a: LlmUsage, b: LlmUsage): LlmUsage => ({
+  inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens,
+  cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens, cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+  reasoningTokens: a.reasoningTokens + b.reasoningTokens, webSearches: (a.webSearches ?? 0) + (b.webSearches ?? 0),
+});
+
+/**
+ * A web search call (design §4): each `pause_turn` answer goes back unchanged as an assistant turn and the call goes on,
+ * 4 rounds at most. Every round is billed: the answer sums the rounds of the model that answered last; a round answered by
+ * another model (after a server-side fallback) joins `otherAttempts`, as every round's declined attempts do. A round that
+ * fails after a billed one, or a 4th round still paused, throws `LlmPaidError` listing what was billed; the caller's abort
+ * goes through as it is.
+ */
+async function searchRounds(body: Record<string, unknown>, requested: string, signal: AbortSignal, send: (body: Record<string, unknown>) => Promise<AnthropicMessage>): Promise<LlmResult> {
+  const rounds: { result: LlmResult; blocks: AnthropicBlock[] }[] = [];
+  const turns: { role: 'assistant'; content: AnthropicBlock[] }[] = [];
+  const paid = () => rounds.flatMap(({ result: r }) => [...(r.otherAttempts ?? []), { model: r.model, usage: r.usage }]);
+  try {
+    for (;;) {
+      const j = await send({ ...body, messages: [...(body.messages as unknown[]), ...turns] });
+      const result = readMessage(j, requested);
+      result.usage.webSearches = n(j.usage?.server_tool_use?.web_search_requests);
+      // The `fallback` block only marks a handover (and what precedes it was declined): the rest goes back unchanged.
+      const blocks = answered(j.content as AnthropicBlock[]);
+      rounds.push({ result, blocks });
+      if (result.providerStopReason !== 'pause_turn') break;
+      if (rounds.length === MAX_ROUNDS) throw new LlmPaidError(502, `Anthropic was still searching after ${MAX_ROUNDS} rounds`, undefined, paid(), 'search-unfinished');
+      turns.push({ role: 'assistant', content: blocks });
+    }
+  } catch (e) {
+    if (e instanceof LlmPaidError || signal.aborted || !rounds.length || !(e instanceof ProviderError)) throw e;
+    throw new LlmPaidError(e.status, e.message, e.upstreamStatus, paid(), undefined, e.retryAfterSec);
+  }
+  const last = rounds.at(-1)!.result;
+  let usage: LlmUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, webSearches: 0 };
+  const otherAttempts: { model: string; usage: LlmUsage }[] = [];
+  const sources = new Map<string, LlmSource>();
+  for (const { result: r, blocks } of rounds) {
+    otherAttempts.push(...(r.otherAttempts ?? []));
+    if (r.model === last.model) usage = sum(usage, r.usage);
+    else otherAttempts.push({ model: r.model, usage: r.usage });
+    collectSources(blocks, sources);
+  }
+  return {
+    text: rounds.map((r) => r.result.text).join(''), stopReason: last.stopReason, providerStopReason: last.providerStopReason,
+    model: last.model, usage, ...(otherAttempts.length ? { otherAttempts } : {}), sources: [...sources.values()],
+  };
+}
+
 export function makeAnthropic(deps: { fetch: typeof fetch; deadlineMs?: number }): LlmModule {
   return {
     async call(req, key, signal) {
       const body = anthropicBody(req);
       const headers: Record<string, string> = { 'x-api-key': key, 'anthropic-version': VERSION };
       if (useFallback(req)) headers['anthropic-beta'] = FALLBACK_BETA;
-      const o = { provider: 'Anthropic' as const, secrets: [key], signal, deadlineMs: deps.deadlineMs ?? LLM_DEADLINE_MS };
-      const j = body.stream ? accumulate(await llmPostSse(deps, MESSAGES_URL, headers, body, o)) : await llmPost(deps, MESSAGES_URL, headers, body, o);
-      if (typeof j !== 'object' || j === null) throw new ProviderError(502, 'Anthropic answered something that is not an object');
-      return readMessage(j as AnthropicMessage, req.model);
+      // Each request's own deadline; the caller's signal (300 s, or 600 s with audio) is the real cut over every round.
+      const o = { provider: 'Anthropic' as const, secrets: [key], signal, deadlineMs: deps.deadlineMs ?? LLM_AUDIO_DEADLINE_MS };
+      const send = async (b: Record<string, unknown>): Promise<AnthropicMessage> => {
+        const j = b.stream ? accumulate(await llmPostSse(deps, MESSAGES_URL, headers, b, o)) : await llmPost(deps, MESSAGES_URL, headers, b, o);
+        if (typeof j !== 'object' || j === null) throw new ProviderError(502, 'Anthropic answered something that is not an object');
+        return j as AnthropicMessage;
+      };
+      if (req.tools?.length) return searchRounds(body, req.model, signal, send);
+      return readMessage(await send(body), req.model);
     },
   };
 }

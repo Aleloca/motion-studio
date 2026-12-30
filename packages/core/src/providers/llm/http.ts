@@ -18,6 +18,8 @@ export interface LlmPostOptions {
 
 /** The deadline of an LLM call (design §3: a 300 s signal). */
 export const LLM_DEADLINE_MS = 300_000;
+/** The deadline of an LLM call with audio (design §3: 600 s). The default of a module, whose caller's signal is the real cut. */
+export const LLM_AUDIO_DEADLINE_MS = 600_000;
 
 const JSON_MAX = 16 * 1024 * 1024;
 const ERROR_BODY_MAX = 64 * 1024;
