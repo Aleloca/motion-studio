@@ -44,7 +44,8 @@ export interface LlmResult {
   providerStopReason: string; model: string; usage: LlmUsage;
   /**
    * Other attempts of the same call that the provider may bill, each at its own model's prices: the attempts a model
-   * declined before an Anthropic server-side fallback answered. Absent when there were none.
+   * declined before an Anthropic server-side fallback answered, and the earlier rounds of an Anthropic web search (each
+   * round a request of its own). Absent when there were none.
    */
   otherAttempts?: { model: string; usage: LlmUsage }[];
   sources?: LlmSource[];

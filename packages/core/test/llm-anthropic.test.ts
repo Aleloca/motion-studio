@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderError } from '../src/providers/http.ts';
 import { makeAnthropic, STREAM_ABOVE_MAX_TOKENS } from '../src/providers/llm/anthropic.ts';
+import { costOf, priceOf } from '../src/providers/llm/prices.ts';
 import { LlmPaidError, type LlmRequest } from '../src/providers/llm/types.ts';
 
 const KEY = 'sk-ant-api03-secret-key-123';
@@ -319,6 +320,36 @@ describe('anthropic module', () => {
     expect((e as ProviderError).status).toBe(502);
     expect((e as Error).message).not.toContain('MARKER');
   });
+  it('bills as other attempts only the entries of declined attempts (fallback pages: an attempt that runs server tools has more than one entry)', async () => {
+    const entry = (type: string, model: string, input: number, searches?: number) => ({
+      type, model, input_tokens: input, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+      ...(searches !== undefined ? { server_tool_use: { web_search_requests: searches } } : {}),
+    });
+    const fb = { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-5' }, trigger: { type: 'refusal', category: 'cyber' } };
+    const top = (iterations: unknown[], model = 'claude-opus-5-5') => message({
+      model, content: model === 'claude-opus-5-5' ? [{ type: 'text', text: 'a' }] : [fb, { type: 'text', text: 'a' }],
+      usage: { input_tokens: 30, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: 2 }, iterations },
+    });
+    // No fallback: every entry is the answering attempt's, which the top-level usage already holds.
+    const plain = await makeAnthropic({ fetch: fakeFetch({ json: top([entry('message', 'claude-opus-5-5', 10, 1), entry('message', 'claude-opus-5-5', 20, 1)]) }).fetch }).call(req(), KEY, signal());
+    expect(plain.otherAttempts).toBeUndefined();
+    // A fallback whose answering attempt searched (several entries from its fallback_message on): only the declined one is billed apart.
+    const answeringSearched = await makeAnthropic({ fetch: fakeFetch({ json: top([
+      entry('message', 'claude-opus-5-5', 50), entry('fallback_message', 'claude-opus-5', 10, 1), entry('message', 'claude-opus-5', 20, 1),
+    ], 'claude-opus-5') }).fetch }).call(req(), KEY, signal());
+    expect(answeringSearched.otherAttempts).toEqual([
+      { model: 'claude-opus-5-5', usage: { inputTokens: 50, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 1, reasoningTokens: 0 } },
+    ]);
+    // The declined model searched before it declined: its entries and their searches are billed.
+    const declinedSearched = await makeAnthropic({ fetch: fakeFetch({ json: top([
+      entry('message', 'claude-opus-5-5', 40, 2), entry('message', 'claude-opus-5-5', 60, 1), entry('fallback_message', 'claude-opus-5', 30, 2),
+    ], 'claude-opus-5') }).fetch }).call(req(), KEY, signal());
+    expect(declinedSearched.otherAttempts).toEqual([
+      { model: 'claude-opus-5-5', usage: { inputTokens: 40, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 1, reasoningTokens: 0, webSearches: 2 } },
+      { model: 'claude-opus-5-5', usage: { inputTokens: 60, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 1, reasoningTokens: 0, webSearches: 1 } },
+    ]);
+  });
+
   describe('web search', () => {
     const search = (over: Partial<LlmRequest> = {}) => req({ tools: [{ type: 'web_search', maxUses: 10 }], ...over });
     const searchUsage = (input: number, output: number, searches: number) => ({ input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, server_tool_use: { web_search_requests: searches } });
@@ -363,13 +394,29 @@ describe('anthropic module', () => {
       expect(r.text).toBe('Let me search. Answer.');
       expect(r.stopReason).toBe('end');
       expect(r.providerStopReason).toBe('end_turn');
-      expect(r.usage).toEqual({ inputTokens: 400, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 50, reasoningTokens: 0, webSearches: 3 });
+      // Each round is its own request: the last one is the answer's usage, the earlier ones are billed apart.
+      expect(r.usage).toEqual({ inputTokens: 300, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 30, reasoningTokens: 0, webSearches: 2 });
+      expect(r.otherAttempts).toEqual([{ model: 'claude-opus-5-5', usage: { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 1 } }]);
       expect(r.sources).toEqual([
         { url: 'https://a.example/', title: 'A', pageAge: '2 days ago' },
         { url: 'https://b.example/', title: 'B' },
         { url: 'https://c.example/', title: 'C' },
       ]);
       expect(JSON.stringify(r)).not.toContain('MARKER');
+    });
+
+    it('prices each round as its own request: two Haiku rounds of 55k prompt stay at the base tier', async () => {
+      const haiku = (stop: string, content: unknown[]) => message({ model: 'claude-haiku-5-5', stop_reason: stop, content, usage: searchUsage(55_000, 100, 1) });
+      const f = fakeFetch({ json: haiku('pause_turn', pausedContent) }, { json: haiku('end_turn', [{ type: 'text', text: 'Answer.' }]) });
+      const r = await makeAnthropic({ fetch: f.fetch }).call(search({ model: 'claude-haiku-5-5', fallback: false }), KEY, signal());
+      const round = { inputTokens: 55_000, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 100, reasoningTokens: 0, webSearches: 1 };
+      expect(r.usage).toEqual(round);
+      expect(r.otherAttempts).toEqual([{ model: 'claude-haiku-5-5', usage: round }]);
+      const price = priceOf('anthropic', 'claude-haiku-5-5')!;
+      const billed = [...r.otherAttempts!, { model: r.model, usage: r.usage }].reduce((t, a) => t + costOf(price, a.usage), 0);
+      // Base tier: $0.10 / M input, $0.50 / M output, plus $10 / 1,000 searches, per round.
+      const base = 2 * ((55_000 * 0.1 + 100 * 0.5) / 1e6 + 10 / 1000);
+      expect(billed).toBeCloseTo(base, 9);
     });
 
     it('stops after 4 rounds', async () => {
@@ -550,7 +597,8 @@ describe('anthropic module', () => {
       expect(f.sent[1]!.body.stream).toBe(true);
       expect(f.sent[1]!.body.messages.at(-1)).toEqual({ role: 'assistant', content: expected });
       expect(r.text).toBe('Let me search. Found it. Done.');
-      expect(r.usage).toEqual({ inputTokens: 400, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 50, reasoningTokens: 0, webSearches: 2 });
+      expect(r.usage).toEqual({ inputTokens: 300, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 30, reasoningTokens: 0, webSearches: 0 });
+      expect(r.otherAttempts).toEqual([{ model: 'claude-opus-5-5', usage: { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 2 } }]);
       expect(r.sources).toEqual([
         { url: 'https://a.example/', title: 'A', pageAge: '2 days ago' },
         { url: 'https://b.example/', title: 'B' },
@@ -590,6 +638,20 @@ describe('anthropic module', () => {
       expect(e.message).toBe('Anthropic search interrupted');
       expect(e.reason).toBeUndefined();
       expect(e.cause).toBe(reason);
+      expect(e.paid).toEqual([{ model: 'claude-opus-5-5', usage: { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 1 } }]);
+    });
+
+    it('any other error after a paid round reports the paid ones, without its content', async () => {
+      let calls = 0;
+      const fetch = (async () => {
+        calls++;
+        if (calls === 1) return new Response(JSON.stringify(paused), { status: 200 });
+        return { get ok(): boolean { throw new TypeError('MARKER-BOOM'); } };
+      }) as unknown as typeof globalThis.fetch;
+      const e = await makeAnthropic({ fetch }).call(search(), KEY, signal()).catch((x: unknown) => x) as LlmPaidError;
+      expect(e).toBeInstanceOf(LlmPaidError);
+      expect(e.status).toBe(502);
+      expect(e.message).not.toContain('MARKER');
       expect(e.paid).toEqual([{ model: 'claude-opus-5-5', usage: { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, reasoningTokens: 0, webSearches: 1 } }]);
     });
 

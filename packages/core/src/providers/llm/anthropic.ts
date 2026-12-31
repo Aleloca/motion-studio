@@ -177,16 +177,22 @@ export function readMessage(j: AnthropicMessage, requested: string): LlmResult {
 }
 
 /**
- * The attempts before the one that answered, from `usage.iterations` (server-side fallback pricing: each attempt is
- * billed at its own model's prices, the top-level `usage` is only the answering one's). The answering attempt is the last
- * `fallback_message` entry; with none, no fallback ran and there is nothing else to bill.
+ * The attempts before the one that answered, from `usage.iterations` (server-side fallback pricing and responses pages,
+ * 2026-12-31): each attempt is billed at its own model's prices, and the top-level `usage` is only the answering one's.
+ * The iterations hold "a `message` entry for each model that declined, then `fallback_message`", and "an attempt that
+ * runs server tools has more than one entry": so the answering attempt starts at the first `fallback_message` entry and
+ * every entry from there on is its own (already in the top-level `usage`); the entries before it are the declined
+ * attempts, each billed with its searches. With no `fallback_message` no fallback ran: every entry is the answering one's.
  */
 function otherAttempts(u: AnthropicUsage | undefined, requested: string): { model: string; usage: LlmUsage }[] {
   const it = Array.isArray(u?.iterations) ? (u.iterations as (AnthropicIteration | null)[]) : [];
-  let answering = -1;
-  it.forEach((e, i) => { if (e?.type === 'fallback_message') answering = i; });
+  const answering = it.findIndex((e) => e?.type === 'fallback_message');
   return it.slice(0, Math.max(0, answering)).filter((e): e is AnthropicIteration => typeof e === 'object' && e !== null)
-    .map((e) => ({ model: typeof e.model === 'string' && e.model ? e.model : requested, usage: usageOf(e) }));
+    .map((e) => {
+      const usage = usageOf(e);
+      if (e.server_tool_use && typeof e.server_tool_use === 'object') usage.webSearches = n(e.server_tool_use.web_search_requests);
+      return { model: typeof e.model === 'string' && e.model ? e.model : requested, usage };
+    });
 }
 
 /** Builds the final message from the stream's events, as the non-streaming call would answer it. */
@@ -259,18 +265,13 @@ function collectSources(v: unknown, into: Map<string, LlmSource>): void {
   for (const x of Object.values(o)) collectSources(x, into);
 }
 
-const sum = (a: LlmUsage, b: LlmUsage): LlmUsage => ({
-  inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens,
-  cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens, cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
-  reasoningTokens: a.reasoningTokens + b.reasoningTokens, webSearches: (a.webSearches ?? 0) + (b.webSearches ?? 0),
-});
-
 /**
  * A web search call (design §4): each `pause_turn` answer goes back unchanged as an assistant turn and the call goes on,
- * 4 rounds at most. Every round is billed: the answer sums the rounds of the model that answered last; a round answered by
- * another model (after a server-side fallback) joins `otherAttempts`, as every round's declined attempts do. A round that
- * fails after a billed one, a 4th round still paused, or the caller's abort after a billed round (its reason as `cause`)
- * throws `LlmPaidError` listing what was billed; an abort before any billed round goes through as it is.
+ * 4 rounds at most. Every round is a request of its own, billed and priced apart (a long-context tier applies to one
+ * request's prompt, never to the rounds summed): the answer's `usage` is the last round's, and every earlier round, as
+ * every round's declined attempts, joins `otherAttempts` at its own model. A round that fails after a billed one, a 4th
+ * round still paused, the caller's abort after a billed round (its reason as `cause`) or any other error after one throws
+ * `LlmPaidError` listing the same attempts; an abort before any billed round goes through as it is.
  */
 async function searchRounds(body: Record<string, unknown>, requested: string, signal: AbortSignal, send: (body: Record<string, unknown>) => Promise<AnthropicMessage>): Promise<LlmResult> {
   const rounds: { result: LlmResult; blocks: AnthropicBlock[] }[] = [];
@@ -298,22 +299,19 @@ async function searchRounds(body: Record<string, unknown>, requested: string, si
       paidError.cause = signal.reason ?? e;
       throw paidError;
     }
-    if (!(e instanceof ProviderError)) throw e;
+    // Anything else (no provider error): the rounds are billed all the same; its message may hold content, so it stays out.
+    if (!(e instanceof ProviderError)) throw new LlmPaidError(502, 'Anthropic search failed', undefined, paid());
     throw new LlmPaidError(e.status, e.message, e.upstreamStatus, paid(), undefined, e.retryAfterSec);
   }
   const last = rounds.at(-1)!.result;
-  let usage: LlmUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, webSearches: 0 };
-  const otherAttempts: { model: string; usage: LlmUsage }[] = [];
+  const attempts = paid();
+  // The last attempt is the last round's answer: the rest are billed apart, each at its own model's prices.
+  attempts.pop();
   const sources = new Map<string, LlmSource>();
-  for (const { result: r, blocks } of rounds) {
-    otherAttempts.push(...(r.otherAttempts ?? []));
-    if (r.model === last.model) usage = sum(usage, r.usage);
-    else otherAttempts.push({ model: r.model, usage: r.usage });
-    collectSources(blocks, sources);
-  }
+  for (const { blocks } of rounds) collectSources(blocks, sources);
   return {
     text: rounds.map((r) => r.result.text).join(''), stopReason: last.stopReason, providerStopReason: last.providerStopReason,
-    model: last.model, usage, ...(otherAttempts.length ? { otherAttempts } : {}), sources: [...sources.values()],
+    model: last.model, usage: last.usage, ...(attempts.length ? { otherAttempts: attempts } : {}), sources: [...sources.values()],
   };
 }
 

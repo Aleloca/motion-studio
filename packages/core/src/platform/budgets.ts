@@ -182,8 +182,8 @@ export class Budgets {
 
   /**
    * One `/llm` call of a service client: a `workspace_usage` row of kind `llm` (no project; the call id as job, the client as
-   * actor), the cost moved off the call's reservation, `service.call` audited and the thresholds checked. No cap of its own
-   * (only the total counts it).
+   * actor), the cost moved off the call's reservation, `service.call` audited and the thresholds checked. Gemini and Anthropic
+   * have no cap of their own (only the total counts them); OpenAI spend counts against the OpenAI cap as well as the total.
    */
   recordLlm(ws: string, r: { provider: 'gemini' | 'anthropic' | 'openai'; model: string; costUsd: number; callId: string; actorId: string; actor: ReturnType<typeof auditActorOf> }): void {
     const month = currentUtcMonth(this.now);
