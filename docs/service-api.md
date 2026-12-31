@@ -219,12 +219,12 @@ A part is `{ type: 'text', text }`, `{ type: 'image', data, mediaType }` (`image
 
 `tools: [{ type: 'web_search', maxUses?, location? }]` lets the model search the web with the provider's own tool. Anthropic and OpenAI only: on Gemini, or together with `schema`, the answer is `400 tool-not-supported`, before any call.
 
-- `maxUses`: 1 to 20 searches, default 5. Anthropic only; OpenAI has no such limit and ignores it.
+- `maxUses`: 1 to 20 searches, default 5. Anthropic only; OpenAI has no such limit and ignores it. It is Anthropic's limit for one request, not for the call: with dynamic filtering (searches run from code) and up to 4 rounds, a call can run, and be billed for, more searches than `maxUses`.
 - `location`: `country` (two letters, ISO 3166-1; it is upper-cased, so `it` becomes `IT`), `city`, `region` and `timezone` (an IANA id). The provider treats it as the user's approximate place.
 - The answer adds `sources`: `[{ url, title?, pageAge? }]`, one per page, no URL twice, in order of first appearance. It is `[]` when the model searched and found no source, and absent when the call has no `tools`.
 - `usage.webSearches` is the number of searches billed (absent without search). `costUsd` includes the fee: $10 per 1,000 searches on both providers, plus the tokens the results add. A failed search is not billed.
 - On Anthropic the call can take up to 4 rounds. If the search is still unfinished after the last one, the answer is `502 provider-error` with `error.reason: 'search-unfinished'`. The rounds already billed are charged.
-- The budget check reserves more for a search call: four times the token estimate on Anthropic, plus `maxUses` searches there, and 10 searches on OpenAI.
+- The budget check reserves more for a search call: four times the token estimate on Anthropic, plus `maxUses` searches there, and 10 searches on OpenAI. The estimate assumes `maxUses` searches: a call that runs more costs more than was reserved, and the excess is charged all the same.
 
 **Answer `200`**
 
@@ -337,6 +337,6 @@ What is never written: anything of the request or the answer, in any table, log 
 - **People and client projects.** A client's projects are its own: nobody changes them in the app or through the remote MCP. Workspace admins can open them read-only and stop their jobs; members and viewers do not see them.
 - **Jobs need the workspace's Claude account** like any agent work: with none, a job fails with `no-claude-account`.
 - **`/llm` needs the workspace's key for the provider called** (Gemini, Anthropic or OpenAI), entered by a workspace admin in the workspace's settings (an Anthropic API key, not a Claude account; see [Providers](providers.md#service-api-text-gemini-anthropic-and-openai)). The server's environment is never read for them.
-- **`/llm` limits.** `SVC_LLM_RPM` (default 600 requests a minute per client), `SVC_LLM_CONCURRENT` (12 calls in flight per client) and `SVC_LLM_SERVER_CONCURRENT` (16 on the server) raise them without a release. `SVC_LLM_AUDIO_DEADLINE_MS` (default 600000) is the deadline of calls with audio. A value that is not a positive integer keeps the default.
+- **`/llm` limits.** `SVC_LLM_RPM` (default 600 requests a minute per client), `SVC_LLM_CONCURRENT` (12 calls in flight per client) and `SVC_LLM_SERVER_CONCURRENT` (16 on the server) raise them without a release. `SVC_LLM_AUDIO_DEADLINE_MS` (default 600000) is the deadline of calls with audio; it can only lower it, since 600 s is the most (the Gemini module and the sample proxy files stop there). A value that is not a positive integer keeps the default.
 - **The reverse proxy must accept a 32 MB body and wait 300 s for an answer, 600 s for calls with audio** (11 minutes to be safe), on `/api/svc/v1/llm`. The shipped Caddy and nginx files already do. See [Self-hosting](self-hosting.md#the-service-apis-model-calls).
 - **Migration 18** adds the `/llm` call table and lets the key vault and the usage take `gemini` and `anthropic`. **Migration 19** adds the searches column to it. Copy `platform.sqlite` before the first start of a version that has them.

@@ -93,7 +93,7 @@ Copy `deploy/.env.example` to `.env` next to the compose file, `chmod 600`, and 
 | `PLATFORM_TRUST_PROXY` | The subnet of `ms_proxy`, the network the server shares with the proxy (see [The proxy network](#the-proxy-network)), e.g. `172.20.0.0/16`. The server then takes the client's address from `X-Forwarded-For`, only from a peer inside it, so rate limits and the audit log see the real client. That is safe because Caddy does not pass on a client's own `X-Forwarded-For`: it replaces it with the address the connection comes from. |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION` | The bucket: all five or none. The two keys are **secret**. `S3_PATH_STYLE=0` switches to virtual-hosted addressing. |
 | `TZ` | The server's time zone, e.g. `Europe/Rome`. |
-| `SVC_LLM_RPM`, `SVC_LLM_CONCURRENT`, `SVC_LLM_SERVER_CONCURRENT` | Optional. The limits of the service API's model calls: requests a minute per client (default 600), calls in flight per client (12) and on the whole server (16). Positive integers; any other value keeps the default. See [The service API's model calls](#the-service-apis-model-calls). |
+| `SVC_LLM_RPM`, `SVC_LLM_CONCURRENT`, `SVC_LLM_SERVER_CONCURRENT`, `SVC_LLM_AUDIO_DEADLINE_MS` | Optional. The limits of the service API's model calls: requests a minute per client (default 600), calls in flight per client (12) and on the whole server (16), and the deadline of calls with audio in milliseconds (600000, which is also the most: a higher value does not lengthen it). Positive integers; any other value keeps the default. See [The service API's model calls](#the-service-apis-model-calls). |
 
 The compose file also reads `MS_TAG` (the image tag), `PROXY_NETWORK` (the network shared with the proxy, default `ms_proxy`) and, for the standalone file, `MS_PANEL_HOST` and `MS_PREVIEW_HOST`. The standalone file's Caddy reads `caddy/Caddyfile.standalone` next to it: copy `deploy/caddy/Caddyfile.standalone` into a `caddy/` folder there.
 
@@ -187,13 +187,13 @@ The Claude Code plugin of 0.2.0 (its own sign-in, `/git` and pushes from a local
 
 ## The service API's model calls
 
-Connected platforms call Gemini and Anthropic models through `POST /api/svc/v1/llm` ([Service API](service-api.md#model-calls-llm)) with the workspace's own keys:
+Connected platforms call Gemini, Anthropic and OpenAI models through `POST /api/svc/v1/llm` ([Service API](service-api.md#model-calls-llm)) with the workspace's own keys:
 
-- **Keys.** A workspace admin enters the Gemini key and the Anthropic API key in the workspace's settings. The Anthropic key is an API key, not a Claude account, and is only ever entered in the app. Neither comes from `.env`.
+- **Keys.** A workspace admin enters the Gemini key and the Anthropic API key in the workspace's settings. The Anthropic key is an API key, not a Claude account, and is only ever entered in the app. OpenAI calls use the workspace's existing OpenAI key, take text only, and their spend counts against the workspace's OpenAI cap, shared with images and the other OpenAI services. None of these keys comes from `.env`.
 - **The reverse proxy must accept a 32 MB body and wait 300 s for an answer, 600 s for calls with audio** (so at least 11 minutes) on that route. The shipped Caddy and nginx files allow it (Caddy sets no body limit and no answer timeout by default; the nginx file allows 2 GB and waits 11 minutes). A proxy of your own must allow a 32 MB body and a 600 s answer, so a timeout of at least 11 minutes.
-- **Limits.** 600 requests a minute and 12 calls in flight per client, 16 on the whole server. Raise them with `SVC_LLM_RPM`, `SVC_LLM_CONCURRENT` and `SVC_LLM_SERVER_CONCURRENT` in `.env` and a restart of the container; no release is needed. Each large call can hold a few times its body in memory: raise the in-flight limits only with memory to spare.
+- **Limits.** 600 requests a minute and 12 calls in flight per client, 16 on the whole server. Raise them with `SVC_LLM_RPM`, `SVC_LLM_CONCURRENT` and `SVC_LLM_SERVER_CONCURRENT` in `.env` and a restart of the container; no release is needed. `SVC_LLM_AUDIO_DEADLINE_MS` (default 600000) can only lower the deadline of calls with audio: 600 s is the most, as the Gemini module and the shipped proxy files stop there. Each large call can hold a few times its body in memory: raise the in-flight limits only with memory to spare.
 - **Nothing kept.** No prompt, attachment or answer is written anywhere: one row of metadata per call (tokens, cost, tags, status), the workspace's usage and an audit line. Error lines in the log hold the error's class and stack frames only.
-- **Migration 18** adds the call table. Copy `platform.sqlite` before the first start of a version that has it.
+- **Migrations 18 and 19.** Migration 18 adds the call table, migration 19 its searches column. Copy `platform.sqlite` before the first start of a version that has them.
 
 ## Pinned versions
 
